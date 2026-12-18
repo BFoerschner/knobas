@@ -45,6 +45,7 @@
   import TfSources from "./TfSources.svelte";
   import TfInstalledAdapters from "./TfInstalledAdapters.svelte";
   import { askPages } from "../adapter-page/pages.svelte";
+  import { filesPass } from "../../launcher/files-pass.svelte";
   import TfAppearanceSection from "./TfAppearanceSection.svelte";
   import TfFontsSection from "./TfFontsSection.svelte";
   import TfThemeSection from "./TfThemeSection.svelte";
@@ -256,6 +257,8 @@
 
   function replaceRow(next: SourceSummary) {
     if (sources) sources = sources.map((row) => (row.id === next.id ? next : row));
+    // A paused source's files wait for no pass (#3004).
+    if (sources) filesPass.keep(sources.filter((row) => row.enabled).map((row) => row.id));
     health.patch(next.health);
     // A source switched on or off fills its page or stops (#2727): its entry comes or goes without a restart.
     askPages();

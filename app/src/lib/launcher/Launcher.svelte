@@ -480,10 +480,15 @@
    * the usual search never moves it at all.
    */
   const deep = $derived(scope.titles === false);
-  /** Whether the answer drawn looked through files: *Everything*, and no filter that leaves repositories out. */
-  const looksInFiles = $derived.by(() => {
-    const kinds = session.response?.interpreted.filters.kinds ?? [];
-    return deep && (kinds.length === 0 || kinds.includes("repo"));
+  /**
+   * How far the files pass is over the sources the answer drawn asked, where it looked through files: under *Everything*,
+   * for words, with no filter that leaves repositories out. `null` where it didn't, or where they are all read.
+   */
+  const filesOwed = $derived.by(() => {
+    const read = session.response?.interpreted;
+    if (!deep || read === undefined || read.text.trim() === "") return null;
+    const { kinds, sources } = read.filters;
+    return kinds.length === 0 || kinds.includes("repo") ? pass.going(sources) : null;
   });
   const split = $derived(deep && overlay === null && naming === null && sheet.current === null && session.mode === "results" && holdsAnswer(session.rows));
   const nothingFound = $derived(session.mode === "results" && session.response !== null && !holdsAnswer(session.rows));
@@ -1475,7 +1480,7 @@
             within={seedLabel}
             filtered={narrowed(session.answered, session.response.interpreted.text)}
             selected={session.selected}
-            pass={looksInFiles ? pass : null}
+            files={filesOwed}
             {optionId}
             {now}
             onopen={activate}

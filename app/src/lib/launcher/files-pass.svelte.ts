@@ -7,12 +7,24 @@
  */
 import type { FilesProgress } from "../ipc";
 
+/** How far the pass is: the repositories read and those with them still owed, and since when some are. */
+export interface FilesGoing {
+  done: number;
+  total: number;
+  since: number;
+}
+
 export interface FilesPass {
-  /** Repositories read and owed over every source, or `null` while none is owed. */
-  readonly going: { done: number; total: number; since: number } | null;
+  /** How far the pass is over `sources`, every source where none is named; `null` while they owe nothing. */
+  going(sources?: readonly string[]): FilesGoing | null;
   /** What the pass says at a repository's end. */
   heard(progress: Pick<FilesProgress, "source_id" | "done" | "owed">): void;
-  /** The sources that are on: a source removed or switched off owes nothing any more. */
+  /**
+   * A run of the source ended, after which its pass goes. The pass says nothing where it owes nothing, so a source whose
+   * last owed repository was withdrawn never says so: two ends with no word between them say it.
+   */
+  ended(sourceId: string): void;
+  /** The sources that are on: a source removed or paused owes nothing any more. */
   keep(sourceIds: readonly string[]): void;
 }
 
@@ -20,25 +32,36 @@ export function createFilesPass(now: () => number = () => performance.now()): Fi
   let sources = $state.raw<Readonly<Record<string, { done: number; owed: number }>>>({});
   /** When a repository was first owed, of the stretch under way. */
   let since = 0;
-  const owed = () => Object.values(sources).reduce((sum, one) => sum + one.owed, 0);
-  const going = $derived.by(() => {
-    const all = Object.values(sources);
-    const left = all.reduce((sum, one) => sum + one.owed, 0);
-    const done = all.reduce((sum, one) => sum + one.done, 0);
-    return left === 0 ? null : { done, total: done + left, since };
-  });
+  /** The runs of a source that ended since its pass last spoke. */
+  const quiet = new Map<string, number>();
+
+  function keep(kept: (sourceId: string) => boolean) {
+    const left = Object.entries(sources).filter(([id]) => kept(id));
+    if (left.length < Object.keys(sources).length) sources = Object.fromEntries(left);
+  }
+  function going(named: readonly string[] = []): FilesGoing | null {
+    let done = 0;
+    let owed = 0;
+    for (const [id, one] of Object.entries(sources)) {
+      if (named.length > 0 && !named.includes(id)) continue;
+      done += one.done;
+      owed += one.owed;
+    }
+    return owed === 0 ? null : { done, total: done + owed, since };
+  }
   return {
-    get going() {
-      return going;
+    going,
+    heard({ source_id, done, owed }) {
+      quiet.delete(source_id);
+      if (going() === null) since = now();
+      sources = { ...sources, [source_id]: { done, owed } };
     },
-    heard({ source_id, done, owed: left }) {
-      if (owed() === 0 && left > 0) since = now();
-      sources = { ...sources, [source_id]: { done, owed: left } };
+    ended(sourceId) {
+      const runs = (quiet.get(sourceId) ?? 0) + 1;
+      quiet.set(sourceId, runs);
+      if (runs >= 2) keep((id) => id !== sourceId);
     },
-    keep(sourceIds) {
-      const kept = Object.entries(sources).filter(([id]) => sourceIds.includes(id));
-      if (kept.length < Object.keys(sources).length) sources = Object.fromEntries(kept);
-    },
+    keep: (sourceIds) => keep((id) => sourceIds.includes(id)),
   };
 }
 

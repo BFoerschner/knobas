@@ -87,7 +87,7 @@ export const EVENTS = {
   oneoffMoved: "oneoff:moved",
   /**
    * `FilesProgress` — the files pass's progress, at each repository's end (the everything-search decisions, D7):
-   * Settings › Search reads its status again.
+   * Settings › Search reads its status again, and the launcher says under its results what is still to read (#3004).
    */
   codeFiles: "code:files",
   /**

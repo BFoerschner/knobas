@@ -21,9 +21,9 @@ function hit(n: number): SearchHit {
   return { entity_id: `gitea:repo-${n}`, kind: "repo", source_id: "gitea", updated_at: null, synced_at: "2026-12-16T11:56:00Z", path: null, state: null, title: `payout-${n}`, rank: 1, snippet: [], excerpts: [] };
 }
 
-function response(raw: string, rows: number, kinds: string[]): SearchResponse {
+function response(raw: string, rows: number, kinds: string[], sources: string[]): SearchResponse {
   return {
-    interpreted: { text: raw, prefix: null, filters: { sources: [], kinds, updated_within_days: null, mine: false, authors: [] }, unknown_tokens: [], left_out_tokens: [] },
+    interpreted: { text: raw, prefix: null, filters: { sources, kinds, updated_within_days: null, mine: false, authors: [] }, unknown_tokens: [], left_out_tokens: [] },
     groups: rows === 0 ? [] : [{ kind: "repo", label: "Repository", plural: "Repositories", monogram: "RP", total: rows, hits: Array.from({ length: rows }, (_, n) => hit(n)) }],
     total: rows,
     took_ms: 3,
@@ -32,7 +32,7 @@ function response(raw: string, rows: number, kinds: string[]): SearchResponse {
 }
 
 /** The launcher open over `pass`, its answers holding `rows` rows of `kinds`' filter. */
-function open(pass: ReturnType<typeof createFilesPass>, { titles = false, rows = 3, kinds = [] as string[] } = {}) {
+function open(pass: ReturnType<typeof createFilesPass>, { titles = false, rows = 3, kinds = [] as string[], sources = [] as string[] } = {}) {
   const kept = new Map([["knobas.launcher.scope", titles ? "titles" : "everything"]]);
   app = mount(Launcher, {
     target,
@@ -45,7 +45,7 @@ function open(pass: ReturnType<typeof createFilesPass>, { titles = false, rows =
       pass,
       scope: createScope(() => ({ getItem: (key: string) => kept.get(key) ?? null, setItem: () => {}, removeItem: () => {} })),
       ports: {
-        search: async (query: SearchQuery) => (calls.push("search"), response(query.raw, rows, kinds)),
+        search: async (query: SearchQuery) => (calls.push("search"), response(query.raw, rows, kinds, sources)),
         launcherHome: async () => (calls.push("launcherHome"), HOME),
       },
     },
@@ -83,7 +83,7 @@ test("while repositories are owed the last thing under the results says how many
   open(pass);
   await type("payout");
 
-  expect(foot()!.textContent?.trim()).toBe("Reading files · 12 of 64 repositories");
+  expect(foot()!.textContent?.trim()).toBe("Files of 52 repositories still to read");
   expect(list().lastElementChild).toBe(foot());
 
   pass.heard({ source_id: "gitea", done: 64, owed: 0 });
@@ -93,13 +93,29 @@ test("while repositories are owed the last thing under the results says how many
   expect(list().lastElementChild).toBe(foot());
 });
 
+test("the line stands through the next key's answer, in every frame", async () => {
+  const pass = createFilesPass();
+  pass.heard({ source_id: "gitea", done: 12, owed: 52 });
+  open(pass);
+  await type("payout");
+  const input = target.querySelector("input")!;
+  input.value = "payouts";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  for (let ms = 0; ms < 300; ms += 4) {
+    await vi.advanceTimersByTimeAsync(4);
+    flushSync();
+    expect(foot()?.querySelector(".tf-prog"), `${ms} ms after the key`).not.toBeNull();
+  }
+  expect(calls.filter((call) => call === "search").length).toBeGreaterThan(1);
+});
+
 test("an answer that finds nothing says so, and that files are still being read", async () => {
   const pass = createFilesPass();
   pass.heard({ source_id: "gitea", done: 0, owed: 1 });
   open(pass, { rows: 0 });
   await type("payout");
   expect(list().textContent).toContain("Nothing matches");
-  expect(foot()!.textContent?.trim()).toBe("Reading files · 0 of 1 repository");
+  expect(foot()!.textContent?.trim()).toBe("Files of 1 repository still to read");
 });
 
 test("a pass over within 400 ms draws no bar", async () => {
@@ -133,6 +149,11 @@ test("nothing is said where files weren't looked through: the board, Titles, a f
   unmount(app!);
 
   open(pass, { kinds: ["ticket"] });
+  await type("payout");
+  expect(foot()).toBeNull();
+  unmount(app!);
+
+  open(pass, { sources: ["jira"] });
   await type("payout");
   expect(foot()).toBeNull();
 });

@@ -30,7 +30,8 @@
   import { cellsOf, whyOf } from "./cells";
   import { authorGaps, underGaps } from "./coverage";
   import { holdsAnswer, ticketsFirst, type LauncherRow } from "./rows";
-  import type { FilesPass } from "./files-pass.svelte";
+  import type { FilesGoing } from "./files-pass.svelte";
+  import { thousands } from "../tf/counted";
   import TfProgress from "../tf/TfProgress.svelte";
 
   let {
@@ -42,7 +43,7 @@
     sourceOf = () => null,
     within = null,
     filtered = false,
-    pass = null,
+    files = null,
     now,
     onopen,
     onhover,
@@ -63,8 +64,8 @@
     within?: string | null;
     /** Whether filters narrowed the search, so an empty answer is no claim about everything. */
     filtered?: boolean;
-    /** The files pass, where this answer looked through files: what it hasn't read yet can't be in the list (#3004). */
-    pass?: Pick<FilesPass, "going"> | null;
+    /** How far the files pass is, while files this answer looked through are still to read (#3004): they can't be in the list. */
+    files?: FilesGoing | null;
     onopen: (row: LauncherRow) => void;
     onhover: (index: number) => void;
   } = $props();
@@ -112,13 +113,15 @@
       clearTimeout(task);
     };
   });
-  /** Whether the pass's line has stood under this list: its room stays, so a list scrolled to its end doesn't slip as it goes. */
-  let passed = $state(false);
+  /** Whether the files' line has stood under this list: its room stays, so a list scrolled to its end doesn't slip as it goes. */
+  let stood = $state(false);
   $effect.pre(() => {
-    if (pass?.going) passed = true;
+    if (files !== null) stood = true;
   });
   /** Whether the hit at a flat-list index draws now: every one, or the first frame's share. */
   const drawsNow = (index: number) => !firstRowsOnly || index < placeCount + FIRST_FRAME_ROWS;
+  /** Whether every row draws in this frame, so what stands under the last one stays there. */
+  const wholeNow = $derived(drawsNow(placeCount + response.groups.reduce((all, group) => all + group.hits.length, 0) - 1));
 
   /**
    * The sources this query's author filter could not be asked (#141).
@@ -278,12 +281,12 @@
   {/each}
 {/if}
 
-<!-- Last, under every row, and only once they are all drawn: it moves nothing as it comes. -->
-{#if !firstRowsOnly && (pass?.going || passed)}
+<!-- Last, under every row, and only with the last of them drawn: it moves nothing as it comes. -->
+{#if wholeNow && (files !== null || stood)}
   <div class="tf-ln-pass">
-    {#if pass?.going}
-      {@const { done, total, since } = pass.going}
-      <TfProgress {done} {total} label="Reading files" reading="Reading files · {done.toLocaleString('en')} of {total.toLocaleString('en')} {total === 1 ? 'repository' : 'repositories'}" {since} />
+    {#if files !== null}
+      {@const owed = files.total - files.done}
+      <TfProgress done={files.done} total={files.total} label="Files read" reading="Files of {thousands(owed)} {owed === 1 ? 'repository' : 'repositories'} still to read" since={files.since} />
     {/if}
   </div>
 {/if}

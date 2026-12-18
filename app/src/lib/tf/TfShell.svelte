@@ -823,6 +823,7 @@
         const was = sync.find((other) => other.source_id === row.source_id);
         sync = [...sync.filter((other) => other.source_id !== row.source_id), row];
         syncRuns.heard(row);
+        if (!row.running) filesPass.ended(row.source_id);
         // A finished run may have judged the source's roles (#1199): a role its
         // records missed, or filled again, changes what the surfaces draw.
         if (was?.running === true && !row.running) {
@@ -834,8 +835,6 @@
         if (!row.running && row.last_changed === true && pageOfSource(row.source_id) !== undefined) askCounts();
       }),
     );
-    // How far the files search looks through are read (#3004), which the launcher draws under its results.
-    hold(ports.listen(EVENTS.codeFiles, ({ payload }) => filesPass.heard(payload as FilesProgress)));
     // So does a refresh of one of its items (#2741): the item's id is `<source>:<key>`.
     hold(
       ports.listen(EVENTS.itemRefreshed, ({ payload }) => {
@@ -844,6 +843,8 @@
         if (source !== "" && pageOfSource(source) !== undefined) askCounts();
       }),
     );
+    // How far the files search looks through are read (#3004), which the launcher draws under its results.
+    hold(ports.listen(EVENTS.codeFiles, ({ payload }) => filesPass.heard(payload as FilesProgress)));
     // Every queue transition writes an activity line. So does a set or a clear
     // of a state colour, after which every hidden page drew stale states.
     hold(
