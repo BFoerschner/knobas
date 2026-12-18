@@ -576,11 +576,11 @@ impl DrawReads {
     }
 }
 
+/// One read under way, which every asker awaits.
+type Read<T> = futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>;
+
 /// The reads of one kind under way, by source and kinds.
-type Reads<T> = std::collections::HashMap<
-    (String, Vec<String>),
-    futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>,
->;
+type Reads<T> = std::collections::HashMap<(String, Vec<String>), Read<T>>;
 
 /// One kind of read under way, by source and kinds: the first asker's read,
 /// which every later asker awaits until it lands.
@@ -589,6 +589,14 @@ struct UnderWay<T: Clone>(std::sync::Mutex<Reads<T>>);
 impl<T: Clone> Default for UnderWay<T> {
     fn default() -> Self {
         Self(std::sync::Mutex::default())
+    }
+}
+
+impl<T: Clone> UnderWay<T> {
+    fn reads(&self) -> std::sync::MutexGuard<'_, Reads<T>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -608,18 +616,34 @@ impl<T: Clone + Send + Sync + 'static> UnderWay<T> {
             .entry(key.clone())
             .or_insert_with(|| read.boxed().shared())
             .clone();
-        let answer = under.clone().await;
-        let mut reads = self.reads();
-        if reads.get(&key).is_some_and(|read| read.ptr_eq(&under)) {
-            reads.remove(&key);
-        }
-        answer
+        let _asking = Asking {
+            reads: self,
+            key,
+            under: under.clone(),
+        };
+        under.await
     }
+}
 
-    fn reads(&self) -> std::sync::MutexGuard<'_, Reads<T>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// An asker of a read under way. Dropped, when the read has answered it or
+/// it stopped asking (its future dropped or unwinding), it takes the read
+/// out of those under way: a later asker reads anew, and never awaits a
+/// read nobody polls any more nor is handed an answer read before it asked.
+struct Asking<'a, T: Clone> {
+    reads: &'a UnderWay<T>,
+    key: (String, Vec<String>),
+    under: Read<T>,
+}
+
+impl<T: Clone> Drop for Asking<'_, T> {
+    fn drop(&mut self) {
+        let mut reads = self.reads.reads();
+        if reads
+            .get(&self.key)
+            .is_some_and(|read| read.ptr_eq(&self.under))
+        {
+            reads.remove(&self.key);
+        }
     }
 }
 
@@ -994,5 +1018,51 @@ mod tests {
             })
             .collect();
         assert_eq!(handed, ["p1", "s1", "p2", "p3", "s2"]);
+    }
+
+    /// Askers of one source and kinds at once share the first one's read
+    /// (#3060, #3064), and once it lands it is no longer under way.
+    #[tokio::test]
+    async fn askers_at_once_share_one_read_which_goes_when_it_lands() {
+        let reads = super::UnderWay::<u32>::default();
+        let kinds = ["transfer".to_owned()];
+        let (answer, answered) = tokio::sync::oneshot::channel::<u32>();
+        let first = reads.read("yard", &kinds, async move { answered.await.unwrap() });
+        let second = reads.read("yard", &kinds, async { 2 });
+        let lands = async move {
+            tokio::task::yield_now().await;
+            answer.send(1).unwrap();
+        };
+        let (first, second, ()) = tokio::join!(first, second, lands);
+        assert_eq!(
+            (first, second),
+            (1, 1),
+            "the second asker awaits the first's read"
+        );
+        assert!(reads.reads().is_empty(), "nothing is kept past the read");
+        assert_eq!(reads.read("yard", &kinds, async { 3 }).await, 3);
+    }
+
+    /// An asker that stops asking before its read lands, as a cancelled
+    /// call does, takes the read out of those under way: a later asker reads
+    /// anew rather than awaiting a read nobody polls.
+    #[tokio::test]
+    async fn a_read_whose_asker_stops_asking_is_no_longer_under_way() {
+        let reads = super::UnderWay::<u32>::default();
+        let kinds = ["transfer".to_owned()];
+        let (_never, pending) = tokio::sync::oneshot::channel::<u32>();
+        let asked = reads.read("yard", &kinds, async move { pending.await.unwrap_or(1) });
+        let short = std::time::Duration::from_millis(20);
+        assert!(
+            tokio::time::timeout(short, asked).await.is_err(),
+            "still reading"
+        );
+        assert!(reads.reads().is_empty(), "the read went with its asker");
+        let later = reads.read("yard", &kinds, async { 2 });
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), later).await,
+            Ok(2),
+            "a later asker reads anew"
+        );
     }
 }
