@@ -42,3 +42,10 @@ test("a pill changes the address, and the narrowed table is drawn", async () => 
   expect(transfers()).toEqual(["rail-89806311"]);
   expect(pills().filter((one) => one.endsWith("*"))).toEqual(["Failed 1*"]);
 });
+
+test("a wait stuck under the fake clock holds the clock still, and fails in its own words before the test's time is up", { timeout: 2_000 }, async () => {
+  fakeClock();
+  const stuck = await until(() => false, "the table never drew").catch((e: unknown) => e as Error);
+  expect(stuck?.message).toMatch(/^the table never drew\nwaits so far \(test started \d+ ms ago\):\n {2}1\. the table never drew: \d+ ms, \d+ polls \(TIMED OUT\)$/);
+  expect(Date.now()).toBe(NOON);
+});

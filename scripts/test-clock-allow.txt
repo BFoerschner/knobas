@@ -30,6 +30,5 @@ crates/knobas-db/tests/backup.rs 1 token unique token, never asserted on
 crates/knobas-site/tests/mac_forget.rs 1 token unique token, never asserted on
 
 # Timing and waits: a monotonic reading bounds a wait; no result depends on it.
-app/src/lib/shell/test-wait.ts 5 wait bounds and reports the wait helper's polls
-app/src/lib/shell/dev/page-harness.ts 2 wait bounds a wait under the harness's fake clock
+app/src/lib/shell/test-wait.ts 6 wait bounds and reports the wait helper's polls
 crates/knobas-app/tests/it/responsiveness_probe.rs 2 wait timing probe: ages and sweeps its snapshot cache by file mtime

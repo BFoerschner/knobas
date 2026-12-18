@@ -873,7 +873,7 @@ async fn run_locked(
         .then_some(role_check);
     // Expiry (#2751): the kinds whose expiry is on, and whether this run
     // judges their declared paths.
-    let mut enforce = expiry::Enforce::load(tx, source_id, &payload_paths).await?;
+    let enforce = expiry::Enforce::load(tx, source_id, &payload_paths).await?;
     let expiry_check = expiry::wanted(tx, source_id, expiry_check).await?;
 
     let (
@@ -887,10 +887,12 @@ async fn run_locked(
         left_out,
         otp_keys,
         expiry_check,
+        // Back from the sink with the parents it refused (#3082).
+        mut enforce,
     ) = {
         let mut sink = PgSink::new(tx, source_id.to_owned(), kinds, role_check)
             .with_private_titles(private_titles)
-            .with_expiry(enforce.clone(), expiry_check);
+            .with_expiry(enforce, expiry_check);
         // A backfill that found a stored position hands it to the adapter
         // it does not resume from (#2821): the walk is still from the top,
         // and the adapter brings to rest what that position followed and
@@ -913,6 +915,7 @@ async fn run_locked(
             sink.left_out,
             sink.otp_keys,
             sink.expiry_check,
+            sink.expiry,
         )
     };
     // The keys replace the stored ones only when the run saw every entry: a
@@ -1384,6 +1387,7 @@ struct PgSink<'t, 'c> {
     /// scheduler to keep in the keychain once the run commits.
     otp_keys: Vec<(String, knobas_source::passwords::OtpKey)>,
     /// Expiry on arrival (#2751): an item past its keep time is not written.
+    /// It remembers the parents it refused for the run's own expiry (#3082).
     expiry: expiry::Enforce,
     /// The data check of the expiring kinds, fed every item this run
     /// accepts, or `None` when the run does not judge them.
@@ -1524,7 +1528,8 @@ impl<'t, 'c> PgSink<'t, 'c> {
         let moved: Vec<String> = batch.keys().cloned().collect();
         let shares = kind_count::Shares::before(self.tx, &self.source_id, &moved).await?;
         // Expiry on arrival (#2751): an item past its keep time is not
-        // written. Its kind still arrived, for the sweep's emptiness guard.
+        // written, nor one that leaves with a parent this run refused
+        // (#3082). Its kind still arrived, for the sweep's emptiness guard.
         let arrived = self.expiry.arrived(self.tx, &mut batch).await?;
         self.emitted.extend(arrived.kinds);
         self.expired += arrived.expired;
