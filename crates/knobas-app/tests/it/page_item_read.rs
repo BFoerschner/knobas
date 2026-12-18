@@ -8,14 +8,17 @@ use std::sync::Arc;
 use knobas_app::commands::entity::{mark_items_read_inner, mark_items_unread_inner};
 use knobas_app::sources::item_read::{self, ItemMarkScope, UnreadList};
 use knobas_app::sources::live::LiveSources;
-use knobas_app::sources::{Registry, crud, nav};
+use knobas_app::sources::{Registry, SourcesState, crud, install, nav};
+use knobas_app::{DbState, Lifecycle, Profile};
 use knobas_secrets::{MemoryStore, SecretStore};
 use knobas_source::page::{PAGE_DRAW_RECORDS, PageAddress, PageRail, UnreadCount, UnreadOf};
 use knobas_source::view::{Block, SourceView};
 use knobas_source::{Source, Tone};
 use knobas_sync::scheduler::AdapterRegistry;
 use sqlx::PgPool;
+use tauri::Manager as _;
 
+use crate::bring_up::{bring_up, mock_app, shutdown};
 use crate::external_adapter_install::{add_source, install_fixture, scratch};
 
 const PAGE: &str = "wasm-fixture:survey-desk";
@@ -27,17 +30,24 @@ struct Yard {
     live: LiveSources,
     secrets: Arc<dyn SecretStore>,
     source: Box<dyn Source>,
-    _connector: knobas_db::embedded::Connector,
+    connector: knobas_db::embedded::Connector,
     _store: tempfile::TempDir,
 }
 
 impl Yard {
     /// The fixture installed, `yard` a source of it, synced whole at noon.
     async fn synced(label: &str) -> Self {
-        let (pool, connector) = scratch(label).await;
         let store = tempfile::tempdir().unwrap();
+        let adapters = store.path().to_owned();
+        Self::synced_in(label, store, &adapters).await
+    }
+
+    /// [`Self::synced`], the fixture installed in the folder `adapters` of
+    /// `store`.
+    async fn synced_in(label: &str, store: tempfile::TempDir, adapters: &std::path::Path) -> Self {
+        let (pool, connector) = scratch(label).await;
         let registry = Registry::default();
-        install_fixture(&pool, &registry, store.path()).await;
+        install_fixture(&pool, &registry, adapters).await;
         let config = serde_json::json!({ "lanes": true, "now": NOON });
         let source = add_source(&pool, &registry, "yard", config).await;
         sqlx::query("update knobas.source_config set auth_kind = 'none' where id = 'yard'")
@@ -52,11 +62,32 @@ impl Yard {
             live,
             secrets: Arc::new(MemoryStore::new()),
             source,
-            _connector: connector,
+            connector,
             _store: store,
         };
         yard.full_sync().await;
         yard
+    }
+
+    /// The yard as a knobas started on its database has it: `profile`'s own
+    /// bring-up run to its end, then its pool and its registry.
+    async fn started(self, profile: &Profile) -> (Self, tauri::App<tauri::test::MockRuntime>) {
+        self.pool.close().await;
+        let registry = Registry::default();
+        let app = mock_app(profile, &registry);
+        let state = bring_up(&app, profile, &self.connector, &registry);
+        assert_eq!(state, DbState::Ready);
+        let pool = app.state::<Lifecycle>().pool().expect("the app's pool");
+        let live = LiveSources::default();
+        live.hold_in(pool.clone());
+        let registry = Arc::clone(&app.state::<SourcesState>().registry);
+        let yard = Self {
+            pool,
+            registry,
+            live,
+            ..self
+        };
+        (yard, app)
     }
 
     async fn full_sync(&self) {
@@ -493,4 +524,76 @@ async fn the_counts_read_no_item_of_a_large_kind() {
         .expect("a count waited for a table that has a row an item");
     assert_eq!((beside, on_nav), (before + 35_000, before + 35_000));
     holder.execute("rollback").await.unwrap();
+}
+
+/// The marks outlive a restart of knobas: set in one, which then quits, they
+/// stand in the next one on the same database, in the rail, on the nav and in
+/// the list of the new ones, as it opens and once the fills behind it are
+/// through. Both start by the app's own bring-up and quit by its exit handler,
+/// without a window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn marks_outlive_a_restart() {
+    let data = tempfile::tempdir().unwrap();
+    let profile = Profile::new(false, data.path());
+    let adapters = install::store_dir(&profile.dir);
+    let yard = Yard::synced_in("item-read-restart", data, &adapters).await;
+    // No run of the scheduler's: it would expire the yard's items, whose clock
+    // stands at noon.
+    sqlx::query("update knobas.source_config set sync_by_hand = true where id = 'yard'")
+        .execute(&yard.pool)
+        .await
+        .unwrap();
+
+    let (yard, app) = yard.started(&profile).await;
+    let mut left = yard.failed(None).await;
+    let read = vec![left.remove(0), left.pop().unwrap()];
+    assert!(!left.is_empty());
+    let scope = ItemMarkScope::Items {
+        source_id: "yard".to_owned(),
+        items: read.clone(),
+    };
+    assert_eq!(yard.mark(scope).await.items.len(), read.len());
+    let mut address = PageAddress::new(PAGE, "");
+    address.state = [("state".to_owned(), vec!["failed".to_owned()])].into();
+    let stands = async |yard: &Yard| {
+        assert_eq!(yard.unread(None).await, count(&left));
+        assert_eq!(yard.on_nav().await, count(&left));
+        assert_eq!(
+            yard.new_rows(&address, None).await,
+            [left.clone(), left.clone()]
+        );
+    };
+    stands(&yard).await;
+    let rail = sorted(&yard.rail().await);
+    shutdown(&app);
+    assert!(yard.pool.is_closed(), "the quit closed the app's pool");
+
+    // The last fill behind the next start marks its list whole: it is through
+    // once the mark is back.
+    let mut conn = yard.connector.connect().await.unwrap();
+    sqlx::query("delete from sync.word_whole")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let (yard, app) = yard.started(&profile).await;
+    stands(&yard).await;
+    assert_eq!(sorted(&yard.rail().await), rail);
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while !knobas_core::word_list::whole(&yard.pool).await.unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the fills behind the start end");
+    stands(&yard).await;
+
+    // And the next press takes what was left, no more.
+    let source = ItemMarkScope::Source {
+        source_id: "yard".to_owned(),
+    };
+    let mut marked = yard.mark(source).await.items;
+    marked.sort();
+    assert_eq!(marked, left);
+    assert_eq!((yard.unread(None).await, yard.on_nav().await), (0, 0));
+    shutdown(&app);
 }

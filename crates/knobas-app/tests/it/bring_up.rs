@@ -27,7 +27,7 @@ use crate::external_adapter_install::{install_fixture, scratch};
 
 /// A mock app managing what `setup` manages before it spawns bring-up, over
 /// `registry`.
-fn mock_app(profile: &Profile, registry: &Registry) -> tauri::App<MockRuntime> {
+pub(crate) fn mock_app(profile: &Profile, registry: &Registry) -> tauri::App<MockRuntime> {
     let app = tauri::test::mock_builder()
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("a mock app");
@@ -42,7 +42,7 @@ fn mock_app(profile: &Profile, registry: &Registry) -> tauri::App<MockRuntime> {
 
 /// The app's bring-up of `app` onto `connector`'s database, to its end;
 /// answers the state it ended in.
-fn bring_up(
+pub(crate) fn bring_up(
     app: &tauri::App<MockRuntime>,
     profile: &Profile,
     connector: &knobas_db::embedded::Connector,
@@ -62,7 +62,7 @@ fn bring_up(
 }
 
 /// The app's exit handler on `app`.
-fn shutdown(app: &tauri::App<MockRuntime>) {
+pub(crate) fn shutdown(app: &tauri::App<MockRuntime>) {
     tokio::task::block_in_place(|| knobas_app::shutdown(app.handle()));
 }
 

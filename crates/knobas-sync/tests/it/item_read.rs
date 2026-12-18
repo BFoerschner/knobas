@@ -493,8 +493,8 @@ async fn a_run_compares_the_marks_of_what_it_brought_alone() {
     assert_eq!(yard.counts().await, [("north".into(), 2)]);
 }
 
-/// The stored number of marks is theirs after presses and an *Undo* at once,
-/// a mark written over another and a truncated table; `counts` compares the
+/// The stored number of marks is theirs after presses, an *Undo* and a *Mark
+/// as unread* at once, a mark written over another and a truncated table; `counts` compares the
 /// two. And a full sync puts right one that is wrong all the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_number_of_marks_follows_them_and_a_full_sync_puts_it_right() {
@@ -505,7 +505,7 @@ async fn the_number_of_marks_follows_them_and_a_full_sync_puts_it_right() {
         tokio::join!(
             yard.mark(Of::All, PRESS),
             yard.mark(Of::Under(&north), LATER),
-            yard.unmark(&["a", "c"], None),
+            yard.unmark(&["a", "c"], Some(PRESS)),
             yard.unmark(&["b"], None),
         );
         yard.counts().await;
@@ -566,6 +566,34 @@ async fn a_kind_read_for_the_first_time_has_its_marks_compared() {
     yard.sync_on().await;
     assert_eq!(yard.marks().await, ["b", "c"]);
     assert_eq!(yard.counts().await, [("north".into(), 1)]);
+}
+
+/// A mark written under a new declaration while a run under the last one was
+/// out goes if its item failed anew in that run, which could not see it: the
+/// finished instant is the new declaration's alone. The marks that held under
+/// the last one hold on.
+#[tokio::test]
+async fn a_new_declaration_carries_over_the_marks_that_held_and_no_other() {
+    let mut yard = Yard::of(&yard_runs()).await;
+    yard.source.finishes = false;
+    yard.full_sync().await;
+    assert_eq!(yard.mark(Of::All, PRESS).await, ["a", "b", "c"]);
+    // As such a press and that run leave `a`.
+    for left in [
+        "update knobas.item_read set finished = '2026-12-01T09:00:00Z' where entity_id = $1",
+        "update sync.item set payload = payload || '{\"finished\": \"2026-12-01T11:00:00Z\"}'
+          where entity_id = $1",
+    ] {
+        sqlx::query(left)
+            .bind(yard.id("a"))
+            .execute(&yard.pool)
+            .await
+            .unwrap();
+    }
+    yard.source.finishes = true;
+    assert_eq!(yard.counts().await, [("north".into(), 1)]);
+    assert_eq!(yard.unread().await, ["a"]);
+    assert_eq!(yard.marks().await, ["b", "c"]);
 }
 
 /// The same of a kind that declares no finished instant: its state alone

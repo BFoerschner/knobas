@@ -518,9 +518,10 @@ pub async fn purge_items(pool: &PgPool, id: &str) -> Result<(), sqlx::Error> {
         .bind(id)
         .execute(&mut *conn)
         .await?;
-    crate::item_read::forget(&mut conn, id).await?;
-    // What a run in flight at the delete still held.
-    forget_derived(&mut conn, id).await
+    // What a run in flight at the delete still held. The marks after what can
+    // be read: a press that takes their lock after this finds nothing to mark.
+    forget_derived(&mut conn, id).await?;
+    crate::item_read::forget(&mut conn, id).await
 }
 
 /// Drop what the engine derived from one source's items in tables with no
@@ -584,8 +585,16 @@ pub async fn purge_if_gone(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error>
 /// for a run it started (`Scheduler::forget_source`), by the demo load for its
 /// own ([`purge_if_gone`]) -- so until then the mirror can still hold them.
 ///
+/// **The reader's marks on purged items (#3020) go in the same transaction**,
+/// unless a press or a run's last step holds them at that moment. Then they go
+/// in one of their own right after, which waits for it: milliseconds, never a
+/// run's network work. An app that quits or a database that fails in between
+/// leaves them, and a source added again under the id in between loses the
+/// marks it got by then. Both are residuals.
+///
 /// # Errors
-/// [`sqlx::Error`] if any statement fails; all of them share one transaction.
+/// [`sqlx::Error`] if any statement fails; all of them share one transaction,
+/// but for those marks, whose failure is logged.
 pub async fn delete(pool: &PgPool, id: &str, purge_items: bool) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     if purge_items {
@@ -599,12 +608,12 @@ pub async fn delete(pool: &PgPool, id: &str, purge_items: bool) -> Result<bool, 
     // After the source's row, which a run may hold until it commits: held
     // before it, these rows would make that run wait for this delete in turn.
     forget_derived(&mut tx, id).await?;
+    let marks_stay = purge_items && !crate::item_read::try_forget(&mut tx, id).await?;
     tx.commit().await?;
-    // The reader's marks on the purged items (#3020). Once nothing of the
-    // source is held: this waits for a press or a run's last step that holds
-    // them, which waits for the source's row in turn. The source is gone by
-    // now, so a failure here is said and not answered.
-    if purge_items {
+    // Waited for once nothing of the source is held: a run's last step waits
+    // for the source's row. The source is gone by now, so a failure here is
+    // said and not answered.
+    if marks_stay {
         let forgotten = async {
             let mut conn = pool.acquire().await?;
             crate::item_read::forget(&mut conn, id).await
