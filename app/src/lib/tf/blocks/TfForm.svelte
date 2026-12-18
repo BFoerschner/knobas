@@ -13,7 +13,8 @@
 
   *Save* is a source action pressed as any other is (`host.act`): queued on the form's item, or on the address it
   stands on where it names none, with the changed fields' new values by field id and their values as read under
-  `knobas:read` (#2935), so the adapter can refuse one that moved on the source since, and echoed beside it, *queued* then
+  `knobas:read` (#2935), so the adapter can refuse one that moved on the source since, and their labels for the held
+  panel (#2967), and echoed beside it, *queued* then
   *sent*, as a page head's write is. A read that lands keeps each edit that still differs from the value read, so once a
   saved value is read back its mark goes.
 

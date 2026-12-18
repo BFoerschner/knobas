@@ -143,11 +143,27 @@ export function changedValues(fields: readonly FormField[], edits: Edits): [stri
 export const READ_FIELD = "knobas:read";
 
 /**
+ * The key a queued *Save*'s changed fields' labels go under (#2967, `knobas_source::LABELS_FIELD`): for the held panel
+ * alone. The host drops it before any adapter's `write`.
+ */
+export const LABELS_FIELD = "knobas:labels";
+
+/**
  * A write's values as read (#2935), its {@link READ_FIELD} read back by field id, as `WriteOp::values_as_read` reads
  * it: `null` where `fields` has no such key, or one that holds no JSON object of text (an array, a number among it).
  */
 export function valuesAsRead(fields: Record<string, unknown> | undefined): Record<string, string> | null {
-  const text = fields?.[READ_FIELD];
+  return textById(fields, READ_FIELD);
+}
+
+/** A write's {@link LABELS_FIELD} read back the same way: `null` for a write queued before it carried them (#2967). */
+export function labelsOf(fields: Record<string, unknown> | undefined): Record<string, string> | null {
+  return textById(fields, LABELS_FIELD);
+}
+
+/** The text by field id that `fields` holds under knobas's own `key`, as one JSON object; `null` where it holds none. */
+function textById(fields: Record<string, unknown> | undefined, key: string): Record<string, string> | null {
+  const text = fields?.[key];
   if (typeof text !== "string") return null;
   let read: unknown;
   try {
@@ -163,15 +179,19 @@ export function valuesAsRead(fields: Record<string, unknown> | undefined): Recor
 /**
  * What a queued *Save* carries (#2935): each changed field's new value by its id, and under {@link READ_FIELD} each one's
  * value as read, as one JSON object in the form's order, so the adapter can refuse where a changed field moved on the
- * source since. The value as read is the last read's, the one the reader saw beside their edit. Nothing where nothing
- * changed.
+ * source since. The value as read is the last read's, the one the reader saw beside their edit. Under
+ * {@link LABELS_FIELD} go their labels, in the same shape, for the held panel. Nothing where nothing changed.
  */
 export function queuedValues(fields: readonly FormField[], edits: Edits): Record<string, string> {
   const changed = changedValues(fields, edits);
   if (changed.length === 0) return {};
   const byId = new Map(fields.map((field) => [field.id, field]));
-  const read = Object.fromEntries(changed.map(([id]) => [id, readValue(byId.get(id)!.kind)]));
-  return { ...Object.fromEntries(changed), [READ_FIELD]: JSON.stringify(read) };
+  const each = (text: (field: FormField) => string): string => JSON.stringify(Object.fromEntries(changed.map(([id]) => [id, text(byId.get(id)!)])));
+  return {
+    ...Object.fromEntries(changed),
+    [READ_FIELD]: each((field) => readValue(field.kind)),
+    [LABELS_FIELD]: each((field) => field.label),
+  };
 }
 
 /**

@@ -1315,13 +1315,17 @@ impl Source for WasmSource {
     ///
     /// A queued form *Save*'s values as read ([`knobas_source::READ_FIELD`],
     /// 1.17.0, #2935) are dropped for a component built against an earlier
-    /// minor, which reads a source action's every field as the form's.
+    /// minor, which reads a source action's every field as the form's. Their
+    /// labels ([`knobas_source::LABELS_FIELD`], #2967) are dropped for every
+    /// component: they are for the write queue's panel, and no adapter has a
+    /// use for them.
     async fn write(&self, mut op: WriteOp) -> Result<WriteReceipt, SourceError> {
         self.descriptor.declares(&op)?;
-        if let WriteOp::SourceAction { fields, .. } = &mut op
-            && self.adapter.version().before(READ_FIELD_FROM)
-        {
-            fields.remove(knobas_source::READ_FIELD);
+        if let WriteOp::SourceAction { fields, .. } = &mut op {
+            fields.remove(knobas_source::LABELS_FIELD);
+            if self.adapter.version().before(READ_FIELD_FROM) {
+                fields.remove(knobas_source::READ_FIELD);
+            }
         }
         let op = convert::to_json(&op);
         call!(self, call_write, &op).map(convert::receipt)

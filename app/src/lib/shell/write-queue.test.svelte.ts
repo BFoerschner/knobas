@@ -642,7 +642,12 @@ const SAVE = {
   SourceAction: {
     entity: "yard:lane-feeder",
     id: "save_lane_settings",
-    fields: { speed: "30", mode: "steady", "knobas:read": '{"speed":"40","mode":"rush"}' },
+    fields: {
+      speed: "30",
+      mode: "steady",
+      "knobas:read": '{"speed":"40","mode":"rush"}',
+      "knobas:labels": '{"speed":"Speed limit","mode":"Mode"}',
+    },
   },
 };
 
@@ -658,9 +663,24 @@ function movedSave(): QueuedWrite {
   });
 }
 
-test("a form's save held over a value that moved reads as each changed value beside the source's", () => {
+/** {@link SAVE}, its labels in place of the ones it carries; none at all, as a write queued before #2967 holds, for `undefined`. */
+function labelled(labels: string | undefined): QueuedWrite {
+  const { "knobas:labels": _, ...fields } = SAVE.SourceAction.fields;
+  const payload = { SourceAction: { ...SAVE.SourceAction, fields: labels === undefined ? fields : { ...fields, "knobas:labels": labels } } };
+  return { ...movedSave(), payload, held_snapshot: { op: "source_action", live: true, text: "Speed limit: 35", base: "{}" } };
+}
+
+test("a held save names a value by its field's id where it carries no label for it (#2967)", () => {
+  expect(movedValues(labelled(undefined))?.mine, "queued before the labels were sent").toBe("speed: 40 → 30\nmode: rush → steady");
+  expect(movedValues(labelled('{"speed":"Speed limit"}'))?.mine, "a label for one of the two").toBe("Speed limit: 40 → 30\nmode: rush → steady");
+  expect(movedValues(labelled("Speed limit"))?.mine, "a key that holds no object").toBe("speed: 40 → 30\nmode: rush → steady");
+  const odd = { SourceAction: { ...SAVE.SourceAction, fields: { constructor: "b", "knobas:read": '{"constructor":"a"}', "knobas:labels": "{}" } } };
+  expect(movedValues({ ...labelled(undefined), payload: odd })?.mine, "an id every object inherits").toBe("constructor: a → b");
+});
+
+test("a form's save held over a value that moved reads as each changed value, by its label, beside the source's", () => {
   const moved = { ...movedSave(), held_snapshot: { op: "source_action", live: true, text: "Speed limit: 35", base: "{}" } };
-  expect(movedValues(moved)).toEqual({ mine: "speed: 40 → 30\nmode: rush → steady", theirs: "Speed limit: 35" });
+  expect(movedValues(moved)).toEqual({ mine: "Speed limit: 40 → 30\nMode: rush → steady", theirs: "Speed limit: 35" });
   expect(movedValues(held()), "held by the mirror, no base").toBeNull();
   expect(movedValues(movedCommit()), "a commit is a file").toBeNull();
   const dialog = { ...moved, payload: { SourceAction: { ...SAVE.SourceAction, fields: { label: "bug" } } } };
@@ -673,7 +693,7 @@ test("a form's save over a value that moved shows the values you changed and the
   const screen = await render();
   expect(document.querySelector(".tf-wq-why")?.textContent).toBe("A value you changed also changed on the source after you queued this.");
   const sides = [...document.querySelectorAll(".tf-wq-sides > div")].map((side) => (side.textContent ?? "").replace(/\s+/g, " ").trim());
-  expect(sides).toEqual(["Yours speed: 40 → 30 mode: rush → steady", "On the source now Speed limit: 35"]);
+  expect(sides).toEqual(["Yours Speed limit: 40 → 30 Mode: rush → steady", "On the source now Speed limit: 35"]);
   expect(screen.button("Send mine anyway")).toBeDefined();
   expect(screen.button("Discard")).toBeDefined();
   screen.done();

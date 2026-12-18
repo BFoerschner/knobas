@@ -3,7 +3,7 @@
  */
 import { describe, expect, test } from "vitest";
 import type { FormField, FormProposal } from "../../ipc/entity";
-import { markOf, proposalLine, proposedEdits, proposedValue, queuedValues, READ_FIELD, unchangedSecretsLine } from "./form";
+import { LABELS_FIELD, markOf, proposalLine, proposedEdits, proposedValue, queuedValues, READ_FIELD, unchangedSecretsLine } from "./form";
 
 const FIELDS: FormField[] = [
   { id: "key", label: "Key", read_only: true, kind: { type: "text", value: "lane-reefer", proposed: "ignored" } },
@@ -51,6 +51,7 @@ describe("proposedValue and proposedEdits", () => {
       mode: "steady",
       night: "false",
       [READ_FIELD]: JSON.stringify({ note: "", speed: "30", mode: "rush", night: "true" }),
+      [LABELS_FIELD]: JSON.stringify({ note: "Note", speed: "Speed limit", mode: "Mode", night: "Night shifts" }),
     });
   });
 });
