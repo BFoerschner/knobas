@@ -10,11 +10,12 @@
  * the run is out, and the run's own answer wins the moment it lands.
  *
  * The store reads on its own clock; a test waits for what it draws, never for
- * a time, and each wait fails within `PATIENCE` naming what never came.
+ * a time, and a stuck wait names what never came.
  */
 import { beforeEach, expect, test, vi } from "vitest";
 
 import type { StartWorkStep } from "../ipc/entity";
+import { waitFor } from "../shell/test-wait";
 
 let peeked: StartWorkStep[] = [];
 let releaseRun: (steps: StartWorkStep[]) => void = () => {};
@@ -32,9 +33,6 @@ vi.mock("../ipc/entity", () => ({
 }));
 
 const { createStartWork } = await import("./start-work.svelte");
-
-/** A hang guard: generous, and the wait names what never came. */
-const PATIENCE = { timeout: 10_000, interval: 20 };
 
 function one(id: number, outcome: StartWorkStep["outcome"]): StartWorkStep {
   return {
@@ -67,16 +65,16 @@ test("run answers at once, and the flow is re-read while it moves, each step dra
   expect(sw.following).toBe(true);
 
   peeked = [one(1, "running"), { ...one(2, "pending"), position: 1 }];
-  await vi.waitFor(() => expect(outcomes(), "the first step drawn running").toEqual(["running", "pending"]), PATIENCE);
+  await waitFor(() => expect(outcomes(), "the first step drawn running").toEqual(["running", "pending"]));
 
   // Between two steps: the first landed, the second is not started yet. Still moving.
   peeked = [one(1, "succeeded"), { ...one(2, "pending"), position: 1 }];
-  await vi.waitFor(() => expect(outcomes(), "the first step drawn landed").toEqual(["succeeded", "pending"]), PATIENCE);
+  await waitFor(() => expect(outcomes(), "the first step drawn landed").toEqual(["succeeded", "pending"]));
   expect(sw.following).toBe(true);
 
   // Both landed: the read that finds the flow done ends the following.
   peeked = [one(1, "succeeded"), { ...one(2, "succeeded"), position: 1 }];
-  await vi.waitFor(() => expect(sw.following, "the following ends with the flow").toBe(false), PATIENCE);
+  await waitFor(() => expect(sw.following, "the following ends with the flow").toBe(false));
   expect(outcomes()).toEqual(["succeeded", "succeeded"]);
 });
 
@@ -88,7 +86,7 @@ test("a flow that stops on a failed or queued step is no longer followed", async
     await running;
     expect(sw.following).toBe(true);
     peeked = [one(1, stop)];
-    await vi.waitFor(() => expect(sw.following, `a ${stop} step ends the following`).toBe(false), PATIENCE);
+    await waitFor(() => expect(sw.following, `a ${stop} step ends the following`).toBe(false));
     expect(sw.steps.map((step) => step.outcome)).toEqual([stop]);
   }
 });

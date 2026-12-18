@@ -3,6 +3,7 @@
  *
  * `vite.config.ts` takes `testTimeout` and `hookTimeout` from here, and the
  * whole-tree guards and `test-setup.ts`'s store reset take `wholeTreeBudget()`.
+ * `test-wait.ts` gives up shortly before the test's timeout.
  *
  * `just check` runs eight threads at once: vitest's four workers
  * (`maxWorkers`) beside cargo's four rustc jobs (`CARGO_BUILD_JOBS`). The
