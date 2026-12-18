@@ -1548,7 +1548,8 @@ const SNAPSHOT_SQL: &str = "select pg_current_snapshot()::text";
 /// read, `limit 1` so it is not joined back in): planned as a join, the
 /// kept-out kinds' anti-join was estimated at one row and every changed item
 /// was matched to every item by a filter, past fifteen minutes after a flip
-/// on 300,000 Orchestra items (issue-3063).
+/// on 300,000 Orchestra items (issue-3063). `$2` is one past
+/// [`CHANGED_WHOLE`]: past it the names are read whole, so no more is read.
 pub const CHANGED_SQL: &str = changed_sql!();
 
 macro_rules! changed_sql {
@@ -1564,7 +1565,8 @@ select f.entity_id, f.was, f.was_updated_at, i.kind, i.source_id, i.title, i.ite
                       where x.entity_id = f.entity_id
                         and not exists (select from kept_out u
                                          where u.source_id = x.source_id and u.kind = x.kind)
-                      limit 1) i on true"
+                      limit 1) i on true
+ limit $2"
     };
 }
 use changed_sql;
@@ -1668,6 +1670,7 @@ async fn load_changed(
         .await?;
     let changed: Vec<Changed> = sqlx::query_as(CHANGED_SQL)
         .bind(seen)
+        .bind(i64::try_from(CHANGED_WHOLE + 1).unwrap_or(i64::MAX))
         .fetch_all(&mut *tx)
         .await?;
     if changed.len() > CHANGED_WHOLE || (current.words.is_empty() && words_whole) {

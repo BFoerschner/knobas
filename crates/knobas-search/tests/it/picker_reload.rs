@@ -191,6 +191,7 @@ async fn the_changes_read_probes_each_changed_item_by_its_key() {
         knobas_search::picker::CHANGED_SQL
     )))
     .bind("1:1:")
+    .bind(20_001_i64)
     .fetch_all(&mut *tx)
     .await
     .unwrap();
