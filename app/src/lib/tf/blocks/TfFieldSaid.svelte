@@ -11,7 +11,7 @@
 <script lang="ts">
   import type { Attachment } from "svelte/attachments";
   import type { FormField } from "../../ipc/entity";
-  import { cutMiddle, type Cut } from "./cut-middle";
+  import { fitSaid, type Fitted } from "./fit-said";
   import { markOf, markSides, sourceChange, sourceValue, type Edits } from "./form";
 
   let { field, edits, began, problem }: { field: FormField; edits: Edits; began: Edits; problem: string | null } = $props();
@@ -21,44 +21,35 @@
   const moved = $derived(sourceChange(field, edits, began));
   const now = $derived(sourceValue(field, edits, began));
 
-  /** The old value's cut and the source's, `null` where each is drawn whole. */
-  let wasCut = $state.raw<Cut | null>(null);
-  let nowCut = $state.raw<Cut | null>(null);
-  /** The old value has no room beside what changed on the source: the title and a screen reader alone say it. */
-  let wasGone = $state(false);
+  /** How the two values are drawn: whole until measured. */
+  let fitted = $state.raw<Fitted>({ was: null, wasGone: false, now: null });
+  /** A value with no space in it, an address, fills its lines: it breaks anywhere, not at its hyphens alone. */
+  const unbroken = (value: string) => !/\s/.test(value);
 
   /**
-   * Cuts the old value `old` and the source's `source` to what the slot holds, when they change and whenever the slot's
-   * size does. Measured on a copy of the slot beside it, so what is drawn is written once.
+   * Fits the old value `old` and the source's `source` to the slot, when they change and whenever the slot's size does.
+   * Measured on a copy of the slot beside it, so what is drawn is written once.
    */
-  function fitted(old: string | null, source: string | null): Attachment<HTMLElement> {
+  function fitting(old: string | null, source: string | null): Attachment<HTMLElement> {
     return (slot) => {
       const fit = () => {
         const copy = slot.cloneNode(true) as HTMLElement;
         copy.setAttribute("aria-hidden", "true");
         Object.assign(copy.style, { position: "absolute", visibility: "hidden", width: `${slot.getBoundingClientRect().width}px` });
-        const before = copy.querySelector(".tf-bform-old");
-        before?.classList.remove("tf-sr");
-        /** Whether the slot holds its words with `part`'s value drawn as `text`. Under a line's height of rounding is none. */
-        const drawn = (part: ".tf-bform-was" | ".tf-bform-value") => (text: string) => {
-          copy.querySelector(part)!.textContent = text;
-          return copy.scrollHeight - copy.clientHeight < 4;
-        };
+        const oldPart = copy.querySelector<HTMLElement>(".tf-bform-old");
+        oldPart?.classList.remove("tf-sr");
         slot.after(copy);
-        let [cut, gone, sourceCut] = [null as Cut | null, false, null as Cut | null];
-        let held = source === null || drawn(".tf-bform-value")(source);
-        if (old !== null) {
-          held = drawn(".tf-bform-was")(old);
-          if (!held) cut = cutMiddle(old, drawn(".tf-bform-was"));
-          if (!held && cut === null && source !== null) {
-            gone = true;
-            before?.remove();
-            held = drawn(".tf-bform-value")(source);
-          }
+        try {
+          fitted = fitSaid(old, source, (oldDrawn, sourceDrawn) => {
+            if (oldPart !== null) oldPart.hidden = oldDrawn === null;
+            if (oldDrawn !== null) copy.querySelector(".tf-bform-was")!.textContent = oldDrawn;
+            if (sourceDrawn !== null) copy.querySelector(".tf-bform-value")!.textContent = sourceDrawn;
+            // Less than a line over is rounding.
+            return copy.scrollHeight - copy.clientHeight < 4;
+          });
+        } finally {
+          copy.remove();
         }
-        if (!held && cut === null && source !== null) sourceCut = cutMiddle(source, drawn(".tf-bform-value"));
-        copy.remove();
-        [wasCut, wasGone, nowCut] = [cut, gone, sourceCut];
       };
       fit();
       if (typeof ResizeObserver === "undefined") return;
@@ -69,14 +60,16 @@
   }
 </script>
 
-<span class="tf-bform-slot" class:tf-bform-fixed={field.read_only === true} {@attach mark === null ? undefined : fitted(was, now)}
+<span class="tf-bform-slot" class:tf-bform-fixed={field.read_only === true} {@attach mark === null ? undefined : fitting(was, now)}
   >{#if problem !== null}<span class="tf-bform-bad" role="status">{problem}</span>{" "}{/if}{#if mark !== null}<span class="tf-chg tf-bform-mark" title={moved === null ? mark : `${moved} · ${mark}`}
       >{#if moved !== null}<span class="tf-bform-now" role="status"
-          >{#if now !== null}Now <span class="tf-bform-value"
-              >{#if nowCut !== null}{nowCut.head}<span class="tf-sr">{nowCut.middle}</span><span aria-hidden="true">…</span>{nowCut.tail}{:else}{now}{/if}</span
+          >{#if now !== null}Now <span class="tf-bform-value" class:tf-bform-unbroken={unbroken(now)}
+              >{#if fitted.now !== null}{fitted.now.head}<span class="tf-sr">{fitted.now.middle}</span><span aria-hidden="true">…</span>{fitted.now.tail}{:else}{now}{/if}</span
             > on the source{:else}{moved}{/if}</span
-        >{/if}{#if was !== null}<span class="tf-bform-old" class:tf-sr={wasGone} role="img" aria-label={mark}
-          >{moved === null ? "" : " · "}was <span class="tf-bform-was">{wasCut === null ? was : `${wasCut.head}…${wasCut.tail}`}</span></span
+        >{/if}{#if was !== null}<span class="tf-bform-old" class:tf-sr={fitted.wasGone} role="img" aria-label={mark}
+          >{moved === null ? "" : " · "}was <span class="tf-bform-was" class:tf-bform-unbroken={unbroken(was)}
+            >{fitted.was === null ? was : `${fitted.was.head}…${fitted.was.tail}`}</span
+          ></span
         >{:else}{moved === null ? "" : " · "}{mark}{/if}</span
     >{/if}</span
 >
