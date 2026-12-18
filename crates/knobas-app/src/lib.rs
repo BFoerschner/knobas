@@ -1486,14 +1486,10 @@ async fn bring_up_app<R: tauri::Runtime>(
         // One state a migration, as it begins (#3004). A start with nothing
         // pending sends none.
         knobas_db::migrate::run_reporting(&pool, |at| {
-            let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
             set_db_state(
                 handle,
                 DbState::Migrating {
-                    progress: Some(commands::app::StartProgress {
-                        done: count(at.done),
-                        total: count(at.total),
-                    }),
+                    progress: Some(commands::app::StartProgress::of(at.done, at.total)),
                     name: Some(at.running.to_owned()),
                 },
             );
@@ -1592,15 +1588,11 @@ async fn bring_up_app<R: tauri::Runtime>(
         // items are read again a batch at a time, and the screen says why
         // and how far it is. A start with nothing owed draws none of it.
         let rereading = |at: knobas_search::Rereading| {
-            let count = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
             set_db_state(
                 handle,
                 DbState::Starting {
                     detail: Some(REREADING.to_owned()),
-                    progress: Some(commands::app::StartProgress {
-                        done: count(at.done),
-                        total: count(at.total),
-                    }),
+                    progress: Some(commands::app::StartProgress::of(at.done, at.total)),
                     long: false,
                 },
             );

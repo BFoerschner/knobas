@@ -73,7 +73,12 @@
   );
   /** A wait known to be long: its bar draws at once. The migrations are mostly short, so theirs waits. */
   const long = $derived(db.state === "starting" && (db.long === true || db.progress !== undefined));
-  const barred = $derived(long || db.state === "migrating");
+  let stood = false;
+  /**
+   * Whether a bar is due. Migrating before any count draws none of its own, however long it takes, since a start with
+   * nothing pending ends there; but the setup's track stands through it.
+   */
+  const barred = $derived.by(() => (stood = long || (db.state === "migrating" && (db.progress !== undefined || stood))));
   /** When the bar's wait began. It is one wait from the setup into the migrations, so a bar that stands there stays. */
   const since = $derived(barred ? performance.now() : null);
 

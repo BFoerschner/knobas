@@ -107,7 +107,7 @@ test("migrations draw their bar once they have run 400 ms, and quick ones never 
   then(migrating(0, 7, "when an item expired"));
   pass(300);
   then(migrating(1, 7, "a business key is one value"));
-  pass(70);
+  pass(90);
   expect(bar()).toBeNull();
   pass(20);
   expect(bar()?.querySelector<HTMLElement>("i")?.style.width).toBe("14.3%");
@@ -146,8 +146,8 @@ test("a start with nothing pending passes through migrating with nothing changed
   const before = drawn();
   then({ state: "migrating" });
   expect(drawn()).toBe(before);
-  pass(50);
-  expect(drawn()).toBe(before);
+  pass(5000);
+  expect(drawn(), "also where a slow disk or another start's lock holds it there").toBe(before);
 });
 
 test("a migration that fails leaves the failure's own words and no bar", () => {

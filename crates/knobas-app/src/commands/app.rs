@@ -103,6 +103,17 @@ pub struct StartProgress {
     pub total: u32,
 }
 
+impl StartProgress {
+    /// `done` of `total`, whatever they were counted in. More than a `u32`
+    /// holds reads as its greatest.
+    pub(crate) fn of<N: TryInto<u32>>(done: N, total: N) -> Self {
+        Self {
+            done: done.try_into().unwrap_or(u32::MAX),
+            total: total.try_into().unwrap_or(u32::MAX),
+        }
+    }
+}
+
 impl DbState {
     /// Coming up, the boot screen saying `detail` and no count.
     #[must_use]
