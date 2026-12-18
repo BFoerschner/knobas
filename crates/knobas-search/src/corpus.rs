@@ -1197,10 +1197,15 @@ pub(crate) const LIVE_ITEM_CARD: Corpus = Corpus {
 /// only of a mirror whose every copy holds its item's ([`Stored::authors`]):
 /// until then [`mirror`] hands out [`LIVE_ITEM_FILLED_UNAUTHORED`].
 ///
-/// **What it cannot answer.** It has no title text and no payload, so a query
-/// with `name:`, `under:`, `reach:` or a ticket key is matched through
-/// [`LIVE_ITEM`]'s own relation, as before (`crate::sql`'s match stage
-/// decides).
+/// **The ticket keys** are [`LIVE_ITEM_FIELDS`] (#3110). Each tests a row's id,
+/// source, kind and date, which the copy holds, against the values the database
+/// stored, read once a statement. `crate::sql` hands them the copy's row as `i`,
+/// the name they read it by. Only a row whose kind declares the key's path and
+/// that has no stored value under these declarations is read in `sync.item`.
+///
+/// **What it cannot answer.** It has no title text and no parents, so a query
+/// with `name:`, `under:` or `reach:` is matched through [`LIVE_ITEM`]'s own
+/// relation, as before (`crate::sql`'s match stage decides).
 pub const LIVE_ITEM_MATCH: Corpus = Corpus {
     relation: "sync.item_search sx",
     entity_id: "sx.entity_id",
@@ -1226,7 +1231,7 @@ pub const LIVE_ITEM_MATCH: Corpus = Corpus {
     cell: "null::text",
     scope: Some(knobas_core::live_by_exclusion!("sx")),
     under: None,
-    fields: &[],
+    fields: LIVE_ITEM_FIELDS,
     fields_carded: &[],
     matched: None,
 };
@@ -1245,8 +1250,9 @@ pub const LIVE_ITEM_MATCH: Corpus = Corpus {
 /// `reach:` or a ticket key is not asked of it.
 pub const LIVE_ITEM_INITIAL: Corpus = Corpus {
     relation: "sync.item_initial sx",
-    // The stored characters hold none.
+    // The stored characters hold neither.
     author: None,
+    fields: &[],
     scope: Some(knobas_core::live_by_key!("sx")),
     ..LIVE_ITEM_MATCH
 };

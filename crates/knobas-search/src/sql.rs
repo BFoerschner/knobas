@@ -1990,24 +1990,40 @@ const WALK_PROBE_OF_I: &str = " cross join lateral (select i.entity_id as eid) o
 /// ticket key's fragment, and nothing for any other: a corpus with no such
 /// fragment answers each key with `false`, and a statement without a key
 /// reads no `o`.
+///
+/// A key's fragment reads the row as `i`. The search copy names its own `sx`
+/// (`crate::corpus::LIVE_ITEM_MATCH`), so its four columns are joined beside it
+/// under that name too, pulled up like `o`.
 fn walk_probe(corpus: &Corpus, bound: &BoundFilters) -> String {
     if bound.fields.is_empty() || corpus.fields.is_empty() {
         String::new()
     } else {
-        format!(" cross join lateral (select {} as eid) o", corpus.entity_id)
+        let row = if corpus.entity_id == "i.entity_id" {
+            String::new()
+        } else {
+            format!(
+                " cross join lateral (select {} as entity_id, {} as source_id, {} as kind, \
+                 {} as item_updated_at) i",
+                corpus.entity_id, corpus.source_id, corpus.kind, corpus.updated_at
+            )
+        };
+        format!(
+            "{row} cross join lateral (select {} as eid) o",
+            corpus.entity_id
+        )
     }
 }
 
 /// Whether a query asks only what a corpus's narrower match relation holds
 /// (`Corpus::matched`): the words, the scope, the sources, kinds and dates, and
-/// an author where `narrower` holds one. A parent, a reach, a name glob or a
-/// ticket key reads the corpus's own row.
+/// an author or a ticket key where `narrower` answers one. A parent, a reach or
+/// a name glob reads the corpus's own row.
 fn matched_narrowly(bound: &BoundFilters, narrower: &Corpus) -> bool {
     (bound.authors.is_none() || narrower.author.is_some())
         && bound.under.is_none()
         && bound.reach.is_none()
         && bound.names.is_none()
-        && bound.fields.is_empty()
+        && (bound.fields.is_empty() || !narrower.fields.is_empty())
 }
 
 /// Allocate one statement's filter binds, in the order they are read.
