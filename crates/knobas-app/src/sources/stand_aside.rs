@@ -2,8 +2,11 @@
 //! amended 2026-11-24 and 2026-12-18): what reads or writes the item asks for
 //! the source's run lock first, and once it waits, a run that may stand aside
 //! is stopped, so Postgres hands the lock to the write's item and a run
-//! started in the gap queues behind it. Work that never waits (nothing in
-//! flight, a kind the adapter does not read) stops nothing.
+//! started in the gap queues behind it. The write looks for such a run for 3 s
+//! from when its work began, so one that starts after that and takes the lock
+//! first is stopped too (#3075). Work that never waits (nothing in flight, a
+//! kind the adapter does not read) stops nothing, and neither does work that
+//! holds the lock itself: the run waiting for it is not in its way.
 //!
 //! For a queued write's read-back ([`super::write_queue::after_landing`]) and
 //! its effects ([`super::effects`]), and for the two direct writes
@@ -12,9 +15,9 @@
 use knobas_sync::run_log::LandedWrite;
 use knobas_sync::scheduler::Scheduler;
 
-/// How long a landed write's work is watched for its wait on the run's lock
-/// before nothing is stopped: building the source (its keychain read) comes
-/// first.
+/// How long a landed write's work is watched, from when it began, for its
+/// wait behind a run before nothing is stopped: building the source (its
+/// keychain read) comes first.
 const ASIDE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Do `work`, which takes `source_id`'s run lock for `write`'s item, ahead of
@@ -70,28 +73,23 @@ fn start_again(
     });
 }
 
-/// Stop the run of `source_id` in flight, where one that may stand aside goes
-/// and the write's ask for the lock is waiting on it
-/// ([`Scheduler::stand_aside`]); answers whether it did, once that is done or
-/// given up on.
+/// Stop the run of `source_id` that `write`'s ask for the lock waits behind,
+/// where it may stand aside ([`Scheduler::stand_aside`]); answers whether it
+/// did, once that is done or [`ASIDE_PATIENCE`] is over. It looks for all of
+/// that time, since a run can take the lock at any moment before the write
+/// asks for it (#3075), and asks the database only while such a run is in
+/// flight.
 async fn stop_once_waiting(scheduler: &Scheduler, source_id: &str, write: LandedWrite) -> bool {
-    if !scheduler.may_stand_aside(source_id).await {
-        return false;
-    }
-    let pool = &scheduler.deps().pool;
     let started = std::time::Instant::now();
     while started.elapsed() < ASIDE_PATIENCE {
-        let waiting: Result<bool, sqlx::Error> = sqlx::query_scalar(
-            "select exists (select 1 from pg_locks where locktype = 'advisory' and not granted)",
-        )
-        .fetch_one(pool)
-        .await;
-        if matches!(waiting, Ok(true)) {
-            let stopped = scheduler.stand_aside(source_id, write).await;
-            if stopped {
-                tracing::info!(source = %source_id, %write, "a run stood aside");
-            }
-            return stopped;
+        // A run another write stopped first, or one that may not stand aside
+        // after all, does not end the look: the next run may be in the way.
+        if scheduler.may_stand_aside(source_id).await
+            && scheduler.run_awaited(source_id).await
+            && scheduler.stand_aside(source_id, write).await
+        {
+            tracing::info!(source = %source_id, %write, "a run stood aside");
+            return true;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
