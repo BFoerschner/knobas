@@ -248,17 +248,16 @@ test("a sync that is starting re-reads nothing, and its end does", async () => {
     },
   });
   const stop = store.start();
-  const patience = { timeout: 10_000 };
-  await waitFor(() => expect(handlers.has("sync:state")).toBe(true), patience);
+  await waitFor(() => expect(handlers.has("sync:state")).toBe(true));
   // Two starts, then the end: the end's is the one read. A start that read would have counted before it, so the count
   // would be past one before the wait below begins.
   handlers.get("sync:state")!({ source_id: "jira", running: true });
   handlers.get("sync:state")!({ source_id: "jira", running: true });
   handlers.get("sync:state")!({ source_id: "jira", running: false });
-  await waitFor(() => expect(reads, "the end's one read").toBe(1), patience);
+  await waitFor(() => expect(reads, "the end's one read").toBe(1));
   // An event with no payload, as a port that hands none over sends it, re-reads.
   handlers.get("sync:state")!();
-  await waitFor(() => expect(reads, "the payload-less event's read").toBe(2), patience);
+  await waitFor(() => expect(reads, "the payload-less event's read").toBe(2));
   stop();
 });
 

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
+import { TEST_TIMEOUT_MS } from "../../shell/test-budget";
 import { until } from "../../shell/test-wait";
 import { pageFor } from "../pages";
 import { parseTfHash } from "../route";
@@ -30,7 +31,7 @@ beforeEach(async () => {
   view = mount(page.component, { target, props: page.props({} as never) });
   flushSync();
   await until(() => target.querySelector("h1") !== null, "the specimen loads");
-});
+}, TEST_TIMEOUT_MS);
 
 afterEach(() => {
   if (view) unmount(view);
