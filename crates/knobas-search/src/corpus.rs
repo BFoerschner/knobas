@@ -1178,10 +1178,14 @@ pub(crate) const LIVE_ITEM_CARD: Corpus = Corpus {
 /// its row would have no kind and match nothing. [`mirror`] says which the
 /// database is, and hands out [`LIVE_ITEM_FILLED`] or [`LIVE_ITEM`].
 ///
-/// **What it cannot answer.** It has no author, no title text and no
-/// payload, so a query with `by:`, `name:`, `under:`, `reach:` or a ticket
-/// key is matched through [`LIVE_ITEM`]'s own relation, as before
-/// (`crate::sql`'s match stage decides).
+/// **The author** is a column of the copy since migration `0122`, read here
+/// only of a mirror whose every copy holds its item's ([`Stored::authors`]):
+/// until then [`mirror`] hands out [`LIVE_ITEM_FILLED_UNAUTHORED`].
+///
+/// **What it cannot answer.** It has no title text and no payload, so a query
+/// with `name:`, `under:`, `reach:` or a ticket key is matched through
+/// [`LIVE_ITEM`]'s own relation, as before (`crate::sql`'s match stage
+/// decides).
 pub const LIVE_ITEM_MATCH: Corpus = Corpus {
     relation: "sync.item_search sx",
     entity_id: "sx.entity_id",
@@ -1199,7 +1203,7 @@ pub const LIVE_ITEM_MATCH: Corpus = Corpus {
     excerpt_line: "null::bigint",
     unless: None,
     drawn_as_mirror: false,
-    author: None,
+    author: Some("sx.author"),
     updated_at: "sx.item_updated_at",
     synced_at: "null::timestamptz",
     path: "null::text",
@@ -1226,6 +1230,8 @@ pub const LIVE_ITEM_MATCH: Corpus = Corpus {
 /// `reach:` or a ticket key is not asked of it.
 pub const LIVE_ITEM_INITIAL: Corpus = Corpus {
     relation: "sync.item_initial sx",
+    // The stored characters hold none.
+    author: None,
     scope: Some(knobas_core::live_by_key!("sx")),
     ..LIVE_ITEM_MATCH
 };
@@ -1261,6 +1267,20 @@ pub const LIVE_ITEM_FILLED: Corpus = Corpus {
     ..LIVE_ITEM
 };
 
+/// [`LIVE_ITEM_FILLED`] while the copies' authors are not all filled (migration
+/// `0122`): the same, but a query with an author is matched through
+/// [`LIVE_ITEM`]'s own relation.
+pub const LIVE_ITEM_FILLED_UNAUTHORED: Corpus = Corpus {
+    matched: Some(&LIVE_ITEM_MATCH_UNAUTHORED),
+    ..LIVE_ITEM
+};
+
+/// [`LIVE_ITEM_MATCH`] of copies that do not all hold their author yet.
+const LIVE_ITEM_MATCH_UNAUTHORED: Corpus = Corpus {
+    author: None,
+    ..LIVE_ITEM_MATCH
+};
+
 /// The mirror as a search reads it on this database now: [`LIVE_ITEM_FILLED`]
 /// where every row of `sync.item_search` holds its six columns, and
 /// [`LIVE_ITEM`], the read before `0084`, while one written before that
@@ -1281,7 +1301,7 @@ pub async fn mirror(pool: &sqlx::PgPool) -> Result<&'static Corpus, sqlx::Error>
 }
 
 /// What the database holds of the mirror's stored reads, as a search finds
-/// it now: one round trip, two probes.
+/// it now: one round trip, three probes.
 #[derive(Clone, Copy)]
 pub struct Stored {
     /// The mirror as the match stage reads it: [`mirror`]'s answer.
@@ -1294,6 +1314,12 @@ pub struct Stored {
     /// were before `0093`. **No item goes back**: the triggers write a new
     /// item's rows with it, so a table found whole stays whole.
     pub names: bool,
+    /// Whether every search copy holds its item's author (migration `0122`):
+    /// the fill behind the app has passed and marked the table
+    /// (`knobas_core::item_search::fill`). Until it has, a search with an
+    /// author reads the mirror's own rows. **No copy goes back**: every writer
+    /// of the copy writes the author.
+    pub authors: bool,
 }
 
 impl Stored {
@@ -1312,19 +1338,23 @@ impl Stored {
 ///
 /// [`sqlx::Error`] if the probe fails.
 pub async fn stored(pool: &sqlx::PgPool) -> Result<Stored, sqlx::Error> {
-    let (unfilled, names): (bool, bool) = sqlx::query_as(
+    let (unfilled, names, authors): (bool, bool, bool) = sqlx::query_as(
         "select exists (select from sync.item_search where kind is null), \
-                exists (select from sync.item_initial_whole)",
+                exists (select from sync.item_initial_whole), \
+                exists (select from sync.item_search_author_whole)",
     )
     .fetch_one(pool)
     .await?;
     Ok(Stored {
         mirror: if unfilled {
             &LIVE_ITEM
-        } else {
+        } else if authors {
             &LIVE_ITEM_FILLED
+        } else {
+            &LIVE_ITEM_FILLED_UNAUTHORED
         },
         names,
+        authors,
     })
 }
 

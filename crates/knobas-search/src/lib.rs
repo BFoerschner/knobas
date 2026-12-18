@@ -821,6 +821,13 @@ impl Searcher {
                         corpus::searched(self.corpora(), filters.titles, !filters.no_logs),
                         stored.mirror,
                     );
+                    // An author is a filter the copy answers once every copy
+                    // holds its item's (migration `0122`). A word's first
+                    // characters with one are ranked whole still: the names'
+                    // index holds no author (ruling 11 of 2026-11-16).
+                    let authors = !filters.filters_by_author()
+                        || (stored.authors
+                            && !text.is_some_and(|typed| prefix_last && named_by_its_start(typed)));
                     let rows = self
                         .rows_by_words(
                             &corpora,
@@ -828,7 +835,7 @@ impl Searcher {
                             prefix_last,
                             &filters,
                             query.limit,
-                            by_name && stored.whole(),
+                            by_name && stored.whole() && authors,
                         )
                         .await?;
                     match words {
@@ -1227,11 +1234,11 @@ impl Searcher {
     /// Both run under one plan a connection ([`sql::fetch_kept`]).
     ///
     /// `bounded` says the stored reads those statements take are whole
-    /// (`corpus::Stored::whole`) and a word's first characters are answered
-    /// by names: where it is false, and for a browse or a query that asks
-    /// what the narrow relations do not hold (an author, a parent, a reach,
-    /// a name glob, a ticket key), [`sql::search_sql`] answers, planned for
-    /// the query, as before.
+    /// (`corpus::Stored::whole`, and `Stored::authors` for a query with one)
+    /// and a word's first characters are answered by names: where it is false,
+    /// and for a browse or a query that asks what the narrow relations do not
+    /// hold (a parent, a reach, a name glob, a ticket key),
+    /// [`sql::search_sql`] answers, planned for the query, as before.
     async fn rows_by_words(
         &self,
         corpora: &[&'static corpus::Corpus],

@@ -34,7 +34,8 @@ const VACUUM_EVERY: u32 = 16;
 /// the old versions held are free. A batch writes only rows still unfilled
 /// when it reaches them, so a sync running beside it keeps its own. Answers
 /// how many batches it ran; none, and nothing is vacuumed, on a mirror
-/// already filled.
+/// already filled. Last, each copy's author (migration `0122`), in a walk with
+/// a mark of its own.
 ///
 /// # Errors
 ///
@@ -63,7 +64,7 @@ pub async fn fill(pool: &PgPool) -> Result<u32, CoreError> {
             .execute(pool)
             .await?;
     }
-    Ok(batches + rewrite_keys(pool).await?)
+    Ok(batches + rewrite_keys(pool).await? + fill_authors(pool).await?)
 }
 
 /// How many items one batch of the vectors' rewrite looks at: an item whose
@@ -92,6 +93,32 @@ async fn rewrite_keys(pool: &PgPool) -> Result<u32, CoreError> {
                 "vacuum (analyze) sync.item_search",
             ],
             mark: "insert into sync.item_vector_keys_whole default values on conflict do nothing",
+        },
+    )
+    .await
+}
+
+/// How many items one batch of the authors' fill looks at. It stores one
+/// column and no vector, so a batch is far shorter than [`BATCH`]'s.
+pub const AUTHOR_BATCH: i32 = 1_000;
+
+/// Give every copy written before migration `0122` its item's author,
+/// [`AUTHOR_BATCH`] items at a time in id order
+/// (`sync.fill_item_search_author_beside`), then vacuum and analyze the table
+/// and mark it whole. A batch steps past an item a running sync holds, and the
+/// walk passes over the items again while it stepped past any. Until the mark
+/// is set a search with an author reads the mirror's own rows
+/// (`knobas_search::corpus::Stored::authors`). Answers how many batches it ran:
+/// none once marked, which is every start after the first past `0122`.
+async fn fill_authors(pool: &PgPool) -> Result<u32, CoreError> {
+    crate::fill::rewrite_owed(
+        pool,
+        &crate::fill::Rewrite {
+            owed: "select not exists (select from sync.item_search_author_whole)",
+            step: "select last, skipped from sync.fill_item_search_author_beside($1, $2)",
+            batch: AUTHOR_BATCH,
+            vacuums: &["vacuum (analyze) sync.item_search"],
+            mark: "insert into sync.item_search_author_whole default values on conflict do nothing",
         },
     )
     .await

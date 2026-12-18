@@ -182,12 +182,12 @@ pub fn search_sql(
 
 /// Whether a query asks only what the mirror's narrow relations hold
 /// (`sync.item_search`, `sync.item_initial`): the words, the scope, and the
-/// sources, kinds and dates. An author, a parent, a reach, a name glob or a
+/// authors, sources, kinds and dates. A parent, a reach, a name glob or a
 /// ticket key reads the mirror's own row, and such a query is built by
-/// [`search_sql`] alone.
+/// [`search_sql`] alone. An author is asked of a mirror whose copies all hold
+/// theirs (`crate::corpus::Stored::authors`), which is the caller's to know.
 fn asks_narrowly(filters: &EffectiveFilters) -> bool {
-    !(filters.filters_by_author()
-        || filters.filters_by_under()
+    !(filters.filters_by_under()
         || filters.filters_by_reach()
         || !filters.names.is_empty()
         || !filters.fields.is_empty())
@@ -1193,7 +1193,9 @@ fn build_with(
         // where the query asks nothing that relation does not hold
         // (`Corpus::matched`); the page's rows are drawn from `corpus` below.
         let corpus: &Corpus = match corpus.matched {
-            Some(narrower) if text.is_some() && !by_letter && matched_narrowly(&bound) => {
+            Some(narrower)
+                if text.is_some() && !by_letter && matched_narrowly(&bound, narrower) =>
+            {
                 narrowly = true;
                 narrower
             }
@@ -1997,11 +1999,11 @@ fn walk_probe(corpus: &Corpus, bound: &BoundFilters) -> String {
 }
 
 /// Whether a query asks only what a corpus's narrower match relation holds
-/// (`Corpus::matched`): the words, the scope, and the sources, kinds and
-/// dates. An author, a parent, a reach, a name glob or a ticket key reads the
-/// corpus's own row.
-fn matched_narrowly(bound: &BoundFilters) -> bool {
-    bound.authors.is_none()
+/// (`Corpus::matched`): the words, the scope, the sources, kinds and dates, and
+/// an author where `narrower` holds one. A parent, a reach, a name glob or a
+/// ticket key reads the corpus's own row.
+fn matched_narrowly(bound: &BoundFilters, narrower: &Corpus) -> bool {
+    (bound.authors.is_none() || narrower.author.is_some())
         && bound.under.is_none()
         && bound.reach.is_none()
         && bound.names.is_none()
@@ -3911,12 +3913,50 @@ mod tests {
             ranked.sql
         );
 
-        // An author, a parent, a reach, a name glob or a ticket key reads the
-        // mirror's own row.
+        // An author is a filter of the copy (`0122`): bound, in every read.
+        let hers = filters(&[], &[], None, &[evil]);
+        for built in [
+            probe_sql("payout", true, &hers, 2_000),
+            kept_search_sql(&corpora, "payout", true, &hers, 10, 40),
+            broad_sql(
+                &corpora,
+                "payout",
+                true,
+                &hers,
+                10,
+                40,
+                Names::Ranked,
+                500,
+                2_000,
+            ),
+            broad_sql(
+                &corpora,
+                "payout",
+                true,
+                &hers,
+                10,
+                40,
+                Names::Newest,
+                500,
+                2_000,
+            ),
+        ] {
+            let built = built.expect("narrow");
+            assert!(built.matches_narrowly());
+            assert!(built.sql.contains("sx.author = any("), "{}", built.sql);
+            assert!(!built.sql.contains("drop table"), "{}", built.sql);
+        }
+        // Of copies that do not all hold theirs it reads the mirror's own row.
+        let unfilled = [&crate::corpus::LIVE_ITEM_FILLED_UNAUTHORED];
+        let joined = search_sql(&unfilled, Some("payout"), true, &hers, 10, 40);
+        assert!(!joined.matches_narrowly());
+        assert!(joined.sql.contains("i.author = any("), "{}", joined.sql);
+
+        // A parent, a reach, a name glob or a ticket key reads the mirror's
+        // own row.
         use crate::query::{FieldFilter, FieldKey};
         let plain = EffectiveFilters::default();
         for asked in [
-            filters(&[], &[], None, &["me"]),
             EffectiveFilters {
                 under: vec!["payout".to_owned()],
                 ..plain.clone()
