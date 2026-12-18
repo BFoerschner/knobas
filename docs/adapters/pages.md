@@ -86,6 +86,23 @@ The rail stacks every source that fills the role, each a top row knobas names. Y
 - `entity` names the item a row is a scope of. Where that item is the parent of a kind that expires, the row's menu offers *Keep finished…*.
 - knobas draws at most 7 levels and 500 rows a source.
 
+### A count the reader can clear
+
+On a busy server the failed items of a scope are hundreds, the same yesterday and today, and a new one changes nothing the reader could see. A count may say which items it counts (1.21.0, #3020), so that the reader can mark them as read:
+
+```json
+{"tone": "err", "count": 930, "title": "930 aborted processes in Order intake",
+ "path": "", "state": {"scope": ["order-intake"], "state": ["aborted"]},
+ "unread": {"kind": "transfer", "tone": "err"}}
+```
+
+- `kind` is one of your page's `draws`, and `tone` one that kind declares in its own [`unread`](reference/descriptor.md#items-that-can-be-read).
+- knobas then draws how many of those items are unread in place of your `count`, and says both in the title, its own first: *3 new, 930 aborted processes in Order intake*. So begin the title with your number. With nothing unread it draws no bubble, and the column stays.
+- It counts them in the mirror, so the number follows the sync and not your `page-rail`. On a row with an `entity` it counts the items whose parent that is, as the mirror's counts name it. A row without one sums the rows under it, and the rail's own `counts` count your whole source.
+- Keep sending `count` and `title` as you do. An older knobas draws them, and so does this one for a count whose kind or tone is not declared.
+
+Leave `unread` off a count the reader cannot clear, such as running items. The battery's clause 59 holds the rest.
+
 ## The blocks
 
 A view is sections of blocks from the one vocabulary ([`view::Block`](../../crates/knobas-source/src/view.rs), tagged on `type`), the blocks of an item's detail included. A page's first block is its page head. These are the blocks made for a page.
@@ -889,7 +906,7 @@ Such an item opens there from the launcher, a job's row and a link. Keep answeri
 
 ## The counts
 
-A kind's `nav_counts` names the tones of its state chip that count on the page's nav entry: `"nav_counts": ["warn", "err"]`, each a tone the kind's own `state` map draws ([descriptor.md](reference/descriptor.md#tones-that-count-on-the-nav)). knobas counts the mirror's live items of the kind per tone, over the sources whose count switch is on, and asks your adapter nothing. The rail's counts are separate: you answer them in `page-rail`, and draw them from the mirror's counts in `rail-draw-with-counts` (1.12.0), which knobas counts as it counts these, by tone with the reader's tones over yours, and also by parent and over every kind the page draws.
+A kind's `nav_counts` names the tones of its state chip that count on the page's nav entry: `"nav_counts": ["warn", "err"]`, each a tone the kind's own `state` map draws ([descriptor.md](reference/descriptor.md#tones-that-count-on-the-nav)). knobas counts the mirror's live items of the kind per tone, over the sources whose count switch is on, and asks your adapter nothing. The rail's counts are separate: you answer them in `page-rail`, and draw them from the mirror's counts in `rail-draw-with-counts` (1.12.0), which knobas counts as it counts these, by tone with the reader's tones over yours, and also by parent and over every kind the page draws. A tone the kind also names in `unread` (1.21.0) counts its unread items here ([A count the reader can clear](#a-count-the-reader-can-clear)).
 
 ## Expiry
 
@@ -1149,7 +1166,7 @@ These rules live in your views, which `knobas-adapter-check` reads only when you
 
 ## What knobas checks
 
-Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **leaves with parent**, **opens at** and **nav counts**, and the **direct actions** rule (each of `direct_actions` one of your `source_actions`, named once, and none direct only and a check). The contract battery holds the same five as clauses 29 to 32 and 56, and the last as the first half of clause 47, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 42 hands each page that `draws` kinds the full sync's live records of them and the counts of exactly those records, and holds that `rail-draw-with-counts` (1.12.0) draws what `rail-draw` draws from the records alone.
+Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **leaves with parent**, **opens at**, **nav counts** and **unread**, and the **direct actions** rule (each of `direct_actions` one of your `source_actions`, named once, and none direct only and a check). The contract battery holds the same six as clauses 29 to 32, 56 and 59, and the last as the first half of clause 47, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 42 hands each page that `draws` kinds the full sync's live records of them and the counts of exactly those records, and holds that `rail-draw-with-counts` (1.12.0) draws what `rail-draw` draws from the records alone.
 
 What your blocks say is in your views, which no install check reads. The battery holds them against a running source, and each rule is also a function of `view::SourceView` that you can call in a unit test. [testing.md](testing.md#the-batterys-clauses) says what each clause wants.
 
@@ -1224,7 +1241,7 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] `page-older` reads the table it names, narrows by the view state as that table does, and answers fewer than asked at the start.
 - [ ] `page-rows` answers each key it knows as the table it names draws the row, whatever the view state narrows, and leaves out the rest.
 - [ ] Every action is in `source_actions`; a write to an address reads it with `WriteOp::address()`.
-- [ ] `opens_at`, `nav_counts`, `expiry` and `leaves_with_parent` keep their rules; the battery's clauses 29 to 33 and 56 pass.
+- [ ] `opens_at`, `nav_counts`, `unread`, `expiry` and `leaves_with_parent` keep their rules, and each rail count's `unread` names a kind and tone declared so; the battery's clauses 29 to 33, 56 and 59 pass.
 - [ ] Each kind an `opens_at` names in `with` is declared, and its first `parent` declaration names and keys the opening kind.
 - [ ] Each `beside` of an `opens_at` is of a declared kind, by a key with at least one `at` part, each with a path that is not empty.
 - [ ] A `steps`, `problem` or `timeline` block sets only `state_keys` in the state of a step, a pass, a chip, an `earlier` or a `later` link, and a timeline's `focus` comes from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too.

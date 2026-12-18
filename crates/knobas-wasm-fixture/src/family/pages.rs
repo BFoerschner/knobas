@@ -793,7 +793,15 @@ fn counts(n: &dyn Fn(&str) -> usize, lane: Option<(&str, &str)>) -> Vec<Value> {
                     json!({ "state": [state] }),
                 ),
             };
-            json!({ "tone": tone(state), "count": n, "title": title, "path": "", "state": scope })
+            let mut count = json!({
+                "tone": tone(state), "count": n, "title": title, "path": "", "state": scope,
+            });
+            // The failed ones are the reader's to read (#3020): knobas draws
+            // the unread ones in their place.
+            if state == "failed" {
+                count["unread"] = json!({ "kind": lanes::TRANSFER, "tone": tone(state) });
+            }
+            count
         })
         .collect()
 }

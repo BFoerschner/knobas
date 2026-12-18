@@ -63,8 +63,9 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 - [ ] `page-draw` and `rail-draw` draw from the records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
 - [ ] `page-draw-with-counts` (1.20.0) counts a list's pills from the counts it is handed where they say what a pill counts (a parent and a tone), and from the records where the view state narrows further; the battery's clause 55 passes ([pages.md](pages.md#reads-and-draws)).
 - [ ] `rail-draw-with-counts` (1.12.0) counts the rail from the counts it is handed, not the records, and draws its rows as `rail-draw` does; the battery's clause 42 passes ([pages.md](pages.md#reads-and-draws)).
+- [ ] A rail count of failed items names them in `unread` (from 1.21.0), and the kind declares the tone in its own `unread`, so the reader can mark them as read; the battery's clause 59 passes ([pages.md](pages.md#a-count-the-reader-can-clear)).
 - [ ] A row's `key` is stable from read to read; `no_match` is set only while a filter is; every length is a typed size.
-- [ ] A kind's `opens_at`, `nav_counts`, `expiry` and `leaves_with_parent` keep their rules (below), and `page-view` answers each such kind's address.
+- [ ] A kind's `opens_at`, `nav_counts`, `unread`, `expiry` and `leaves_with_parent` keep their rules (below), and `page-view` answers each such kind's address.
 - [ ] Each kind an `opens_at` names in `with` is a declared child of the opening kind, its first `parent` declaration naming it with `names` and `key`.
 - [ ] An item a page needs beside the shown item that is not its child (a process's model of its own version) is named in `opens_at.beside` (from 1.20.0), by a key built from strings the shown item's record holds.
 - [ ] A `steps`, `problem` or `timeline` block (1.11.0) sets only `state_keys` in the state of a step, a pass (1.14.0), a chip, an `earlier` or a `later` link (1.14.0), a `problem` block's heading is not blank, and a timeline keeps at most 500 entries, oldest first, with its `focus` read from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too ([pages.md](pages.md#steps)).
@@ -89,7 +90,7 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 ## The gate
 
 - [ ] `cargo test`, `cargo clippy -- -D warnings` on the host and on `wasm32-wasip2`.
-- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to twenty rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
+- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to twenty-one rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
   - [ ] **write ops**: each of `write_ops` is an op knobas knows, and `Capability::Write` is declared exactly when `write_ops` is not empty;
   - [ ] **source actions**: `source_actions` is declared exactly when `write_ops` lists `source_action`, each id once and none blank;
   - [ ] **URL forms**: each of `url_forms` names a declared kind, starts with `/` (or is `{*}` alone), and has exactly one field per placeholder; the refusal names which of the form's rules it breaks;
@@ -109,6 +110,7 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
   - [ ] **leaves with parent**: a kind whose items leave with their parent declares a `parent` with an `at` and a `key` ([reference/descriptor.md](reference/descriptor.md#a-kind-whose-items-leave-with-their-parent)).
   - [ ] **opens at**: a kind whose items open on a page names a page a role it claims declares, and a path of plain segments holding `{key}` once, with no `?` or `#` ([reference/descriptor.md](reference/descriptor.md#where-a-kinds-items-open)).
   - [ ] **nav counts**: each tone a kind counts on the nav is one its own state map draws, named once ([reference/descriptor.md](reference/descriptor.md#tones-that-count-on-the-nav)).
+  - [ ] **unread**: each tone a kind says its items can be read in is one its own state map draws, named once ([reference/descriptor.md](reference/descriptor.md#items-that-can-be-read)).
   - [ ] **direct actions**: each of `direct_actions` is one of your `source_actions`, named once, and none says both `only` and `check` ([reference/descriptor.md](reference/descriptor.md#direct_actions)).
 - [ ] Against the real instance: the role data check, the docs contract and the whole contract battery pass, run with a user that does not exist for the unauthorized case.
 - [ ] Every declared write performed and read back against the test instance.
@@ -158,6 +160,7 @@ The reader sees the refusal's text. Each is one static check ([testing.md](testi
 | `the adapter's descriptor breaks the leaves with parent rule (payload_paths): …` | a kind that leaves with its parent and declares no path to its parent's key, or that the descriptor does not declare |
 | `the adapter's descriptor breaks the opens at rule (payload_paths): …` | a kind that opens on a page no role it claims declares, or at a path without `{key}` once, with `?` or `#`, a space, a backslash, or an empty, `.` or `..` segment |
 | `the adapter's descriptor breaks the nav counts rule (payload_paths): …` | a kind that counts a tone on the nav its state map does not draw, counts one twice, or is not a kind the descriptor declares |
+| `the adapter's descriptor breaks the unread rule (payload_paths): …` | a kind that says its items can be read in a tone its state map does not draw, says one twice, or is not a kind the descriptor declares |
 | `the adapter's descriptor breaks the direct actions rule (direct_actions): …` | a direct action that is not in `source_actions` (add it there, or drop it from `direct_actions`), one named twice, or one declared direct only and a check (drop `only` or `check`) |
 
 A rule a knobas release adds does not strand an adapter a reader already has. It loads and its sources run, and Settings › Sources › *Installed adapters* names each rule it breaks on its row. The next release you publish is held to the rule, so fix it there.

@@ -444,10 +444,31 @@ pub(crate) async fn page_rail(
     let answer = source
         .optional_read::<(wit::Instance, String), Answer>(index, |instance| (instance, page))
         .await?;
-    source.decode_named(
+    let rail: Option<PageRail> = source.decode_named(
         answer.map_err(convert::error_from(source.needles()))?,
         "page rail",
-    )
+    )?;
+    Ok(trimmed_rail(source, rail))
+}
+
+/// `rail` held to the version its component is built against
+/// ([`trim_rail`]).
+fn trimmed_rail(source: &WasmSource, mut rail: Option<PageRail>) -> Option<PageRail> {
+    if let Some(rail) = &mut rail {
+        trim_rail(source.adapter().version(), rail);
+    }
+    rail
+}
+
+/// Drop from `rail` what a component built against `version` could not have
+/// sent: before 1.21.0, what a count says can be read (#3020), so the count
+/// stays the adapter's own.
+fn trim_rail(version: Version, rail: &mut PageRail) {
+    if version.before(crate::declared_paths::UNREAD_FROM) {
+        for count in rail.every_count_mut() {
+            count.unread = None;
+        }
+    }
 }
 
 /// `page-views.page-older` where the component exports it (#2747), as
@@ -988,14 +1009,15 @@ pub(crate) fn rail_draw(
         page.to_owned(),
         records.iter().map(convert::to_json).collect::<Vec<_>>(),
     );
-    super::code_reads::pure(
+    let rail = super::code_reads::pure(
         source,
         Some(index),
         "rail-draw",
         params,
         &format!("drawing the rail of page {page:?} from the mirror"),
         "the source's row stands alone until it answers",
-    )
+    );
+    trimmed_rail(source, rail)
 }
 
 /// `rail-counts.rail-draw-with-counts` of page `page` from `records` and
@@ -1017,14 +1039,15 @@ pub(crate) fn rail_draw_with_counts(
         records.iter().map(convert::to_json).collect::<Vec<_>>(),
         counts.iter().map(convert::to_json).collect::<Vec<_>>(),
     );
-    super::code_reads::pure(
+    let rail = super::code_reads::pure(
         source,
         Some(index),
         "rail-draw-with-counts",
         params,
         &format!("drawing the rail of page {page:?} from the mirror's counts"),
         "the source's row stands alone until it answers",
-    )
+    );
+    trimmed_rail(source, rail)
 }
 
 /// Drop from `descriptor` what a component built against `version` could

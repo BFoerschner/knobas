@@ -181,6 +181,105 @@ pub struct RailCount {
     #[serde(default)]
     #[ts(type = "Record<string, string[]>")]
     pub state: ViewState,
+    /// That it counts items the reader can read, and which (#3020,
+    /// ADR-0073): knobas then draws how many of them are unread under the
+    /// row's `entity`, from the mirror, in place of `count`, and says both
+    /// in the title, its own before this one. `None` for a count that is the
+    /// adapter's own, which nothing the reader does clears. Off the wire
+    /// when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unread: Option<UnreadOf>,
+}
+
+/// The items a [`RailCount`] counts that can be read (#3020): those of
+/// `kind`, one of the page's `draws`, whose state chip draws `tone`, one of
+/// the tones the kind declares can be read
+/// ([`KindPaths::unread`](crate::KindPaths::unread)). On the wire
+/// `{"kind": "transfer", "tone": "err"}`. Clause 59 holds a rail to it
+/// ([`PageRail::check_unread`]); knobas leaves a count that names another
+/// kind or tone the adapter's own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct UnreadOf {
+    pub kind: String,
+    pub tone: crate::Tone,
+}
+
+impl UnreadOf {
+    /// Whether knobas can count it: `kind` is one of `draws`, the page's
+    /// kinds, and declares in `paths` that its items in `tone` can be read.
+    #[must_use]
+    pub fn declared(&self, draws: &[String], paths: &[crate::KindPaths]) -> bool {
+        draws.contains(&self.kind)
+            && paths
+                .iter()
+                .any(|paths| paths.kind == self.kind && paths.unread.contains(&self.tone))
+    }
+}
+
+impl PageRail {
+    /// Every count of the rail, with the label of the row it stands on
+    /// (`None` for the source's top row), in the order drawn.
+    pub fn every_count(&self) -> impl Iterator<Item = (Option<&str>, &RailCount)> {
+        fn down<'r>(rows: &'r [RailRow], out: &mut Vec<(Option<&'r str>, &'r RailCount)>) {
+            for row in rows {
+                out.extend(row.counts.iter().map(|count| (Some(&*row.label), count)));
+                down(&row.rows, out);
+            }
+        }
+        let mut counts = self.counts.iter().map(|count| (None, count)).collect();
+        down(&self.rows, &mut counts);
+        counts.into_iter()
+    }
+
+    /// Every count of the rail, to change it.
+    pub fn every_count_mut(&mut self) -> impl Iterator<Item = &mut RailCount> {
+        fn down<'r>(rows: &'r mut [RailRow], out: &mut Vec<&'r mut RailCount>) {
+            for row in rows {
+                out.extend(row.counts.iter_mut());
+                down(&mut row.rows, out);
+            }
+        }
+        let mut counts = self.counts.iter_mut().collect();
+        down(&mut self.rows, &mut counts);
+        counts.into_iter()
+    }
+
+    /// Clause 59's half on a rail (#3020): each count that names what can be
+    /// read names a kind of the page's `draws` and a tone that kind declares
+    /// in `paths`. Anything else counts nothing the reader could mark.
+    ///
+    /// # Errors
+    ///
+    /// A sentence naming the row, the kind and the tone.
+    pub fn check_unread(&self, draws: &[String], paths: &[crate::KindPaths]) -> Result<(), String> {
+        for (row, count) in self.every_count() {
+            let Some(unread) = count.unread.as_ref() else {
+                continue;
+            };
+            if unread.declared(draws, paths) {
+                continue;
+            }
+            let on = row.map_or_else(
+                || "the source's own row".to_owned(),
+                |label| format!("the rail's row {label:?}"),
+            );
+            let tone = crate::contract::tone_word(unread.tone);
+            let kind = &unread.kind;
+            return Err(if draws.contains(kind) {
+                format!(
+                    "{on} counts the unread items of kind {kind:?} in the tone {tone:?}, which \
+                     the kind does not declare in its `unread`"
+                )
+            } else {
+                format!(
+                    "{on} counts the unread items of kind {kind:?}, which the page does not draw"
+                )
+            });
+        }
+        Ok(())
+    }
 }
 
 /// One record of the mirror a page's draw is handed (#2738,

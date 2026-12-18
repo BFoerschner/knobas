@@ -505,6 +505,24 @@ Only `warn` and `err` are drawn on the nav: another tone of the map (`info`, `ok
 
 `contract::check_nav_counts` holds it at install (the *nav counts* rule) and in the battery, clause 32: a declared kind, each tone one its own state map draws, none twice. A component built against 1.8.0 or earlier has `nav_counts` dropped.
 
+#### Items that can be read
+
+Read since 1.21.0 (#3020, [ADR-0073](../../adr/0073-an-adapter-s-item-is-unread-until-opened-or-marked.md)). A kind whose failed items the reader works through may say in which tones of its state chip an item **can be read**. Its `KindPaths` carries `unread`, a list of tones its own `state` map draws:
+
+```json
+{"kind": "transfer",
+ "state": [{"at": ["state"], "values": [{"value": "waiting", "tone": "warn"},
+                                       {"value": "failed", "tone": "err"}]}],
+ "nav_counts": ["warn", "err"],
+ "unread": ["err"]}
+```
+
+An item whose chip draws such a tone, the reader's own colour for the word included, is unread until the reader opens it or marks it. The mark is knobas' own: your adapter is neither asked nor told, and nothing reaches your server. An item is unread again when the mirror takes it with another state word, or with another finished instant where the kind declares `expiry.finished`, so a process restarted that fails again is new. Declare `expiry.finished` where you can: without it, a restart that fails again between two syncs is missed.
+
+The nav's count of such a tone counts the unread items. The tones you leave out count as before. A count of your rail follows the marks where it says so ([pages.md](../pages.md#a-count-the-reader-can-clear)).
+
+`contract::check_unread` holds it at install (the *unread* rule) and in the battery, clause 59: a declared kind, each tone one its own state map draws, none twice. A component built against 1.20.0 or earlier has `unread` dropped.
+
 ### Mentions
 
 The Inbox's *mentioned* item (since 1.8.0) comes from the accounts your adapter says a record mentions, and from nothing else: knobas reads no name out of a title, a body or a comment's text. Two places say it:
