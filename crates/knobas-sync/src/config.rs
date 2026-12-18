@@ -506,12 +506,14 @@ const FORGET_READABLE: &str = "with paths as (
 
 /// Drop the reader's marks on a purged source's items (#3020): a mark goes
 /// when its item is gone. After [`PURGE_ITEMS`] alone, so a source deleted
-/// with its items kept keeps its marks for the day it is added again. A row
-/// a run's last step holds is skipped, and taken once that run settles.
-const FORGET_MARKS: &str = "delete from knobas.item_read m
-    using (select entity_id from knobas.item_read
-            where source_id = $1 for update skip locked) t
-    where m.entity_id = t.entity_id";
+/// with its items kept keeps its marks for the day it is added again. Only
+/// under the marks' lock ([`crate::item_read`]), and only if no one holds it:
+/// their count's rows move with them, and to wait for a run's last step here
+/// would be #2828's deadlock. What that run leaves is taken once it settles
+/// ([`purge_items`]).
+const FORGET_MARKS: &str = "delete from knobas.item_read
+    where source_id = $1
+      and (select pg_try_advisory_xact_lock(hashtext('knobas.item_read'), hashtext($1)))";
 
 /// Apply [`PURGE_ITEMS`] on its own, outside any transaction of the caller's.
 ///

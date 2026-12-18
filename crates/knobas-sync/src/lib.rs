@@ -1059,7 +1059,12 @@ async fn run_locked(
     // press waits from here to the commit, and no longer. A run that changed
     // nothing drops none.
     if full_sync || rewritten > 0 || swept > 0 {
-        item_read::settle(tx, source_id, item_read::Wrote::Run { full: full_sync }).await?;
+        let wrote = if full_sync {
+            item_read::Wrote::Source
+        } else {
+            item_read::Wrote::Noted
+        };
+        item_read::settle(tx, source_id, wrote).await?;
     }
 
     // A committed run spends the reader's accept, in its own transaction, so

@@ -16,12 +16,20 @@
 //!   paths.
 //! - **The marks are settled at a writer's end** ([`settle`]), the last thing
 //!   before it commits, under the lock every press takes ([`mark`],
-//!   [`unmark`]). A run is open across its network work (contract section
-//!   10.6(c)) and holds no mark until then, so a press during it answers at
-//!   once.
-//! - **A count** ([`unread_counts`]) is a kind's kept count less the marks of
-//!   the same values. It reads no payload and no item, but once where a kind was
-//!   never read, or by other paths.
+//!   [`unmark`]): those of the items it moved, which [`moved`] notes in
+//!   `sync.item_read_due`, and all of them after a full run. A run is open
+//!   across its network work (contract section 10.6(c)) and holds no mark
+//!   until then, so a press during it answers at once.
+//! - **A count** ([`unread_counts`]) is a kind's kept count less the kept
+//!   count of the marks of the same values (`knobas.item_read_count`, which
+//!   the marks' triggers move). It reads no payload, no item and no mark, but
+//!   once where a kind was never read, or by other paths.
+//!
+//! **What is looked up by key says so** (`cross join lateral (... offset 0)`):
+//! the planner guesses a handful of rows of a table nobody analyzed yet, and
+//! then reads a whole kind to find forty items.
+
+use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use knobas_source::{KindPaths, Tone};
@@ -29,7 +37,7 @@ use sqlx::postgres::PgArguments;
 use sqlx::query::{QueryAs, QueryScalar};
 use sqlx::{PgConnection, PgPool, Postgres};
 
-use crate::kind_count::{self, Resolved};
+use crate::kind_count::{self, Counted, Resolved};
 
 /// The paths an item of a kind that can be read is read by: a kind's row of
 /// `sync.item_readable_paths`.
@@ -109,18 +117,22 @@ impl Readable {
             .chain(["null".to_owned()])
             .collect::<Vec<_>>()
             .join(", ");
-        let ids = if by_ids {
-            format!(" and i.entity_id = any(${}::text[])", self.params())
+        let items = if by_ids {
+            format!(
+                "(select distinct k from unnest(${}::text[]) k) k \
+                  cross join lateral (select * from sync.item where entity_id = k.k offset 0) i",
+                self.params()
+            )
         } else {
-            String::new()
+            "sync.item i".to_owned()
         };
         format!(
             "select i.entity_id, i.source_id, i.kind, \
                     coalesce({state}) as state, \
                     coalesce({finished}) as finished, \
                     {} as vals \
-               from sync.item i \
-              where i.kind = $1 and i.source_id = $2{ids} \
+               from {items} \
+              where i.kind = $1 and i.source_id = $2 \
                 and (select e.deleted_at is null from knobas.entity e where e.id = i.entity_id)",
             kind_count::hash_of(&kind_count::held(self.by.len()))
         )
@@ -197,6 +209,9 @@ async fn kept(
 
 /// Read `kind`'s live items, only `ids` where given, into
 /// `sync.item_readable`; a row that holds the same already is not written.
+/// Of `ids`, those whose row moved are noted for [`settle`], and of the ones
+/// new to it those that have a mark, as after a restore: no press can mark
+/// an item before the run that brings it commits.
 async fn keep(
     conn: &mut PgConnection,
     source_id: &str,
@@ -213,6 +228,19 @@ async fn keep(
              is distinct from (excluded.kind, excluded.state, excluded.finished, excluded.vals)",
         readable.select_rows(ids.is_some())
     );
+    let sql = if ids.is_some() {
+        format!(
+            "with kept as ({sql} returning entity_id, old.entity_id is not null as stood) \
+             insert into sync.item_read_due (source_id, entity_id) \
+             select $2::text, k.entity_id from kept k \
+              where k.stood \
+                 or exists (select 1 from knobas.item_read m \
+                             where m.entity_id = k.entity_id offset 0) \
+             on conflict do nothing"
+        )
+    } else {
+        sql
+    };
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(kind)
         .bind(source_id);
@@ -362,11 +390,20 @@ pub(crate) async fn moved(
         keep(&mut *conn, source_id, kind, readable, Some(ids)).await?;
     }
     sqlx::query(
-        "delete from sync.item_readable r
-          where r.entity_id = any($1) and r.source_id = $2
-            and not exists (select 1 from sync.item i
-                              join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
-                             where i.entity_id = r.entity_id and i.kind = r.kind)",
+        "with gone as (
+           delete from sync.item_readable where entity_id = any(array(
+             select r.entity_id from (select distinct k from unnest($1::text[]) k) k
+              cross join lateral (select * from sync.item_readable
+                                   where entity_id = k.k offset 0) r
+              where r.source_id = $2
+                and not exists (select 1 from sync.item i
+                                  join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
+                                 where i.entity_id = r.entity_id and i.kind = r.kind)))
+           returning entity_id
+         )
+         insert into sync.item_read_due (source_id, entity_id)
+         select $2::text, g.entity_id from gone g
+         on conflict do nothing",
     )
     .bind(ids)
     .bind(source_id)
@@ -379,8 +416,14 @@ pub(crate) async fn moved(
 /// after a sweep, which tombstones items nobody handed.
 pub(crate) async fn swept(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "delete from sync.item_readable r using knobas.entity e
-          where r.source_id = $1 and e.id = r.entity_id and e.deleted_at is not null",
+        "with gone as (
+           delete from sync.item_readable r using knobas.entity e
+            where r.source_id = $1 and e.id = r.entity_id and e.deleted_at is not null
+           returning r.entity_id
+         )
+         insert into sync.item_read_due (source_id, entity_id)
+         select $1::text, g.entity_id from gone g
+         on conflict do nothing",
     )
     .bind(source_id)
     .execute(conn)
@@ -399,17 +442,20 @@ pub(crate) async fn refill(conn: &mut PgConnection, source_id: &str) -> Result<(
             .await?;
         fill(&mut *conn, source_id, &kind, &readable).await?;
     }
-    settle(conn, source_id, Wrote::Run { full: false }).await
+    settle(conn, source_id, Wrote::Mirror).await
 }
 
-/// What a writer that settles the marks wrote.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Wrote<'a> {
-    /// A run of the source; `full` where it walked the source from no
-    /// position.
-    Run { full: bool },
-    /// A refresh or a direct write of one item.
-    Item(&'a str),
+/// What a writer that settles the marks wrote, and so which of them it
+/// compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wrote {
+    /// The items noted as they moved: a run's, a refresh's, a direct write's.
+    Noted,
+    /// Perhaps every item the mirror holds.
+    Mirror,
+    /// The same, by a run that walked the source whole: what the mirror does
+    /// not hold is gone.
+    Source,
 }
 
 /// Drop the marks of `source_id` that no longer hold: of an item that holds
@@ -428,31 +474,36 @@ pub(crate) enum Wrote<'a> {
 pub(crate) async fn settle(
     conn: &mut PgConnection,
     source_id: &str,
-    wrote: Wrote<'_>,
+    wrote: Wrote,
 ) -> Result<(), sqlx::Error> {
     lock(&mut *conn, source_id).await?;
-    let (one, full) = match wrote {
-        Wrote::Run { full } => (None, full),
-        Wrote::Item(entity) => (Some(entity), false),
+    let marks = match wrote {
+        Wrote::Noted => {
+            "(select n.* from sync.item_read_due d
+               cross join lateral (select * from knobas.item_read
+                                    where entity_id = d.entity_id offset 0) n
+               where d.source_id = $1)"
+        }
+        Wrote::Mirror | Wrote::Source => "knobas.item_read",
     };
-    sqlx::query(
-        "delete from knobas.item_read m
-          where m.source_id = $1 and ($2::text is null or m.entity_id = $2)
-            and (exists (select 1 from knobas.entity e
-                          where e.id = m.entity_id and e.deleted_at is not null)
-                 or exists (select 1 from sync.item_readable r
-                             where r.entity_id = m.entity_id
-                               and (r.state, r.finished) is distinct from (m.state, m.finished))
-                 or (not exists (select 1 from sync.item_readable r
-                                  where r.entity_id = m.entity_id and r.kind = m.kind)
-                     and exists (select 1 from sync.item i
-                                  where i.entity_id = m.entity_id and i.kind <> m.kind)))",
-    )
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "delete from knobas.item_read where entity_id = any(array(
+           select m.entity_id from {marks} m
+            where m.source_id = $1
+              and (exists (select 1 from knobas.entity e
+                            where e.id = m.entity_id and e.deleted_at is not null)
+                   or exists (select 1 from sync.item_readable r
+                               where r.entity_id = m.entity_id
+                                 and (r.state, r.finished) is distinct from (m.state, m.finished))
+                   or (not exists (select 1 from sync.item_readable r
+                                    where r.entity_id = m.entity_id and r.kind = m.kind)
+                       and exists (select 1 from sync.item i
+                                    where i.entity_id = m.entity_id and i.kind <> m.kind)))))"
+    )))
     .bind(source_id)
-    .bind(one)
     .execute(&mut *conn)
     .await?;
-    if full {
+    if wrote == Wrote::Source {
         sqlx::query(
             "delete from knobas.item_read m
               where m.source_id = $1
@@ -462,16 +513,21 @@ pub(crate) async fn settle(
         .execute(&mut *conn)
         .await?;
     }
-    sqlx::query(
-        "update knobas.item_read m set vals = r.vals
-           from sync.item_readable r
-          where m.source_id = $1 and ($2::text is null or m.entity_id = $2)
-            and r.entity_id = m.entity_id and m.vals <> r.vals",
-    )
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "update knobas.item_read t set vals = n.vals
+           from (select m.entity_id, r.vals from {marks} m
+                  cross join lateral (select vals from sync.item_readable
+                                       where entity_id = m.entity_id offset 0) r
+                  where m.source_id = $1 and r.vals <> m.vals) n
+          where t.entity_id = n.entity_id"
+    )))
     .bind(source_id)
-    .bind(one)
     .execute(&mut *conn)
     .await?;
+    sqlx::query("delete from sync.item_read_due where source_id = $1")
+        .bind(source_id)
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 
@@ -565,8 +621,8 @@ macro_rules! bind_ready {
 
 impl Ready {
     /// The items meant that have no mark, as [`Self::meant`] answers them.
-    fn unread(&self, ask: &Ask<'_>) -> (String, usize) {
-        let (meant, next) = self.meant(ask);
+    fn unread(&self, ask: &Ask<'_>, only: Option<&str>) -> (String, usize) {
+        let (meant, next) = self.meant(ask, only);
         let unread = format!(
             "select q.* from ({meant}) q \
               where not exists (select 1 from knobas.item_read m \
@@ -577,33 +633,65 @@ impl Ready {
     }
 
     /// The items meant, read or not, as a relation of `sync.item_readable`'s
-    /// columns, and the number of the first parameter after its own.
-    fn meant(&self, ask: &Ask<'_>) -> (String, usize) {
-        let (rows, vals) = if self.kept {
-            (
-                "select * from sync.item_readable where kind = $1 and source_id = $2".to_owned(),
-                3,
+    /// columns, and the number of the first parameter after its own. `only`
+    /// is an expression of the statement around it: the one item to look at,
+    /// where that statement asks item by item.
+    fn meant(&self, ask: &Ask<'_>, only: Option<&str>) -> (String, usize) {
+        let vals = if self.kept { 3 } else { self.readable.params() };
+        let (ids, next) = match ask.of {
+            Of::Items(_) => (Some(vals + 1), vals + 2),
+            Of::All | Of::Under(_) => (None, vals + 1),
+        };
+        let hashes = format!(
+            "select {} as vals from unnest(${vals}::jsonb[]) v",
+            kind_count::hash_of("v")
+        );
+        let among = ids
+            .map(|ids| format!(" and r.entity_id = any(${ids}::text[])"))
+            .unwrap_or_default();
+        let meant = if !self.kept {
+            let rows = self.readable.select_rows(false);
+            format!("select r.* from ({rows}) r where r.vals in ({hashes}){among}")
+        } else if let Some(only) = only {
+            format!(
+                "select r.* from sync.item_readable r \
+                  where r.entity_id = {only} and r.kind = $1 and r.source_id = $2 \
+                    and r.vals in ({hashes}){among}"
+            )
+        } else if let Some(ids) = ids {
+            format!(
+                "select r.* from (select distinct k from unnest(${ids}::text[]) k) k \
+                  cross join lateral (select * from sync.item_readable \
+                                       where entity_id = k.k offset 0) r \
+                  where r.kind = $1 and r.source_id = $2 and r.vals in ({hashes})"
             )
         } else {
-            (self.readable.select_rows(false), self.readable.params())
-        };
-        let (ids, next) = match ask.of {
-            Of::Items(_) => (
-                format!(" and r.entity_id = any(${}::text[])", vals + 1),
-                vals + 2,
-            ),
-            Of::All | Of::Under(_) => (String::new(), vals + 1),
-        };
-        (
             format!(
-                "select r.* from ({rows}) r \
-                  where r.vals in (select {} from unnest(${vals}::jsonb[]) v){ids}",
-                kind_count::hash_of("v")
-            ),
-            next,
-        )
+                "select r.* from (select distinct h.vals from ({hashes}) h) h \
+                  cross join lateral (select * from sync.item_readable \
+                                       where kind = $1 and source_id = $2 \
+                                         and vals = h.vals offset 0) r"
+            )
+        };
+        (meant, next)
+    }
+
+    /// The items meant that have no mark, with what a mark of each keeps.
+    async fn unread_rows(
+        &self,
+        conn: &mut PgConnection,
+        ask: &Ask<'_>,
+    ) -> Result<Vec<UnreadRow>, sqlx::Error> {
+        let (unread, _) = self.unread(ask, None);
+        let sql = format!("select u.entity_id, u.state, u.finished, u.vals from ({unread}) u");
+        let query: QueryAs<'_, Postgres, UnreadRow, PgArguments> =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql));
+        bind_ready!(query, ask, self).fetch_all(conn).await
     }
 }
+
+/// An unread item: its id, state and finished instant, and its values' hash.
+type UnreadRow = (String, String, Option<String>, i64);
 
 /// Mark the unread items each of `asks` means as read at `at`, all of them in
 /// one transaction, and answer the ids of the marks it wrote: *Undo* takes
@@ -636,54 +724,58 @@ pub async fn mark(
     let mut tx = pool.begin().await?;
     let mut written = Vec::new();
     for (ask, ready) in &ready {
-        let (unread, at_param) = ready.unread(ask);
         // Where a writer is at its last step, what is unread now is what the
         // reader saw, and not what it is about to commit: an item that is
         // something else once the lock is ours stays unread.
         let seen = if try_lock(&mut tx, ask.source_id).await? {
             None
         } else {
-            let sql = format!("select u.entity_id, u.state, u.finished from ({unread}) u");
-            let query: QueryAs<'_, Postgres, (String, String, Option<String>), PgArguments> =
-                sqlx::query_as(sqlx::AssertSqlSafe(sql));
-            let rows = bind_ready!(query, ask, ready).fetch_all(&mut *tx).await?;
+            let rows = ready.unread_rows(&mut tx, ask).await?;
             lock(&mut tx, ask.source_id).await?;
-            Some(rows)
+            let seen: HashMap<String, (String, Option<String>)> = rows
+                .into_iter()
+                .map(|(id, state, finished, _)| (id, (state, finished)))
+                .collect();
+            Some(seen)
         };
-        let from_seen = if seen.is_some() {
-            let ids = at_param + 1;
-            format!(
-                " join unnest(${ids}::text[], ${}::text[], ${}::text[]) s(id, state, finished) \
-                    on s.id = u.entity_id \
-                   and (s.state, s.finished) is not distinct from (u.state, u.finished)",
-                ids + 1,
-                ids + 2
-            )
-        } else {
-            String::new()
-        };
-        let sql = format!(
-            "insert into knobas.item_read (entity_id, source_id, kind, read_at, state, finished, vals) \
-             select u.entity_id, u.source_id, u.kind, ${at_param}, u.state, u.finished, u.vals \
-               from ({unread}) u{from_seen} \
-             on conflict (entity_id) do update \
-                set source_id = excluded.source_id, kind = excluded.kind, read_at = excluded.read_at, \
-                    state = excluded.state, finished = excluded.finished, vals = excluded.vals \
-             returning entity_id"
-        );
-        let query: QueryScalar<'_, Postgres, String, PgArguments> =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(sql));
-        let mut query = bind_ready!(query, ask, ready).bind(at);
-        if let Some(rows) = seen {
-            let (mut ids, mut states, mut finishes) = (Vec::new(), Vec::new(), Vec::new());
-            for (id, state, finished) in rows {
+        // Read first and written after, in two statements: one that writes
+        // the marks while it still looks for them reads its own pages again
+        // for every item, where the planner holds the table for empty.
+        let (mut ids, mut states, mut finishes, mut vals) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (id, state, finished, hash) in ready.unread_rows(&mut tx, ask).await? {
+            let as_seen = seen.as_ref().is_none_or(|seen| {
+                seen.get(&id)
+                    .is_some_and(|(was, at)| *was == state && *at == finished)
+            });
+            if as_seen {
                 ids.push(id);
                 states.push(state);
                 finishes.push(finished);
+                vals.push(hash);
             }
-            query = query.bind(ids).bind(states).bind(finishes);
         }
-        let mut ids = query.fetch_all(&mut *tx).await?;
+        if ids.is_empty() {
+            continue;
+        }
+        sqlx::query(
+            "insert into knobas.item_read (entity_id, source_id, kind, read_at, state, finished, vals)
+             select u.id, $1, $2, $3, u.state, u.finished, u.vals
+               from unnest($4::text[], $5::text[], $6::text[], $7::bigint[])
+                 as u(id, state, finished, vals)
+             on conflict (entity_id) do update
+                set source_id = excluded.source_id, kind = excluded.kind, read_at = excluded.read_at,
+                    state = excluded.state, finished = excluded.finished, vals = excluded.vals",
+        )
+        .bind(ask.source_id)
+        .bind(&ask.paths.kind)
+        .bind(at)
+        .bind(&ids)
+        .bind(&states)
+        .bind(&finishes)
+        .bind(&vals)
+        .execute(&mut *tx)
+        .await?;
         written.append(&mut ids);
     }
     tx.commit().await?;
@@ -737,7 +829,7 @@ pub async fn unread_ids(pool: &PgPool, ask: &Ask<'_>) -> Result<Vec<String>, sql
     let Some(ready) = ask.ready(pool).await? else {
         return Ok(Vec::new());
     };
-    let (unread, _) = ready.unread(ask);
+    let (unread, _) = ready.unread(ask, None);
     let sql = format!("select u.entity_id from ({unread}) u");
     let query: QueryScalar<'_, Postgres, String, PgArguments> =
         sqlx::query_scalar(sqlx::AssertSqlSafe(sql));
@@ -754,7 +846,7 @@ pub async fn read_ids(pool: &PgPool, ask: &Ask<'_>) -> Result<Vec<String>, sqlx:
     let Some(ready) = ask.ready(pool).await? else {
         return Ok(Vec::new());
     };
-    let (meant, _) = ready.meant(ask);
+    let (meant, _) = ready.meant(ask, None);
     let sql = format!(
         "select u.entity_id from ({meant}) u join knobas.item_read m on m.entity_id = u.entity_id"
     );
@@ -783,27 +875,36 @@ pub async fn newest_unread(
     ask: &Ask<'_>,
     most: usize,
 ) -> Result<Vec<UnreadRecord>, sqlx::Error> {
-    let Some(ready) = ask.ready(pool).await? else {
+    let Some(mut ready) = ask.ready(pool).await? else {
         return Ok(Vec::new());
     };
-    let unread: u64 = unread_counts(pool, &[ask.source_id], ask.paths)
-        .await?
-        .iter()
-        .filter(|row| ask.means(&row.of))
-        .map(|row| row.unread)
-        .sum();
-    let (rows, limit) = ready.unread(ask);
+    // Only the values that have an unread item: a lane read whole is not
+    // looked at again.
+    let mut unread = 0;
+    ready.vals.clear();
+    for (row, count) in counted(pool, &[ask.source_id], ask.paths).await? {
+        if ask.means(&count.of) {
+            unread += count.unread;
+            ready.vals.push(kind_count::stored(&row.vals));
+        }
+    }
+    if unread == 0 {
+        return Ok(Vec::new());
+    }
     const NEWEST: &str = "coalesce(i.item_updated_at, i.changed_at)";
     // A few are found first and then read; of many, the newest index of the
     // kind meets enough within its first rows.
     let sql = if unread <= LOOKED_UP {
+        let (rows, limit) = ready.unread(ask, None);
         format!(
             "with u as materialized ({rows}) \
              select i.entity_id, i.payload, {NEWEST} \
-               from u join sync.item i on i.entity_id = u.entity_id \
+               from u cross join lateral (select * from sync.item \
+                                           where entity_id = u.entity_id offset 0) i \
               order by {NEWEST} desc, i.entity_id limit ${limit}"
         )
     } else {
+        let (rows, limit) = ready.unread(ask, Some("i.entity_id"));
         format!(
             "select i.entity_id, i.payload, {NEWEST} \
                from sync.item i \
@@ -833,9 +934,9 @@ pub struct UnreadCount {
 /// How many live items of `paths`' kind over `sources` are unread, by the
 /// tone and parent they share: each kept count ([`kind_count::read`]) in a
 /// tone the kind declares, less the marks on its items. `paths` with the
-/// reader's tones merged in. Reads the kept counts and an index of the marks,
-/// no payload and no item; a kind counted or read by other paths is read anew
-/// first, once.
+/// reader's tones merged in. Reads the kept counts of the items and of the
+/// marks, no payload, no item and no mark; a kind counted or read by other
+/// paths is read anew first, once.
 ///
 /// # Errors
 ///
@@ -845,6 +946,16 @@ pub async fn unread_counts(
     sources: &[&str],
     paths: &KindPaths,
 ) -> Result<Vec<UnreadCount>, sqlx::Error> {
+    let counted = counted(pool, sources, paths).await?;
+    Ok(counted.into_iter().map(|(_, count)| count).collect())
+}
+
+/// [`unread_counts`], each with the kept count it is of.
+async fn counted(
+    pool: &PgPool,
+    sources: &[&str],
+    paths: &KindPaths,
+) -> Result<Vec<(Counted, UnreadCount)>, sqlx::Error> {
     let Some(readable) = Readable::of(paths) else {
         return Ok(Vec::new());
     };
@@ -853,7 +964,7 @@ pub async fn unread_counts(
     // nothing to tell apart.
     let stale: Vec<String> = sqlx::query_scalar(
         "select s from unnest($1::text[]) s
-          where exists (select 1 from knobas.item_read m where m.source_id = s and m.kind = $2)
+          where exists (select 1 from knobas.item_read_count m where m.source_id = s and m.kind = $2)
             and not exists (select 1 from sync.item_readable_paths p
                              where p.source_id = s and p.kind = $2 and p.declared = $3)",
     )
@@ -869,12 +980,20 @@ pub async fn unread_counts(
         kind_count::read_marked(pool, sources, &paths.kind, &readable.by)
             .await?
             .into_iter()
-            .map(|(row, marked)| UnreadCount {
-                of: row.resolve(Some(paths)),
-                unread: row.items.saturating_sub(marked),
+            .map(|(row, marked)| {
+                let count = UnreadCount {
+                    of: row.resolve(Some(paths)),
+                    unread: row.items.saturating_sub(marked),
+                };
+                (row, count)
             })
-            .filter(|row| row.unread > 0)
-            .filter(|row| row.of.tone.is_some_and(|tone| paths.unread.contains(&tone)))
+            .filter(|(_, count)| count.unread > 0)
+            .filter(|(_, count)| {
+                count
+                    .of
+                    .tone
+                    .is_some_and(|tone| paths.unread.contains(&tone))
+            })
             .collect(),
     )
 }

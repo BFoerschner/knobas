@@ -293,7 +293,7 @@ impl Yard {
     }
 
     /// The unread counts by lane, beside which the unread items are read:
-    /// the two always agree.
+    /// the two always agree, and so do the marks and their kept count.
     async fn counts(&self) -> Vec<(String, u64)> {
         let mut counts: Vec<(String, u64)> =
             unread_counts(&self.pool, &[&self.source.id], &self.source.paths())
@@ -305,6 +305,18 @@ impl Yard {
         counts.sort();
         let all: u64 = counts.iter().map(|(_, n)| n).sum();
         assert_eq!(usize::try_from(all).unwrap(), self.unread().await.len());
+        let [kept, marks] = [
+            "select kind, vals, items from knobas.item_read_count where source_id = $1
+              order by kind, vals",
+            "select kind, vals, count(*) from knobas.item_read where source_id = $1
+              group by kind, vals order by kind, vals",
+        ]
+        .map(|sql| {
+            sqlx::query_as::<_, (String, i64, i64)>(sql)
+                .bind(&self.source.id)
+                .fetch_all(&self.pool)
+        });
+        assert_eq!(kept.await.unwrap(), marks.await.unwrap());
         counts
     }
 
@@ -422,6 +434,39 @@ async fn a_run_that_fails_anew_is_unread_and_an_undo_leaves_what_changed_since()
         ["a", "c"],
         "b was read since the press"
     );
+}
+
+/// A run compares the marks of the items it brought and no other, so one that
+/// hands a single item costs the same beside 100,000 marks. A run that walks
+/// the source whole compares them all.
+#[tokio::test]
+async fn a_run_compares_the_marks_of_what_it_brought_alone() {
+    let yard = Yard::of(&yard_runs()).await;
+    yard.mark(Of::All, PRESS).await;
+    // A mark no writer leaves: only comparing it drops it.
+    sqlx::query("update knobas.item_read set state = 'other' where entity_id = $1")
+        .bind(yard.id("b"))
+        .execute(&yard.pool)
+        .await
+        .unwrap();
+
+    yard.hands(&[Run("a", "north", "failed", Some(LATER))]);
+    yard.sync_on().await;
+    assert_eq!(yard.marks().await, ["b", "c"], "a failed anew");
+
+    let mut runs = yard_runs();
+    runs[0].3 = Some(LATER);
+    yard.hands(&runs);
+    yard.full_sync().await;
+    assert_eq!(yard.marks().await, ["c"]);
+    let due: i64 =
+        sqlx::query_scalar("select count(*) from sync.item_read_due where source_id = $1")
+            .bind(&yard.source.id)
+            .fetch_one(&yard.pool)
+            .await
+            .unwrap();
+    assert_eq!(due, 0, "each run leaves nothing noted");
+    assert_eq!(yard.counts().await, [("north".into(), 2)]);
 }
 
 /// The same of a kind that declares no finished instant: its state alone
