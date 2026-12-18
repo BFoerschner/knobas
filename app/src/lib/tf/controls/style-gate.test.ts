@@ -129,9 +129,25 @@ function subjectClasses(selector: string): string[] {
   return [...(compounds(selector).at(-1) ?? "").matchAll(/\.([\w-]+)/g)].map((m) => m[1]!);
 }
 
-/** Is the rule's radius a pill's? */
+/** What one of each unit is in px, for the units a stylesheet alone settles (no rule sizes the root, so a `rem` is 16). */
+const PX: Record<string, number> = { px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 9.6 / 2.54, q: 2.4 / 2.54, rem: 16 };
+
+/** Is one radius a pill's: 9 px or more, or half the box? One that can't be judged here (`calc(…)`, a token, an `em`) is. */
+function isRound(radius: string): boolean {
+  const [, digits, unit = ""] = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%|[a-z]*)$/i.exec(radius) ?? [];
+  if (digits === undefined) return true;
+  const size = Number(digits);
+  if (size === 0) return false;
+  if (unit === "%") return size >= 50;
+  const px = PX[unit.toLowerCase()];
+  return px === undefined || size * px >= 9;
+}
+
+/** Is the rule's radius a pill's: round at every corner, said at once or corner by corner? */
 function roundRadius(decls: [string, string][]): boolean {
-  return decls.some(([prop, value]) => prop === "border-radius" && /^(?:9|[1-9]\d+)px$/.test(value));
+  const round = (value: string) => valueParts(value.replace("/", " ")).every(isRound);
+  const corners = decls.filter(([prop, value]) => /^border-[a-z]+-[a-z]+-radius$/.test(prop) && round(value)).map(([prop]) => prop);
+  return new Set(corners).size === 4 || decls.some(([prop, value]) => prop === "border-radius" && round(value));
 }
 
 /** Every `.css` and `.svelte` file under `root`, relative, sorted. */
@@ -806,6 +822,22 @@ test("(i) a pill toggle outside .tf-fchips fails, and the pill toggles themselve
   expect(planted({ "lib/tf/css/view.css": ".tf-count { border-radius: 9px; }" })).toEqual([]);
   expect(planted({ "lib/tf/css/view.css": '.tf-x-val { border-radius: 4px; }\n.tf-x-val[aria-pressed="true"] { color: red; }' })).toEqual([]);
   expect(planted({ [CONTROLS_SHEET]: '.tf-fchips button { border-radius: 12px; }\n.tf-fchips button[aria-pressed="true"] { color: red; }' })).toEqual([]);
+});
+
+test("(i) a round radius is known in every form it takes, and one the gate can't judge counts as round", () => {
+  const pill = (radius: string) => rulesFor("lib/tf/css/view.css", `.tf-x-val { ${radius} }\n.tf-x-val[aria-pressed="true"] { color: red; }`);
+  const round = [
+    ...["9px", "9.5px", "999px", "1e3px", "999em", "1rem", "0.6rem", "7pt", "1pc", ".1in", ".3cm", "3mm", "12Q"],
+    ...["50%", "100%", "9px 9px", "9px 12px 50% 1rem", "9px / 12px", "9px !important"],
+    // Not to be judged from the sheet: a computed size, a token, a size of the text or the window.
+    ...["calc(1px * 999)", "max(4px, 1vw)", "var(--pill)", ".5em", "2vh", "inherit", "9px var(--r)"],
+  ];
+  expect(round.filter((value) => pill(`border-radius: ${value};`).join() !== "i"), "let through").toEqual([]);
+  const corners = ["top-left", "top-right", "bottom-right", "bottom-left"];
+  expect(pill(corners.map((corner) => `border-${corner}-radius: 12px;`).join(" ")), "corner by corner").toEqual(["i"]);
+  const square = ["0", "0px", "0em", "8px", "8.9px", ".5rem", "6pt", "49%", "9px 4px", "9px 9px 0 0", "12px / 4px", "4px !important"];
+  expect(square.filter((value) => pill(`border-radius: ${value};`).length > 0), "taken for a pill").toEqual([]);
+  expect(pill("border-top-left-radius: 12px; border-bottom-left-radius: 12px;"), "one end of a row").toEqual([]);
 });
 
 test("(j) a literal 132px label column fails, and the token and a wider measure pass", () => {
