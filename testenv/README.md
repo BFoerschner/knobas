@@ -780,9 +780,12 @@ testenv/orchestra-sample.sh --fetch                   # fetch only; prints the s
   read the component makes of a server fails as it would with the server down.
   What the component draws from the mirror is drawn: the page's rail, each
   scenario's processes, channels and timers, a process's head and *Overview*,
-  a message's facts and content. What only a server's read can say is not: a
-  process's *Trace*, *Messages*, *Variables* and *Diagram*, and a message's
-  bytes as a loose file.
+  a message's facts and content, and since the pin is 0.24.1 (#2932) an ended
+  process's *Trace*, *Messages* and *Changes* from its kept trace, and a kept
+  message's bytes as a loose file. What only a server's read can say is not: a
+  running process's trace, and the server's events. *Landscape* is empty: the
+  sample holds no landscape entry
+  (BFoerschner/knobas-adapter-orchestra#253).
 - **A witness for nothing** (ADR-0013). It shows lengths, nesting and volume.
   It certifies no behaviour of Orchestra or of the adapter, and only the demo
   profile takes it (P13).

@@ -723,29 +723,29 @@ just open-budget --orchestra --throttle 4 --only orc-j,orc-overview
 
   | Place | What is pressed | Useful when |
   |---|---|---|
-  | `orc-every` | Orchestra's nav entry: every process of the source | 5 rows |
+  | `orc-every` | the address of every process of the source (`processes`; the nav entry opens the server's page, whose events only a read can say) | 5 rows |
   | `orc-scenario` | a scenario's address, the sample's busiest (BOLT_Mudguard, some 3,100 processes) | 5 rows |
   | `orc-group` | a group's address (*Bearing*) | 5 rows |
-  | `orc-channels`, `orc-landscape`, `orc-timers` | the scenario's tab | its rows (5, 1, 1), none it drew before the press |
+  | `orc-channels`, `orc-landscape`, `orc-timers` | a scenario's tab: BOLT_PA_Wheel's for *Channels*, which has 14, BOLT_Mudguard's for the others | its rows (5, 1, 1), none it drew before the press |
   | `orc-health` | the server's *Health checks* by address | 5 rows |
-  | `orc-overview` | an ended process's address (completed, its trace and three messages kept) | its head and facts |
-  | `orc-trace`, `orc-message` | its *Trace*, its *Messages* | the timeline's first entry; the first message drawn |
-  | `orc-j` | J on a process opened from the scenario's list; the return K, then J | the next process's facts |
+  | `orc-overview` | an ended process's address (completed, its trace and three messages kept) | its head and its run's first step |
+  | `orc-trace`, `orc-message` | its *Trace*, its *Messages* | the first step, which stands open; the first message drawn |
+  | `orc-j` | J on a process opened from the scenario's list; the return K, then J | the next process's identifier, the last crumb |
 
-  The rail of the pinned release draws no scenario on a mirror this size, so the scenario and the group are opened by
-  their addresses, as a rail row would set them. A tab place and the J press count nothing until the address has
+  The scenario and the group are opened by their addresses, as a rail row would set them. A tab place and the J press count nothing until the address has
   moved. A tab place is then useful only on rows that were not in the page when it was pressed, and whose words no row
   there read (`fresh: "nodes"`): the tab left stays drawn under the new one, and its running rows' *Took* counts on,
-  which once made *Timers* look drawn 5 to 7 s after the press. The J press counts only facts whose words differ from
-  the process it left (`fresh: "words"`), since the next process is drawn into the same boxes.
+  which once made *Timers* look drawn 5 to 7 s after the press. The J press counts only an identifier other than
+  the process's it left (`fresh: "words"`), since the next process is drawn into the same boxes.
 - **The lines** are `orchestra` in `budget-open.json`: 100, 200 and 300 ms at 1x, 4x and 6x, drawn by 300 at 6x, no row
   moved. A place that misses its line names its owner there, `"owed": "<issue>: <why>"` beside its throttles (or inside
   one throttle's line), with `"owedRounds": ["first"]` where only its first open misses, and is listed `OWED` with it;
   only a miss that is not owed fails the run (`open-check.mjs`). An owed place that met every line is listed `MET`: its
   entry goes when that holds over runs. `node testenv/perf/open-check.mjs <out>/open.json --lines orchestra` judges a
   kept run again against the lines as they stand. An owed place's owner is the
-  ticket of spec #3047 that changes its draw or its reads, or the adapter's issue, where the pinned release cannot draw
-  it from the mirror. Those join the held lines when the pin moves to a release that draws them (#2932 moves it).
+  ticket of spec #3047 that changes its draw or its reads, or the adapter's issue, where the pinned release or its
+  sample cannot draw it from the mirror. Since the pin is 0.24.1 (#2932) only *Landscape* is owed: the sample holds no
+  landscape entry.
 - **Before you read a number**, the same noise rule as everywhere (*Comparing two fronts*): one place's first open
   spreads by tens of milliseconds between runs at 4x and 6x.
 
