@@ -40,7 +40,7 @@
 /* A source's line and its sync's bar share one cell (#3004), as tall as the taller: the bar takes the line's room while it
    is drawn, so nothing under the header moves as a sync starts or ends. */
 .tf-stg-subline { display: grid; max-width: 70ch; margin-top: 4px; min-height: 28px; }
-.tf-stg-subline > * { grid-area: 1 / 1; min-width: 0; }
+.tf-stg-subline > p, .tf-stg-subline > .tf-prog { grid-area: 1 / 1; min-width: 0; }
 .tf-stg-h .tf-stg-subline > p { margin-top: 0; }
 .tf-stg-subline:has(> .tf-prog) > p { visibility: hidden; }
 .tf-stg-hline { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }

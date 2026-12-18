@@ -486,7 +486,7 @@ function fakeStatus(source: (typeof FIXTURE_SOURCES)[number]): SourceSyncStatus 
     running: run !== undefined,
     run_id: run?.run_id ?? source.last_run?.id ?? null,
     started_at: null,
-    last_finished_at: run?.first ? null : (source.last_run?.finished_at ?? null),
+    last_finished_at: run?.first ? null : (source.last_run?.finished_at ?? (run === undefined ? null : SYNCED_AT)),
     last_outcome: source.last_run?.outcome ?? null,
     next_run_at: source.next_run_at,
     backoff_until: null,
