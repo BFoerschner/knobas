@@ -3240,15 +3240,22 @@ async fn a_sync_request_standing_aside_keeps_its_budget() {
     assert_eq!(synced.load(Ordering::SeqCst), 1, "it reached the server");
 }
 
+/// The sync's requests a [`HeldServer`] was sent.
+#[derive(Clone, Copy, Default)]
+struct Synced {
+    arrived: usize,
+    unanswered: usize,
+    /// The most there were unanswered.
+    most: usize,
+}
+
 /// A server whose answers to `/sync` wait until the test lets them go, and
-/// whose answers to anything else do not wait: what it was sent, and how many
-/// of the sync's it ever had unanswered at once.
+/// whose answers to anything else do not wait.
 struct HeldServer {
     port: u16,
     /// One permit answers one of the sync's requests.
     answers: Arc<tokio::sync::Semaphore>,
-    /// The sync's requests: arrived, unanswered now, and the most there were.
-    synced: tokio::sync::watch::Receiver<(usize, usize, usize)>,
+    synced: tokio::sync::watch::Receiver<Synced>,
 }
 
 impl HeldServer {
@@ -3260,7 +3267,7 @@ impl HeldServer {
         listener.set_nonblocking(true).expect("nonblocking");
         let listener = tokio::net::TcpListener::from_std(listener).expect("tokio listener");
         let answers = Arc::new(tokio::sync::Semaphore::new(0));
-        let (seen, synced) = tokio::sync::watch::channel((0, 0, 0));
+        let (seen, synced) = tokio::sync::watch::channel(Synced::default());
         let (seen, gate) = (Arc::new(seen), Arc::clone(&answers));
         tauri_free_spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
@@ -3270,13 +3277,13 @@ impl HeldServer {
                     let mut buffer = [0u8; 2048];
                     let read = socket.read(&mut buffer).await.unwrap_or(0);
                     if buffer[..read].starts_with(b"GET /sync ") {
-                        seen.send_modify(|(arrived, now, most)| {
-                            *arrived += 1;
-                            *now += 1;
-                            *most = (*most).max(*now);
+                        seen.send_modify(|synced| {
+                            synced.arrived += 1;
+                            synced.unanswered += 1;
+                            synced.most = synced.most.max(synced.unanswered);
                         });
                         gate.acquire().await.expect("never closed").forget();
-                        seen.send_modify(|(_, now, _)| *now -= 1);
+                        seen.send_modify(|synced| synced.unanswered -= 1);
                     }
                     let _ = socket
                         .write_all(
@@ -3304,14 +3311,14 @@ impl HeldServer {
         )
     }
 
-    /// Wait until `arrived` of the sync's requests have come and `now` of
-    /// them are unanswered.
-    async fn sees(&self, arrived: usize, now: usize) {
+    /// Wait until `arrived` of the sync's requests have come and
+    /// `unanswered` of them still are.
+    async fn sees(&self, arrived: usize, unanswered: usize) {
         let mut synced = self.synced.clone();
-        let what = format!("{arrived} of the sync's requests, {now} unanswered");
+        let what = format!("{arrived} of the sync's requests, {unanswered} unanswered");
         real_backstop(&what, async {
             synced
-                .wait_for(|seen| (seen.0, seen.1) == (arrived, now))
+                .wait_for(|seen| (seen.arrived, seen.unanswered) == (arrived, unanswered))
                 .await
                 .expect("the server outlives its handle");
         })
@@ -3377,7 +3384,7 @@ async fn a_sync_has_eight_requests_out_until_a_person_reads() {
     for sent in real_backstop("the sync's end", synced.join_all()).await {
         sent.expect("every one of the sync's requests is answered");
     }
-    assert_eq!(server.synced.borrow().2, 8, "the most at once");
+    assert_eq!(server.synced.borrow().most, 8, "the most at once");
     drop(clock);
 }
 

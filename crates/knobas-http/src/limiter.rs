@@ -293,19 +293,17 @@ impl InstanceLimiter {
         let began = Instant::now();
         // The time spent waiting for a place among the origin's background
         // requests ([`Flight`]): the server's on the sync's own earlier
-        // requests, not this one's, so `within` does not count it, for at
-        // most the ceiling. Summed, since a person's arrival can take the
-        // place back before the request left.
+        // requests, not this one's, so `within` does not count it. Summed,
+        // since a person's arrival can take the place back before the request
+        // left; the ceiling bounds each wait and not the sum, or a request
+        // that gave way late in a long queue would end a run for it.
         let mut room = Duration::ZERO;
         // The time stood aside while holding an earlier place.
         let mut stood = Duration::ZERO;
         loop {
             let waiting = Instant::now();
-            let Ok(flight) = tokio::time::timeout(
-                STAND_ASIDE_CEILING.saturating_sub(room),
-                Flight::enter(&self.slot),
-            )
-            .await
+            let Ok(flight) =
+                tokio::time::timeout(STAND_ASIDE_CEILING, Flight::enter(&self.slot)).await
             else {
                 return Err(self.ran_out(began.elapsed()));
             };
@@ -314,18 +312,18 @@ impl InstanceLimiter {
             let stood_now = || stood + self.slot.held_for().saturating_sub(held_before);
             let aside = || room + stood_now().min(STAND_ASIDE_CEILING);
             let mut wait = std::pin::pin!(self.slot.background_ready(flight));
-            let left_with = loop {
+            let sent = loop {
                 let left = (within + aside()).saturating_sub(began.elapsed());
                 if left.is_zero() {
                     return Err(self.ran_out(began.elapsed()));
                 }
                 // Woken when what is left at this count runs out, to count
                 // again: a person's requests meanwhile moved it on.
-                if let Ok(left_with) = tokio::time::timeout(left, &mut wait).await {
-                    break left_with;
+                if let Ok(sent) = tokio::time::timeout(left, &mut wait).await {
+                    break sent;
                 }
             };
-            if let Some(flight) = left_with {
+            if let Some(flight) = sent {
                 self.slot.granted();
                 return Ok((Sending(Some(Place::Background(flight))), aside()));
             }
@@ -488,8 +486,8 @@ pub const STAND_ASIDE_CEILING: Duration = Duration::from_secs(300);
 /// The most [`Lane::Background`] requests one origin has in flight at once
 /// while a person reads it (the ux13 Windows pass, 2026-11-15): from before
 /// a request's wait on the quota until its answer is in ([`Sending`]). Two: a
-/// person's read reaches a server busy with at most two of the sync's, where
-/// it met up to eight (a Gitea run's repositories at once). Two in flight
+/// person's reads, past the first after a quiet, reach a server busy with at
+/// most two of the sync's, where they met up to eight (a Gitea run's repositories at once). Two in flight
 /// keep a sync at a quota of ten a second against a server that answers in
 /// 200 ms; a slower one gets the sync's requests one after another, and a
 /// person's beside them. While nobody reads the origin the most is
@@ -500,13 +498,20 @@ pub const BACKGROUND_IN_FLIGHT: usize = 2;
 /// while nobody reads it (#2926): no [`Lane::Interactive`] request of its is
 /// waiting or out, and none ended within [`QUIET_PERIOD`].
 ///
-/// Eight fills a quota of 35 a second against a server that takes 200 ms an
-/// answer: 35 of the sync's requests a second, where four places gave it 20
+/// Measured through [`HttpClient`](crate::HttpClient) over sockets, against
+/// fake servers that answer slowly, with 24 of a sync's requests always
+/// queued. Eight fills a quota of 35 a second against a server that takes
+/// 200 ms an answer: 35 of the sync's requests a second, where four places gave it 20
 /// and two 10. Twelve gave no more, and each place adds its answer to what a
 /// person's first read waits on a server that answers one at a time (at
 /// 100 ms an answer, its own included: 0.3 s at worst on two places, 0.9 s on
 /// eight, 1.3 s on twelve).
 pub const BACKGROUND_IN_FLIGHT_QUIET: usize = 8;
+
+/// The most of an origin's background requests with a place that wait on the
+/// quota at once, at either cap ([`Flight::enter`]): as many as did before
+/// there was a higher one.
+const BACKGROUND_WAITING: usize = 2;
 
 /// How long after a person's last request on an origin ended its background
 /// requests are still held to [`BACKGROUND_IN_FLIGHT`] (#2926). A page's next
@@ -668,7 +673,9 @@ struct Busy {
     /// When the spell going on began, if one is: some interactive request is
     /// waiting on the quota or for its answer.
     since: Option<Instant>,
-    /// When the last spell ended: what [`QUIET_PERIOD`] counts from.
+    /// When the last spell ended: what [`QUIET_PERIOD`] counts from. Of any
+    /// request, where [`Slot::interactive_ended`] is only of one held over its
+    /// answer, which a next round can follow.
     ended: Option<Instant>,
     /// How many background requests hold a place ([`Flight`]): out on the
     /// server, or waiting on the quota to go.
@@ -810,7 +817,7 @@ enum Leave {
 impl Flight {
     /// Wait for a place among `slot`'s background requests, and take it.
     ///
-    /// Of the requests with a place, at most [`BACKGROUND_IN_FLIGHT`] wait on
+    /// Of the requests with a place, at most [`BACKGROUND_WAITING`] wait on
     /// the quota at either cap: who takes the quota's next request is a race
     /// among those that wait, and the time lost in it counts against a
     /// request's own allowance, so more of them on a low quota could run one
@@ -828,7 +835,7 @@ impl Flight {
                 // One reading of the clock for both: refused by the lower
                 // cap, a request always has the instant it rises to wake at.
                 let now = Instant::now();
-                if busy.places < busy.cap(now) && busy.waiting() < BACKGROUND_IN_FLIGHT {
+                if busy.places < busy.cap(now) && busy.waiting() < BACKGROUND_WAITING {
                     if busy.waiting() == 0 {
                         slot.queued_since
                             .store(slot.since_born(), Ordering::Relaxed);
@@ -1093,8 +1100,8 @@ impl Slot {
     }
     /// Note that a background request was let through just now.
     fn background_granted(&self) {
-        let now = u64::try_from(self.born.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        self.last_background.fetch_max(now, Ordering::Relaxed);
+        self.last_background
+            .fetch_max(self.since_born(), Ordering::Relaxed);
     }
 
     /// When the origin last let a background request through, or when the
@@ -1140,8 +1147,8 @@ impl Slot {
     /// Lock-free, since every grant runs it: the latest of two racing grants
     /// wins whichever stores first.
     fn granted(&self) {
-        let now = u64::try_from(self.born.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        self.last_grant.fetch_max(now, Ordering::Relaxed);
+        self.last_grant
+            .fetch_max(self.since_born(), Ordering::Relaxed);
     }
 
     /// How long the origin has gone without a grant on any of its limiters,
@@ -2225,6 +2232,42 @@ mod tests {
             let flights = Flights::default();
             let sync = fly(&limiter, start, 5, ms(60_000), |_| ms(20_000), &flights);
             assert_eq!(read(&limiter, start, ms(2_500), ms(10)).await, ms(3_000));
+            all(sync).await;
+        }
+
+        /// What a person's reads wait on a server that answers one request at
+        /// a time, 100 ms each (#2926): the first finds eight of the sync's
+        /// before it, the one it is at half done, so its own answer comes
+        /// after 850 ms, and at worst after nine whole ones. The next, three
+        /// seconds on, finds at most two.
+        #[tokio::test(start_paused = true)]
+        async fn a_persons_first_read_waits_behind_eight_answers_and_the_next_behind_two() {
+            let url = url::Url::parse("http://onehand.invalid:2926").expect("url");
+            let limiter = InstanceLimiter::for_origin(&url, Rate::new(100, 100));
+            let hand = Arc::new(tokio::sync::Semaphore::new(1));
+            let ask = |lane: Lane| {
+                let (limiter, hand) = (limiter.clone(), Arc::clone(&hand));
+                on_lane(lane, async move {
+                    let sending = limiter
+                        .until_ready_sending(Duration::from_secs(60))
+                        .await
+                        .expect("let through");
+                    let turn = hand.acquire().await.expect("never closed");
+                    tokio::time::sleep(ms(100)).await;
+                    drop((turn, sending));
+                })
+            };
+            let sync: Vec<_> = (0..60)
+                .map(|_| tokio::spawn(ask(Lane::Background)))
+                .collect();
+            tokio::time::sleep(ms(1_050)).await;
+            let asked = Instant::now();
+            ask(Lane::Interactive).await;
+            assert_eq!(asked.elapsed(), ms(850));
+            tokio::time::sleep(ms(3_000)).await;
+            let asked = Instant::now();
+            ask(Lane::Interactive).await;
+            assert!(asked.elapsed() <= ms(300), "{:?}", asked.elapsed());
             all(sync).await;
         }
 

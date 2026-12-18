@@ -8,7 +8,8 @@ requests a minute. Find where each comes from and cut it; measure on the Mac aga
 *Amended 2026-12-18 (#2926; Björn, 2026-12-12): the cap of two below holds while a person reads the server and for 5 s after
 their last request ended (`QUIET_PERIOD`). While nobody does, the sync keeps up to eight in flight
 (`BACKGROUND_IN_FLIGHT_QUIET`). A person's first read then waits behind at most those eight, and no new one leaves until
-fewer than two are out. `limiter.rs` says how the two were measured.*
+fewer than two are out. The numbers' measurements are on #2926. `a_persons_read_takes_a_syncs_places_back_to_two` holds
+the cap of two in place of `a_sync_keeps_at_most_two_requests_in_flight` below.*
 
 ## Where the wait came from
 
