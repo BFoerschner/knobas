@@ -529,7 +529,15 @@ item_paths: { [key in string]: string },
  * form whose *Save* is one of these sends it as a direct write,
  * whatever changed.
  */
-direct_only: Array<string>, };
+direct_only: Array<string>, 
+/**
+ * Whether a kind the page draws declares that its items can be read
+ * (#3020, ADR-0073,
+ * [`KindPaths::unread`](knobas_source::KindPaths::unread)): the window
+ * then offers *Mark all as read*, known before anything of the page is
+ * drawn, so nothing moves for it.
+ */
+readable: boolean, };
 
 /**
  * The failure classes the frontend branches on.
@@ -1340,7 +1348,8 @@ sync_by_hand?: boolean, enabled: boolean, };
 
 /**
  * One page's counts: for each tone a kind of its adapter counts on the
- * nav, the live items in that tone.
+ * nav, the live items in that tone, the unread ones where the kind says
+ * they can be read (#3020).
  */
 export type PageCounts = { 
 /**
@@ -2602,7 +2611,7 @@ accepted: boolean, };
 export type ToneChoice = "ok" | "warn" | "err" | "info" | "muted" | "none";
 
 /**
- * The live items in one tone.
+ * The live items in one tone, or the unread ones of them (#3020).
  */
 export type ToneCount = { 
 /**
@@ -2610,7 +2619,8 @@ export type ToneCount = {
  */
 tone: Tone, 
 /**
- * How many live items draw it.
+ * How many live items draw it, unread ones alone in a tone their kind
+ * says can be read.
  */
 count: number, };
 
