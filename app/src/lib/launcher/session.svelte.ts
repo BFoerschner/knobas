@@ -383,7 +383,7 @@ export class Session {
    * prefix are read off the *backend's own interpretation* of the query (the
    * same field `modeOf` reads for `?` and `>`), so no prefix is recognised
    * here. The rule that a worklog query cannot be saved is `saved::check`'s,
-   * and this name is the case of it the box can reach; a prefix `plan` starts
+   * and this name is the case of it the box can reach; a prefix `check` starts
    * refusing is refused by name until it is added here.
    */
   get canSave(): boolean {

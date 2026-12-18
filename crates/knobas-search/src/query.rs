@@ -247,8 +247,8 @@ pub struct EffectiveFilters {
     pub titles: bool,
     /// Whether the page's rows carry the text their excerpts are read from
     /// (#2431, [`crate::excerpt`]): the launcher's *Everything*, set by
-    /// `Searcher::search` and nothing else, so a Docs search or a saved
-    /// list's count reads no body it does not show.
+    /// `Searcher::search` and nothing else, so a Docs search reads no body it
+    /// does not show.
     pub excerpts: bool,
     /// Whether the page's rows carry a `ts_headline` of their title and body
     /// ([`SearchHit::snippet`](crate::SearchHit::snippet)). **No command
