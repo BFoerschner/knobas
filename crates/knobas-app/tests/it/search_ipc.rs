@@ -716,10 +716,9 @@ async fn moving_an_asset_moves_what_under_returns() {
 /// A database of this test's own.
 ///
 /// Unlike everything above, a saved list is **global state on the board**: the
-/// row this makes is on every other test's rail, and the counts are read over
-/// a corpus this file's other tests are also writing to. So these tests take
-/// a scratch database each, the way the estate-list tests do, and can then say
-/// what the whole rail is rather than only what is somewhere on it.
+/// row this makes is on every other test's rail. So these tests take a scratch
+/// database each, the way the estate-list tests do, and can then say what the
+/// whole rail is rather than only what is somewhere on it.
 async fn saved_pool(label: &str) -> sqlx::PgPool {
     knobas_db::test_util::scratch_database(label)
         .await

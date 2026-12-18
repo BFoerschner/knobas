@@ -382,7 +382,7 @@ export class Session {
    * **Ruling P2 holds for the parse, not for the rule.** Both the mode and the
    * prefix are read off the *backend's own interpretation* of the query (the
    * same field `modeOf` reads for `?` and `>`), so no prefix is recognised
-   * here. The rule that a worklog query cannot be saved is `saved::plan`'s,
+   * here. The rule that a worklog query cannot be saved is `saved::check`'s,
    * and this name is the case of it the box can reach; a prefix `plan` starts
    * refusing is refused by name until it is added here.
    */

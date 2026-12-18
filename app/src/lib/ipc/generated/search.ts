@@ -906,6 +906,8 @@ export type Segment = { text: string, hit: boolean, };
  * One kind of list since #2423: the built-in ones are gone, so nothing tells
  * a saved list from another, and nothing badges one (`changed` and `saved`
  * went with them). In the launcher a list is a `list` hit, found behind `#l`.
+ * Nor does it count what a list holds: nothing draws the number, and reading
+ * it was a search a list (#3110).
  */
 export type SmartListSummary = { 
 /**
@@ -914,17 +916,12 @@ export type SmartListSummary = {
  */
 id: string, label: string, 
 /**
- * How many items the list answers with right now.
- */
-count: number, 
-/**
  * The query the list stands for, or the reason it needs attention.
  */
 description: string, 
 /**
  * The saved query cannot be run by today's grammar (#506, story 60).
- * [`Self::count`] is `0` on such a row -- nothing was asked -- and
- * [`Self::description`] carries [`NEEDS_ATTENTION`] and the rule that
+ * [`Self::description`] then carries [`NEEDS_ATTENTION`] and the rule that
  * refused it.
  */
 needs_attention: boolean, };

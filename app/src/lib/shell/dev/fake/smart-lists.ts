@@ -23,7 +23,7 @@ import { CORPUS, SYNCED_AT, mirrorRow } from "./corpus";
  * `knobas_search::saved::create` runs the grammar first and refuses a query
  * it could not run -- and the backend's own IPC-seam test writes its row with
  * SQL for the same reason. `broken` is carried as **data** rather than
- * re-derived here: the verdict is `saved::plan`'s, witnessed over a real
+ * re-derived here: the verdict is `saved::check`'s, witnessed over a real
  * database in `crates/knobas-app/tests/it/search_ipc.rs`.
  */
 const FIXTURE_SAVED: { id: string; label: string; query: string; broken?: boolean }[] = [
@@ -40,9 +40,6 @@ function fakeSavedLists() {
   return FIXTURE_SAVED.map((list) => ({
     id: list.id,
     label: list.label,
-    // No mirror to count over here; the count is the engine's, witnessed
-    // over a real database.
-    count: 0,
     description: list.broken ? BROKEN : list.query,
     needs_attention: list.broken === true,
   }));

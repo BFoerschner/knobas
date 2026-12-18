@@ -272,8 +272,7 @@ pub struct EffectiveFilters {
     /// Search cleared (`ticket`, `pr`, `page`). Beside the whole vector's
     /// match, a row of one of them must match by its title too, as under
     /// *Titles*; a broad word's walk of the newest rows skips them. Set by
-    /// the launcher's search alone, so a saved list's count and the Docs
-    /// search are other questions.
+    /// the launcher's search alone, so the Docs search is another question.
     pub names_only_kinds: Vec<String>,
     /// Whether a run log is left out of what *Everything* matches and
     /// quotes (D13, *Build logs* cleared): the log's corpus is not searched

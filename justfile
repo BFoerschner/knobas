@@ -1168,9 +1168,10 @@ test:
 # `--ignored`.
 #
 # WHY NOT IN `check`. The budgets in `perf.rs` are wall-clock, `just check`
-# runs beside other gates and agents' builds, and `browse, no text` was measured at 27 ms and at 429 ms on the same tree
-# within an hour on 2026-09-08. In the gate it would be a check that measures
-# the machine instead of the thing.
+# runs beside other gates and agents' builds, and `browse, no text` was
+# measured at 27 ms and at 429 ms on the same tree within an hour on
+# 2026-09-08. In the gate it would be a check that measures the machine
+# instead of the thing.
 #
 # IT PRINTS AND IT DOES NOT JUDGE. A recipe that refused above a load
 # threshold would go red on a correct tree whenever a browser was open -- a
@@ -1201,9 +1202,9 @@ search-perf:
     #!/usr/bin/env bash
     set -euo pipefail
     # How many tests the three targets are pinned to run under `--ignored`:
-    # six in `tests/perf.rs`, one in `tests/coverage.rs` and one in
+    # seven in `tests/perf.rs`, one in `tests/coverage.rs` and one in
     # `tests/orchestra_perf.rs`. Moving it is the price of adding a benchmark.
-    expected=8
+    expected=9
     log=
     # shellcheck source=scripts/gate-slot.sh disable=SC1091
     . ./scripts/gate-slot.sh
