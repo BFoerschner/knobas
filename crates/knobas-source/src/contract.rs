@@ -1055,6 +1055,12 @@ where
     //     as clause 42, `page_draw_with_counts` draws what `page_draw` draws
     //     from the records alone.
     check_page_counts(&*s, &d, &sink.0);
+    // 56. A kind whose items leave with their parent (#2855, ADR-0068,
+    //     interface 1.21.0): a declared kind with a path to its parent's key
+    //     -- see `expiry::check_leaves_with_parent`.
+    if let Err(error) = crate::expiry::check_leaves_with_parent(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
 }
 
 /// What a walk of a source's pages read ([`walk_page_views`]): every address
@@ -4177,6 +4183,9 @@ mod tests {
         /// `ticket/{key}`, and answers that address: conforming (clause 31,
         /// #2740).
         OpensItsTicketsOnItsPage,
+        /// Says its tickets leave with their parent, and declares none
+        /// (clause 56, #2855).
+        LeavesWithAParentItDoesNotDeclare,
         /// Opens its tickets on its page, whose view it never answers.
         OpensItsTicketsWhereItAnswersNoPage,
         /// Claims `test:thing` with a page whose first address answers two
@@ -5114,6 +5123,11 @@ mod tests {
                         }
                         Behavior::EditorNameOnATicket => vec![KindPaths {
                             editor_name: vec![PayloadPath::of(["fields", "status", "name"])],
+                            ..good
+                        }],
+                        Behavior::LeavesWithAParentItDoesNotDeclare => vec![KindPaths {
+                            leaves_with_parent: true,
+                            parent: Vec::new(),
                             ..good
                         }],
                         Behavior::OpensItsTicketsOnItsPage
@@ -7162,6 +7176,17 @@ mod tests {
         rejects(
             Behavior::DeclaresAPageWithABlankName,
             r#"descriptor.roles: role "test:thing" declares a page with a blank name"#,
+        )
+        .await;
+    }
+
+    // -- clause 56: a kind whose items leave with their parent (#2855) ----
+
+    #[tokio::test]
+    async fn rejects_a_kind_that_leaves_with_a_parent_it_does_not_declare() {
+        rejects(
+            Behavior::LeavesWithAParentItDoesNotDeclare,
+            r#"descriptor.payload_paths: kind "ticket" leaves with its parent, and declares no path to its parent's key"#,
         )
         .await;
     }

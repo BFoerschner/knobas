@@ -1128,3 +1128,130 @@ async fn the_rail_and_a_list_drawn_at_once_read_the_records_once() {
     let drawn: Vec<u64> = pills(&list.view)[..3].iter().map(|(_, n)| *n).collect();
     assert_eq!(drawn, rail_counts(&rail.rows[0].counts));
 }
+
+/// Those of `slips` the launcher finds, each by its own transfer's key: a
+/// group of the launcher's answer shows ten hits at most.
+async fn slips_found(yard: &Yard, slips: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    for slip in slips {
+        let answer = knobas_app::commands::search::search_inner(
+            &yard.pool,
+            yard.registry.as_ref(),
+            knobas_search::SearchQuery {
+                titles: false,
+                raw: slip.rsplit(':').next().unwrap().to_owned(),
+                limit: 50,
+                filters: knobas_search::SearchFilters {
+                    sources: vec!["yard".to_owned()],
+                    ..knobas_search::SearchFilters::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+        if answer
+            .groups
+            .iter()
+            .flat_map(|group| &group.hits)
+            .any(|hit| &hit.row.entity_id == slip)
+        {
+            found.push(slip.clone());
+        }
+    }
+    found
+}
+
+/// How many items the page's nav entry counts as waiting.
+async fn waiting_on_the_nav(yard: &Yard) -> u32 {
+    let pages = knobas_app::sources::nav::page_counts(&yard.pool, yard.registry.as_ref())
+        .await
+        .unwrap();
+    pages[0]
+        .counts
+        .iter()
+        .find(|c| c.tone == knobas_source::Tone::Warn)
+        .map_or(0, |c| c.count)
+}
+
+/// **An item leaves the mirror with its parent** (#2855), through the app:
+/// the reader stops keeping done transfers, and the next run expires them
+/// and the slip of each, which declares that it leaves with its transfer.
+/// The slips are marked expired and gone from the page's draw, the launcher
+/// and the nav's count, and the run is not held, though every slip but a
+/// few left. A slip the reader linked stays. So do the slips of failed
+/// transfers, which are still kept, and every kept trace: it stands under
+/// the same transfers, and its kind declares nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slip_leaves_with_its_transfer_and_a_kept_trace_stays() {
+    let mut config = config();
+    config["slips"] = serde_json::json!(true);
+    let yard = Yard::synced_with("leaves-with-parent", config).await;
+    let address = PageAddress::new(PAGE, "");
+    let transfer_of = |slip: &String| slip.replacen("slip:", "", 1);
+    let done: Vec<String> = sqlx::query_scalar(
+        "select entity_id from sync.live_item
+          where source_id = 'yard' and kind = 'transfer' and payload->>'state' = 'done'",
+    )
+    .fetch_all(&yard.pool)
+    .await
+    .unwrap();
+    let (slips, traces) = (yard.live_of("slip").await, yard.live_of("trace").await);
+    let (of_done, of_others): (Vec<String>, Vec<String>) = slips
+        .iter()
+        .cloned()
+        .partition(|slip| done.contains(&transfer_of(slip)));
+    assert!(of_done.len() >= 3 && !of_others.is_empty(), "{slips:?}");
+    assert_eq!(slips_found(&yard, &slips).await, slips);
+    let before = yard.first(&address).await;
+    assert_eq!(of_kind(&yard.handed(&before.view).await, "slip"), slips);
+    let waiting = waiting_on_the_nav(&yard).await;
+
+    let linked = &of_done[0];
+    knobas_app::commands::entity::create_link_inner(&yard.pool, linked, &of_others[0], None, None)
+        .await
+        .expect("the reader links a slip");
+    knobas_app::sources::keeps::set_source_keep(
+        &yard.pool,
+        yard.registry.as_ref(),
+        "yard",
+        "transfer",
+        "done",
+        Some(knobas_source::expiry::Keep::DoNotKeep),
+    )
+    .await
+    .unwrap();
+    let mut conn = yard.connector.connect().await.unwrap();
+    knobas_sync::expiry::at(
+        noon(),
+        knobas_sync::run_from_stored_cursor(&mut conn, &yard.pool, yard.source.as_ref()),
+    )
+    .await
+    .expect("the run is not held");
+
+    let expired: Vec<String> = sqlx::query_scalar(
+        "select i.entity_id from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.source_id = 'yard' and i.kind = 'slip'
+            and e.deleted_at is not null and e.expired
+          order by i.entity_id",
+    )
+    .fetch_all(&yard.pool)
+    .await
+    .unwrap();
+    assert_eq!(expired, of_done[1..], "all but the linked one");
+    let mut stay = of_others.clone();
+    stay.push(linked.clone());
+    stay.sort();
+    assert_eq!(yard.live_of("slip").await, stay);
+    assert_eq!(slips_found(&yard, &slips).await, stay);
+    let after = yard.first(&address).await;
+    assert_eq!(of_kind(&yard.handed(&after.view).await, "slip"), stay);
+    assert_eq!(
+        waiting - waiting_on_the_nav(&yard).await,
+        u32::try_from(expired.len()).unwrap()
+    );
+    assert_eq!(
+        yard.live_of("trace").await,
+        traces,
+        "a kind that declares nothing"
+    );
+}

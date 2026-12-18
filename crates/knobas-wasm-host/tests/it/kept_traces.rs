@@ -234,3 +234,33 @@ fn the_kept_trace_is_not_searchable_and_an_older_component_s_every_kind_is() {
     let older = yard_at(&knobas_wasm_host::fixture_component_v1_19(), json!({}));
     assert!(trace_searchable(&*older));
 }
+
+/// **The fixture declares that a transfer's slip leaves with it** (#2855,
+/// 1.21.0), and the host keeps the flag, on that kind alone; the slip is
+/// under its transfer by key. The kind is the 1.21.0 build's own, so what an
+/// older component's descriptor loses is `declared_paths`' own test.
+#[tokio::test]
+async fn a_transfer_s_slip_is_declared_to_leave_with_it() {
+    let source = yard(json!({ "slips": true }));
+    let descriptor = source.descriptor();
+    knobas_source::expiry::check_leaves_with_parent(&descriptor).expect("well formed");
+    let leaving: Vec<&knobas_source::KindPaths> = descriptor
+        .payload_paths
+        .iter()
+        .filter(|paths| paths.leaves_with_parent)
+        .collect();
+    assert_eq!(
+        leaving.iter().map(|p| p.kind.as_str()).collect::<Vec<_>>(),
+        ["slip"]
+    );
+    let items = synced(&*source).await;
+    let slips: Vec<&SyncItem> = items.iter().filter(|item| item.kind == "slip").collect();
+    assert!(!slips.is_empty());
+    for slip in slips {
+        let transfer = slip.payload["transfer"]["key"]
+            .as_str()
+            .expect("a slip names its transfer");
+        assert_eq!(slip.entity.key, format!("slip:{transfer}"));
+        assert!(items.iter().any(|item| item.entity.key == transfer));
+    }
+}
