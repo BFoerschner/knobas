@@ -2884,7 +2884,8 @@ mod hung_up {
         .expect("client")
     }
 
-    /// The read that leaves a kept-alive connection in the client's pool.
+    /// The read that leaves a kept-alive connection for the client to pool,
+    /// which it may not have done yet ([`on_a_pooled_connection`]).
     async fn pool_a_connection(client: &HttpClient) {
         client
             .get_json::<serde_json::Value>("/first", &[])
@@ -2902,7 +2903,7 @@ mod hung_up {
         response
             .bytes()
             .await
-            .expect("read whole, so the connection is pooled");
+            .expect("read whole, so the connection can be pooled");
     }
 
     /// What `sent` ended in on a [`HangUp::OnReuse`] server, once its request
@@ -2910,8 +2911,8 @@ mod hung_up {
     ///
     /// Reading an answer to its end does not put its connection back in the
     /// pool: the client does that on a task of its own. A request sent before
-    /// that task has run opens a fresh connection, where the server answers it
-    /// and nothing is hung up on. How often that happens is the machine's
+    /// that task has run may open a fresh connection, where the server answers
+    /// it and nothing is hung up on. How often that happens is the machine's
     /// doing and says nothing about what a hang-up does, so `sent` runs again,
     /// from its first request, on a server of its own.
     ///
@@ -2921,6 +2922,8 @@ mod hung_up {
         line: &str,
         sent: impl AsyncFn(&HangUpServer) -> T,
     ) -> (HangUpServer, T) {
+        // Far past any run of misses a slow machine makes, and an end for a
+        // client that never pools a connection at all.
         const TRIES: usize = 100;
         for _ in 0..TRIES {
             let server = HangUpServer::new(HangUp::OnReuse);
@@ -3006,14 +3009,16 @@ mod hung_up {
     /// The server hangs up on any request after a connection's first, so a
     /// write sent on the pooled connection would be hung up on, as
     /// `a_write_the_server_hung_up_on_is_not_sent_again` shows for one sent
-    /// at once. This one is answered.
+    /// at once. This one is answered. The pause is two seconds past the limit,
+    /// since the connection is idle only from when the client has pooled it,
+    /// which a busy machine does late.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_write_after_the_pool_idle_timeout_goes_out_on_a_fresh_connection() {
         let server = HangUpServer::new(HangUp::OnReuse);
         let client = client(&server);
         pool_a_write_connection(&client).await;
 
-        tokio::time::sleep(knobas_http::WRITE_POOL_IDLE + Duration::from_millis(500)).await;
+        tokio::time::sleep(knobas_http::WRITE_POOL_IDLE + Duration::from_secs(2)).await;
         let answered = client
             .send(client.request(Method::POST, "/second").no_retry())
             .await;
@@ -3077,16 +3082,17 @@ mod hung_up {
     /// waits for the rate limiter as every attempt does (#1630).
     ///
     /// One a second with a burst of two: `/first` and `/second` take the
-    /// burst, and `/second` sent again waits for the next token, about a
-    /// second -- not just the 250 ms backoff.
+    /// burst, and `/second` sent again waits for the next token, a second
+    /// after `/first` took its own -- not just the 250 ms backoff. Timed from
+    /// before `/first`, so it is a second or more however slow the machine is.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_read_sent_again_waits_for_the_rate_limiter() {
         let line = "GET /second HTTP/1.1";
         let (server, took) = on_a_pooled_connection(line, async |server| {
             let client = client_at(server, 1, 2);
+            let started = Instant::now();
             pool_a_connection(&client).await;
 
-            let started = Instant::now();
             client
                 .get_json::<serde_json::Value>("/second", &[])
                 .await
@@ -3097,7 +3103,7 @@ mod hung_up {
 
         assert_eq!(server.count(line), 2);
         assert!(
-            took >= Duration::from_millis(700),
+            took >= Duration::from_secs(1),
             "sent again after {took:?}: the retry skipped the limiter"
         );
     }
