@@ -108,9 +108,12 @@ const SCROLL = [
   // A transfer's *Messages* tab with a message open (spec #2838, #2853): the yard's first transfer with its invoice picked,
   // 2,000 lines of goods after its attachment (`?fake-page-message=2000`, which `frame-budget.sh` adds), drawn in the XML
   // view beside the list of its messages, its source's lines scrolled (the XML view's own box) while the address reads
-  // again at its own pace. The viewer is the Code page's, and both miss these lines (#2887). The fixture's only: the
+  // again at its own pace. The viewer is the Code page's (`code-xml`, #2887). The fixture's only: the
   // fixture's own invoice is 710 bytes.
   { name: "adapter-messages", fixture: true, setup: `await __s.go("#/wasm-fixture.survey-desk/yard", 2500); await __s.until(() => __s.vis(".tf-vt-body [role=row]").length > 0, 20000); const key = __s.vis(".tf-vt-body [role=row]")[0].dataset.key; await __s.go("#/wasm-fixture.survey-desk/yard/transfer/" + key + "?message=" + key + "-m3&tab=messages", 2500); if (!(await __s.until(() => __s.vis(".tf-loose[data-shows=xml] .tf-lscroll").length > 0 && __fr.pick(".tf-kept:not([hidden]) .tf-loose .tf-lscroll").scrollHeight > 20000, 20000))) throw new Error("the long invoice never drew"); await __fr.sleep(1500); return ".tf-kept:not([hidden]) .tf-loose .tf-lscroll";` },
+  // The same invoice as a repository's file, in the Code page's XML view: held to no line of its own, to tell the viewer's
+  // cost from the page's around it.
+  { name: "code-xml", fixture: true, setup: `await __s.go("#/repo/mock%3Atidewater%2Fpayout-service/files/messages/invoiceOut.xml", 2500); if (!(await __s.until(() => __s.vis(".tf-fileview .tf-lscroll").length > 0 && __fr.pick(".tf-kept:not([hidden]) .tf-fileview .tf-lscroll").scrollHeight > 20000, 20000))) throw new Error("the long invoice never drew"); await __fr.sleep(1500); return ".tf-kept:not([hidden]) .tf-fileview .tf-lscroll";` },
   // The yard's table with three rows picked and the bulk bar over its header (#2799, #2800), scrolled as `adapter-table`
   // with its reads every 2 s: a picking table keeps its header sticky, and new rows wait while anything is picked. Each box
   // is ticked as a mouse ticks it, a `pointerdown` before the click: a click alone leaves the hand unknown

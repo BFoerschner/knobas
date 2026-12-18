@@ -141,6 +141,11 @@
     estimate: tall ?? rowsOf.estimate,
     // svelte-ignore state_referenced_locally
     from: wholeUpTo + 1,
+    // Rows of one height, each a dozen coloured tokens: they come 100 px at a time, not the 300 of other lists. 300 px
+    // of them, some fifteen rows, took 36 ms at CPU 6x, and the scroll lost a frame at each (51 fps; 59 at 100 px, #2887).
+    // Not fewer still: at 50 px the larger screens lost more than they won, and WKWebView pays for each change of rows
+    // (`margin`).
+    ...(fixed === null ? {} : { overscan: 600, margin: 500 }),
     textSize:
       fixed === null
         ? rowsOf.textSize
