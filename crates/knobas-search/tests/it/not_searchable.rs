@@ -276,3 +276,102 @@ async fn flipping_the_flag_takes_the_rows_out_and_writes_them_back() {
     assert_eq!(picked(&picker, &pool, "quokka").await, [BRANCH]);
     assert!(a_word(&pool, "quokka").await);
 }
+
+/// One mirror row of `source`, `minutes` past the fixture's hour.
+async fn mirrored(pool: &PgPool, source: &str, id: &str, kind: &str, minutes: i32) {
+    sqlx::query("insert into knobas.entity (id, kind, title) values ($1, $2, $1)")
+        .bind(id)
+        .bind(kind)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into sync.item (entity_id, source_id, kind, title, body_text, payload,
+                                item_updated_at)
+         values ($1, $2, $3, $1, '', '{}',
+                 '2026-12-01T09:00:00Z'::timestamptz + make_interval(mins => $4))",
+    )
+    .bind(id)
+    .bind(source)
+    .bind(kind)
+    .bind(minutes)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The board's rows, by id.
+async fn board(pool: &PgPool) -> Vec<String> {
+    Searcher::new(pool.clone())
+        .launcher_board()
+        .await
+        .unwrap()
+        .recent
+        .into_iter()
+        .map(|row| row.entity_id)
+        .collect()
+}
+
+/// **The empty box's board lists no item of a kind its source keeps out of
+/// search** (#3065), however many and however new, and the same kind of a
+/// source that keeps it in is listed. A kind kept out in every source that
+/// holds it is not among the kinds the board walks, so no walk reads its
+/// rows. Until the first-letter index is whole, the board reads the
+/// mirror's own rows and leaves such an item out row by row.
+#[tokio::test]
+async fn the_board_lists_no_item_of_a_kind_kept_out_of_search() {
+    let pool = pool("not_searchable_board").await;
+    Searcher::declaring(pool.clone(), [gitea(false)])
+        .await
+        .unwrap();
+    items(&pool).await;
+    for n in 0..30 {
+        mirrored(&pool, "gitea", &format!("gitea:o/r:b{n}"), "branch", 10 + n).await;
+    }
+
+    let listed = board(&pool).await;
+    assert!(listed.contains(&PR.to_owned()), "{listed:?}");
+    assert!(
+        listed.iter().all(|id| !id.starts_with("gitea:o/r:")),
+        "{listed:?}"
+    );
+    let walked = knobas_search::home::kinds_walked(&pool).await.unwrap();
+    assert!(!walked.contains(&"branch".to_owned()), "{walked:?}");
+    assert!(walked.contains(&"pr".to_owned()), "{walked:?}");
+
+    // A source whose adapter declares nothing keeps every kind in.
+    sqlx::query(
+        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
+         values ('other', 'other-adapter', 'Other', 'http://y', 'Pat')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    mirrored(&pool, "other", "other:o/r:kept-in", "branch", 5).await;
+    let listed = board(&pool).await;
+    assert!(listed.contains(&"other:o/r:kept-in".to_owned()), "{listed:?}");
+    assert!(listed.contains(&PR.to_owned()), "{listed:?}");
+    assert!(
+        listed.iter().all(|id| !id.starts_with("gitea:o/r:")),
+        "{listed:?}"
+    );
+    assert!(
+        knobas_search::home::kinds_walked(&pool)
+            .await
+            .unwrap()
+            .contains(&"branch".to_owned())
+    );
+
+    // Each kind's walk is the index's, stopped at the board's limit.
+    let plan = Searcher::new(pool.clone()).explain_recent().await.unwrap();
+    assert!(plan.contains("item_initial_newest_idx"), "{plan}");
+    assert!(!plan.contains("Seq Scan"), "{plan}");
+
+    // Before the first-letter index is whole: the same board.
+    sqlx::query("delete from sync.item_initial_whole")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let unnamed = board(&pool).await;
+    assert_eq!(unnamed, listed);
+}

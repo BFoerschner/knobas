@@ -2,15 +2,14 @@
 //!
 //! The board is a whole-corpus read: "the newest twenty
 //! items" is not something a per-test token can isolate, so the tests take
-//! [`SERIAL`] and one of them deliberately loads the mirror up.
+//! [`SERIAL`]. Its plan is held in `not_searchable.rs`, over a scratch
+//! database.
 //!
-//! [`SERIAL`] serialises but does **not** order -- libtest decides that -- so a
-//! test here may run before or after the one that seeds 3 200 rows and has to
-//! be right either way. The board tests get that by owning the *newest* rows in
-//! the mirror, which is an invariant strong enough to be worth asserting rather
-//! than assuming: see [`assert_nothing_newer`]. The database itself is fresh
-//! per run (`test_util::run_nonce` is `{pid}-{nanos}`), so nothing an earlier
-//! run seeded is ever in play.
+//! [`SERIAL`] serialises but does **not** order -- libtest decides that -- so
+//! a board test owns the *newest* rows in the mirror ([`newest_base`]),
+//! whatever ran before it. The database itself is fresh per run
+//! (`test_util::run_nonce` is `{pid}-{nanos}`), so nothing an earlier run
+//! seeded is ever in play.
 
 use std::sync::LazyLock;
 
@@ -19,8 +18,7 @@ use knobas_search::{KindCatalog, Searcher};
 use tokio::sync::Mutex;
 
 /// The board reads the whole mirror, so these cannot run concurrently against
-/// one shared database -- `recency_reads_are_index_backed_per_kind` seeds
-/// thousands of rows and would otherwise decide what the other tests see.
+/// one shared database: each would decide what the others see.
 static SERIAL: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 async fn pool() -> sqlx::PgPool {

@@ -12,17 +12,31 @@
 //! `(source_id, item_updated_at desc)` -- **not** `item_updated_at` alone. The
 //! naive form has no index to walk, so it sorts the whole mirror on every
 //! `⌘K`. Reading the newest per kind through the compound index and merging is
-//! index-backed and bounded, and `tests/it/home.rs` asserts the plan rather than
-//! trusting the comment: a later "small refactor" that turns the board into a
-//! sequential scan fails there.
+//! index-backed and bounded, and `tests/it/not_searchable.rs` asserts the
+//! plan rather than trusting the comment: a later "small refactor" that turns
+//! the board into a sequential scan fails there.
 //!
 //! # What the board promises, and what it does not
 //!
-//! It promises the newest `limit` items, ordered newest first. It does **not**
-//! promise every kind a slot: a kind that genuinely holds the twenty newest
-//! items owns the board, because that is what "recent" means. Fetching `limit`
-//! rows *per kind* is what makes the read index-backed and bounded, not a
-//! fairness device.
+//! It promises the newest `limit` items the launcher can find, ordered newest
+//! first. It does **not** promise every kind a slot: a kind that genuinely
+//! holds the twenty newest items owns the board, because that is what
+//! "recent" means. Fetching `limit` rows *per kind* is what makes the read
+//! index-backed and bounded, not a fairness device.
+//!
+//! # A kind its source keeps out of search
+//!
+//! An item of a kind its source declares not searchable (#3050, migration
+//! `0116`) is not on the board either (#3065): the launcher never offers it.
+//! The board reads each kind's rows newest first off the first-letter
+//! index's empty start (`sync.item_initial` at `initial = ''`, migration
+//! `0095`), which holds a row for every item the launcher can find and none
+//! for such an item. So a kind kept out in every source that holds it is
+//! not in the kinds read, and a kind kept out in one source and not in
+//! another walks the rows of the other alone: no walk reads a row it leaves
+//! out. Until bring-up's fill has given every item its row
+//! (`sync.item_initial_whole`), the board reads the mirror's own index as it
+//! did and leaves such an item out row by row.
 
 use chrono::{DateTime, Utc};
 
@@ -32,7 +46,8 @@ use crate::types::EntityRow;
 /// How many items the board shows.
 pub const RECENT_LIMIT: u32 = 20;
 
-/// The newest items of every kind the mirror holds, newest first.
+/// The newest items of every kind the mirror holds, newest first, while the
+/// first-letter index is not yet whole ([`RECENT_NAMED_SQL`] after).
 ///
 /// `$1` is the kinds to read, `$2` the limit, `$3` the declarations each
 /// row's path line reads its parent through (#596). `limit $2` appears twice on
@@ -72,6 +87,9 @@ macro_rules! recent_sql {
             "         and ",
             knobas_core::live_by_key!("i"),
             "\n",
+            // An item of a kind its source keeps out of search, row by row:
+            // read only until the first-letter index is whole (#3065).
+            "         and sync.searchable(i.source_id, i.kind)\n",
             "       order by i.item_updated_at desc nulls last, i.entity_id\n",
             "       limit $2\n",
             "  ) s\n",
@@ -83,13 +101,55 @@ macro_rules! recent_sql {
 
 const RECENT_SQL: &str = recent_sql!("");
 
-/// The board's newest-of-each-kind statement, for `knobas-app`'s plan test
-/// (`tests/it/read_plans.rs`, #778): `$1` the kinds, `$2` the limit, `$3` the
+/// [`RECENT_SQL`] off the empty start of the first-letter index
+/// (`item_initial_newest_idx`, migration `0095`), which holds no row of an
+/// item the launcher cannot find (#3065): each kind's rows newest first,
+/// each read in `sync.item` by its key. `$1`, `$2` and `$3` as there.
+macro_rules! recent_named_sql {
+    ($prefix:literal) => {
+        concat!(
+            $prefix,
+            "select s.entity_id, s.kind, s.source_id, s.title,\n",
+            "       s.item_updated_at as updated_at, s.synced_at, s.path, s.state, s.key_cell as cell\n",
+            "  from unnest($1::text[]) as k(kind)\n",
+            "  cross join lateral (\n",
+            "      select i.entity_id, i.kind, i.source_id, i.title,\n",
+            "             i.item_updated_at, i.synced_at, i.key_cell,\n",
+            "             ",
+            $crate::mirror_path!("$3"),
+            " as path,\n",
+            "             ",
+            $crate::mirror_state!("$3"),
+            " as state\n",
+            "        from sync.item_initial x\n",
+            "        join sync.item i on i.entity_id = x.entity_id\n",
+            "       where x.initial = '' and x.kind = k.kind\n",
+            "         and ",
+            knobas_core::live_by_key!("i"),
+            "\n",
+            "       order by x.leads desc, x.item_updated_at desc nulls last, x.entity_id\n",
+            "       limit $2\n",
+            "  ) s\n",
+            " order by s.item_updated_at desc nulls last, s.entity_id\n",
+            " limit $2\n"
+        )
+    };
+}
+
+const RECENT_NAMED_SQL: &str = recent_named_sql!("");
+
+
+/// Whether every item has its rows in the first-letter index (migration
+/// `0095`): the board reads it then.
+const NAMED_WHOLE_SQL: &str = "select exists (select from sync.item_initial_whole)";
+
+/// The board's newest-of-each-kind statement once the first-letter index is
+/// whole, for a plan test: `$1` the kinds, `$2` the limit, `$3` the
 /// declarations.
 #[doc(hidden)]
 #[must_use]
 pub fn planned_recent() -> &'static str {
-    RECENT_SQL
+    RECENT_NAMED_SQL
 }
 
 /// The same statement, planned rather than run.
@@ -97,7 +157,7 @@ pub fn planned_recent() -> &'static str {
 /// `analyze false` so it is a plan and not an execution, `costs false` so the
 /// output is stable enough to assert on.
 #[cfg(any(test, feature = "test-util"))]
-const EXPLAIN_RECENT_SQL: &str = recent_sql!("explain (analyze false, costs false)\n");
+const EXPLAIN_RECENT_SQL: &str = recent_named_sql!("explain (analyze false, costs false)\n");
 
 /// Which kinds to read the newest of.
 ///
@@ -148,8 +208,32 @@ macro_rules! recent_kinds_sql {
 
 const RECENT_KINDS_SQL: &str = recent_kinds_sql!("");
 
+/// [`RECENT_KINDS_SQL`] off the first-letter index's empty start, the same
+/// loose scan (`item_initial_newest_idx` leads with `initial` and `kind`):
+/// the kinds of the items the launcher can find, so a kind kept out of
+/// search in every source that holds it is not read (#3065).
+macro_rules! recent_named_kinds_sql {
+    ($prefix:literal) => {
+        concat!(
+            $prefix,
+            "with recursive k as (\n",
+            "    (select x.kind from sync.item_initial x\n",
+            "      where x.initial = '' order by x.kind limit 1)\n",
+            "  union all\n",
+            "    select (select x.kind from sync.item_initial x\n",
+            "              where x.initial = '' and x.kind > k.kind order by x.kind limit 1)\n",
+            "      from k where k.kind is not null\n",
+            ")\n",
+            "select kind from k where kind is not null\n"
+        )
+    };
+}
+
+const RECENT_NAMED_KINDS_SQL: &str = recent_named_kinds_sql!("");
+
 #[cfg(any(test, feature = "test-util"))]
-const EXPLAIN_RECENT_KINDS_SQL: &str = recent_kinds_sql!("explain (analyze false, costs false)\n");
+const EXPLAIN_RECENT_KINDS_SQL: &str =
+    recent_named_kinds_sql!("explain (analyze false, costs false)\n");
 
 /// What an empty box answers with (interfaces §2.4).
 ///
@@ -200,12 +284,18 @@ pub async fn recent(
     // shell's word (#2422, `crate::frames`): the kinds left out are never
     // read, so they cannot crowd the newest rows off the board either.
     let frames = crate::frames::LauncherFrames::of(declarations);
-    let kinds: Vec<String> = kinds(pool)
+    let named: bool = sqlx::query_scalar(NAMED_WHOLE_SQL).fetch_one(pool).await?;
+    let kinds: Vec<String> = kinds_read(pool, named)
         .await?
         .into_iter()
         .filter(|kind| !frames.leaves_out(kind))
         .collect();
-    let rows = sqlx::query_as::<_, RecentRow>(RECENT_SQL)
+    let statement = if named {
+        RECENT_NAMED_SQL
+    } else {
+        RECENT_SQL
+    };
+    let rows = sqlx::query_as::<_, RecentRow>(statement)
         .bind(&kinds)
         .bind(i64::from(limit))
         .bind(declarations.as_param())
@@ -230,7 +320,7 @@ pub async fn recent(
 /// The plans `recent` runs under, for the test that keeps it index-backed.
 ///
 /// **Both** statements, and that is the whole point of the helper's shape.
-/// [`recent`] runs [`RECENT_KINDS_SQL`] and then [`RECENT_SQL`]; a probe that
+/// [`recent`] runs [`RECENT_NAMED_KINDS_SQL`] and then [`RECENT_NAMED_SQL`]; a probe that
 /// explained only the second would report "no sequential scan" while the board
 /// sequentially scanned the mirror in the statement it did not look at. That is
 /// exactly what this helper did in review round 1, and a mutation reverting the
@@ -245,7 +335,7 @@ pub async fn explain_recent(pool: &sqlx::PgPool, limit: u32) -> Result<String, S
     let kinds_plan: Vec<String> = sqlx::query_scalar(EXPLAIN_RECENT_KINDS_SQL)
         .fetch_all(pool)
         .await?;
-    let kinds = kinds(pool).await?;
+    let kinds = kinds_read(pool, true).await?;
     // The declarations are a bound value the path line reads per returned
     // row, never a table: what they say cannot move the plan's scans.
     let rows_plan: Vec<String> = sqlx::query_scalar(EXPLAIN_RECENT_SQL)
@@ -261,8 +351,26 @@ pub async fn explain_recent(pool: &sqlx::PgPool, limit: u32) -> Result<String, S
     ))
 }
 
-async fn kinds(pool: &sqlx::PgPool) -> Result<Vec<String>, SearchError> {
-    Ok(sqlx::query_scalar::<_, String>(RECENT_KINDS_SQL)
+/// The kinds the board walks: off the first-letter index where it is whole
+/// (`named`), else off the mirror's own.
+async fn kinds_read(pool: &sqlx::PgPool, named: bool) -> Result<Vec<String>, SearchError> {
+    let statement = if named {
+        RECENT_NAMED_KINDS_SQL
+    } else {
+        RECENT_KINDS_SQL
+    };
+    Ok(sqlx::query_scalar::<_, String>(statement)
         .fetch_all(pool)
         .await?)
+}
+
+/// The kinds [`recent`] walks now, for a test (#3065).
+///
+/// # Errors
+///
+/// [`SearchError::Db`] if a read fails.
+#[cfg(any(test, feature = "test-util"))]
+pub async fn kinds_walked(pool: &sqlx::PgPool) -> Result<Vec<String>, SearchError> {
+    let named: bool = sqlx::query_scalar(NAMED_WHOLE_SQL).fetch_one(pool).await?;
+    kinds_read(pool, named).await
 }
