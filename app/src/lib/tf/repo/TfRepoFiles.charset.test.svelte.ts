@@ -16,7 +16,7 @@ const FILES = "#/repo/mock%3Atidewater%2Fpayout-service/files";
 async function openFile(path: string, header: string) {
   history.replaceState(null, "", `${location.pathname}?fake-pipeline`);
   await openPage(`${FILES}/${path}`);
-  await until(() => text(shown()?.querySelector(".tf-fileview header")).includes(header), `${path} never opened`, { timeout: 10_000 });
+  await until(() => text(shown()?.querySelector(".tf-fileview header")).includes(header), `${path} never opened`);
 }
 
 const fileView = () => shown()?.querySelector<HTMLElement>(".tf-fileview") ?? null;
