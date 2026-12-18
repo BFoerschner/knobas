@@ -119,9 +119,12 @@ const SCROLL = [
   // A transfer's *Messages* tab with a message open (spec #2838, #2853): the yard's first transfer with its invoice picked,
   // 2,000 lines of goods after its attachment (`?fake-page-message=2000`, which `frame-budget.sh` adds), drawn in the XML
   // view beside the list of its messages, its source's lines scrolled (the XML view's own box) while the address reads
-  // again at its own pace. The viewer is the Code page's, and both miss these lines (#2887). The fixture's only: the
+  // again at its own pace. The viewer is the Code page's (`code-xml`, #2887). The fixture's only: the
   // fixture's own invoice is 710 bytes.
   { name: "adapter-messages", fixture: true, setup: `await __s.go("#/wasm-fixture.survey-desk/yard", 2500); await __s.until(() => __s.vis(".tf-vt-body [role=row]").length > 0, 20000); const key = __s.vis(".tf-vt-body [role=row]")[0].dataset.key; await __s.go("#/wasm-fixture.survey-desk/yard/transfer/" + key + "?message=" + key + "-m3&tab=messages", 2500); if (!(await __s.until(() => __s.vis(".tf-loose[data-shows=xml] .tf-lscroll").length > 0 && __fr.pick(".tf-kept:not([hidden]) .tf-loose .tf-lscroll").scrollHeight > 20000, 20000))) throw new Error("the long invoice never drew"); await __fr.sleep(1500); return ".tf-kept:not([hidden]) .tf-loose .tf-lscroll";` },
+  // The same invoice as a repository's file, in the Code page's XML view: held to no line of its own, to tell the viewer's
+  // cost from the page's around it.
+  { name: "code-xml", fixture: true, setup: `await __s.go("#/repo/mock%3Atidewater%2Fpayout-service/files/messages/invoiceOut.xml", 2500); if (!(await __s.until(() => __s.vis(".tf-fileview .tf-lscroll").length > 0 && __fr.pick(".tf-kept:not([hidden]) .tf-fileview .tf-lscroll").scrollHeight > 20000, 20000))) throw new Error("the long invoice never drew"); await __fr.sleep(1500); return ".tf-kept:not([hidden]) .tf-fileview .tf-lscroll";` },
   // The *Variables* of the yard's transfer of 527 entries over 130 passes (spec #2857, #2868), a *values by step* block at
   // its 500 entries: the grid scrolled sideways over its 125 pass columns, the side of *At a step*, and the page under
   // *Changes*, every step open since it opens folded, and *Step by step*. The fixture fixes *Step by step*, so the other three load the app with `?fake-page-views`.

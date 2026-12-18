@@ -84,6 +84,9 @@ export function lengthenInvoices(count: number): void {
   longInvoice = lines === 0 || own === undefined ? null : lengthened(decoded(own), lines);
 }
 
+/** The long invoice as text, for the repository that holds the same file (`repos.ts`); `null` where none was asked for. */
+export const longInvoiceText = (): string | null => (longInvoice === null ? null : new TextDecoder().decode(longInvoice));
+
 /** The invoice's XML with `count` lines of goods after its attachment, before its end tag. */
 function lengthened(bytes: Uint8Array, count: number): Uint8Array {
   const xml = new TextDecoder().decode(bytes);
