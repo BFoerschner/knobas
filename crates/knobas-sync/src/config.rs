@@ -504,17 +504,6 @@ const FORGET_READABLE: &str = "with paths as (
             where source_id = $1 for update skip locked) t
     where r.entity_id = t.entity_id";
 
-/// Drop the reader's marks on a purged source's items (#3020): a mark goes
-/// when its item is gone. After [`PURGE_ITEMS`] alone, so a source deleted
-/// with its items kept keeps its marks for the day it is added again. Only
-/// under the marks' lock ([`crate::item_read`]), and only if no one holds it:
-/// their count's rows move with them, and to wait for a run's last step here
-/// would be #2828's deadlock. What that run leaves is taken once it settles
-/// ([`purge_items`]).
-const FORGET_MARKS: &str = "delete from knobas.item_read
-    where source_id = $1
-      and (select pg_try_advisory_xact_lock(hashtext('knobas.item_read'), hashtext($1)))";
-
 /// Apply [`PURGE_ITEMS`] on its own, outside any transaction of the caller's.
 ///
 /// The scheduler's half of #127: `delete_source` purged already, but the run
@@ -529,10 +518,7 @@ pub async fn purge_items(pool: &PgPool, id: &str) -> Result<(), sqlx::Error> {
         .bind(id)
         .execute(&mut *conn)
         .await?;
-    sqlx::query(FORGET_MARKS)
-        .bind(id)
-        .execute(&mut *conn)
-        .await?;
+    crate::item_read::forget(&mut conn, id).await?;
     // What a run in flight at the delete still held.
     forget_derived(&mut conn, id).await
 }
@@ -613,10 +599,20 @@ pub async fn delete(pool: &PgPool, id: &str, purge_items: bool) -> Result<bool, 
     // After the source's row, which a run may hold until it commits: held
     // before it, these rows would make that run wait for this delete in turn.
     forget_derived(&mut tx, id).await?;
-    if purge_items {
-        sqlx::query(FORGET_MARKS).bind(id).execute(&mut *tx).await?;
-    }
     tx.commit().await?;
+    // The reader's marks on the purged items (#3020). Once nothing of the
+    // source is held: this waits for a press or a run's last step that holds
+    // them, which waits for the source's row in turn. The source is gone by
+    // now, so a failure here is said and not answered.
+    if purge_items {
+        let forgotten = async {
+            let mut conn = pool.acquire().await?;
+            crate::item_read::forget(&mut conn, id).await
+        };
+        if let Err(error) = forgotten.await {
+            tracing::warn!(source_id = id, %error, "the marks of a removed source's items stayed");
+        }
+    }
     Ok(removed > 0)
 }
 

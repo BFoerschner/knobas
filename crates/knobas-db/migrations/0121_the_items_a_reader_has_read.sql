@@ -54,13 +54,17 @@
 -- `knobas.item_read_count` is how many marks share a hash, moved by the
 -- triggers below with every statement that writes marks, so a count reads no
 -- mark either, however many there are. Beside the marks in `knobas`, so a
--- backup carries the two together. Every writer of marks holds the advisory
--- lock above, so none waits for another's row of it.
+-- backup carries the two together, and a restore, which loads both with the
+-- triggers off, brings back the number it was. Every writer of marks holds the
+-- advisory lock above, so none waits for another's row of it. A run that
+-- walked its source whole counts that source's marks again, so a number that
+-- is wrong for a reason nobody foresaw is right after the next full sync.
 --
--- `sync.item_read_due` is the items whose row of `sync.item_readable` a
--- transaction moved. The step that drops marks compares those alone, unless
--- the run walked its source whole, and empties it, so it is empty wherever
--- nothing is being written.
+-- `sync.item_read_due` is the items whose kept row a transaction changed or
+-- dropped, and those new to `sync.item_readable` that have a mark already.
+-- The step that drops marks compares those alone, unless the run walked its
+-- source whole, and empties it, so it is empty wherever nothing is being
+-- written.
 --
 -- `sync.item_readable_paths` says by which declaration a kind's rows were
 -- read. Written where `sync.kind_count` is, in the same transaction and under
@@ -114,7 +118,10 @@ begin
               from old_rows r
              group by r.source_id, r.kind, r.vals) o
      where c.source_id = o.source_id and c.kind = o.kind and c.vals = o.vals;
-    delete from knobas.item_read_count where items <= 0;
+    delete from knobas.item_read_count c
+     using (select distinct r.source_id, r.kind, r.vals from old_rows r) o
+     where c.source_id = o.source_id and c.kind = o.kind and c.vals = o.vals
+       and c.items <= 0;
   end if;
   return null;
 end

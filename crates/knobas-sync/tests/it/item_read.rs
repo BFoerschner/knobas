@@ -334,6 +334,31 @@ impl Yard {
         self.keys(unmark(&self.pool, &ids, when.map(at)).await.unwrap())
     }
 
+    /// Until someone waits for the lock of the source's marks.
+    async fn until_waited_for(&self) {
+        let waits = async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "select exists (select 1 from pg_locks
+                                     where locktype = 'advisory' and not granted
+                                       and classid = hashtext('knobas.item_read')::bigint & 4294967295
+                                       and objid = hashtext($1)::bigint & 4294967295)",
+                )
+                .bind(&self.source.id)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), waits)
+            .await
+            .expect("nothing waited for the marks' lock");
+    }
+
     /// Every mark the source's items have, whatever reads them.
     async fn marks(&self) -> Vec<String> {
         self.keys(
@@ -436,9 +461,8 @@ async fn a_run_that_fails_anew_is_unread_and_an_undo_leaves_what_changed_since()
     );
 }
 
-/// A run compares the marks of the items it brought and no other, so one that
-/// hands a single item costs the same beside 100,000 marks. A run that walks
-/// the source whole compares them all.
+/// A run compares the marks of the items it brought and no other. One that
+/// walks the source whole compares them all.
 #[tokio::test]
 async fn a_run_compares_the_marks_of_what_it_brought_alone() {
     let yard = Yard::of(&yard_runs()).await;
@@ -467,6 +491,81 @@ async fn a_run_compares_the_marks_of_what_it_brought_alone() {
             .unwrap();
     assert_eq!(due, 0, "each run leaves nothing noted");
     assert_eq!(yard.counts().await, [("north".into(), 2)]);
+}
+
+/// The stored number of marks is theirs after presses and an *Undo* at once,
+/// a mark written over another and a truncated table; `counts` compares the
+/// two. And a full sync puts right one that is wrong all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_number_of_marks_follows_them_and_a_full_sync_puts_it_right() {
+    let yard = Yard::of(&yard_runs()).await;
+    yard.mark(Of::All, PRESS).await;
+    let north = [yard.id("north")];
+    for _ in 0..20 {
+        tokio::join!(
+            yard.mark(Of::All, PRESS),
+            yard.mark(Of::Under(&north), LATER),
+            yard.unmark(&["a", "c"], None),
+            yard.unmark(&["b"], None),
+        );
+        yard.counts().await;
+    }
+
+    // Marked twice: `b`'s mark is of another state and other values.
+    yard.mark(Of::All, PRESS).await;
+    sqlx::query("update knobas.item_read set state = 'other', vals = 7 where entity_id = $1")
+        .bind(yard.id("b"))
+        .execute(&yard.pool)
+        .await
+        .unwrap();
+    let b = [yard.id("b")];
+    assert_eq!(yard.mark(Of::Items(&b), LATER).await, ["b"]);
+    assert_eq!(yard.counts().await, []);
+
+    let mut tx = yard.pool.begin().await.unwrap();
+    sqlx::query("truncate knobas.item_read")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let left: i64 = sqlx::query_scalar("select count(*) from knobas.item_read_count")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "a truncated table has no marks to count");
+    tx.rollback().await.unwrap();
+
+    yard.unmark(&["a"], None).await;
+    sqlx::query("update knobas.item_read_count set items = items + 5 where source_id = $1")
+        .bind(&yard.source.id)
+        .execute(&yard.pool)
+        .await
+        .unwrap();
+    yard.full_sync().await;
+    assert_eq!(yard.counts().await, [("north".into(), 1)]);
+}
+
+/// A mark of an item that failed anew while its kind was not read goes when
+/// the kind is: no run could note that item.
+#[tokio::test]
+async fn a_kind_read_for_the_first_time_has_its_marks_compared() {
+    let yard = Yard::of(&yard_runs()).await;
+    yard.mark(Of::All, PRESS).await;
+    for before in [
+        "delete from sync.item_readable_paths where source_id = $1",
+        "delete from sync.item_readable where source_id = $1",
+        "update sync.item set payload = payload || '{\"finished\": \"2026-12-01T11:00:00Z\"}'
+          where entity_id = $1 || ':a'",
+    ] {
+        sqlx::query(before)
+            .bind(&yard.source.id)
+            .execute(&yard.pool)
+            .await
+            .unwrap();
+    }
+    yard.hands(&[]);
+    yard.sync_on().await;
+    assert_eq!(yard.marks().await, ["b", "c"]);
+    assert_eq!(yard.counts().await, [("north".into(), 1)]);
 }
 
 /// The same of a kind that declares no finished instant: its state alone
@@ -617,27 +716,7 @@ async fn a_press_that_waits_marks_nothing_the_reader_never_saw() {
     }
     let pressing = Arc::clone(&yard);
     let press = tokio::spawn(async move { pressing.mark(Of::All, PRESS).await });
-    let waits = async {
-        loop {
-            let waiting: bool = sqlx::query_scalar(
-                "select exists (select 1 from pg_locks
-                                 where locktype = 'advisory' and not granted
-                                   and classid = hashtext('knobas.item_read')::bigint & 4294967295
-                                   and objid = hashtext($1)::bigint & 4294967295)",
-            )
-            .bind(&yard.source.id)
-            .fetch_one(&yard.pool)
-            .await
-            .unwrap();
-            if waiting {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(10), waits)
-        .await
-        .expect("the press never waited for the step");
+    yard.until_waited_for().await;
     tx.commit().await.unwrap();
     assert_eq!(press.await.unwrap(), ["a", "c"]);
     assert_eq!(yard.unread().await, ["b", "new"]);
@@ -729,4 +808,39 @@ async fn a_purged_source_takes_its_marks() {
             .unwrap();
         assert_eq!(yard.marks().await.len(), left, "purged: {purged}");
     }
+}
+
+/// A source removed with its items while a press is out takes the marks that
+/// press writes too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_removed_during_a_press_takes_its_marks() {
+    let yard = Yard::of(&yard_runs()).await;
+    yard.mark(Of::Items(&[yard.id("b")]), PRESS).await;
+    let mut press = yard.pool.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock(hashtext('knobas.item_read'), hashtext($1))")
+        .bind(&yard.source.id)
+        .execute(&mut *press)
+        .await
+        .unwrap();
+    let (pool, id) = (yard.pool.clone(), yard.source.id.clone());
+    let delete = tokio::spawn(async move { config::delete(&pool, &id, true).await });
+    yard.until_waited_for().await;
+    sqlx::query(
+        "insert into knobas.item_read (entity_id, source_id, kind, state, vals)
+         values ($1 || ':a', $1, 'run', 'failed', 1)",
+    )
+    .bind(&yard.source.id)
+    .execute(&mut *press)
+    .await
+    .unwrap();
+    press.commit().await.unwrap();
+    assert!(delete.await.unwrap().unwrap());
+    assert_eq!(yard.marks().await, Vec::<String>::new());
+    let left: i64 =
+        sqlx::query_scalar("select count(*) from knobas.item_read_count where source_id = $1")
+            .bind(&yard.source.id)
+            .fetch_one(&yard.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
 }

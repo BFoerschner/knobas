@@ -35,7 +35,7 @@ use chrono::{DateTime, Utc};
 use knobas_source::{KindPaths, Tone};
 use sqlx::postgres::PgArguments;
 use sqlx::query::{QueryAs, QueryScalar};
-use sqlx::{PgConnection, PgPool, Postgres};
+use sqlx::{Connection as _, PgConnection, PgPool, Postgres};
 
 use crate::kind_count::{self, Counted, Resolved};
 
@@ -257,8 +257,10 @@ async fn keep(
 /// Read every item of `kind` once into `sync.item_readable`, in place of the
 /// rows another declaration wrote. Marks that held under that declaration
 /// hold under this one: they are written over with what this one reads, so an
-/// adapter that moves a path makes nothing unread. The caller holds the
-/// counts' lock ([`kind_count`]).
+/// adapter that moves a path makes nothing unread. Marks of a kind not read
+/// before are compared instead: a run under the declaration before this one
+/// noted nothing of it, and a source added again may find marks it left. The
+/// caller holds the counts' lock ([`kind_count`]).
 async fn fill(
     conn: &mut PgConnection,
     source_id: &str,
@@ -299,6 +301,8 @@ async fn fill(
         .bind(kind)
         .execute(&mut *conn)
         .await?;
+    } else {
+        settle(&mut *conn, source_id, Compare::All).await?;
     }
     Ok(())
 }
@@ -375,7 +379,8 @@ async fn ensure(
 }
 
 /// Move the kept rows of `ids` to what the mirror holds of them now: written,
-/// tombstoned, raised or expired, each is one of these. Called where the
+/// tombstoned, raised or expired, each is one of these. Those whose row moved
+/// or went are noted in `sync.item_read_due` for [`settle`]. Called where the
 /// kinds' counts move ([`kind_count::Shares::settle`]), under their lock.
 pub(crate) async fn moved(
     conn: &mut PgConnection,
@@ -413,7 +418,7 @@ pub(crate) async fn moved(
 }
 
 /// Drop the kept rows of the items of `source_id` that are no longer live:
-/// after a sweep, which tombstones items nobody handed.
+/// after a sweep, which tombstones items nobody handed. Noted as in [`moved`].
 pub(crate) async fn swept(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "with gone as (
@@ -442,20 +447,20 @@ pub(crate) async fn refill(conn: &mut PgConnection, source_id: &str) -> Result<(
             .await?;
         fill(&mut *conn, source_id, &kind, &readable).await?;
     }
-    settle(conn, source_id, Wrote::Mirror).await
+    Ok(())
 }
 
-/// What a writer that settles the marks wrote, and so which of them it
-/// compares.
+/// Which marks of a source [`settle`] compares with what their items hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Wrote {
-    /// The items noted as they moved: a run's, a refresh's, a direct write's.
+pub(crate) enum Compare {
+    /// Those of the items noted as they moved ([`moved`]): after a run from a
+    /// position, a refresh and a direct write.
     Noted,
-    /// Perhaps every item the mirror holds.
-    Mirror,
-    /// The same, by a run that walked the source whole: what the mirror does
-    /// not hold is gone.
-    Source,
+    /// Every one: where a kind is first read, so nothing was noted before.
+    All,
+    /// Every one, after a run that walked the source whole: what the mirror
+    /// does not hold is gone. Their number is counted again too.
+    Walked,
 }
 
 /// Drop the marks of `source_id` that no longer hold: of an item that holds
@@ -474,17 +479,17 @@ pub(crate) enum Wrote {
 pub(crate) async fn settle(
     conn: &mut PgConnection,
     source_id: &str,
-    wrote: Wrote,
+    compare: Compare,
 ) -> Result<(), sqlx::Error> {
     lock(&mut *conn, source_id).await?;
-    let marks = match wrote {
-        Wrote::Noted => {
+    let marks = match compare {
+        Compare::Noted => {
             "(select n.* from sync.item_read_due d
                cross join lateral (select * from knobas.item_read
                                     where entity_id = d.entity_id offset 0) n
                where d.source_id = $1)"
         }
-        Wrote::Mirror | Wrote::Source => "knobas.item_read",
+        Compare::All | Compare::Walked => "knobas.item_read",
     };
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "delete from knobas.item_read where entity_id = any(array(
@@ -503,7 +508,7 @@ pub(crate) async fn settle(
     .bind(source_id)
     .execute(&mut *conn)
     .await?;
-    if wrote == Wrote::Source {
+    if compare == Compare::Walked {
         sqlx::query(
             "delete from knobas.item_read m
               where m.source_id = $1
@@ -524,11 +529,46 @@ pub(crate) async fn settle(
     .bind(source_id)
     .execute(&mut *conn)
     .await?;
+    if compare == Compare::Walked {
+        // The triggers keep the number (migration `0121`). Should it ever be
+        // wrong, this is what puts it right.
+        for counted in [
+            "delete from knobas.item_read_count where source_id = $1",
+            "insert into knobas.item_read_count (source_id, kind, vals, items)
+             select m.source_id, m.kind, m.vals, count(*)
+               from knobas.item_read m
+              where m.source_id = $1
+              group by m.source_id, m.kind, m.vals",
+        ] {
+            sqlx::query(counted)
+                .bind(source_id)
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
     sqlx::query("delete from sync.item_read_due where source_id = $1")
         .bind(source_id)
         .execute(&mut *conn)
         .await?;
     Ok(())
+}
+
+/// Drop every mark of `source_id`, whose items went with it. It waits for a
+/// press and for a writer's last step, so nothing they write stays behind.
+/// The caller holds nothing of the source's: that last step ends in the
+/// source's row, and the two would wait for each other.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn forget(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
+    let mut tx = conn.begin().await?;
+    lock(&mut tx, source_id).await?;
+    sqlx::query("delete from knobas.item_read where source_id = $1")
+        .bind(source_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
 }
 
 // -- What a reader asks ---------------------------------------------------------
@@ -746,7 +786,7 @@ pub async fn mark(
         for (id, state, finished, hash) in ready.unread_rows(&mut tx, ask).await? {
             let as_seen = seen.as_ref().is_none_or(|seen| {
                 seen.get(&id)
-                    .is_some_and(|(was, at)| *was == state && *at == finished)
+                    .is_some_and(|(was, ended)| *was == state && *ended == finished)
             });
             if as_seen {
                 ids.push(id);
@@ -809,11 +849,13 @@ pub async fn unmark(
     }
     let gone = sqlx::query_scalar(
         "delete from knobas.item_read
-          where entity_id = any($1) and ($2::timestamptz is null or read_at = $2)
+          where entity_id = any($1) and source_id = any($3)
+            and ($2::timestamptz is null or read_at = $2)
          returning entity_id",
     )
     .bind(ids)
     .bind(at)
+    .bind(&sources)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

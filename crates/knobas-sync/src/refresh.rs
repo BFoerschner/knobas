@@ -29,7 +29,7 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 use crate::scheduler::SchedulerDeps;
 use crate::{
     Declared, PerItem, PgSink, SyncError, check_source_id, hold_accepted,
-    item_read::{self, Wrote},
+    item_read::{self, Compare},
     keep_hold,
     kind_count::Shares,
     live_per_kind, per_item_work, role_check, would_hold,
@@ -460,7 +460,7 @@ async fn refresh_locked(
     )
     .await?;
     // The marks last (#3020): of this one item, or of all a walk wrote.
-    item_read::settle(tx, source_id, Wrote::Noted).await?;
+    item_read::settle(tx, source_id, Compare::Noted).await?;
     Ok(outcome)
 }
 
@@ -525,7 +525,7 @@ pub async fn write_direct(
             Some(&entity),
         )
         .await?;
-        item_read::settle(&mut tx, &source_id, Wrote::Noted).await?;
+        item_read::settle(&mut tx, &source_id, Compare::Noted).await?;
         Ok::<(), SyncError>(())
     }
     .await;

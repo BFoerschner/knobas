@@ -245,7 +245,7 @@ pub async fn stand(
 }
 
 /// The unread items of the kinds `draws` names, of source `source_id`, by
-/// kind, tone and parent. From the kept counts and the marks.
+/// kind, tone and parent. From the kept counts of the items and the marks.
 async fn counts(
     pool: &PgPool,
     source_id: &str,

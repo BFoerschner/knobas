@@ -19,7 +19,8 @@ Beside [ADR-0063](0063-a-run-is-unread-until-opened-or-marked-and-counts-in-one-
 
 ## How the count stays off the items
 
-- `sync.kind_count` (`0111`) keeps how many items of a kind share their values at its state and parent paths. `sync.item_readable` keeps one narrow row per item with the hash of those values, and a mark carries the same hash. `knobas.item_read_count` keeps how many marks share a hash, moved by triggers on the marks. The unread items under a parent are then one kept count less the other, however many items and marks there are.
+- `sync.kind_count` (`0111`) keeps how many items of a kind share their values at its state and parent paths. `sync.item_readable` keeps one narrow row per item with the hash of those values, and a mark carries the same hash. The unread items under a parent are then the kept count of the items less the number of their marks, however many of either there are.
+- **The number of marks is stored**, in `knobas.item_read_count`, one row per source, kind and hash. Four statement triggers on `knobas.item_read` keep it, in the transaction of whatever wrote the marks: a press, an *Undo*, a run's last step, a removed source, a truncated table. Two things write it besides them. A restore loads the marks and their number from one archive, with the triggers off. A full sync counts the source's marks again as its last step, so a number that is ever wrong is right after the next one. Until then too high a number hides an unread item, from the bubble and from a list narrowed to *New* alike.
 - The unread items themselves are found by that hash, so marking 500 of 500,000 or listing the three new ones reads no other item's record.
 
 ## A run and a press
@@ -28,7 +29,7 @@ A run's transaction stays open across its network work (`docs/contract.md` secti
 
 ## When a mark goes
 
-With its item: expired, tombstoned by the adapter or swept, in the run that did it. One whose item the mirror holds nothing of goes with the source's next full sync, so the marks a backup brings back meet the mirror as it fills. A source removed with its items takes their marks.
+With its item: expired, tombstoned by the adapter or swept, in the run that did it. One whose item the mirror holds nothing of goes with the source's next full sync, so the marks a backup brings back meet the mirror as it fills. A source removed with its items takes their marks, those of a press it met too. A kind read for the first time has its marks compared, since no run noted its items before.
 
 ## Rejected
 

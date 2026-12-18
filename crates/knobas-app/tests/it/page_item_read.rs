@@ -413,13 +413,24 @@ async fn a_list_narrowed_to_the_unread_holds_one_the_source_does_not_send() {
     assert_eq!(drawn, unread);
     assert_eq!(read, unread);
 
-    // One the source does not know stands in the answer too, as drawn.
-    sqlx::query("delete from knobas.item_read where entity_id = $1")
-        .bind(&crowd[0])
-        .execute(&yard.pool)
-        .await
-        .unwrap();
-    unread.push(crowd[0].clone());
+    // One the source does not list as failed stands in the answer too, as the
+    // mirror has it. Not one of the crowd: their numbers say they started
+    // decades ago, and the page draws the last 30 minutes.
+    let mirrored: String = sqlx::query_scalar(
+        "update sync.item set payload = payload || '{\"state\": \"failed\"}'
+          where entity_id = (select entity_id from sync.live_item
+                              where source_id = 'yard' and kind = 'transfer'
+                                and payload->>'state' <> 'failed'
+                                and payload->'lane'->>'key' = 'lane-reefer'
+                              order by entity_id desc limit 1)
+         returning entity_id",
+    )
+    .fetch_one(&yard.pool)
+    .await
+    .unwrap();
+    let recount = knobas_sync::kind_count::recount(&yard.pool, "yard");
+    recount.await.unwrap();
+    unread.push(mirrored);
     unread.sort();
     let [drawn, read] = yard.new_rows(&address, None).await;
     assert_eq!(drawn, unread);
