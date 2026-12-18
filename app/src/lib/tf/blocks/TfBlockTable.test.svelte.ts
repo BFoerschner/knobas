@@ -185,7 +185,7 @@ test("a table's times and a span's words are said in the zone the view names, ea
     [["00:45", "today 00:45 Pacific/Auckland · today 12:45 here"], ["00:45:10", "today 00:45:10 Pacific/Auckland · today 12:45:10 here"]],
     [["yesterday 23:45", "yesterday 23:45 Pacific/Auckland · today 11:45 here"], ["yesterday 23:45:10", "yesterday 23:45:10 Pacific/Auckland · today 11:45:10 here"]],
   ]);
-  expect([...target.querySelectorAll(".tf-vt-span title")].map((one) => one.textContent)).toEqual([
+  expect([...target.querySelectorAll<HTMLElement>(".tf-span[title]")].map((one) => one.title)).toEqual([
     "00:45 to 00:50 Pacific/Auckland · 12:45 to 12:50 here",
     "yesterday 23:45 Pacific/Auckland · 11:45 here, to now, running",
   ]);

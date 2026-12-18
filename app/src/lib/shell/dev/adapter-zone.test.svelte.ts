@@ -64,8 +64,8 @@ test("the overview's tables and its call tree say UTC too, a cell from a start i
   expect(began.title).toBe(`${utc} UTC · ${here} here`);
   const started = shown()!.querySelector<HTMLTimeElement>(".tf-ctree time")!;
   expect(text(started)).toBe(clocks(started.dateTime).utc.slice(0, 5));
-  const span = shown()!.querySelector(".tf-vt-span title")!;
-  expect(text(span)).toMatch(/^\d\d:\d\d to \d\d:\d\d UTC · \d\d:\d\d to \d\d:\d\d here/);
+  const span = shown()!.querySelector<HTMLElement>(".tf-span[title]")!;
+  expect(span.title).toMatch(/^\d\d:\d\d to \d\d:\d\d UTC · \d\d:\d\d to \d\d:\d\d here/);
 });
 
 test("Step by step's clock times follow the zone, and the time since the run began says no clock", async () => {
