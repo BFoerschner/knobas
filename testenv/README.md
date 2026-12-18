@@ -3160,7 +3160,7 @@ minutes on the Mac, and piped through `tail` it shows nothing until it ends, so 
 frame, from a list's first draw to settled, that fails if a drawn row moves, grows, leaves, or has one come in above it. It
 runs a page five ways: the first visit, a return, a return after a sync, a sync while shown, and arriving by the launcher.
 Three fixture switches feed it: `?fake-late=<command>:<ms>,…` (`*:<ms>` for every command) answers each read that late, so
-it lands after the first draw; `?fake-hooks` puts `window.__fake` in the page (`corpus`, `endRuns`, `inboxNew`, `runNew`,
+it lands after the first draw; `?fake-hooks` puts `window.__fake` in the page (`corpus`, `endRuns`, `startSync`, `endSync`, `inboxNew`, `runNew`,
 `monitorDown`), so a trip adds rows and ends a run that changed something; and `?fake-real=<port>` sends every command to
 the app's own backend running with no window (`crates/knobas-app/examples/headless_ipc.rs`), so the built front end draws
 a real database in headless Chrome:

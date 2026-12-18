@@ -92,7 +92,8 @@ test("a wait over within 400 ms draws nothing; one that goes on draws from then"
 
 test("a wait that began before the bar's place opened counts from its own start", () => {
   vi.useFakeTimers();
-  const began = performance.now();
+  // The fake clock's own start.
+  const began = 0;
   later(300);
   view = mount(TfProgress, { target, props: { label: "Syncing Quay", since: began } });
   flushSync();
@@ -107,12 +108,35 @@ test("a wait that began before the bar's place opened counts from its own start"
   expect(drawn()).toBe(true);
 });
 
+test("one wait over and a newer one going waits anew: the bar follows the start it is given", () => {
+  vi.useFakeTimers();
+  const props = $state<Props>({ label: "Syncing 2 sources", since: 0, row: true });
+  view = mount(TfProgress, { target, props });
+  flushSync();
+  later(200);
+  // The older one ends at 200 ms; the one left began at 150.
+  props.since = 150;
+  flushSync();
+  later(300);
+  expect(drawn()).toBe(false);
+  later(50);
+  expect(drawn()).toBe(true);
+  props.since = 540;
+  flushSync();
+  expect(drawn()).toBe(false);
+  later(1_000);
+  expect(drawn()).toBe(true);
+  // One of several over, and another as old: the bar stays in the same frame.
+  props.since = 900;
+  flushSync();
+  expect(drawn()).toBe(true);
+});
+
 test("the row form is the track alone, its count read out by name", () => {
   const track = bar({ done: 12, total: 48, label: "Syncing Harbour yard", row: true });
 
   expect(track.getAttribute("aria-label")).toBe("Syncing Harbour yard");
   expect(track.getAttribute("aria-valuenow")).toBe("12");
-  expect(target.querySelector(".tf-prog")?.classList.contains("tf-prog-row")).toBe(true);
   expect(line()).toBeNull();
 });
 

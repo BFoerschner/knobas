@@ -37,14 +37,14 @@
 .tf-stg-h p:not(.tf-prog-n) { margin-top: 4px; color: var(--ink-2); font-size: calc(var(--t-md) * var(--fs)); max-width: 70ch; }
 /* A Settings page whose header carries actions: the title block on the left, `.tf-acts` on the right of its
    title line (#2284), laid out by the canonical header's rule in dialogs.css. */
+.tf-stg-hline { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.tf-stg-h .tf-acts { justify-content: flex-end; flex: none; }
 /* A source's line and its sync's bar share one cell (#3004), as tall as the taller: the bar takes the line's room while it
    is drawn, so nothing under the header moves as a sync starts or ends. */
 .tf-stg-subline { display: grid; max-width: 70ch; margin-top: 4px; min-height: 28px; }
 .tf-stg-subline > p, .tf-stg-subline > .tf-prog { grid-area: 1 / 1; min-width: 0; }
 .tf-stg-h .tf-stg-subline > p { margin-top: 0; }
 .tf-stg-subline:has(> .tf-prog) > p { visibility: hidden; }
-.tf-stg-hline { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
-.tf-stg-h .tf-acts { justify-content: flex-end; flex: none; }
 .tf-stg-sec { margin-top: 34px; }
 .tf-stg-sec h2 { font-size: calc(var(--t-lg) * var(--fs)); font-weight: 600; --fs: var(--size-head); letter-spacing: var(--ls-head); font-family: var(--head); --optical: auto; font-variation-settings: "wdth" 88; font-stretch: 88%; margin: 0 0 10px; }
 .tf-stg-p { font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink-2); margin: 0 0 12px; max-width: 72ch; line-height: 1.5; }

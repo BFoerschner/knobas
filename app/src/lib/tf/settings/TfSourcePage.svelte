@@ -634,9 +634,7 @@
     <div class="tf-stg-subline">
       <p>{sourceLine(source, adapter?.name ?? source.adapter_kind, status, now)}</p>
       {#if live !== undefined}
-        {#key live.run}
-          <TfProgress {...walkOfAll([live])} label="Syncing {name}" reading={runWords(live)} long={live.first} since={live.since} />
-        {/key}
+        <TfProgress {...walkOfAll([live])} label="Syncing {name}" reading={runWords(live)} long={live.first} since={live.since} />
       {/if}
     </div>
   </div>

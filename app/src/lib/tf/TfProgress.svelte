@@ -5,7 +5,7 @@
   where the reader asked for less motion.
 
   It draws nothing until the wait has run `WAIT_MS`, so a quick read flashes no bar. `since` is when the wait began,
-  where that was before this place opened; `long` is a wait knobas knows is long, which draws at once. The room it takes
+  where that was before this place opened, and a later one waits anew; `long` is a wait knobas knows is long, which draws at once. The room it takes
   is its place's to hold: nothing already drawn may move when it comes or goes. `row` is the track alone, for a row or a
   line with no room for words. `arrow` ends the track in an arrowhead, the update box's: there is somewhere to go. With no
   `label` nothing is measured now, and the track stands empty.
@@ -53,12 +53,16 @@
     arrow?: boolean;
   } = $props();
 
-  const left = untrack(() => (since === null ? WAIT_MS : WAIT_MS - (performance.now() - since)));
-  /** Whether the wait has run long enough to say so. */
-  let waited = $state(left <= 0);
+  const opened = performance.now();
+  /** When the bar is due. It moves with `since`: one wait over and a newer one going waits again. */
+  const due = $derived((since ?? opened) + WAIT_MS);
+  let clock = $state(opened);
+  // The time itself too: a start that moves to one already old enough keeps the bar, with no frame without it.
+  const waited = $derived(clock >= due || performance.now() >= due);
   $effect(() => {
-    if (left <= 0) return;
-    const timer = setTimeout(() => (waited = true), left);
+    const at = due;
+    if (untrack(() => waited)) return;
+    const timer = setTimeout(() => (clock = at), at - performance.now());
     return () => clearTimeout(timer);
   });
 
@@ -83,7 +87,7 @@
 </script>
 
 {#if long || waited}
-  <div class="tf-prog" class:tf-prog-row={row}>
+  <div class="tf-prog">
     <div
       class="tf-prog-track"
       class:tf-prog-any={walks}

@@ -20,8 +20,8 @@
   does not answer, the queue control says so by name (#2748, `waitingWords`):
   *1 write waits for Harbour yard*.
 
-  While a source syncs, one bar under *Sources* says how far (#3004): the sum of the walks of every source read as
-  syncing. It stands in the bar's bottom padding, over nothing, so nothing moves when it comes or goes. Nor do the readings
+  While a source syncs, one bar under *Sources* says how far (#3004): the sum of the walks of every source
+  syncing, a failed one tried again too. It stands in the bar's bottom padding, over nothing, so nothing moves when it comes or goes. Nor do the readings
   beside the healthy line: while a sync goes the line says so in the room of the words it has without one (`settled`),
   which stay in it unseen.
 
@@ -79,8 +79,8 @@
   const healthy = $derived(readings.filter((reading) => reading.fix === null));
   const failed = $derived(readings.filter((reading) => reading.fix !== null));
   const syncing = $derived(healthy.some((reading) => reading.tone === "info"));
-  /** The runs of the sources the line reads as syncing, and how far they are together. */
-  const going = $derived(healthy.filter((reading) => reading.tone === "info").flatMap((reading) => syncs.of(reading.id) ?? []));
+  /** The syncs under way, and how far they are together. */
+  const going = $derived(readings.flatMap((reading) => syncs.of(reading.id) ?? []));
   const walk = $derived(walkOfAll(going));
 </script>
 

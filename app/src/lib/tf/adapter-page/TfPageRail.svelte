@@ -137,7 +137,7 @@
             >
             {#if line.top}
               {@const run = syncs.of(line.source)}
-              {#if run !== undefined}{#key run.run}<TfProgress {...walkOfAll([run])} label="Syncing {line.label}" row long={run.first} since={run.since} />{/key}{/if}
+              {#if run !== undefined}<TfProgress {...walkOfAll([run])} label="Syncing {line.label}" row long={run.first} since={run.since} />{/if}
             {/if}
           </div>
         {/if}

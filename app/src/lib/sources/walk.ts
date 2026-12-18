@@ -1,6 +1,6 @@
 /**
- * A run's outer walk (#1379), as a source's settings page (#1384) reads it.
- * The first-run wizard drew it too until ux31 removed the wizard.
+ * A run's outer walk (#1379), as every bar of a running sync reads it
+ * (`tf/sync-runs.svelte.ts`, #3004).
  */
 import type { SyncProgress } from "../ipc/sources";
 

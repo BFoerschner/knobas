@@ -73,6 +73,14 @@ test("a source that never finished a sync is on its first, and a run it can't jo
   expect(runs.of("yard")).toBeUndefined();
 });
 
+test("a run that ended before it could be joined is let go", async () => {
+  const { runs } = reader(() => Promise.resolve(null));
+  runs.heard(row("yard", true, 7));
+  expect(runs.of("yard")).toBeDefined();
+  await Promise.resolve();
+  expect(runs.of("yard")).toBeUndefined();
+});
+
 test("two sources at once are two runs, and one bar for the sum of their walks", () => {
   const { joins, runs } = reader();
   runs.heard(row("yard", true, 7));

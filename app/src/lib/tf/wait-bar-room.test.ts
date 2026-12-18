@@ -32,6 +32,12 @@ test("the status bar's and a rail row's bar stand out of the row, over its paddi
   expect(decls(sheet("blocks.css"), ".tf-prl-row > .tf-prog")).toMatchObject({ position: "absolute", "pointer-events": "none" });
 });
 
+test("beside a failure on a narrow window the status line keeps its room at rest as during a sync", () => {
+  const narrow = /@media \(max-width: 1150px\) \{([\s\S]*?\})\s*\}/.exec(sheet("narrow.css"))?.[1] ?? "";
+  expect(decls(narrow, ".tf-status:has(.tf-bad) > .tf-healthy")).toEqual({ "min-width": "130px" });
+  expect(narrow).not.toMatch(/tf-syncing|display/);
+});
+
 test("a source's header line and its sync's bar share one cell, the line keeping its room while the bar is drawn", () => {
   const css = sheet("settings.css");
   // The track, the gap and the line of words: 4 + 6 + 18.

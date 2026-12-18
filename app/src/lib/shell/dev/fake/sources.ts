@@ -444,7 +444,6 @@ const FIXTURE_DB_STATS = {
   newest_synced_at: SYNCED_AT,
 };
 
-/** `sync_status` for one fixture source, derived from its last run. */
 /** The runs under way: each source's run, and whether it is its first (#3004). */
 const UNDER_WAY = new Map<string, { run_id: number; first: boolean }>();
 /** The sources whose run {@link endFakeSync} ended: they have synced from then on. */
@@ -482,6 +481,7 @@ function watchSync(args: Record<string, unknown>): number | null {
   return run.run_id;
 }
 
+/** `sync_status` for one fixture source, derived from its last run, or the one under way. */
 function fakeStatus(source: (typeof FIXTURE_SOURCES)[number]): SourceSyncStatus {
   const run = UNDER_WAY.get(source.id);
   return {
@@ -878,10 +878,16 @@ function syncAll(): number[] {
   const on = FIXTURE_SOURCES.filter((source) => source.enabled && !signInFails(source.health.state));
   // Past every fixture's last run, which `sync_status` answers: a press must wait for each run's own ending.
   const runs = on.map((source, index) => ({ source, run_id: 291 + index }));
-  for (const { source, run_id } of runs) bridge?.emit("sync:state", { ...fakeStatus(source), running: true, run_id });
+  for (const { source, run_id } of runs) {
+    UNDER_WAY.set(source.id, { run_id, first: false });
+    bridge?.emit("sync:state", fakeStatus(source));
+  }
   if (!new URLSearchParams(location.search).has("fake-sync-held")) {
     setTimeout(() => {
-      for (const { source, run_id } of runs) bridge?.emit("sync:state", { ...fakeStatus(source), run_id });
+      for (const { source, run_id } of runs) {
+        UNDER_WAY.delete(source.id);
+        bridge?.emit("sync:state", { ...fakeStatus(source), run_id });
+      }
     }, 4000);
   }
   return runs.map((run) => run.run_id);

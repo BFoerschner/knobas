@@ -4,12 +4,22 @@
  * nothing, and what stood before a bar stands the same with it and after it.
  */
 import { flushSync } from "svelte";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { endFakeSync, startFakeSync } from "./fake/sources";
-import { advanceWatch, fakeClock, openPage, openYard, text, until, usePageHarness, YARD } from "./page-harness";
+import { advanceWatch, drawnRows, NOON, openPage, text, until, usePageHarness, YARD } from "./page-harness";
 
 usePageHarness();
+
+/** The harness's fake clock with `performance` on it: a bar's wait is timed from a run's start, and both must be one clock. */
+function oneClock() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"], now: NOON });
+}
+async function openYard() {
+  oneClock();
+  await openPage(YARD);
+  await until(() => drawnRows().length === 39, "the table never drew");
+}
 
 const footer = () => document.querySelector<HTMLElement>("footer.tf-status")!;
 const footBar = () => footer().querySelector<HTMLElement>(":scope > .tf-prog [role=progressbar]");
@@ -88,7 +98,7 @@ test("the status bar's line keeps the words it had, unseen, under a sync's, so w
 });
 
 test("what a source's last sync left out stays on its page while the next one runs", async () => {
-  fakeClock();
+  oneClock();
   await openPage("#/settings/source/jira");
   const said = () => text(document.querySelector(".tf-stg-said"));
   await until(() => said() !== "", "the line on what was left out never drew");
@@ -97,6 +107,28 @@ test("what a source's last sync left out stays on its page while the next one ru
   await advanceWatch(400);
   expect(document.querySelector(".tf-stg-subline > .tf-prog")).not.toBeNull();
   expect(said()).toBe(before);
+});
+
+test("a short sync beside a longer one's end draws nothing of its own in the status bar", async () => {
+  await openYard();
+  startFakeSync("a-yard");
+  await advanceWatch(150);
+  startFakeSync("b-quay");
+  await advanceWatch(50);
+  endFakeSync("a-yard");
+  await advanceWatch(250);
+  expect(bars()).toBe(0);
+  endFakeSync("b-quay");
+  await advanceWatch(1_000);
+  expect(bars()).toBe(0);
+});
+
+test("a source whose sign-in failed shows its sync in the status bar's bar too", async () => {
+  await openYard();
+  startFakeSync("teamcity");
+  await advanceWatch(400);
+  expect(text(footer().querySelector(".tf-bad"))).toContain("sign-in failed");
+  expect(footBar()!.getAttribute("aria-valuemax")).toBe("300");
 });
 
 test("a first sync is known to be long, so its bars draw at once", async () => {
@@ -108,7 +140,7 @@ test("a first sync is known to be long, so its bars draw at once", async () => {
 });
 
 test("a page with nothing to draw yet says how far its source's first sync is, last on the page, until its view draws", async () => {
-  fakeClock();
+  oneClock();
   let answer: (() => void) | null = null;
   const held = new Promise<void>((resolve) => (answer = resolve));
   await openPage(YARD, (handlers) => ({
@@ -135,10 +167,14 @@ test("a page with nothing to draw yet says how far its source's first sync is, l
 });
 
 test("a source's settings page draws the run in the header line's own cell, with its words", async () => {
-  fakeClock();
+  oneClock();
   await openPage("#/settings/source/a-yard");
   const cell = () => document.querySelector<HTMLElement>(".tf-stg-h .tf-stg-subline");
   await until(() => cell() !== null, "the source's page never drew");
+  // Synced once, so its line reads the same before and after the run under test.
+  startFakeSync("a-yard");
+  endFakeSync("a-yard");
+  flushSync();
   const line = text(cell());
   startFakeSync("a-yard");
   await advanceWatch(400);

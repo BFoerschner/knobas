@@ -111,11 +111,11 @@ export function sourceReadings(
  * The healthy readings as one line, past the two the bar has room to name:
  * *5 synced, oldest 4 min ago*. The oldest sync is the one age worth keeping,
  * because it says whether anything has gone stale. While a run goes it leads,
- * *5 syncing* (F-645, #3004), since
- * what is happening now is what the bar is looked at for and the page's rows say
- * the same. Two that both sync are one line too, over their one bar. `text` is the part that has
- * to fit and `rest` what may drop out of sight. `null` for any other two or fewer,
- * which the bar names one by one.
+ * *5 syncing* (F-645, #3004), since what is happening now is what the bar is
+ * looked at for and the page's rows say the same. Two that both sync are one
+ * line too, over their one bar. `text` is the part that has to fit and `rest`
+ * what may drop out of sight. `null` for any other two or fewer, which the bar
+ * names one by one.
  *
  * A source synced by hand counts in neither *N synced* nor *oldest*: its age
  * is when it was last pressed, and a week-old press would make the scheduled

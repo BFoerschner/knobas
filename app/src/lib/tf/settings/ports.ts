@@ -2,8 +2,8 @@
  * The commands Settings reads and writes, injectable so a component test
  * needs no Tauri bridge: `SettingsPorts` for Sources and a source's page
  * (#830), `SectionPorts` for the other sections (#831). Every one of them
- * already existed, but for `watch_sync`, which #1384 added for the run in
- * flight on a source's page.
+ * already existed. The run in flight on a source's page comes from the
+ * window's one reader (`sync-runs.svelte.ts`).
  */
 import { listen as tauriListen } from "@tauri-apps/api/event";
 

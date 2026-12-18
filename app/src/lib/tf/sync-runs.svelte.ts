@@ -19,7 +19,7 @@ export interface SyncRun {
   readonly source: string;
   /** Its `sync_run.id`; `null` until one is known. */
   readonly run: number | null;
-  /** The source has never finished a sync: known to be long, so its bar draws at once. */
+  /** The source has never finished a run, a failed one included: known to be long, so its bar draws at once. */
   readonly first: boolean;
   /** When the window heard it start (`performance.now()`). */
   readonly since: number;
@@ -67,8 +67,11 @@ export function createSyncRuns(join: JoinRun = bridgeJoin, now: () => number = (
       if (message.phase === "finished" || message.phase === "failed") return drop(source);
       runs = { ...runs, [source]: { ...held, said: { items: message.items, elapsedMs: message.elapsed_ms, walk: walkAfter(held.said?.walk ?? null, message) } } };
     };
-    // A run it could not join is drawn all the same, as one with no count: `sync:state` still says when it ends.
-    void join(source, hear, stop.signal).catch(() => {});
+    // Nothing to join: the run ended before the ask. One it could not join is drawn all the same, as one with no count:
+    // `sync:state` still says when it ends.
+    void join(source, hear, stop.signal).then((joined) => {
+      if (joined === null && !stop.signal.aborted) drop(source);
+    }, () => {});
   }
 
   return {

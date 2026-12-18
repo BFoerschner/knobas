@@ -344,10 +344,11 @@
       <h2 id="tf-ctl-wait" class="tf-pane-h">A long wait's bar</h2>
       <TfProgress done={62_000} total={148_000} label="Reading the items again" long />
       <TfProgress label="Reading the files" reading="No total yet: the track walks" long />
-      <p class="tf-dlg-note">A row holds the track alone. An arrowhead at its end says there is somewhere to go, as in the update box.</p>
+      <TfProgress label="Waiting" reading="Drawn once its wait had run 400 ms, as any wait not known to be long" />
+      <h2 class="tf-pane-h">In a row, the track alone</h2>
       <TfProgress done={120} total={300} label="Syncing a source" row long />
+      <h2 class="tf-pane-h">With an arrowhead, somewhere to go</h2>
       <TfProgress done={41} total={89} label="Downloading an update" row arrow long />
-      <p class="tf-dlg-note">A bar draws once its wait has run 400 ms, and at once where the wait is known to be long.</p>
     </section>
 
     <TfForm block={specimenForm} host={specimenHost} />
