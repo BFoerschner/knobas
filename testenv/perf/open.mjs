@@ -149,7 +149,7 @@ const PLACES = [
   { name: "monitors", start: "#/time", press: nav("monitors"), hash: "#/monitors", useful: ".tf-mon-state", min: 5, away: "time" },
   // Assets by its nav entry (2026-11-19, Björn: "can you enable assets again in ux21?"): the estate's first column drawn,
   // and an asset pressed in it, usable once the level it holds is drawn beside it (the perf estate's root, its eight
-  // hypervisors under it, which `perf-estate.mjs` imports, #2763).
+  // hypervisors under it, which `perf-estate.mjs` imports, #2763, beside a second root, so `#/assets` opens none by itself).
   { name: "assets", start: "#/time", press: nav("assets"), hash: "#/asset", useful: "ol.col button.row", min: 1, away: "time" },
   // A VM holding 300 containers (the perf estate's first): its column drawn whole, since a 300-row column that windowed
   // dropped to 48 fps scrolling at CPU 6x.

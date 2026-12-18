@@ -2,12 +2,15 @@
 // containers on the first VM and 4 on every other, 2,705 assets, imported through the running windowless backend's own
 // `apply_estate_import`. The saved scale database holds no asset, so without it the Assets places find nothing to press.
 // The ids, types, names and parents are those of the script in docs/decisions/2026-11-19-assets-has-a-nav-entry-again.md
-// (*Numbers*), so timings compare with the ones taken there. It previews first: on a copy that holds the estate already
-// it writes nothing, not even the import's line in the activity log.
+// (*Numbers*). `testenv/estate.json`, 20 assets, goes in before it, as it had for that note's numbers: with the perf
+// estate alone the tree has one root, the app opens a lone root by itself, and the open budget's `asset` place would
+// press a row that is open already and time nothing. It previews each file first: an estate the copy holds already is
+// not applied again, so a second run writes nothing, not even the import's line in the activity log.
 //
 //   node testenv/perf/perf-estate.mjs --port <backend port>
 //
 // Run it only against a backend on a copy of the saved home, never the original. Prints `perf-estate: ready` at the end.
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 /** The estate file, as an object. */
@@ -30,25 +33,29 @@ export function perfEstate() {
 }
 
 async function load(port) {
-  const estate = perfEstate();
-  const total = estate.assets.length;
-  const invoke = async (cmd) => {
+  const invoke = async (cmd, args) => {
     const answer = await fetch(`http://127.0.0.1:${port}/invoke`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ cmd, args: { file: JSON.stringify(estate), producer: "estate_file" } }),
+      body: JSON.stringify({ cmd, args }),
     }).then((r) => r.json());
     if ("err" in answer) throw new Error(`${cmd}: ${JSON.stringify(answer.err)}`);
     return answer.ok;
   };
-  if ((await invoke("preview_estate_import")).new.length === 0) {
-    console.log(`perf-estate: all ${total} assets are there already`);
-  } else {
-    const { assets_created } = await invoke("apply_estate_import");
-    console.log(`perf-estate: imported ${assets_created} assets`);
-    const missing = (await invoke("preview_estate_import")).new.length;
-    if (missing) throw new Error(`${missing} of ${total} assets are still missing after the import`);
+  for (const file of [readFileSync(new URL("../estate.json", import.meta.url), "utf8"), JSON.stringify(perfEstate())]) {
+    const args = { file, producer: "estate_file" };
+    const { name, assets } = JSON.parse(file);
+    if ((await invoke("preview_estate_import", args)).new.length === 0) {
+      console.log(`perf-estate: ${name} is there already, ${assets.length} assets`);
+      continue;
+    }
+    const { assets_created } = await invoke("apply_estate_import", args);
+    console.log(`perf-estate: imported ${assets_created} assets of ${name}`);
+    const missing = (await invoke("preview_estate_import", args)).new.length;
+    if (missing) throw new Error(`${missing} entries of ${name} are still missing after the import`);
   }
+  const roots = (await invoke("asset_tree", {})).length;
+  if (roots < 2) throw new Error(`the tree has ${roots} asset at its top: the app opens a lone root by itself, and the budgets' \`asset\` place would press what is open already`);
   console.log("perf-estate: ready");
 }
 

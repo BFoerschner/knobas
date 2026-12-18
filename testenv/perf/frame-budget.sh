@@ -13,8 +13,8 @@
 # pipelines are short, and its own query engine's tasks fall in the scroll, so it holds no line for them.
 #
 # --real <port>  the windowless backend on a real database (examples/headless_ipc.rs) instead of the fixture at
-#                scale (?fake-scale); the budget's "real" lines then apply. The perf estate is imported into it first
-#                (`perf-estate.mjs`, #2763), for the long asset column
+#                scale (?fake-scale); the budget's "real" lines then apply. An asset tree is imported into it first
+#                (`perf-estate.mjs`, #2763), for the long column of `--only assets-column` and the scrollers' audit
 # --sizes        the pages run again at these sizes, at 4x and 6x, against the same lines (the sizes pass, 2026-11-15):
 #                by default a 4K screen at 200 % (1920x1080@2, the most device pixels) and a 1440p screen at 125 %
 #                (2560x1440@1.25, the most CSS pixels at a fractional scale); `none` runs 1440x868@1 alone
@@ -37,7 +37,7 @@ while [ $# -gt 0 ]; do
     --all) only=""; shift ;;
     --out) out=$2; shift 2 ;;
     --sizes) sizes=$2; shift 2 ;;
-    *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 out=${out:-$(mktemp -d "${TMPDIR:-/tmp}/knobas-frame-budget.XXXXXX")}
