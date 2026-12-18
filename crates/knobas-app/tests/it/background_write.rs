@@ -132,6 +132,7 @@ fn descriptor() -> SourceDescriptor {
             full_sync_exhaustive: true,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         }],
         config_schema: json!({"type": "object", "properties": {}}),
         payload_paths: Vec::new(),

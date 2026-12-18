@@ -993,6 +993,7 @@ mod tests {
             full_sync_exhaustive: true,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         };
         let at = |key: &str| vec![PayloadPath::of([key])];
         let parent = vec![ParentPath {
@@ -1311,6 +1312,7 @@ mod tests {
             full_sync_exhaustive: true,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         });
         let monitor = KindPaths {
             kind: "monitor".into(),
@@ -1347,6 +1349,7 @@ mod tests {
             full_sync_exhaustive: true,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         };
         d.entity_kinds.push(info("ticket"));
         let at = |key: &str| vec![PayloadPath::of([key])];
@@ -1406,6 +1409,7 @@ mod tests {
                 full_sync_exhaustive: true,
                 refreshes: true,
                 title_stays_in_mirror: false,
+                searchable: true,
             });
             let at = |key: &str| vec![PayloadPath::of([key])];
             d.payload_paths.push(KindPaths {

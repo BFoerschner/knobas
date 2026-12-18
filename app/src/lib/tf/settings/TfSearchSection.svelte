@@ -4,6 +4,10 @@
   kept, so it draws at once and writes behind, as Settings › Docs' boxes do; a write that fails puts the box back and
   says so. *Titles* matches names and keys whatever is set here.
 
+  *Kept out of search* (#3051) names, for each source whose adapter declares kinds not searchable, those kinds by their
+  plural label: their items are synced and open as any other, and search never finds them (#3050). A source that keeps
+  every kind in adds no line, and with none such the section is not drawn.
+
   *File contents kept on this computer* is the one control that changes what is kept: the bound on the file text, the
   text kept against it, how many repositories are read, and *Read every repository again*. Read again as the files
   pass reports each repository (`code:files`).
@@ -195,6 +199,18 @@
     {#if refused !== null}<p class="tf-stg-p tf-stg-errt" role="status">{refused}</p>{/if}
   {/if}
 </section>
+{#if settings !== null && settings.kept_out.length > 0}
+  <section class="tf-stg-sec" aria-label="Kept out of search">
+    <h2>Kept out of search</h2>
+    <p class="tf-stg-p">These are synced and open as usual. Search never finds them.</p>
+    {#each settings.kept_out as kept (kept.source)}
+      <div class="tf-stg-row">
+        <span class="tf-stg-l">{kept.source}</span>
+        <div class="tf-stg-c"><p class="tf-stg-p">{kept.kinds.join(", ")}</p></div>
+      </div>
+    {/each}
+  </section>
+{/if}
 {#if settings !== null && status !== null}
   {@const now = settings}
   <section class="tf-stg-sec" aria-label="File contents kept on this computer">

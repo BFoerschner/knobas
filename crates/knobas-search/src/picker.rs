@@ -63,6 +63,8 @@ enum How {
 #[derive(Clone, Debug)]
 struct Atom {
     needle: String,
+    /// The needle lower case: what a business key's value is compared with.
+    lowered: String,
     how: How,
     negated: bool,
 }
@@ -70,6 +72,18 @@ struct Atom {
 impl Atom {
     fn letters(&self) -> usize {
         self.needle.chars().count()
+    }
+
+    /// Whether this word finds `value`, a business key's value (lower
+    /// case), as one word is found by its start (#3063): typed whole or
+    /// begun, `^word$` whole, never by a piece inside it, loosely or by
+    /// its end.
+    fn starts_value(&self, value: &str) -> bool {
+        match self.how {
+            How::Exact => value == self.lowered,
+            How::Suffix => false,
+            How::Fuzzy | How::Substring | How::Prefix => value.starts_with(&self.lowered),
+        }
     }
 
     /// Read loosely: a plain word of [`LOOSE_FROM`] letters and more.
@@ -85,6 +99,10 @@ pub struct Typed {
     atoms: Vec<Atom>,
     /// The letters of the words not left out.
     letters: usize,
+    /// Two words and more, none left out or marked, lower case and joined
+    /// by a space: what a business key's value with a space in it begins
+    /// (`customer: Smith, John`, #3063).
+    joined: Option<String>,
 }
 
 /// A token shaped like a key: a ticket's (`PAY-231`), a `#` and digits, or
@@ -148,6 +166,7 @@ impl Typed {
             };
             if !needle.is_empty() {
                 atoms.push(Atom {
+                    lowered: needle.to_lowercase(),
                     needle,
                     how,
                     negated,
@@ -159,7 +178,22 @@ impl Typed {
             .filter(|atom| !atom.negated)
             .map(Atom::letters)
             .sum();
-        (letters > 0).then_some(Self { atoms, letters })
+        let joined = (atoms.len() > 1
+            && atoms
+                .iter()
+                .all(|atom| !atom.negated && matches!(atom.how, How::Fuzzy | How::Substring)))
+        .then(|| {
+            atoms
+                .iter()
+                .map(|atom| atom.lowered.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        (letters > 0).then_some(Self {
+            atoms,
+            letters,
+            joined,
+        })
     }
 
     /// The letters typed, the words left out not counted.
@@ -198,7 +232,84 @@ impl Typed {
             return false;
         }
         let mut matcher = Matcher::from_patterns(&self.patterns(None), &Config::default());
-        matcher.match_one(title, 0).is_some() && self.solid_fit(title, false)
+        let Some(keys) = crate::business_key::title_keys(title) else {
+            return matcher.match_one(title, 0).is_some() && self.solid_fit(title, false);
+        };
+        (matcher.match_one(&keys.bare, 0).is_some()
+            && self.solid_fit(&keys.bare, false)
+            && !self.leaves_out(&keys.values))
+            || self.value_fit(&keys.bare, &keys.values).is_some()
+    }
+
+    /// Whether a word left out begins one of `values` (#3063).
+    fn leaves_out<V: AsRef<str>>(&self, values: &[V]) -> bool {
+        self.atoms.iter().any(|atom| {
+            atom.negated && values.iter().any(|value| atom.starts_value(value.as_ref()))
+        })
+    }
+
+    /// A name found by a business key's value (#3063): at least one typed
+    /// word begins one of `values`, every other word is in `bare` (the
+    /// name with its values taken out) as the solid pass reads it, and no
+    /// word left out is in either. Its score: each value's word scored
+    /// against the value alone, and the other words against `bare`.
+    fn value_fit<V: AsRef<str>>(&self, bare: &str, values: &[V]) -> Option<u16> {
+        if values.is_empty() || self.leaves_out(values) {
+            return None;
+        }
+        // The words typed together begin one value: a value with a space.
+        if let Some(joined) = &self.joined
+            && values
+                .iter()
+                .any(|value| value.as_ref().starts_with(joined.as_str()))
+        {
+            return Some(u16::try_from(16 * (self.letters + 1)).unwrap_or(u16::MAX));
+        }
+        let config = Config::default();
+        let mut score: u16 = 0;
+        let mut by_value = false;
+        let mut rest: Vec<&Atom> = Vec::new();
+        for atom in self.positive() {
+            match values
+                .iter()
+                .map(AsRef::as_ref)
+                .find(|value| atom.starts_value(value))
+            {
+                Some(value) => {
+                    by_value = true;
+                    let mut one = Matcher::from_patterns(&[pattern(atom, None)], &config);
+                    let found = one.match_one(value, 0).map_or(0, |found| found.score);
+                    score = score.saturating_add(found);
+                }
+                None => rest.push(atom),
+            }
+        }
+        if !by_value {
+            return None;
+        }
+        if !rest.is_empty() {
+            let patterns: Vec<Pattern> = rest.iter().map(|atom| pattern(atom, None)).collect();
+            let mut matcher = Matcher::from_patterns(&patterns, &config);
+            let found = matcher.match_one(bare, 0)?;
+            if self.letters < LOOSE_FROM
+                && !rest.iter().all(|atom| starts_a_word(bare, &atom.needle))
+            {
+                return None;
+            }
+            score = score.saturating_add(found.score);
+        }
+        // A word left out is in `bare` nowhere.
+        for atom in self.atoms.iter().filter(|atom| atom.negated) {
+            let held = Atom {
+                negated: false,
+                ..atom.clone()
+            };
+            let mut matcher = Matcher::from_patterns(&[pattern(&held, None)], &config);
+            if matcher.match_one(bare, 0).is_some() {
+                return None;
+            }
+        }
+        Some(score)
     }
 
     /// The matched letters of `title` as pairs of start and end in UTF-16
@@ -457,9 +568,15 @@ struct Kept {
 
 /// D5 over `titles`: the solid rows, then the loose, then one typo, each kind
 /// (`kind_of`) capped, the rows `keep` refuses left out before any cap.
+/// `values` is empty, or beside `titles` each name's business keys' values
+/// (#3063), which `titles` holds without: a row is solid too where a typed
+/// word begins one of its values and the other words are in its title
+/// ([`Typed::value_fit`]), and a value is read neither loosely nor with a
+/// typo.
 fn pick_over(
     typed: &Typed,
     titles: &[String],
+    values: &[Box<[Box<str>]>],
     kind_of: &dyn Fn(usize) -> usize,
     keep: &dyn Fn(usize) -> bool,
     rules: &Rules,
@@ -473,20 +590,43 @@ fn pick_over(
     let mut is_solid = vec![false; titles.len()];
     let mut solid = 0_usize;
 
+    let values_of = |index: usize| values.get(index).map_or(&[][..], |held| &held[..]);
     let mut matcher = Matcher::from_patterns(&typed.patterns(None), &config);
+    let mut found_solid: Vec<(u32, u16)> = Vec::new();
     for found in matcher.match_list(titles) {
         let index = found.index as usize;
-        if !keep(index) || !typed.solid_fit(&titles[index], rules.anywhere) {
+        if !keep(index)
+            || !typed.solid_fit(&titles[index], rules.anywhere)
+            || typed.leaves_out(values_of(index))
+        {
             continue;
         }
         is_solid[index] = true;
+        found_solid.push((found.index, found.score));
+    }
+    // The names a typed word finds by a business key's value, among the
+    // frizbee's rows by score, the newest first among equal ones.
+    let by_value = found_solid.len();
+    for (index, held) in values.iter().enumerate() {
+        if held.is_empty() || is_solid[index] || !keep(index) {
+            continue;
+        }
+        if let Some(score) = typed.value_fit(&titles[index], held) {
+            is_solid[index] = true;
+            found_solid.push((u32::try_from(index).unwrap_or(u32::MAX), score));
+        }
+    }
+    if found_solid.len() > by_value {
+        found_solid.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    }
+    for (index, score) in found_solid {
         solid += 1;
-        let held = solid_of.entry(kind_of(index)).or_default();
+        let held = solid_of.entry(kind_of(index as usize)).or_default();
         if *held < rules.solid_a_kind {
             *held += 1;
             out.push(Kept {
-                index: found.index,
-                score: found.score,
+                index,
+                score,
                 loose: false,
             });
         }
@@ -528,7 +668,8 @@ fn pick_over(
             if f64::from(m.score) < best * FLOOR {
                 break;
             }
-            if is_solid[index] || taken[index] || !keep(index) {
+            if is_solid[index] || taken[index] || !keep(index) || typed.leaves_out(values_of(index))
+            {
                 continue;
             }
             looked += 1;
@@ -796,7 +937,7 @@ pub fn rank(text: &str, haystacks: &[String]) -> Vec<Ranked> {
         loose_a_kind: LOOSE_A_KIND,
         anywhere: true,
     };
-    pick_over(&typed, haystacks, &|_| 0, &|_| true, &rules)
+    pick_over(&typed, haystacks, &[], &|_| 0, &|_| true, &rules)
         .into_iter()
         .map(|kept| Ranked {
             index: kept.index,
@@ -873,19 +1014,93 @@ pub fn rank_held(held: &std::sync::Mutex<HeldLists>, id: &str, text: &str) -> Op
 
 /// The names held: parallel to `titles`, which frizbee reads, one record a
 /// row, newest first (`item_updated_at` descending, nulls last, then the
-/// id), so frizbee's order among equal scores is the newest first.
-#[derive(Default)]
+/// id, [`newest_first`]), so frizbee's order among equal scores is the
+/// newest first.
+#[derive(Clone, Default)]
 struct Names {
+    /// Each row's title, a business key's values taken out ([`named`]).
     titles: Vec<String>,
+    /// Each row's business keys' values, lower case: none for most rows
+    /// (#3063).
+    values: Vec<Box<[Box<str>]>>,
     ids: Vec<String>,
     /// Each row's kind, an index into `kinds`.
     kind: Vec<u16>,
     kinds: Vec<Arc<str>>,
     source: Vec<Arc<str>>,
+    /// Each row's date, which places it in the order (#3053).
+    dates: Vec<Option<chrono::DateTime<chrono::Utc>>>,
+    /// The sources the rows are of, each once: what a row read again shares.
+    sources: Vec<Arc<str>>,
+}
+
+impl Names {
+    /// Where the row `(date, id)` is, or would be, in the order.
+    fn place(&self, date: Option<chrono::DateTime<chrono::Utc>>, id: &str) -> usize {
+        let (dates, ids) = (&self.dates, &self.ids);
+        let mut low = 0;
+        let mut high = ids.len();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if newest_first((dates[middle], &ids[middle]), (date, id)) == std::cmp::Ordering::Less {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+
+    /// The index of `kind`, numbered on where it is new.
+    fn kind_index(&mut self, kind: &str) -> u16 {
+        if let Some(index) = self.kinds.iter().position(|held| **held == *kind) {
+            return u16::try_from(index).unwrap_or(u16::MAX);
+        }
+        self.kinds.push(Arc::from(kind));
+        u16::try_from(self.kinds.len() - 1).unwrap_or(u16::MAX)
+    }
+
+    /// Hold `row` last, its business keys' values taken out of its title
+    /// ([`named`]): rows pushed in the order of [`newest_first`].
+    fn push(&mut self, row: NameRow) {
+        let kind = self.kind_index(&row.kind);
+        let source = self.source_of(&row.source_id);
+        let (title, values) = named(row.title);
+        self.ids.push(row.entity_id);
+        self.kind.push(kind);
+        self.source.push(source);
+        self.titles.push(title);
+        self.values.push(values);
+        self.dates.push(row.item_updated_at);
+    }
+
+    /// `source`, shared with the rows already of it.
+    fn source_of(&mut self, source: &str) -> Arc<str> {
+        if let Some(held) = self.sources.iter().find(|held| ***held == *source) {
+            return Arc::clone(held);
+        }
+        let source: Arc<str> = Arc::from(source);
+        self.sources.push(Arc::clone(&source));
+        source
+    }
+}
+
+/// The names' order: the newest first, a row without a date after every
+/// row with one, then the id.
+fn newest_first(
+    a: (Option<chrono::DateTime<chrono::Utc>>, &str),
+    b: (Option<chrono::DateTime<chrono::Utc>>, &str),
+) -> std::cmp::Ordering {
+    match (a.0, b.0) {
+        (Some(x), Some(y)) => y.cmp(&x).then_with(|| a.1.cmp(b.1)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.1.cmp(b.1),
+    }
 }
 
 /// What a [`Picker`] holds between reloads.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Held {
     names: Names,
     /// The words the mirror holds, sorted (D10): empty until the words'
@@ -894,31 +1109,58 @@ struct Held {
     /// The projects the tickets held are numbered under, read off their ids
     /// (`crate::typed_key`): what makes `pay 123` the key `PAY-123`.
     projects: crate::typed_key::Projects,
+    /// The snapshot the names were read in (`pg_current_snapshot()`, as
+    /// text): the next reload reads the items changed since (#3053).
+    /// `None` until a read, and for a picker a test filled.
+    seen: Option<String>,
+    /// The word list's mark as `words` were read: which transaction marked
+    /// it whole (`sync.word_whole`'s `xmin`, as text), `None` where it was
+    /// not whole. A list emptied and read again (`0116`'s flip, `0118`) is
+    /// marked anew, and a reload that finds another mark reads whole, so no
+    /// word the list lost stays held.
+    words_mark: Option<String>,
 }
 
 impl Held {
-    fn new(names: Names, words: Vec<String>) -> Self {
-        let projects = crate::typed_key::Projects::of_ids(
-            names
-                .ids
-                .iter()
-                .zip(&names.kind)
-                .filter(|(_, kind)| *names.kinds[usize::from(**kind)] == *"ticket")
-                .map(|(id, _)| id.as_str()),
-        );
+    fn new(
+        names: Names,
+        words: Vec<String>,
+        seen: Option<String>,
+        words_mark: Option<String>,
+    ) -> Self {
+        let projects = projects_of(&names);
         Self {
             names,
             words,
             projects,
+            seen,
+            words_mark,
         }
     }
+}
+
+/// The projects `names`' tickets are numbered under.
+fn projects_of(names: &Names) -> crate::typed_key::Projects {
+    crate::typed_key::Projects::of_ids(
+        names
+            .ids
+            .iter()
+            .zip(&names.kind)
+            .filter(|(_, kind)| *names.kinds[usize::from(**kind)] == *"ticket")
+            .map(|(id, _)| id.as_str()),
+    )
 }
 
 /// What one reload read: logged as the fills log.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Loaded {
+    /// The names held after it.
     pub names: usize,
+    /// The words held after it.
     pub words: usize,
+    /// The items it read: every one where it read the mirror whole, else
+    /// those changed since the reload before (#3053).
+    pub read: usize,
     pub millis: u64,
 }
 
@@ -926,8 +1168,9 @@ pub struct Loaded {
 ///
 /// A cheap clone: everything is behind one `Arc`. [`Self::default`] holds
 /// nothing and answers nothing, which is what a searcher without one does
-/// too. [`Self::reload`] builds the new names aside and swaps them in, so a
-/// search never waits on a reload.
+/// too. [`Self::reload`] builds the whole names aside and swaps them in, so
+/// a search never waits on a whole read; the items a run changed it merges
+/// in place, and a search waits for that merge, a few milliseconds.
 #[derive(Clone, Default)]
 pub struct Picker {
     held: Arc<RwLock<Arc<Held>>>,
@@ -973,7 +1216,13 @@ impl Picker {
         !self.held().names.titles.is_empty()
     }
 
-    /// Read every name of the mirror and its words, and swap them in (D3).
+    /// Read every name of the mirror and its words, and swap them in (D3);
+    /// once they are held, read only the items changed since the last read
+    /// and merge them in (#3053, migration `0115`, ADR-0070), every name
+    /// again where that is the cheaper or the only exact way (the words
+    /// newly whole, more than 20,000 changed items, a changed item not where
+    /// it was held). The changes read are then deleted: one picker reads a
+    /// database's changes, the app's.
     ///
     /// A request while a reload runs is kept and runs once after it: this
     /// call then returns at once with `None`, and the running one reads
@@ -1000,19 +1249,81 @@ impl Picker {
         let mut loaded = Loaded::default();
         while self.again.swap(false, Ordering::SeqCst) {
             let started = Instant::now();
-            let held = load(pool).await?;
+            // The items changed since the last read where there was one
+            // (#3053), the whole mirror where there was none or the changes
+            // say to read it whole.
+            let current = self.held();
+            let changes = match &current.seen {
+                Some(seen) => load_changed(pool, &current, seen).await?,
+                None => None,
+            };
+            drop(current);
+            let merged = changes.and_then(|changes| {
+                let read = changes.read;
+                self.merge(changes)
+                    .map(|(names, words)| (names, words, read))
+            });
+            let (names, words, read, seen) = match merged {
+                Some((names, words, read)) => (names, words, read, None),
+                None => {
+                    let held = load(pool).await?;
+                    let read = held.names.titles.len();
+                    let (names, words, seen) =
+                        (held.names.titles.len(), held.words.len(), held.seen.clone());
+                    self.swap_in(held);
+                    (names, words, read, seen)
+                }
+            };
+            let seen = seen.or_else(|| self.held().seen.clone());
             loaded = Loaded {
-                names: held.names.titles.len(),
-                words: held.words.len(),
+                names,
+                words,
+                read,
                 millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             };
-            let held = Arc::new(held);
-            match self.held.write() {
-                Ok(mut slot) => *slot = held,
-                Err(poisoned) => *poisoned.into_inner() = held,
+            // The changes read are kept no longer. Many of them, as a first
+            // sync of a source writes, leave as many dead rows that every
+            // reload would read past until autovacuum came: vacuumed now.
+            if let Some(seen) = seen {
+                let pruned = sqlx::query(PRUNE_SQL).bind(seen).execute(pool).await?;
+                if pruned.rows_affected() > PRUNED_VACUUM {
+                    sqlx::query("vacuum (analyze) sync.name_change")
+                        .execute(pool)
+                        .await?;
+                }
             }
         }
         Ok(Some(loaded))
+    }
+
+    /// Put `held` in place of what is held.
+    fn swap_in(&self, held: Held) {
+        let held = Arc::new(held);
+        let old = match self.held.write() {
+            Ok(mut slot) => std::mem::replace(&mut *slot, held),
+            Err(poisoned) => std::mem::replace(&mut *poisoned.into_inner(), held),
+        };
+        drop(old);
+    }
+
+    /// Merge `changes` into what is held, in place: the names and words held
+    /// after it, or `None` where a changed item is not where it was held,
+    /// and the mirror is to be read whole. Under the write lock, so a search
+    /// waits for the merge (a pass over the names, moving each, about a
+    /// millisecond on 300,000) rather than for a copy of every name; a
+    /// search that holds the names meanwhile costs that copy.
+    fn merge(&self, changes: Changes) -> Option<(usize, usize)> {
+        let mut slot = match self.held.write() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let plan = planned(&slot, changes)?;
+        let current =
+            Arc::try_unwrap(std::mem::take(&mut *slot)).unwrap_or_else(|held| (*held).clone());
+        let held = merged(current, plan);
+        let counts = (held.names.titles.len(), held.words.len());
+        *slot = Arc::new(held);
+        Some(counts)
     }
 
     /// The names `text` picks (D5), narrowed by `limits` before each raw
@@ -1040,6 +1351,7 @@ impl Picker {
         let kept = pick_over(
             &typed,
             &names.titles,
+            &names.values,
             &|index| usize::from(names.kind[index]),
             &keep,
             &rules,
@@ -1145,44 +1457,46 @@ impl Picker {
     pub fn holding(rows: &[(&str, &str, &str, &str)]) -> Self {
         let picker = Self::default();
         let mut names = Names::default();
-        let mut kinds: HashMap<String, u16> = HashMap::new();
         for (id, kind, source, title) in rows {
-            push_name(&mut names, &mut kinds, id, kind, source, title);
+            push_name(&mut names, id, kind, source, title);
         }
-        *picker.held.write().expect("a new lock") = Arc::new(Held::new(names, Vec::new()));
+        *picker.held.write().expect("a new lock") =
+            Arc::new(Held::new(names, Vec::new(), None, None));
         picker
     }
 }
 
 #[cfg(any(test, feature = "test-util"))]
-fn push_name(
-    names: &mut Names,
-    kinds: &mut HashMap<String, u16>,
-    id: &str,
-    kind: &str,
-    source: &str,
-    title: &str,
-) {
-    let next = u16::try_from(names.kinds.len()).unwrap_or(u16::MAX);
-    let index = *kinds.entry(kind.to_owned()).or_insert_with(|| {
-        names.kinds.push(Arc::from(kind));
-        next
+fn push_name(names: &mut Names, id: &str, kind: &str, source: &str, title: &str) {
+    names.push(NameRow {
+        entity_id: id.to_owned(),
+        kind: kind.to_owned(),
+        source_id: source.to_owned(),
+        title: title.to_owned(),
+        item_updated_at: None,
     });
-    let source = names
-        .source
-        .iter()
-        .rev()
-        .find(|held| ***held == *source)
-        .cloned()
-        .unwrap_or_else(|| Arc::from(source));
-    names.ids.push(id.to_owned());
-    names.kind.push(index);
-    names.source.push(source);
-    names.titles.push(title.to_owned());
+}
+
+/// A name as the picker holds it (#3063): the title with its business keys'
+/// values taken out, and the values, lower case. A title without keys is
+/// held as it is.
+fn named(title: String) -> (String, Box<[Box<str>]>) {
+    match crate::business_key::title_keys(&title) {
+        Some(keys) => (
+            keys.bare,
+            keys.values
+                .into_iter()
+                .map(String::into_boxed_str)
+                .collect(),
+        ),
+        None => (title, Box::default()),
+    }
 }
 
 /// The names' read (D3): every row of `sync.item`, its title, kind and
-/// source, off `item_ticket_brief_idx` as an index-only scan. Liveness is
+/// source, off `item_ticket_brief_idx` as an index-only scan, but a row of
+/// a kind its source keeps out of search (#3050, `sync.unsearchable_kinds`,
+/// migration `0116`), a hashed anti-join against a few rows. Liveness is
 /// not read here: the statement that reads the chosen rows drops what is
 /// withdrawn or switched off (D8).
 pub const NAMES_SQL: &str = names_sql!();
@@ -1190,7 +1504,9 @@ pub const NAMES_SQL: &str = names_sql!();
 macro_rules! names_sql {
     () => {
         "select i.entity_id, i.kind, i.source_id, i.title, i.item_updated_at
-  from sync.item i"
+  from sync.item i
+ where not exists (select from sync.unsearchable_kinds() u
+                    where u.source_id = i.source_id and u.kind = i.kind)"
     };
 }
 use names_sql;
@@ -1240,47 +1556,359 @@ pub const NAMES_PLAN_SQL: &str = concat!("explain (costs off) ", names_sql!());
 /// is a process, 31 to 37 ms to start on Björn's PC.
 pub const LOAD_PLANNING: &str = "select set_config('max_parallel_workers_per_gather', '0', true)";
 
+/// The read's transaction: one snapshot for every statement of it, which
+/// the next reload reads the changes since (#3053), and no write.
+const READ_IN_ONE_SNAPSHOT: &str = "set transaction isolation level repeatable read, read only";
+
+/// The snapshot a read is made in, as text.
+const SNAPSHOT_SQL: &str = "select pg_current_snapshot()::text";
+
+/// The items changed since the snapshot `$1` (migration `0115`): each once,
+/// with whether the picker held it then and its date then (its first
+/// change's), and its row now, none where it is gone or of a kind its
+/// source keeps out of search (#3050), which the picker holds no name of. A
+/// change is read when its transaction committed after `$1` was taken,
+/// whatever its number. Each changed item is probed by its key (a lateral
+/// read, `limit 1` so it is not joined back in): planned as a join, the
+/// kept-out kinds' anti-join was estimated at one row and every changed item
+/// was matched to every item by a filter, past fifteen minutes after a flip
+/// on 300,000 Orchestra items (issue-3063). `$2` is one past
+/// [`CHANGED_WHOLE`]: past it the names are read whole, so no more is read.
+pub const CHANGED_SQL: &str = changed_sql!();
+
+macro_rules! changed_sql {
+    () => {
+        "with kept_out as materialized (select u.source_id, u.kind from sync.unsearchable_kinds() u)
+select f.entity_id, f.was, f.was_updated_at, i.kind, i.source_id, i.title, i.item_updated_at
+  from (select distinct on (c.entity_id) c.entity_id, c.was, c.was_updated_at
+          from sync.name_change c
+         where not pg_visible_in_snapshot(c.xid, $1::pg_snapshot)
+         order by c.entity_id, c.seq) f
+  left join lateral (select x.kind, x.source_id, x.title, x.item_updated_at
+                       from sync.item x
+                      where x.entity_id = f.entity_id
+                        and not exists (select from kept_out u
+                                         where u.source_id = x.source_id and u.kind = x.kind)
+                      limit 1) i on true
+ limit $2"
+    };
+}
+use changed_sql;
+
+/// The words of the items `$1` (D10), as `sync.word`'s triggers read them:
+/// what a run can have added to the list, which loses no word.
+const CHANGED_WORDS_SQL: &str = "select distinct w.w
+  from sync.item i
+ cross join lateral sync.words_of(i.title, i.body_text) w (w)
+ where i.entity_id = any($1)
+ order by 1";
+
+/// The snapshot a reload of the changes is made in, as text, and the word
+/// list's mark ([`WORDS_MARK_SQL`]).
+const SNAPSHOT_AND_WORDS_SQL: &str =
+    "select pg_current_snapshot()::text, (select w.xmin::text from sync.word_whole w)";
+
+/// The word list's mark (D10): the transaction that marked it whole, as
+/// text, none while it is not. Read with its words, in their snapshot.
+const WORDS_MARK_SQL: &str = "select w.xmin::text from sync.word_whole w";
+
+/// The changes a read in the snapshot `$1` saw, kept no longer.
+const PRUNE_SQL: &str =
+    "delete from sync.name_change where pg_visible_in_snapshot(xid, $1::pg_snapshot)";
+
+/// Past this many changes deleted, the table of changes is vacuumed.
+const PRUNED_VACUUM: u64 = 10_000;
+
+/// Past this many changed items a reload reads the mirror whole: merging
+/// them one by one into the names held would cost more.
+const CHANGED_WHOLE: usize = 20_000;
+
+/// One row of the names as [`NAMES_SQL`] reads it, and as a reload reads a
+/// changed item again.
+#[derive(sqlx::FromRow)]
+struct NameRow {
+    entity_id: String,
+    kind: String,
+    source_id: String,
+    title: String,
+    item_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 async fn load(pool: &sqlx::PgPool) -> Result<Held, sqlx::Error> {
-    type Row = (
-        String,
-        String,
-        String,
-        String,
-        Option<chrono::DateTime<chrono::Utc>>,
-    );
     let mut tx = pool.begin().await?;
+    sqlx::query(READ_IN_ONE_SNAPSHOT).execute(&mut *tx).await?;
     sqlx::query(LOAD_PLANNING).execute(&mut *tx).await?;
-    let mut rows: Vec<Row> = sqlx::query_as(NAMES_SQL).fetch_all(&mut *tx).await?;
+    let seen: String = sqlx::query_scalar(SNAPSHOT_SQL).fetch_one(&mut *tx).await?;
+    let mut rows: Vec<NameRow> = sqlx::query_as(NAMES_SQL).fetch_all(&mut *tx).await?;
     // The mirror's words (D10), once the list is whole: until then a word is
     // corrected against nothing.
     let words: Vec<String> = sqlx::query_scalar(WORDS_SQL).fetch_all(&mut *tx).await?;
+    let words_mark: Option<String> = sqlx::query_scalar(WORDS_MARK_SQL)
+        .fetch_optional(&mut *tx)
+        .await?;
     tx.commit().await?;
-    rows.sort_by(|a, b| match (a.4, b.4) {
-        (Some(x), Some(y)) => y.cmp(&x).then_with(|| a.0.cmp(&b.0)),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.0.cmp(&b.0),
+    rows.sort_by(|a, b| {
+        newest_first(
+            (a.item_updated_at, &a.entity_id),
+            (b.item_updated_at, &b.entity_id),
+        )
     });
     let mut names = Names::default();
-    let mut kinds: HashMap<String, u16> = HashMap::new();
-    let mut sources: HashMap<String, Arc<str>> = HashMap::new();
     names.titles.reserve(rows.len());
-    for (id, kind, source, title, _) in rows {
-        let next = u16::try_from(names.kinds.len()).unwrap_or(u16::MAX);
-        let kind = *kinds.entry(kind).or_insert_with_key(|kind| {
-            names.kinds.push(Arc::from(kind.as_str()));
-            next
-        });
-        let source = sources
-            .entry(source)
-            .or_insert_with_key(|source| Arc::from(source.as_str()))
-            .clone();
-        names.ids.push(id);
-        names.kind.push(kind);
-        names.source.push(source);
-        names.titles.push(title);
+    names.values.reserve(rows.len());
+    for row in rows {
+        names.push(row);
     }
-    Ok(Held::new(names, words))
+    Ok(Held::new(names, words, Some(seen), words_mark))
+}
+
+/// One item [`CHANGED_SQL`] read: its id, whether it was held and its date
+/// then, and its kind, source, title and date now where it is still there.
+#[derive(sqlx::FromRow)]
+struct Changed {
+    entity_id: String,
+    was: bool,
+    was_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    kind: Option<String>,
+    source_id: Option<String>,
+    title: Option<String>,
+    item_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// What a reload read of the items changed since the last one (#3053).
+struct Changes {
+    changed: Vec<Changed>,
+    /// The words of the changed items still there, sorted.
+    words: Vec<String>,
+    /// The snapshot they were read in.
+    seen: String,
+    /// How many items changed.
+    read: usize,
+}
+
+/// The items changed since the snapshot `seen`, read in one snapshot of its
+/// own, with their words: `None` where the mirror is to be read whole
+/// instead, as it is past [`CHANGED_WHOLE`] changed items, and where the
+/// word list's mark is not the one `current`'s words were read under: it
+/// became whole, or was emptied, or was read again since.
+async fn load_changed(
+    pool: &sqlx::PgPool,
+    current: &Held,
+    seen: &str,
+) -> Result<Option<Changes>, sqlx::Error> {
+    // A read of tens of rows, in one snapshot of its own.
+    let mut tx = pool.begin().await?;
+    sqlx::query(READ_IN_ONE_SNAPSHOT).execute(&mut *tx).await?;
+    let (now, words_mark): (String, Option<String>) = sqlx::query_as(SNAPSHOT_AND_WORDS_SQL)
+        .fetch_one(&mut *tx)
+        .await?;
+    let changed: Vec<Changed> = sqlx::query_as(CHANGED_SQL)
+        .bind(seen)
+        .bind(i64::try_from(CHANGED_WHOLE + 1).unwrap_or(i64::MAX))
+        .fetch_all(&mut *tx)
+        .await?;
+    if changed.len() > CHANGED_WHOLE || words_mark != current.words_mark {
+        tx.commit().await?;
+        return Ok(None);
+    }
+    let present: Vec<String> = changed
+        .iter()
+        .filter(|row| row.kind.is_some())
+        .map(|row| row.entity_id.clone())
+        .collect();
+    let words: Vec<String> = if current.words.is_empty() || present.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_scalar(CHANGED_WORDS_SQL)
+            .bind(&present)
+            .fetch_all(&mut *tx)
+            .await?
+    };
+    tx.commit().await?;
+    Ok(Some(Changes {
+        read: changed.len(),
+        changed,
+        words,
+        seen: now,
+    }))
+}
+
+/// A merge [`planned`]: where the held rows that go are, the rows that come
+/// with the place of the held row each comes before, in their order, the
+/// words, and whether a ticket is among them.
+struct Plan {
+    gone: Vec<usize>,
+    fresh: Vec<(usize, NameRow)>,
+    words: Vec<String>,
+    tickets: bool,
+    seen: String,
+}
+
+/// Where in `current` each changed item was, and its row now. `None` where a
+/// changed item is not where `current` held it.
+fn planned(current: &Held, changes: Changes) -> Option<Plan> {
+    let old = &current.names;
+    let mut gone: Vec<usize> = Vec::new();
+    let mut fresh: Vec<NameRow> = Vec::new();
+    let mut tickets = false;
+    for row in changes.changed {
+        let Changed {
+            entity_id: id,
+            was,
+            was_updated_at,
+            kind,
+            source_id,
+            title,
+            item_updated_at,
+        } = row;
+        if was {
+            let at = old.place(was_updated_at, &id);
+            if old.ids.get(at) != Some(&id) || old.dates[at] != was_updated_at {
+                return None;
+            }
+            tickets |= *old.kinds[usize::from(old.kind[at])] == *"ticket";
+            gone.push(at);
+        }
+        if let (Some(kind), Some(source_id), Some(title)) = (kind, source_id, title) {
+            tickets |= kind == "ticket";
+            fresh.push(NameRow {
+                entity_id: id,
+                kind,
+                source_id,
+                title,
+                item_updated_at,
+            });
+        }
+    }
+    gone.sort_unstable();
+    gone.dedup();
+    fresh.sort_by(|a, b| {
+        newest_first(
+            (a.item_updated_at, &a.entity_id),
+            (b.item_updated_at, &b.entity_id),
+        )
+    });
+    let fresh = fresh
+        .into_iter()
+        .map(|row| (old.place(row.item_updated_at, &row.entity_id), row))
+        .collect();
+    Some(Plan {
+        gone,
+        fresh,
+        words: changes.words,
+        tickets,
+        seen: changes.seen,
+    })
+}
+
+/// One step of a merge, at a place among the rows held: a row read again
+/// put before the held row there, or the held row there taken out.
+#[derive(Clone, Copy)]
+enum Step {
+    Put(usize),
+    Take,
+}
+
+/// `old` with `steps` made, each at its place: the runs of held rows
+/// between them moved as runs, `fresh` giving the row each [`Step::Put`]
+/// puts.
+fn spliced<T>(old: Vec<T>, steps: &[(usize, Step)], mut fresh: impl FnMut(usize) -> T) -> Vec<T> {
+    let puts = steps
+        .iter()
+        .filter(|(_, step)| matches!(step, Step::Put(_)))
+        .count();
+    let takes = steps.len() - puts;
+    let mut out = Vec::with_capacity(old.len() + puts - takes);
+    let mut rows = old.into_iter();
+    let mut at = 0;
+    for (place, step) in steps {
+        out.extend(rows.by_ref().take(place - at));
+        at = *place;
+        match step {
+            Step::Put(index) => out.push(fresh(*index)),
+            Step::Take => {
+                rows.next();
+                at += 1;
+            }
+        }
+    }
+    out.extend(rows);
+    out
+}
+
+/// `current` with `plan`'s rows taken out and put in, each column moved a
+/// run at a time, and its words added.
+fn merged(current: Held, plan: Plan) -> Held {
+    let Held {
+        names: old,
+        words: mut all,
+        projects,
+        words_mark,
+        ..
+    } = current;
+    let mut names = Names {
+        kinds: old.kinds,
+        sources: old.sources,
+        ..Names::default()
+    };
+    // The steps in the order of the rows held; at one place the rows put
+    // come before the row taken.
+    let mut steps: Vec<(usize, Step)> = plan
+        .fresh
+        .iter()
+        .enumerate()
+        .map(|(index, (place, _))| (*place, Step::Put(index)))
+        .chain(plan.gone.iter().map(|place| (*place, Step::Take)))
+        .collect();
+    steps.sort_by_key(|(place, step)| (*place, matches!(step, Step::Take)));
+    let mut kinds = Vec::with_capacity(plan.fresh.len());
+    let mut sources = Vec::with_capacity(plan.fresh.len());
+    let mut ids = Vec::with_capacity(plan.fresh.len());
+    let mut titles = Vec::with_capacity(plan.fresh.len());
+    let mut values = Vec::with_capacity(plan.fresh.len());
+    let mut dates = Vec::with_capacity(plan.fresh.len());
+    for (_, row) in plan.fresh {
+        kinds.push(names.kind_index(&row.kind));
+        sources.push(names.source_of(&row.source_id));
+        ids.push(Some(row.entity_id));
+        let (title, held) = named(row.title);
+        titles.push(Some(title));
+        values.push(Some(held));
+        dates.push(row.item_updated_at);
+    }
+    names.titles = spliced(old.titles, &steps, |index| {
+        titles[index].take().unwrap_or_default()
+    });
+    names.values = spliced(old.values, &steps, |index| {
+        values[index].take().unwrap_or_default()
+    });
+    names.ids = spliced(old.ids, &steps, |index| {
+        ids[index].take().unwrap_or_default()
+    });
+    names.kind = spliced(old.kind, &steps, |index| kinds[index]);
+    names.source = spliced(old.source, &steps, |index| Arc::clone(&sources[index]));
+    names.dates = spliced(old.dates, &steps, |index| dates[index]);
+    // Most of a run's words are held already: only the new ones move the
+    // list, each put in its place.
+    if !all.is_empty() {
+        for word in plan.words {
+            if let Err(at) = all.binary_search(&word) {
+                all.insert(at, word);
+            }
+        }
+    }
+    let projects = if plan.tickets {
+        projects_of(&names)
+    } else {
+        projects
+    };
+    Held {
+        names,
+        words: all,
+        projects,
+        seen: Some(plan.seen),
+        words_mark,
+    }
 }
 
 #[cfg(test)]
@@ -1313,7 +1941,7 @@ mod tests {
             loose_a_kind: LOOSE_A_KIND,
             anywhere: false,
         };
-        pick_over(&typed, &titles, &|_| 0, &|_| true, &rules)
+        pick_over(&typed, &titles, &[], &|_| 0, &|_| true, &rules)
             .into_iter()
             .map(|kept| (titles[kept.index as usize].clone(), kept.loose))
             .collect()
@@ -1380,6 +2008,59 @@ mod tests {
         assert!(!names("Größe", "die grösse"));
         assert!(!names("grosse", "Die Größe ändern"));
         assert!(!names("andern", "Die Größe ändern"));
+    }
+
+    /// **A business key's value is one word, found by its start** (#3063):
+    /// never by a piece inside it, loosely or with a typo, and a word left
+    /// out that begins it leaves the name out. The title's other words are
+    /// read as before, the keys' names among them.
+    #[test]
+    fn a_business_keys_value_is_found_by_its_start_alone() {
+        let title = "itokeb frame · trace_id: 4eb1a580-253e-5727-8b6a-c890815b70e6, \
+                     extOrderId: ORD_2024_0001";
+        let names = |text: &str| Typed::read(text).expect("a text").names(title);
+        for text in [
+            "4e",
+            "4eb1a580-25",
+            "4EB1A580-253E-5727-8B6A-C890815B70E6",
+            "ord_2",
+            "^ord_2024_0001$",
+            "itokeb 4eb1",
+            "trace ord",
+            "extorder",
+        ] {
+            assert!(names(text), "{text:?}");
+        }
+        for text in [
+            "c890",
+            "253e",
+            "2024",
+            "0001",
+            "4eb1x580",
+            "4eb5a580",
+            "ord_2024_0001$",
+            "itokeb c890",
+            "itokeb -4eb1",
+            "itokeb !ord",
+        ] {
+            assert!(!names(text), "{text:?}");
+        }
+        let picker = Picker::holding(&[
+            ("x:1", "process", "x", title),
+            ("x:2", "process", "x", "itokeb frame c890 in a title"),
+        ]);
+        let picked = |text: &str| picker.pick(text, &Limits::default()).ids();
+        assert_eq!(picked("c890"), ["x:2"]);
+        assert_eq!(picked("4eb1a580-2"), ["x:1"]);
+        assert_eq!(picked("itokeb"), ["x:1", "x:2"]);
+        assert_eq!(picked("itokeb ord_2024"), ["x:1"]);
+        let held =
+            Picker::holding(&[("y:1", "process", "y", "a · customer: Smith, John, ref: K-1")]);
+        let picked = |text: &str| held.pick(text, &Limits::default()).ids();
+        assert_eq!(picked("Smith, John"), ["y:1"]);
+        assert_eq!(picked("smith, jo"), ["y:1"]);
+        assert!(picked("john").is_empty(), "a piece inside a value");
+        assert!(picked("4ebla580").is_empty(), "no typo in a value");
     }
 
     /// **The names the brief asks for**: camelCase, an acronym before a word,

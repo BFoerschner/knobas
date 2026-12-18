@@ -133,7 +133,8 @@ test("past the yard's 39 the foot says what the server holds", async () => {
   await until(() => location.hash.includes("range=2h"), "the range set");
   await until(() => reads.at(-1)?.includes("range=2h") === true, "a read of it");
   typeSearch("a");
-  await until(() => foot() !== null, "the foot");
+  // The read of the range lands a few tasks after it is sent (#3057: a named read settles through its call-off).
+  await until(() => text(foot()?.querySelector("p")).endsWith("The server holds 160."), `the range's answer: ${text(foot())}`);
   expect(text(foot()?.querySelector("p"))).toMatch(/^\d+ of the newest 39 match\. The server holds 160\.$/);
 });
 

@@ -68,14 +68,15 @@ export const RESETS: Record<string, () => Promise<void>> = {
   "tf/adapter-page/pages.svelte.ts#opening": async () => (await import("../tf/adapter-page/pages.svelte")).forgetPages(),
   // Each block's JSON once (#2755): a memo by object, which each test starts without.
   "tf/adapter-page/reads.svelte.ts#saidOf": async () => (await import("../tf/adapter-page/reads.svelte")).forgetSaid(),
+  // The last 32 page answers, kept for the session (#3058): a test's answers would paint in the next one.
+  "tf/adapter-page/remembered.ts#remembered": async () => (await import("../tf/adapter-page/remembered")).forgetRemembered(),
   "tf/adapter-page/walk.svelte.ts#walk": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
   "tf/adapter-page/walk.svelte.ts#going": async () => (await import("../tf/adapter-page/walk.svelte")).forgetWalk(),
   "tf/adapter-page/paces.svelte.ts#chosen": async () => (await import("../tf/adapter-page/paces.svelte")).forgetPaces(),
   "tf/adapter-page/values-views.svelte.ts#picked": async () => (await import("../tf/adapter-page/values-views.svelte")).forgetValuesViews(),
   "tf/adapter-page/values-views.svelte.ts#places": async () => (await import("../tf/adapter-page/values-views.svelte")).forgetValuesViews(),
   "tf/adapter-page/asks.svelte.ts#switched": async () => (await import("../tf/adapter-page/asks.svelte")).forgetAsks(),
-  "tf/adapter-page/watch.svelte.ts#going": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
-  "tf/adapter-page/watch.svelte.ts#queued": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
+  "tf/adapter-page/watch.svelte.ts#slots": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
   "tf/adapter-page/watch.svelte.ts#silentSources": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
   "tf/adapter-page/watch.svelte.ts#unanswered": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
   // How many dialogs are open (PR #2479): a test that left one drawn would keep the toasts lowered for the next.

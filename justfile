@@ -573,7 +573,9 @@ shell:
 # bundled TALA, a watermark or a failed render replaces nothing, against a stub `d2`.
 # And the press trips' time limit: a stuck trip fails by name and the run goes on.
 # And the wall-clock guard's (#2921): a read in test code fails, a listed one
-# within its count passes, and a stale entry fails.
+# within its count passes, and a stale entry fails. And the Orchestra open
+# budget's pieces (#3048), node's own runner, about a second: the stand-in that
+# holds every read, the sample multiplied, the owed lines' check, the IPC lanes.
 witness-unit:
     testenv/desktop-witness-test.sh
     scripts/bash-guard-test.sh
@@ -598,6 +600,7 @@ witness-unit:
     testenv/seed-teamcity-builds-test.sh
     testenv/pleasant/test.sh
     testenv/ui-checks/trip-runner-test.sh
+    node --test testenv/perf/standin-hold.test.mjs testenv/perf/orchestra-mirror.test.mjs testenv/perf/open-check.test.mjs testenv/perf/ipc-lanes.test.mjs
 
 # The step before every `just check` (issue #736): the mechanical misses that
 # failed gates in the #701 wave, found in about a minute instead of a gate's.
@@ -737,7 +740,7 @@ xwiki-adapter:
 #
 # Once against each frozen older world, kept beside the current one under its
 # feature's name (`knobas_wasm_fixture_v1_0.wasm`, #1205; `_v1_3`, #2101;
-# `_v1_5`, ADR-0054; `_v1_6`, ADR-0050; `_v1_7`, #2648; `_v1_8`, #2721; `_v1_9`, #2778; `_v1_10`, #2787; `_v1_11`, #2825; `_v1_12`, #2839; `_v1_13`, #2858; `_v1_14`, #2871; `_v1_15`, #2937; `_v1_16`, #2935; `_v1_17`, #3019; `_v1_18`, #3039), then the current one, with its
+# `_v1_5`, ADR-0054; `_v1_6`, ADR-0050; `_v1_7`, #2648; `_v1_8`, #2721; `_v1_9`, #2778; `_v1_10`, #2787; `_v1_11`, #2825; `_v1_12`, #2839; `_v1_13`, #2858; `_v1_14`, #2871; `_v1_15`, #2937; `_v1_16`, #2935; `_v1_17`, #3019; `_v1_18`, #3039; `_v1_19`, #3050), then the current one, with its
 # dep-info. What `build_fixture` in `knobas-wasm-host` does when a test finds
 # the fixture missing or stale, in the same order (its `FIXTURE_VARIANTS`) and
 # in the same target folder of its own, `target/wasm-fixture`, so the two share
@@ -751,7 +754,7 @@ wasm-fixture:
     built=$own/wasm32-wasip2/release/knobas_wasm_fixture
     out=target/wasm32-wasip2/release
     mkdir -p "$out"
-    for feature in v1_0 v1_3 v1_5 v1_6 v1_7 v1_8 v1_9 v1_10 v1_11 v1_12 v1_13 v1_14 v1_15 v1_16 v1_17 v1_18 ""; do
+    for feature in v1_0 v1_3 v1_5 v1_6 v1_7 v1_8 v1_9 v1_10 v1_11 v1_12 v1_13 v1_14 v1_15 v1_16 v1_17 v1_18 v1_19 ""; do
         env -u RUSTUP_TOOLCHAIN CARGO_TARGET_DIR="$own" cargo build -p knobas-wasm-fixture \
             --target wasm32-wasip2 --release --quiet ${feature:+--features "$feature"}
         cp "$built.wasm" "$out/knobas_wasm_fixture${feature:+_$feature}.wasm"
@@ -1198,10 +1201,10 @@ test:
 search-perf:
     #!/usr/bin/env bash
     set -euo pipefail
-    # How many tests the two targets are pinned to run under `--ignored`: six
-    # in `tests/perf.rs` and one in `tests/coverage.rs`. Moving it is the
-    # price of adding a benchmark.
-    expected=7
+    # How many tests the three targets are pinned to run under `--ignored`:
+    # six in `tests/perf.rs`, one in `tests/coverage.rs` and one in
+    # `tests/orchestra_perf.rs`. Moving it is the price of adding a benchmark.
+    expected=8
     log=
     # shellcheck source=scripts/gate-slot.sh disable=SC1091
     . ./scripts/gate-slot.sh
@@ -1241,6 +1244,14 @@ search-perf:
     env -u RUSTUP_TOOLCHAIN cargo test -p knobas-search \
       --test perf --test coverage \
       -- --ignored --nocapture --test-threads=1 2>&1 | tee "$log" || status=$?
+    # The 300k Orchestra case (#3049) times the launcher with its picker,
+    # which matches every name in Rust: a debug build of it took 2.2 s for
+    # `trace` where the release build the app ships took 67 ms, so it is
+    # built as the app is. Its own `cargo`, so the cases above keep the build
+    # they were always read on.
+    env -u RUSTUP_TOOLCHAIN cargo test --release -p knobas-search \
+      --test orchestra_perf \
+      -- --ignored --nocapture --test-threads=1 2>&1 | tee -a "$log" || status=$?
     mark after
     # Two numbers, because `SECONDS` alone would fold a slot wait of up to
     # fifteen minutes into what reads as cargo's own time.
@@ -1491,7 +1502,9 @@ frame-budget *args:
 # request's tabs and a run's tabs against the live forge instead, and `--inner --forge <ms>` with every request held
 # that long (the inner-pages pass, 2026-11-12; the README's *The inner pages*). `--extremes` presses the worst shapes
 # a real team's data has, seeded on the live products for the run and removed after (the extremes pass, 2026-11-13;
-# the README's *The extremes*).
+# the README's *The extremes*). `--orchestra` opens the Orchestra places alone on the adapter's mirror sample multiplied to
+# a real server's counts, every read of the source held by a stand-in, at 1x, 4x and 6x (spec #3047, #3048; the README's
+# *The Orchestra places*); it starts its own backend.
 open-budget *args:
     testenv/perf/open-budget.sh {{args}}
 

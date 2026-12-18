@@ -52,6 +52,42 @@ pub(crate) async fn walk_owed(
     walk(pool, statement, batch).await
 }
 
+/// A rewrite behind the app that runs once, after the migration that owes
+/// it (`0114`'s first-letter rows, `0117`'s vectors): its statements.
+pub(crate) struct Rewrite {
+    /// `select <bool>`: whether it is still owed, its marker not yet set.
+    pub(crate) owed: &'static str,
+    /// One batch, as [`walk`] runs it.
+    pub(crate) step: &'static str,
+    /// How many items a batch looks at.
+    pub(crate) batch: i32,
+    /// The vacuums run where a batch ran: what the rewrite wrote, for the
+    /// planner's counts and the visibility map.
+    pub(crate) vacuums: &'static [&'static str],
+    /// Marks it done, whether or not a batch ran.
+    pub(crate) mark: &'static str,
+}
+
+/// Run `rewrite` where it is owed: its batches over every item as [`walk`]
+/// runs them, its vacuums where a batch ran, then its mark. Answers how
+/// many batches it ran: none once marked, which is every start after the
+/// first past its migration.
+///
+/// # Errors
+///
+/// [`CoreError::Db`] if a read, a batch, a vacuum or the mark fails; the
+/// batches before it are kept, and the rewrite stays owed.
+pub(crate) async fn rewrite_owed(pool: &PgPool, rewrite: &Rewrite) -> Result<u32, CoreError> {
+    let batches = walk_owed(pool, rewrite.owed, rewrite.step, rewrite.batch).await?;
+    if batches > 0 {
+        for vacuum in rewrite.vacuums {
+            sqlx::query(*vacuum).execute(pool).await?;
+        }
+    }
+    sqlx::query(rewrite.mark).execute(pool).await?;
+    Ok(batches)
+}
+
 /// Run `statement` (`select last, skipped from sync.fill_item_*_beside($1,
 /// $2)`, bound to the last item looked at and the batch's size) over every
 /// item, `batch` at a time in id order, each batch its own transaction, and

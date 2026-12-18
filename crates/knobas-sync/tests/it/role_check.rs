@@ -53,6 +53,7 @@ impl Source for Tickets {
                 full_sync_exhaustive: false,
                 refreshes: true,
                 title_stays_in_mirror: false,
+                searchable: true,
             }],
             config_schema: json!({ "type": "object", "properties": {} }),
             payload_paths: vec![KindPaths {

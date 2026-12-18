@@ -105,7 +105,7 @@ impl Yard {
 
     /// The source's answer for `address`, which the page holds.
     async fn read(&self, address: &PageAddress) -> SourceView {
-        knobas_app::sources::crud::page_view(
+        let view = knobas_app::sources::crud::page_view(
             &self.pool,
             &Self::secrets(),
             &self.registry,
@@ -115,7 +115,10 @@ impl Yard {
         )
         .await
         .expect("the read runs")
-        .expect("the fixture brings the page")
+        .expect("the fixture brings the page");
+        // Its held copy is written behind the answer (#3056).
+        self.live.settled().await;
+        view
     }
 
     /// The keys of the transfers the mirror holds, in `states` (all where

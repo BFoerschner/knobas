@@ -650,11 +650,40 @@ pub struct KindInfo {
     #[serde(default)]
     #[ts(skip)]
     pub title_stays_in_mirror: bool,
+    /// Whether the launcher finds items of this kind (spec #3047, #3050). A
+    /// kind that is not searchable is mirrored, parented, drawn on pages,
+    /// opened at its address, linked, backed up and expired as any other,
+    /// but its items never enter the search index: no row in the full-text
+    /// table or the first-letter index, no words in the word list and no
+    /// name in the picker. For items people open but never look for, such
+    /// as an integration server's kept messages. Every built-in kind is
+    /// searchable.
+    ///
+    /// The database reads it from the declaration stored for the kind
+    /// (`sync.parent_declaration`, migration `0116`), so a new release that
+    /// changes it takes the kind's rows out of the index or writes them back
+    /// on the next start. An external adapter declares it from
+    /// `knobas:adapter@1.20.0`; the host reads every kind of an older
+    /// component as searchable.
+    ///
+    /// `#[serde(default = ...)]` to `true`, so a descriptor that predates
+    /// this reads as one whose every kind is found, as before. Left out of
+    /// the TypeScript mirror: Settings › Search reads the kinds kept out of
+    /// search from its own answer.
+    #[serde(default = "every_kind_is_searchable")]
+    #[ts(skip)]
+    pub searchable: bool,
 }
 
 /// [`KindInfo::refreshes`]' default: a kind is refreshed unless its
 /// descriptor says otherwise.
 fn every_kind_refreshes() -> bool {
+    true
+}
+
+/// [`KindInfo::searchable`]'s default: a kind is found unless its
+/// descriptor says otherwise.
+fn every_kind_is_searchable() -> bool {
     true
 }
 
@@ -3499,9 +3528,12 @@ pub trait Source: Send + Sync {
     /// item's kind names in its [`opens_at`](KindPaths::opens_at)'s `with`
     /// and whose parent is the shown item, each as a
     /// [`PageRecord`](page::PageRecord), newest first, at most
-    /// [`page::SHOWN_CHILDREN`]. knobas asks this in place of
-    /// `page_view_with_payload` for an address whose kind names any such
-    /// kind, `children` empty where the mirror holds none.
+    /// [`page::SHOWN_CHILDREN`]. After them come the items the kind's
+    /// `opens_at` names in `beside` (#3066, 1.20.0), each the live item
+    /// whose key the shown item's payload builds, where the mirror holds
+    /// one. knobas asks this in place of `page_view_with_payload` for an
+    /// address whose kind names any kind in `with` or any item in `beside`,
+    /// `children` empty where the mirror holds none.
     ///
     /// What the mirror holds and the source can no longer change (a kept
     /// trace of a process that ended) can be drawn from `children` with no
@@ -3671,6 +3703,34 @@ pub trait Source: Send + Sync {
         let _ = counts;
         self.rail_draw(page, records)
     }
+
+    /// [`page_draw`](Source::page_draw) of a list address handed the
+    /// mirror's counts beside its records (#3060, interface 1.20.0): what
+    /// knobas asks for an address that names no item of the page, so its
+    /// pills can be counted past the newest [`page::PAGE_DRAW_RECORDS`] of
+    /// a kind. `counts` are those
+    /// [`rail_draw_with_counts`](Source::rail_draw_with_counts) is handed:
+    /// the live items of each kind the page
+    /// [`draws`](role::RolePage::draws), every one the mirror holds, by
+    /// parent and by the tone of their state chip, the reader's tones
+    /// included. They say nothing of what the view state narrows to beyond
+    /// a parent and a tone (a search, a range): count from them only what
+    /// they say, and the rest from the records. An address that names an
+    /// item is asked `page_draw`, with no counts.
+    ///
+    /// The default draws from the records alone, as `page_draw` does, and
+    /// so does a component built against 1.19.0 or earlier. Battery clause
+    /// 55 holds that handed the counts of the records it is handed, a
+    /// page's list draws what `page_draw` draws from them. Pure.
+    fn page_draw_with_counts(
+        &self,
+        address: &page::PageAddress,
+        records: &[page::PageRecord],
+        counts: &[page::RecordCount],
+    ) -> Option<view::SourceView> {
+        let _ = counts;
+        self.page_draw(address, records)
+    }
 }
 
 /// Where a syncing adapter hands its items. Implemented by the sync engine;
@@ -3794,6 +3854,7 @@ pub(crate) mod tests {
                 full_sync_exhaustive: true,
                 refreshes: true,
                 title_stays_in_mirror: false,
+                searchable: true,
             }],
             config_schema: serde_json::json!({ "type": "object", "properties": {} }),
             payload_paths: vec![KindPaths {
@@ -3802,6 +3863,28 @@ pub(crate) mod tests {
                 ..KindPaths::default()
             }],
         }
+    }
+
+    /// A kind's `searchable` (#3050) round-trips, `false` included, and a
+    /// kind written before it reads as searchable. Nothing else is held of
+    /// it (the Fable ruling for Björn on #3050, 2026-12-18, took clause 54
+    /// out of the battery).
+    #[test]
+    fn a_kind_s_searchable_round_trips_and_defaults_to_true() {
+        let mut kind = a_descriptor().entity_kinds.remove(0);
+        kind.searchable = false;
+        let wire = serde_json::to_value(&kind).unwrap();
+        assert_eq!(wire["searchable"], false);
+        let back: KindInfo = serde_json::from_value(wire.clone()).unwrap();
+        assert!(!back.searchable);
+        assert_eq!(serde_json::to_value(&back).unwrap(), wire);
+        let mut older = wire;
+        older.as_object_mut().unwrap().remove("searchable");
+        assert!(
+            serde_json::from_value::<KindInfo>(older)
+                .unwrap()
+                .searchable
+        );
     }
 
     /// The descriptor is what the UI reads, so it has to survive the IPC hop

@@ -484,6 +484,7 @@ pub(crate) fn kind() -> KindInfo {
         full_sync_exhaustive: false,
         refreshes: false,
         title_stays_in_mirror: false,
+        searchable: true,
     }
 }
 

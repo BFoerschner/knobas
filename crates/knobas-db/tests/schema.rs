@@ -1427,11 +1427,6 @@ async fn live_item_hides_a_disabled_source_but_not_an_unconfigured_one() {
     );
 }
 
-/// `0001`'s expression for `sync.item.fts`, verbatim: what every row was
-/// lexed by before `0027`, and what a title without a `/` must still give.
-const FTS_0001: &str = "setweight(to_tsvector('english', coalesce(title, '')), 'A') || \
-                        setweight(to_tsvector('english', coalesce(body_text, '')), 'B')";
-
 /// One mirrored row with this title and body, under a fresh entity.
 async fn mirror_row(pool: &sqlx::PgPool, id: &str, title: &str, body: &str) {
     sqlx::query("insert into knobas.entity (id, kind, title) values ($1,'repo',$2)")
@@ -1457,7 +1452,9 @@ async fn mirror_row(pool: &sqlx::PgPool, id: &str, title: &str, body: &str) {
 /// An existing install (#612's criterion 4): a row mirrored under `0001`'s
 /// expression is found by its bare name once `0027` runs, without a sync
 /// writing it again -- the generated column is recomputed by the migration's
-/// rewrite. Its own database, because the wind-back rewrites `sync.item`.
+/// rewrite. Its own database, emptied and migrated to `0026`: since `0117`
+/// the column is no longer generated, and `0027` cannot run over the schema
+/// a whole run leaves.
 #[tokio::test]
 async fn zero_twenty_seven_reaches_a_row_mirrored_before_it() {
     let pool = knobas_db::test_util::scratch_database("fts27-existing")
@@ -1466,18 +1463,37 @@ async fn zero_twenty_seven_reaches_a_row_mirrored_before_it() {
         .await
         .expect("a pool on the scratch database");
 
-    // Wind back to an install that predates 0027: `0001`'s expression, and
-    // the runner's record of 0027 gone.
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "alter table sync.item alter column fts set expression as ({FTS_0001})"
-    )))
-    .execute(&pool)
+    // An install that predates 0027: everything the migrations made taken
+    // away, then the migrations before 0027 run again.
+    for statement in [
+        "drop schema knobas cascade",
+        "drop schema sync cascade",
+        "drop extension if exists pg_trgm cascade",
+        "delete from public._sqlx_migrations",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let mut before = sqlx::migrate!("./migrations");
+    before.migrations = before
+        .migrations
+        .iter()
+        .filter(|migration| migration.version < 27)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    migrate::run_with(&before, &pool).await.unwrap();
+    let expression: String = sqlx::query_scalar(
+        "select pg_get_expr(d.adbin, d.adrelid) from pg_attrdef d
+           join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
+          where d.adrelid = 'sync.item'::regclass and a.attname = 'fts'",
+    )
+    .fetch_one(&pool)
     .await
     .unwrap();
-    sqlx::query("delete from public._sqlx_migrations where version = 27")
-        .execute(&pool)
-        .await
-        .unwrap();
+    assert!(!expression.contains("translate"), "{expression}");
 
     mirror_row(
         &pool,
@@ -2223,6 +2239,16 @@ async fn zero_sixty_one_strips_the_changelog_from_a_jira_ticket_and_nothing_else
         "key": "PAY-1",
         "fields": {"status": {"name": "Done"}},
     });
+    // The rewrite is a change of the row's own columns, which migration
+    // `0113`'s trigger, run here after it, stamps (#3054).
+    let changed = |row: &serde_json::Value| {
+        chrono::DateTime::parse_from_rfc3339(row["changed_at"].as_str().unwrap()).unwrap()
+    };
+    assert!(
+        changed(&ticket(&after)) > changed(&expected),
+        "the rewritten ticket is stamped changed"
+    );
+    expected["changed_at"] = ticket(&after)["changed_at"].clone();
     assert_eq!(
         ticket(&after),
         expected,

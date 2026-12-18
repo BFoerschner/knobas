@@ -89,7 +89,8 @@
 //! each targets the address it is pressed on, and the head's fact *gate*
 //! shows what the last one that landed set.
 
-use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, PageRecord, ViewState};
+use knobas_adapter_sdk::spi::Tone;
+use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, PageRecord, RecordCount, ViewState};
 use knobas_adapter_sdk::spi::table::TableRow;
 use knobas_adapter_sdk::spi::view::{SourceView, TIMELINE_ENTRIES};
 use knobas_adapter_sdk::{SourceDescriptor, SourceError, SyncItem, WriteReceipt, memory};
@@ -103,6 +104,22 @@ use crate::{Fixture, ROLE, decoded, lanes};
 type Channels = Vec<crate::channels::Shown>;
 #[cfg(not(since_1_11))]
 type Channels = ();
+
+/// The two requests a read of a page, or of its rail (#3066 bundle), sends
+/// first where the config's `"page_fetch"` names a server (#3057):
+/// `GET <url>/1`, then `GET <url>/2` once the first answered. Nothing where
+/// it names none.
+pub(crate) fn fetched_first(fixture: &Fixture) -> Result<(), SourceError> {
+    if fixture.page_fetch.is_empty() {
+        return Ok(());
+    }
+    let client = knobas_adapter_sdk::http::Client::new("");
+    for n in 1..=2 {
+        let url = format!("{}/{n}", fixture.page_fetch);
+        client.exchange(client.get(&url).sent_once())?;
+    }
+    Ok(())
+}
 
 /// The view of `address` (#2726): `None` for a page that is not the
 /// fixture's, the yard for the empty path, and the fixture's own answer for
@@ -448,6 +465,30 @@ pub(crate) fn page_draw(
     address: &PageAddress,
     records: &[PageRecord],
 ) -> Option<SourceView> {
+    drawn(fixture, address, records, None)
+}
+
+/// The yard's list drawn from the mirror handed its `counts` (#3060), from
+/// the 1.20.0 build on: [`page_draw`], its state pills counted from the
+/// counts where they say what a pill counts ([`counted_pills`]). With
+/// `"draw_handed": true`, the section `handed` lists the counts too.
+#[cfg(since_1_20)]
+pub(crate) fn page_draw_counted(
+    fixture: &Fixture,
+    address: &PageAddress,
+    records: &[PageRecord],
+    counts: &[RecordCount],
+) -> Option<SourceView> {
+    drawn(fixture, address, records, Some(counts))
+}
+
+/// [`page_draw`], handed the mirror's `counts` where knobas hands them.
+fn drawn(
+    fixture: &Fixture,
+    address: &PageAddress,
+    records: &[PageRecord],
+    counts: Option<&[RecordCount]>,
+) -> Option<SourceView> {
     if address.page != ROLE {
         return None;
     }
@@ -515,7 +556,99 @@ pub(crate) fn page_draw(
         }
         _ => return None,
     };
+    let mut view = view;
+    if let Some(counts) = counts {
+        counted_pills(&mut view, &fixture.id, address, counts);
+    }
+    if fixture.draw_handed {
+        let ids: Vec<&str> = records.iter().map(|record| record.id.as_str()).collect();
+        // The counts it was handed (#3060), one a line: none where it was
+        // handed none.
+        let counted = counts.map(|counts| {
+            let lines: Vec<String> = counts
+                .iter()
+                .map(|count| json!(count).to_string())
+                .collect();
+            lines.join("\n")
+        });
+        if let Some(sections) = view["sections"].as_array_mut() {
+            sections.push(handed(std::iter::once(ids.join("\n")).chain(counted)));
+        }
+    }
     Some(decoded(view))
+}
+
+/// The yard's state pills counted from the mirror's `counts` (#3060): on
+/// its list (an address with no path), where the view state narrows to no
+/// more than a lane, each pill whose state draws a tone no other state
+/// draws counts the transfers of that tone, in the lane scoped (their
+/// parent, `<source>:lane-<key>`) or the whole yard. Every transfer the
+/// mirror holds, however many records the draw is handed. *Paused* shares
+/// `muted` with a transfer let go or aborted, and a search or a range
+/// narrows past what a count says: those pills keep the records' count.
+fn counted_pills(view: &mut Value, source: &str, address: &PageAddress, counts: &[RecordCount]) {
+    let narrow = Narrow::of(&address.state);
+    if !address.path.is_empty() || narrow.search.is_some() || narrow.range.0.is_some() {
+        return;
+    }
+    let parent = narrow.scope.map(|lane| format!("{source}:lane-{lane}"));
+    let of = |tone: Tone| -> u64 {
+        counts
+            .iter()
+            .filter(|count| count.kind == lanes::TRANSFER && count.tone == Some(tone))
+            .filter(|count| parent.is_none() || count.parent == parent)
+            .map(|count| count.count)
+            .sum()
+    };
+    let sections = view["sections"].as_array_mut().into_iter().flatten();
+    let blocks =
+        sections.flat_map(|section| section["blocks"].as_array_mut().into_iter().flatten());
+    for block in blocks.filter(|block| block["type"] == "filters") {
+        for pill in block["pills"].as_array_mut().into_iter().flatten() {
+            let tone = match pill["value"].as_str().map(tone_of) {
+                None | Some(Tone::Muted) => continue,
+                Some(tone) => tone,
+            };
+            pill["count"] = json!(of(tone));
+        }
+    }
+}
+
+/// The section a page drawn from the mirror says what it was handed in,
+/// with `"draw_handed": true` (#3054).
+pub(crate) const HANDED: &str = "handed";
+
+/// The section [`HANDED`], a text block for each of `texts`: what a draw
+/// and a read say they were handed.
+fn handed(texts: impl IntoIterator<Item = String>) -> Value {
+    let blocks: Vec<Value> = texts
+        .into_iter()
+        .map(|text| json!({ "type": "text", "text": text, "markdown": false }))
+        .collect();
+    json!({ "id": HANDED, "title": "Handed", "count": null, "deferred": false, "blocks": blocks })
+}
+
+/// `view`, a read's answer handed `items` beside the shown item's payload,
+/// with the section [`HANDED`] listing their ids, one a line, where the
+/// config says `"draw_handed": true` (#3066): what a test reads a read's
+/// handed items from. A read handed its payload alone (`None`) has the
+/// section with no block, so a test tells it from one handed no item.
+#[cfg(since_1_20)]
+pub(crate) fn read_handed(
+    fixture: &Fixture,
+    mut view: SourceView,
+    items: Option<&[PageRecord]>,
+) -> SourceView {
+    if fixture.draw_handed {
+        let ids = items.map(|items| {
+            let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+            ids.join("\n")
+        });
+        view.sections.push(
+            serde_json::from_value(handed(ids)).expect("the handed section is a view's section"),
+        );
+    }
+    view
 }
 
 /// The rail of the fixture's page (#2735): `None` for a page that is not
@@ -580,7 +713,7 @@ pub(crate) fn rail_counted(
     let source = &fixture.id;
     let n = |lane: Option<&str>, state: &str| {
         let (tone, parent) = (
-            state_tone(state),
+            tone_of(state),
             lane.map(|key| format!("{source}:lane-{key}")),
         );
         counts
@@ -593,15 +726,10 @@ pub(crate) fn rail_counted(
     Some(rail(source, &n))
 }
 
-/// The tone of a state the rail counts, as the transfer's `state` map
-/// draws it (`lanes::payload_paths`).
-#[cfg(since_1_12)]
-fn state_tone(state: &str) -> knobas_adapter_sdk::spi::Tone {
-    match state {
-        "running" => knobas_adapter_sdk::spi::Tone::Info,
-        "waiting" => knobas_adapter_sdk::spi::Tone::Warn,
-        _ => knobas_adapter_sdk::spi::Tone::Err,
-    }
+/// [`tone`] as the SDK's [`Tone`]: the tone a state draws, as the
+/// transfer's `state` map declares it (`lanes::payload_paths`).
+fn tone_of(state: &str) -> Tone {
+    serde_json::from_value(json!(tone(state))).unwrap_or(Tone::Muted)
 }
 
 /// The yard's rail over `held`: the group *Lanes*, and under it a row per

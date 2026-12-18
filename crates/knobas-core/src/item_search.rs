@@ -63,5 +63,36 @@ pub async fn fill(pool: &PgPool) -> Result<u32, CoreError> {
             .execute(pool)
             .await?;
     }
-    Ok(batches)
+    Ok(batches + rewrite_keys(pool).await?)
+}
+
+/// How many items one batch of the vectors' rewrite looks at: an item whose
+/// title holds a business key is written again with its search copy, as a
+/// sync writes it.
+pub const REWRITE_BATCH: i32 = 150;
+
+/// Store the vector of every item whose title holds a business key's value
+/// and whose vector was written before migration `0117` cut it into the
+/// parser's pieces (#3063), [`REWRITE_BATCH`] items at a time in id order
+/// (`sync.rewrite_item_vector_keys_beside`), each update writing the search
+/// copy through its trigger; then vacuum and analyze both tables and mark
+/// the rewrite done (`sync.item_vector_keys_whole`). A batch steps past an
+/// item a running sync holds, and the walk passes over the items again
+/// while it stepped past any. Answers how many batches it ran: none once
+/// marked, which is every start after the first past `0117`.
+async fn rewrite_keys(pool: &PgPool) -> Result<u32, CoreError> {
+    crate::fill::rewrite_owed(
+        pool,
+        &crate::fill::Rewrite {
+            owed: "select not exists (select from sync.item_vector_keys_whole)",
+            step: "select last, skipped from sync.rewrite_item_vector_keys_beside($1, $2)",
+            batch: REWRITE_BATCH,
+            vacuums: &[
+                "vacuum (analyze) sync.item",
+                "vacuum (analyze) sync.item_search",
+            ],
+            mark: "insert into sync.item_vector_keys_whole default values on conflict do nothing",
+        },
+    )
+    .await
 }

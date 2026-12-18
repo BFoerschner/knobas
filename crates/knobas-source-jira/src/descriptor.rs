@@ -95,6 +95,7 @@ pub fn descriptor_template() -> SourceDescriptor {
                 full_sync_exhaustive: true,
                 refreshes: true,
                 title_stays_in_mirror: false,
+                searchable: true,
             },
             KindInfo {
                 id: crate::KIND_JIRA_VIEW.to_owned(),
@@ -109,6 +110,7 @@ pub fn descriptor_template() -> SourceDescriptor {
                 // offered, and `refresh_under` reads it by its key (#2593).
                 refreshes: true,
                 title_stays_in_mirror: false,
+                searchable: true,
             },
         ],
         config_schema: config_schema(),

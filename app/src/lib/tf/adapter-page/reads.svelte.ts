@@ -17,6 +17,16 @@
  * again behind what is drawn: the watch's tick, `R`, the page shown again (`watch.svelte.ts`, #2742). Its answer says
  * how the read ended, which the watch paces itself by. A block that holds a field the reader is typing in stays as
  * drawn ({@link PageReads}'s `unsaved`): no read replaces unsaved input.
+ *
+ * The last 32 answers are kept in memory by address for the session (`remembered.ts`, #3058): an address among them
+ * paints from memory in the frame it is opened, with no held answer asked, and is read from the source only once its pace
+ * has passed since that answer ({@link PageReads.read} answers `remembered` within it). The addresses `J` and `K` lead
+ * to are drawn ahead into that memory from the mirror alone ({@link PageReads.ahead}).
+ *
+ * A read the page leaves is cancelled (#3057): a later read, a draw or {@link PageReads.stop} calls the one under way
+ * off at the backend, which drops its guest call and the requests it has not sent, and its slot of the source's four is
+ * freed at once (`heldInFlight`); one still waiting for its slot is never sent. A tick of a page no longer shown is
+ * called off the same way ({@link PageReads.hide}); a person's read runs on, and is drawn when the page comes back.
  */
 import { untrack } from "svelte";
 
@@ -24,12 +34,16 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
 import { arrangedIn, mapBlocks, rearranged } from "../blocks/arrange";
 import { fromSync } from "./from-sync";
-import { heldInFlight, type Landed, type ReadHow } from "./watch.svelte";
+import { addressKey, forget, recall, remember, remembers, unfresh, type Remembered } from "./remembered";
+import { heldInFlight, type Landed, PutOff, type ReadHow } from "./watch.svelte";
 
 /** The page's reads, injectable so a test needs no bridge. */
 export interface PageReadPorts {
-  /** `behind`: the watch's tick, in the background lane (#2744); a first read and a press are a person's. */
-  pageView: (sourceId: string, address: PageAddress, behind: boolean) => Promise<SourceView | null>;
+  /**
+   * `behind`: the watch's tick, in the background lane (#2744); a first read and a press are a person's. `signal`
+   * aborts when the page leaves the read, which the port calls off at the backend (#3057).
+   */
+  pageView: (sourceId: string, address: PageAddress, behind: boolean, signal?: AbortSignal) => Promise<SourceView | null>;
   pageHeld: (sourceId: string, address: PageAddress) => Promise<ShownView | null>;
 }
 
@@ -57,6 +71,11 @@ export class PageReads {
   synced = $state(false);
   /** A jump in a call tree has no mirror draw and is reading the new address from the source (#3035). */
   reading = $state(false);
+  /**
+   * When the source gave what is drawn (`Date.now()`), `null` for a draw from the mirror or a held answer: a read that
+   * answers `remembered` drew an answer this old, which the watch counts its next read from (#3058).
+   */
+  answeredAt: number | null = null;
 
   readonly #ports: PageReadPorts;
   /** The ids of the drawn sections that hold a field with unsaved input: a landing keeps them as drawn. */
@@ -70,26 +89,50 @@ export class PageReads {
   #turn = 0;
   /** The address read last was reached by a jump in a call tree, which kept what was drawn (#2982). */
   #jumped = false;
+  /** The milliseconds a view is read again after, by its pace in force; `null` for one read only on a press. */
+  readonly #pace: (view: SourceView) => number | null;
+  /** The addresses drawn ahead whose draw has not answered yet: asked once each. */
+  readonly #ahead = new Set<string>();
+  /** The source read under way, called off when the page leaves it (#3057), and whether it is the watch's tick. */
+  #under: { left: AbortController; tick: boolean } | null = null;
 
-  constructor(ports: PageReadPorts, unsaved: () => ReadonlySet<string> = () => new Set(), jump: PageJump | null = null) {
+  constructor(
+    ports: PageReadPorts,
+    unsaved: () => ReadonlySet<string> = () => new Set(),
+    jump: PageJump | null = null,
+    pace: (view: SourceView) => number | null = () => null,
+  ) {
     this.#ports = ports;
     this.#unsaved = unsaved;
     this.#jump = jump;
+    this.#pace = pace;
   }
 
   /**
    * Read `address` on `sourceId`: a new address starts blank and asks for its held answer beside the source. The same
    * address with nothing drawn yet asks for it again: a page hidden before its held answer landed let that one go.
    * Settles once the source's read has ended: `gone` when a later read or {@link stop} came first.
+   *
+   * An address whose answer is kept in memory paints it at once and asks for no held answer (#3058). A first read of one
+   * the source answered within its pace reads nothing more and settles `remembered`; a press, a tick or a follow reads.
    */
   read(sourceId: string, address: PageAddress, how: ReadHow = "first"): Promise<Landed> {
-    const turn = ++this.#turn;
-    const at = JSON.stringify([sourceId, address]);
+    const turn = this.#next();
+    const at = addressKey(sourceId, address);
     const source = { landed: false };
-    this.#first(sourceId, address, at, turn, source);
-    // Four of a source's page reads out at once at most; a tick rides the background lane (#2744).
-    return heldInFlight(sourceId, () => this.#ports.pageView(sourceId, address, how === "tick")).then(
+    const kept = this.#first(sourceId, address, at, turn, source);
+    if (how === "first" && kept !== undefined && this.#fresh(kept)) return Promise.resolve("remembered");
+    // Four of a source's page reads out at once at most; a tick rides the background lane (#2744) and the source's one
+    // tick slot, and the read ends where the page leaves it (#3057).
+    const tick = how === "tick";
+    const under = { left: new AbortController(), tick };
+    this.#under = under;
+    const { signal } = under.left;
+    // A tick is sent under the signal `heldInFlight` hands it, which a person's read may also abort for its slot.
+    const send = (sent?: AbortSignal) => this.#ports.pageView(sourceId, address, tick, sent);
+    return heldInFlight(sourceId, send, signal, { tick, endsOnAbort: true }).then(
       (view): Landed => {
+        if (this.#under === under) this.#under = null;
         if (turn !== this.#turn) return "gone";
         source.landed = true;
         this.failed = null;
@@ -97,13 +140,19 @@ export class PageReads {
         this.synced = false;
         this.reading = false;
         this.#drawnAt = new Date().toISOString();
+        this.answeredAt = Date.now();
         this.none = view === null;
         this.view = view === null ? null : landOver(this.view, view, this.#unsaved());
         this.drawn = view === null ? null : at;
+        if (this.view === null) forget(at);
+        else remember(at, { view: this.view, readAt: this.answeredAt, heldAt: this.#drawnAt, synced: false });
         return "answered";
       },
       (error: unknown): Landed => {
-        if (turn !== this.#turn) return "gone";
+        if (this.#under === under) this.#under = null;
+        if (turn !== this.#turn || signal.aborted) return "gone";
+        // A tick that gave its slot to a person's read: nothing to draw, and no failure.
+        if (error instanceof PutOff) return "put off";
         // Not `source.landed`: a held answer that comes after the failure still draws, under it (ADR-0042). Drawn a task
         // later (#2775), it would otherwise be lost to a source that fails at once, as an unreachable one does.
         this.failed = ipcErrorMessage(error);
@@ -126,16 +175,62 @@ export class PageReads {
    * {@link PageReads.read} of the same address then reads the source behind it.
    */
   draw(sourceId: string, address: PageAddress): void {
-    const turn = ++this.#turn;
-    this.#first(sourceId, address, JSON.stringify([sourceId, address]), turn, null);
+    const turn = this.#next();
+    this.#first(sourceId, address, addressKey(sourceId, address), turn, null);
+  }
+
+  /**
+   * Draw `address` on `sourceId` ahead into memory (#3058): an address `J` or `K` leads to, so the step paints at once.
+   * Only the mirror's draw or the held answer is asked (`page_held`), never the source, once; nothing for an address
+   * memory already holds, whose answer may be the source's own. What is drawn now stays.
+   */
+  ahead(sourceId: string, address: PageAddress): void {
+    const at = addressKey(sourceId, address);
+    if (remembers(at) || this.#ahead.has(at)) return;
+    this.#ahead.add(at);
+    this.#ports.pageHeld(sourceId, address).then(
+      (held) => {
+        this.#ahead.delete(at);
+        if (held === null || remembers(at)) return;
+        remember(at, { ...heldDraw(held), readAt: null });
+      },
+      () => this.#ahead.delete(at),
+    );
+  }
+
+  /** A write was sent on `sourceId`: what memory holds of it is still drawn when opened, but read behind (#3058). */
+  wrote(sourceId: string): void {
+    unfresh(sourceId);
+  }
+
+  /** Whether `kept` is the source's answer and its pace has not passed since it was read. */
+  #fresh(kept: Remembered): boolean {
+    const pace = kept.readAt === null ? null : this.#pace(kept.view);
+    return kept.readAt !== null && pace !== null && Date.now() - kept.readAt < pace;
+  }
+
+  /** Paint `kept`, memory's answer for `at`, over what is drawn (#3058): as current while fresh, else under its held line. */
+  #paint(at: string, kept: Remembered): void {
+    const drawnView = untrack(() => this.view);
+    // On a jump in a call tree a mirror draw keeps the drawn tree, as the held answer's does (#3035).
+    this.view = kept.synced && this.#jumped && drawnView !== null ? keepCallTree(drawnView, kept.view) : landOver(drawnView, kept.view, this.#unsaved());
+    this.#drawnAt = kept.heldAt;
+    this.answeredAt = kept.readAt;
+    this.heldAt = this.#fresh(kept) ? null : kept.heldAt;
+    this.synced = kept.synced;
+    this.reading = false;
+    this.none = false;
+    this.failed = null;
+    this.drawn = at;
   }
 
   /**
    * Start the address `at` when it is new (blank, unless only its view state moved), and ask for its first answer when
    * it is new or nothing is drawn: it lands while the source has not answered (`source.landed`) and nothing of `at` is
-   * drawn. `source` is `null` where nothing of the source is read ({@link PageReads.draw}).
+   * drawn. `source` is `null` where nothing of the source is read ({@link PageReads.draw}). An answer memory keeps for
+   * `at` is painted instead, unless `at`'s is drawn already, and no held answer is asked (#3058): it is that answer.
    */
-  #first(sourceId: string, address: PageAddress, at: string, turn: number, source: { landed: boolean } | null): void {
+  #first(sourceId: string, address: PageAddress, at: string, turn: number, source: { landed: boolean } | null): Remembered | undefined {
     const fresh = at !== this.#at;
     if (fresh) {
       // Only the view state changed (a pill, the search, a tab): what is drawn stays until the new address's answer
@@ -164,6 +259,11 @@ export class PageReads {
       this.none = false;
       this.failed = null;
     }
+    const kept = recall(at);
+    if (kept !== undefined) {
+      if (untrack(() => this.drawn !== at)) this.#paint(at, kept);
+      return kept;
+    }
     // Untracked: the page's read effect calls this, and must not read again each time an answer lands.
     if (fresh || untrack(() => this.view === null)) {
       const asked = this.#ports.pageHeld(sourceId, address);
@@ -185,25 +285,53 @@ export class PageReads {
             showReading();
             return;
           }
-          const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
-          const next = drawn === true ? fromSync(view) : view;
-          this.#drawnAt = heldAt ?? null;
+          const { view: next, heldAt, synced } = heldDraw(held);
+          this.#drawnAt = heldAt;
+          this.answeredAt = null;
           // On a jump in a call tree the mirror's draw lands at once, keeping the drawn tree so no row is lost (#3035).
-          this.view = drawn === true && this.#jumped && this.view !== null ? keepCallTree(this.view, next) : next;
-          this.heldAt = heldAt ?? null;
-          this.synced = drawn === true;
+          this.view = synced && this.#jumped && this.view !== null ? keepCallTree(this.view, next) : next;
+          this.heldAt = heldAt;
+          this.synced = synced;
           this.reading = false;
           this.drawn = at;
         },
         showReading,
       );
     }
+    return undefined;
   }
 
-  /** Let no read under way land: the page is gone, or reads another address. */
+  /** Let no read under way land, and call it off: the page is gone, or reads another address. */
   stop(): void {
-    this.#turn += 1;
+    this.#next();
   }
+
+  /**
+   * The page went out of view (#3057): a tick under way is called off, so the source is not read for a page nobody
+   * shows, and settles `gone`; the watch reads again when the page is shown. A person's read runs on.
+   */
+  hide(): void {
+    if (this.#under?.tick === true) this.#leave();
+  }
+
+  /** A new turn: the read under way is left. */
+  #next(): number {
+    this.#leave();
+    return ++this.#turn;
+  }
+
+  /** Call the read under way off (#3057): at the backend, and its slot freed at once. */
+  #leave(): void {
+    const under = this.#under;
+    this.#under = null;
+    under?.left.abort(new DOMException("The page left this read", "AbortError"));
+  }
+}
+
+/** What a held answer draws: the view (a mirror draw's writes held until the source answers), its instant, and whether it is the mirror's. */
+function heldDraw(held: ShownView): { view: SourceView; heldAt: string | null; synced: boolean } {
+  const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
+  return { view: drawn === true ? fromSync(view) : view, heldAt: heldAt ?? null, synced: drawn === true };
 }
 
 /** Whether two reads' addresses (`[source, address]` in one string) are the same source's same path. */

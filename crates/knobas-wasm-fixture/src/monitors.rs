@@ -23,6 +23,7 @@ pub fn kind() -> KindInfo {
         full_sync_exhaustive: true,
         refreshes: true,
         title_stays_in_mirror: false,
+        searchable: true,
     }
 }
 

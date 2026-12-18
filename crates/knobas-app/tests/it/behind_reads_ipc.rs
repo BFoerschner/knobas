@@ -373,3 +373,75 @@ async fn a_read_by_key_hands_the_source_at_most_its_most_keys() {
         keys[..most].iter().map(String::as_str).collect::<Vec<_>>()
     );
 }
+
+/// A page read the page sent under a name (#3057), so it can call it off,
+/// keeps its lane: a watch's tick in the background, a person's read in
+/// the interactive lane, as an unnamed read's (#2744). Each answers the
+/// adapter's page.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_page_read_keeps_its_lane() {
+    let lanes: Lanes = Arc::default();
+    let state = state(&lanes).await;
+    let address = json!({ "page": "mock:desk", "path": "yard", "state": {} });
+    let answers = tokio::task::spawn_blocking(move || {
+        invoke(
+            state,
+            vec![
+                (
+                    "page_view",
+                    json!({ "sourceId": SRC, "address": address, "behind": true, "read": "page:tick" }),
+                ),
+                (
+                    "page_view",
+                    json!({ "sourceId": SRC, "address": address, "behind": false, "read": "page:press" }),
+                ),
+            ],
+        )
+    })
+    .await
+    .unwrap();
+    for answer in &answers {
+        assert_eq!(answer["sections"][0]["title"], "yard", "{answer}");
+    }
+    use knobas_http::Lane::{Background, Interactive};
+    assert_eq!(
+        *lanes.lock().unwrap(),
+        [("page", Background), ("page", Interactive)]
+    );
+}
+
+/// A rail read the page sent under a name (#3066 bundle, the Fable ruling
+/// for Björn on #3057), so a person's read can call off the tick that
+/// holds a slot, keeps its lane as a named page read does: a watch's tick
+/// in the background, a person's read in the interactive lane. Each
+/// answers the adapter's rail.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_rail_read_keeps_its_lane() {
+    let lanes: Lanes = Arc::default();
+    let state = state(&lanes).await;
+    let answers = tokio::task::spawn_blocking(move || {
+        invoke(
+            state,
+            vec![
+                (
+                    "page_rail",
+                    json!({ "sourceId": SRC, "page": "mock:desk", "behind": true, "read": "rail:tick" }),
+                ),
+                (
+                    "page_rail",
+                    json!({ "sourceId": SRC, "page": "mock:desk", "behind": false, "read": "rail:press" }),
+                ),
+            ],
+        )
+    })
+    .await
+    .unwrap();
+    for answer in &answers {
+        assert!(answer["rows"].is_array(), "{answer}");
+    }
+    use knobas_http::Lane::{Background, Interactive};
+    assert_eq!(
+        *lanes.lock().unwrap(),
+        [("rail", Background), ("rail", Interactive)]
+    );
+}

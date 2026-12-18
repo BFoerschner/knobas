@@ -15,6 +15,7 @@
  * scans the Rust side to keep it that way.
  */
 import { Channel } from "@tauri-apps/api/core";
+import { cancelRead } from "./entity";
 import { invoke } from "./invoke";
 import type {
   DirectReply,
@@ -269,9 +270,28 @@ export function setCountedOnNav(sourceId: string, on: boolean): Promise<boolean>
  * (#2744): the watch's tick, in the background lane, standing aside for a
  * person's reads of the same server; the first read of an address and a
  * pressed read are a person's.
+ *
+ * `signal` (#3057): the page left the read. It is sent under a name of its
+ * own, and an abort while it is out asks the backend to call it off
+ * (`cancel_read`), which drops the guest call and every request it has not
+ * sent. The answer then rejects as called off.
  */
-export function pageView(sourceId: string, address: PageAddress, behind = false): Promise<SourceView | null> {
-  return invoke<SourceView | null>("page_view", { sourceId, address, behind });
+export function pageView(sourceId: string, address: PageAddress, behind = false, signal?: AbortSignal): Promise<SourceView | null> {
+  return namedRead("page", signal, (named) => invoke<SourceView | null>("page_view", { sourceId, address, behind, ...named }));
+}
+
+/**
+ * A page's read, {@link pageView}'s and {@link pageRail}'s: `ask` with no name where no `signal` is handed, else under
+ * a name of its own (`<kind>:<uuid>`, the command's `read`), and an abort while it is out asks the backend to call it
+ * off (`cancel_read`).
+ */
+function namedRead<T>(kind: string, signal: AbortSignal | undefined, ask: (named: { read?: string }) => Promise<T>): Promise<T> {
+  if (signal === undefined) return ask({});
+  const read = `${kind}:${crypto.randomUUID()}`;
+  const callOff = () => void cancelRead(read).catch(() => undefined);
+  const answer = ask({ read });
+  signal.addEventListener("abort", callOff, { once: true });
+  return answer.finally(() => signal.removeEventListener("abort", callOff));
 }
 
 /**
@@ -339,10 +359,11 @@ export function loosePipedSave(sourceId: string, at: LooseAt, file: LooseFile, s
 /**
  * The rail of source `sourceId`'s adapter page `page`, its custom role (spec #2719, #2735): that source's rows alone,
  * read live; `null` for no rail. The page stacks every source's rail into one tree. `behind` (#2744): the watch's
- * tick, in the background lane, as `pageView`'s.
+ * tick, in the background lane, as `pageView`'s. Handed a `signal`, it is sent under a name (`read`, #3066 bundle) and
+ * called off at the backend when the signal aborts, as `pageView`'s: the tick a person's read takes the slot of.
  */
-export function pageRail(sourceId: string, page: string, behind = false): Promise<PageRail | null> {
-  return invoke<PageRail | null>("page_rail", { sourceId, page, behind });
+export function pageRail(sourceId: string, page: string, behind = false, signal?: AbortSignal): Promise<PageRail | null> {
+  return namedRead("rail", signal, (named) => invoke<PageRail | null>("page_rail", { sourceId, page, behind, ...named }));
 }
 
 /**

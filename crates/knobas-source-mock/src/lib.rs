@@ -1442,6 +1442,7 @@ impl Source for MockSource {
                     full_sync_exhaustive: true,
                     refreshes: true,
                     title_stays_in_mirror: false,
+                    searchable: true,
                 },
                 KindInfo {
                     id: "pr".to_owned(),
@@ -1451,6 +1452,7 @@ impl Source for MockSource {
                     full_sync_exhaustive: true,
                     refreshes: true,
                     title_stays_in_mirror: false,
+                    searchable: true,
                 },
                 KindInfo {
                     id: "build".to_owned(),
@@ -1460,6 +1462,7 @@ impl Source for MockSource {
                     full_sync_exhaustive: true,
                     refreshes: true,
                     title_stays_in_mirror: false,
+                    searchable: true,
                 },
                 KindInfo {
                     id: "page".to_owned(),
@@ -1469,6 +1472,7 @@ impl Source for MockSource {
                     full_sync_exhaustive: true,
                     refreshes: true,
                     title_stays_in_mirror: false,
+                    searchable: true,
                 },
                 KindInfo {
                     id: "commit".to_owned(),
@@ -1478,6 +1482,7 @@ impl Source for MockSource {
                     full_sync_exhaustive: true,
                     refreshes: true,
                     title_stays_in_mirror: false,
+                    searchable: true,
                 },
                 // The two the corpus gained in #537. `RP` and `BR` are the
                 // monograms `app/src/lib/shell/kinds.ts` already draws for
@@ -1496,6 +1501,7 @@ impl Source for MockSource {
                     full_sync_exhaustive: true,
                     refreshes: true,
                     title_stays_in_mirror: false,
+                    searchable: true,
                 },
                 KindInfo {
                     id: "branch".to_owned(),
@@ -1505,6 +1511,7 @@ impl Source for MockSource {
                     full_sync_exhaustive: true,
                     refreshes: true,
                     title_stays_in_mirror: false,
+                    searchable: true,
                 },
                 // The Builds frame's pipeline (#1240); a `build` is its run.
                 KindInfo {
@@ -1515,6 +1522,7 @@ impl Source for MockSource {
                     full_sync_exhaustive: true,
                     refreshes: true,
                     title_stays_in_mirror: false,
+                    searchable: true,
                 },
                 KindInfo {
                     id: "monitor".to_owned(),
@@ -1524,6 +1532,7 @@ impl Source for MockSource {
                     full_sync_exhaustive: true,
                     refreshes: true,
                     title_stays_in_mirror: false,
+                    searchable: true,
                 },
             ],
             // Every kind above declares `full_sync_exhaustive: true`: the

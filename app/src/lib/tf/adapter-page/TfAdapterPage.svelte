@@ -81,7 +81,7 @@
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
-  import { addressTarget, itemWord, narrowingSearch, onlyPicked, onlySearched, pageHash, readPagePlace, withState, type ViewState } from "./address";
+  import { addressTarget, canonicalState, itemWord, narrowingSearch, onlyPicked, onlySearched, pageHash, readPagePlace, withState, type ViewState } from "./address";
   import { ListWords } from "../blocks/list-words.svelte";
   import { replaceAddress } from "../opener";
   import TfHeldNote from "../TfHeldNote.svelte";
@@ -92,6 +92,7 @@
   import { parentPage } from "../page-name.svelte";
   import { installedPage } from "./pages.svelte";
   import { heldBlock, PageReads } from "./reads.svelte";
+  import { addressKey } from "./remembered";
   import { OlderRows } from "./older.svelte";
   import { LeftOut } from "./left-out.svelte";
   import { CatchUp, keysOnScreen, seenRows } from "./catch-up";
@@ -106,7 +107,7 @@
   import { sideWidth } from "../side-width.svelte";
   import { carriedAt, carriedOn, currentWalk, settleWalk, startWalk, stayWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
   import { whenStayed } from "../leave-guard.svelte";
-  import { heldInFlight, LONGEST_WAIT_MS, PageWatch, silentSources, unanswered } from "./watch.svelte";
+  import { heldInFlight, LONGEST_WAIT_MS, PACE_MS, PageWatch, silentSources, unanswered } from "./watch.svelte";
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import { keepPlace, pickedView, pickView, placeAt } from "./values-views.svelte";
@@ -192,24 +193,34 @@
   /**
    * What the page draws, from the held answer and the source (`reads.svelte.ts`). An address a row of the drawn call tree
    * leads to moves the mark at once and keeps the drawn tree across the mirror draw until the source answers (#2982, #3035).
+   * An answer kept in memory is read again once the pace its view would be watched at has passed (#3058).
    */
-  const reads = new PageReads(untrack(() => ports), unsaved, {
-    keeps: (from, to) => from[0] === to[0] && trees.get(to[0])?.leadsTo(to[1].path) === true,
-    onJump: (to) => trees.get(to[0])?.mark(to[1].path),
-  });
+  const reads = new PageReads(
+    untrack(() => ports),
+    unsaved,
+    {
+      keeps: (from, to) => from[0] === to[0] && trees.get(to[0])?.leadsTo(to[1].path) === true,
+      onJump: (to) => trees.get(to[0])?.mark(to[1].path),
+    },
+    (kept) => PACE_MS[paceInForce(viewPace(kept), choice, fallback).pace],
+  );
 
   /**
    * The address to read, as its source and its address in one string: a new route that names the same address (the
    * sections list moved, a kept page shown again) is the same string, and tells the read nothing.
    */
-  const asking = $derived(page === undefined || source === undefined ? null : JSON.stringify([source.id, { page: page.role, path: place.path, state: place.state }]));
+  const asking = $derived(page === undefined || source === undefined ? null : addressKey(source.id, { page: page.role, path: place.path, state: place.state }));
   /** How a press on the page finds its target, asks, queues and echoes (`writes.svelte.ts`, #2798). */
   const writes = new PageWrites(untrack(() => ports), {
     surface: () => `page:${section}`,
     source: () => source,
     here: () => here,
     title: () => pageHead(view)?.title || page?.name || "",
-    follow: () => watch.follow(),
+    follow: () => {
+      // What memory keeps of the source may show what the write changed as it was: read behind when opened (#3058).
+      if (source !== undefined) reads.wrote(source.id);
+      watch.follow();
+    },
   });
   /** The address the watch reads, the one last started. */
   let reading: [string, PageAddress] | null = null;
@@ -234,6 +245,7 @@
         return landed;
       });
     },
+    answeredAt: () => reads.answeredAt,
   });
   /** The rows the page draws, whose boxes say which stand on screen. */
   let full = $state<HTMLElement | null>(null);
@@ -246,7 +258,7 @@
    */
   function catchUpAfter(id: string, address: PageAddress, answer = true) {
     const view = reads.view;
-    const at = JSON.stringify([id, address]);
+    const at = addressKey(id, address);
     if (full === null || view === null || reads.synced || reads.drawn !== at) return;
     // With the rows it left out that the source answered by their keys: their state is what changed (#2773).
     void catchUp.after(id, address.page, seenRows(view, keysOnScreen(full), (table) => leftOuts.get(table)?.answered(at) ?? [], answer));
@@ -279,7 +291,7 @@
    * of the source by their keys, naming the table. Nothing for an answer since replaced, or one drawn from the mirror.
    */
   function askLeftOut(id: string, address: PageAddress) {
-    const at = JSON.stringify([id, address]);
+    const at = addressKey(id, address);
     if (reads.synced || reads.drawn !== at) return;
     for (const [table, joined] of leftTables) {
       // Once drawn, the rows answered by key go to the catch-up too (#2773), in a task of their own as the answer's do.
@@ -342,6 +354,8 @@
         watch.start();
       }
       watch.show(shownNow);
+      // A tick of a page nobody sees is called off (#3057); the watch reads once it is shown again.
+      if (!shownNow) reads.hide();
     });
   });
   // Opened ahead of its first press, or kept hidden, the page reads only the mirror (spec #2719, #2738): it draws its
@@ -642,7 +656,7 @@
       openAt: (state, replace = false) => go(state, replace),
       enter: (key, values, replace = false) => {
         const state = withState(place.state, key, values);
-        if (page !== undefined && source !== undefined) entered = JSON.stringify([source.id, { page: page.role, path: place.path, state }]);
+        if (page !== undefined && source !== undefined) entered = addressKey(source.id, { page: page.role, path: place.path, state });
         go(state, replace);
       },
     },
@@ -824,6 +838,21 @@
     if (id !== undefined && shown()) untrack(() => settleWalk(section, id, path, location.hash, place.state));
   });
   parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
+  // From a list, the addresses `J` and `K` lead to are drawn ahead into memory once this one is drawn (#3058): asked of
+  // the mirror alone, so a step paints at once. Each as the step would go to it: on the row's view state, else the tab
+  // kept. The tab is read tracked: the source's answer may name other tabs than the mirror's draw it lands over, and
+  // `J` keeps the tabs of what is drawn when it is pressed; an address already asked is not asked again.
+  $effect(() => {
+    const on = walk;
+    const role = page?.role;
+    if (on === null || role === undefined || asking === null || reads.drawn !== asking || !shown()) return;
+    const tab = keptTab();
+    untrack(() => {
+      for (const row of [on.rows[on.at + 1], on.rows[on.at - 1]]) {
+        if (row !== undefined) reads.ahead(on.source, { page: role, path: row.path, state: canonicalState(row.state ?? tab) });
+      }
+    });
+  });
 
   // `J` and `K`: the next and the previous row of the list, stopping at its ends, on the same tab. `[` and `]`: the file
   // before and after in a file list (#2846). Beside *Step by step* (#2943, Björn's ruling of 2026-12-13), `J`, `K`, `↓`

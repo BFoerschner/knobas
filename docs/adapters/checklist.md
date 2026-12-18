@@ -15,6 +15,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 - [ ] `adapter_version` is the crate's version, which is the manifest's.
 - [ ] `Capability::Write` exactly when `write_ops` is not empty; `Capability::Refresh` exactly when `refresh` answers for some kind, and `refreshes` set per kind.
 - [ ] Each kind's `full_sync_exhaustive` is true only if a full sync hands over all of it.
+- [ ] A kind whose items are opened and drawn but never looked for (kept messages, kept traces) says `searchable: false` (from 1.20.0).
 - [ ] `config_schema` holds no secret. With `UserPassword`, it declares `username`. No property name ends in a credential word (`key`, `token`, `pat`, `password`, …): the Add-source form refuses to draw it ([reference/descriptor.md](reference/descriptor.md#config_schema)).
 - [ ] A unit test resolves every declared path on a payload your sync builds. A path that runs into a string reads as nothing, and no check catches it ([sync.md](sync.md#declared-paths-and-the-trap-of-a-string)).
 
@@ -59,10 +60,12 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 - [ ] `page-branch` (1.17.0), if a call tree sends a row `unsent`, answers that row's children keyed apart from every row of the tree, none `here`; the battery's clause 51 passes ([pages.md](pages.md#call-tree)).
 - [ ] `page-older`, if a table names `older`, answers the items of the table `table` names before `before`, newest first, narrowed as that table is, and fewer than `count` at the start.
 - [ ] `page-draw` and `rail-draw` draw from the records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
+- [ ] `page-draw-with-counts` (1.20.0) counts a list's pills from the counts it is handed where they say what a pill counts (a parent and a tone), and from the records where the view state narrows further; the battery's clause 55 passes ([pages.md](pages.md#reads-and-draws)).
 - [ ] `rail-draw-with-counts` (1.12.0) counts the rail from the counts it is handed, not the records, and draws its rows as `rail-draw` does; the battery's clause 42 passes ([pages.md](pages.md#reads-and-draws)).
 - [ ] A row's `key` is stable from read to read; `no_match` is set only while a filter is; every length is a typed size.
 - [ ] A kind's `opens_at`, `nav_counts` and `expiry` keep their rules (below), and `page-view` answers each such kind's address.
 - [ ] Each kind an `opens_at` names in `with` is a declared child of the opening kind, its first `parent` declaration naming it with `names` and `key`.
+- [ ] An item a page needs beside the shown item that is not its child (a process's model of its own version) is named in `opens_at.beside` (from 1.20.0), by a key built from strings the shown item's record holds.
 - [ ] A `steps`, `problem` or `timeline` block (1.11.0) sets only `state_keys` in the state of a step, a pass (1.14.0), a chip, an `earlier` or a `later` link (1.14.0), a `problem` block's heading is not blank, and a timeline keeps at most 500 entries, oldest first, with its `focus` read from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too ([pages.md](pages.md#steps)).
 - [ ] Only a table row's action says `"bulk": true` (1.11.0), and its `confirm` reads after knobas' sentence with the count ([writes.md](writes.md#many-items-at-once)); the battery's clause 35 passes.
 - [ ] An action that names `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank; the battery's clause 39 passes.

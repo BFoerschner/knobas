@@ -184,6 +184,43 @@ mod page_branches {
     }
 }
 
+/// `page-counts.page-draw-with-counts` (1.20.0, #3060): the address, the
+/// records and the counts decoded, the adapter's draw encoded as
+/// `SourceView`'s JSON. An address, a record or a count that does not
+/// decode draws nothing.
+#[cfg(since_1_20)]
+mod page_counts {
+    use crate::Adapter;
+    use crate::bindings::exports::knobas::adapter::page_counts::Guest;
+    use crate::bindings::knobas::adapter::types as wit;
+    use crate::convert::{self, to_json};
+
+    impl<A: Adapter> Guest for A {
+        fn page_draw_with_counts(
+            instance: wit::Instance,
+            address: String,
+            records: Vec<String>,
+            counts: Vec<String>,
+        ) -> Option<String> {
+            let address: knobas_source::page::PageAddress = serde_json::from_str(&address).ok()?;
+            let records = super::page_records(&records)?;
+            let counts: Vec<knobas_source::page::RecordCount> = counts
+                .iter()
+                .map(|count| serde_json::from_str(count))
+                .collect::<Result<_, _>>()
+                .ok()?;
+            Adapter::page_draw_with_counts(
+                &A::new(convert::instance(instance)),
+                &address,
+                &records,
+                &counts,
+            )
+            .as_ref()
+            .map(to_json)
+        }
+    }
+}
+
 /// The mirror's records a draw is handed, each `PageRecord`'s JSON: none
 /// where one does not decode, which draws nothing.
 fn page_records(records: &[String]) -> Option<Vec<knobas_source::page::PageRecord>> {

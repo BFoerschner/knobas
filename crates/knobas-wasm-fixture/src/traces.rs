@@ -35,6 +35,9 @@ pub fn kind() -> KindInfo {
         full_sync_exhaustive: false,
         refreshes: false,
         title_stays_in_mirror: false,
+        // Opened and drawn under its transfer, never looked for (#3050), as
+        // Orchestra's kept traces: the fixture's kind that is not searchable.
+        searchable: false,
     }
 }
 

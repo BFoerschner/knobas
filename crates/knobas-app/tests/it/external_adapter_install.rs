@@ -68,12 +68,12 @@ pub(crate) fn patched_everywhere(bytes: &[u8], from: &str, to: &str) -> Vec<u8> 
 }
 
 /// The manifest that names `artifact` truthfully: the fixture's kind and
-/// version, interface 1.19.0, its hash.
+/// version, interface 1.20.0, its hash.
 pub(crate) fn manifest_for(artifact: &[u8]) -> serde_json::Value {
     serde_json::json!({
         "adapter_kind": "wasm-fixture",
         "adapter_version": "0.1.0",
-        "interface_version": "1.19.0",
+        "interface_version": "1.20.0",
         "artifact": { "file": "fixture.wasm", "sha256": manifest::sha256(artifact) },
         "hosts": ["{base_url}"],
         "limits": { "deadline_secs": 30 },
@@ -204,7 +204,7 @@ async fn an_artifact_built_against_another_interface_than_the_manifest_says_is_r
     let message = refusal(&component, &manifest_for(&component).to_string()).await;
     says(
         &message,
-        "the artifact is built against knobas:adapter@2.0.0, and the manifest says 1.19.0",
+        "the artifact is built against knobas:adapter@2.0.0, and the manifest says 1.20.0",
     );
 }
 
@@ -440,12 +440,17 @@ async fn an_installed_fixture_is_offered_syncs_and_survives_a_restart() {
 
     let installed = install_fixture(&pool, &registry, store.path()).await;
     assert_eq!(installed.adapter_kind, "wasm-fixture");
-    assert_eq!(installed.interface_version, "1.19.0");
+    assert_eq!(installed.interface_version, "1.20.0");
     assert_eq!(installed.tag, None, "a local manifest is no release");
     assert_eq!(installed.hosts, ["{base_url}"]);
     assert!(
         install::artifact_path(store.path(), &installed.artifact_sha256).is_file(),
         "the artifact is stored under its hash"
+    );
+    let compiled = knobas_wasm_host::KeptForms::path(store.path(), &installed.artifact_sha256);
+    assert!(
+        compiled.is_file(),
+        "the install keeps the form its check compiled, for the first start (#3059)"
     );
     assert!(
         kinds(&registry).contains(&"wasm-fixture".to_owned()),
@@ -457,13 +462,19 @@ async fn an_installed_fixture_is_offered_syncs_and_survives_a_restart() {
         7
     );
 
-    // A restart: a registry with nothing in it, loaded from the table.
+    // A restart: a registry with nothing in it, loaded from the table, the
+    // kept form gone, so this start compiles and keeps it again.
+    std::fs::remove_file(&compiled).unwrap();
     let restarted = Registry::default();
     let loaded = install::load_installed(&pool, &restarted, store.path())
         .await
         .unwrap();
     assert_eq!(loaded, [("wasm-fixture".to_owned(), Ok(()))]);
     assert!(kinds(&restarted).contains(&"wasm-fixture".to_owned()));
+    assert!(
+        compiled.is_file(),
+        "the start keeps the compiled form beside the artifact, for the next (#3059)"
+    );
     assert_eq!(
         add_and_sync(&pool, &connector, &restarted, "surveys-two").await,
         7
@@ -589,7 +600,7 @@ async fn a_preview_shows_name_version_roles_hosts_and_limits_and_writes_nothing(
     // The fixture names itself by its kind.
     assert_eq!(preview.name, "wasm-fixture");
     assert_eq!(preview.adapter_version, "0.1.0");
-    assert_eq!(preview.interface_version, "1.19.0");
+    assert_eq!(preview.interface_version, "1.20.0");
     assert_eq!(preview.tag, None);
     assert_eq!(preview.artifact_sha256, manifest::sha256(&artifact));
     assert_eq!(preview.hosts, ["{base_url}"]);

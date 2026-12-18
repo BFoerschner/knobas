@@ -15,7 +15,7 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
 import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
 import { canonicalState, pageHash, type ViewState } from "./address";
-import { backedOff, heldInFlight, silentLine, unanswered, type ReadHow } from "./watch.svelte";
+import { backedOff, heldInFlight, PutOff, silentLine, unanswered, type ReadHow } from "./watch.svelte";
 
 /**
  * Whether the watch's read `how` reads source `sourceId`'s rail behind (#2744), with `written` the source the page's
@@ -269,7 +269,7 @@ function sameValues(one: readonly string[], other: readonly string[]): boolean {
 /** The page's reads of its sources' rails, injectable so a test needs no bridge. */
 export interface RailPorts {
   /** `behind`: the watch's tick, in the background lane (#2744); a press and the rail's own reads are a person's. */
-  pageRail: (sourceId: string, page: string, behind: boolean) => Promise<PageRail | null>;
+  pageRail: (sourceId: string, page: string, behind: boolean, signal?: AbortSignal) => Promise<PageRail | null>;
   /** The rail drawn from the mirror, asking the source nothing (#2739). */
   pageRailDrawn: (sourceId: string, page: string) => Promise<PageRail | null>;
 }
@@ -290,7 +290,8 @@ export class PageRails {
 
   /**
    * Read source `sourceId`'s rail of page `page` (its role), and draw it when it lands. It counts toward the four of the
-   * source's page reads in flight (`heldInFlight`, #2744), and `behind` sends it in the background lane, as a tick.
+   * source's page reads in flight (`heldInFlight`, #2744), and `behind` sends it in the background lane, as a tick, in
+   * the source's one tick slot (#3057).
    */
   read(sourceId: string, page: string, behind = false): void {
     const turn = (this.#turn.get(sourceId) ?? 0) + 1;
@@ -304,7 +305,9 @@ export class PageRails {
       this.answers = new Map(this.answers).set(sourceId, answer(this.answers.get(sourceId)));
       return true;
     };
-    heldInFlight(sourceId, () => this.#ports.pageRail(sourceId, page, behind)).then(
+    // A tick goes under the signal `heldInFlight` hands it, so a person's read can call it off for its slot.
+    const send = (sent?: AbortSignal) => this.#ports.pageRail(sourceId, page, behind, sent);
+    heldInFlight(sourceId, send, undefined, { tick: behind }).then(
       (rail) => {
         if (!land(() => ({ rail, failed: null }))) return;
         unanswered.delete(sourceId);
@@ -313,6 +316,11 @@ export class PageRails {
       // The rows last drawn stay, read or drawn from the mirror, and no later draw lands over the failure (#2737). The
       // source's health line says why too.
       (error: unknown) => {
+        // A tick that gave its slot to a person's read is no failure: the rows stand, and the next tick reads again.
+        if (error instanceof PutOff) {
+          if (this.#out.get(sourceId) === turn) this.#out.delete(sourceId);
+          return;
+        }
         const why = ipcErrorMessage(error);
         if (!land((was) => ({ rail: was?.rail ?? null, failed: why }))) return;
         unanswered.set(sourceId, why);

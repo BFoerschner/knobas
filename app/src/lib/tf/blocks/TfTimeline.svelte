@@ -31,6 +31,7 @@
   import { flushSync, tick, untrack } from "svelte";
   import type { HeldValue, TimelineChip, TimelineEntry, ValueWrite } from "../../ipc/entity";
   import type { LooseReads } from "../render/TfLooseDraw.svelte";
+  import { arrivalAt } from "../opener";
   import { scrollRestoring } from "../return-place";
   import { cut } from "./TfHeldValue.svelte";
   import TfValueDialog from "./TfValueDialog.svelte";
@@ -79,7 +80,9 @@
   /** How many entries the first frame draws, more than the window holds (an entry is 28 px high or more), and how many join on each frame after. */
   const FIRST_ENTRIES = Math.max(60, Math.ceil(window.innerHeight / 20));
   const FILL_ENTRIES = 60;
-  let fill = $state(scrollRestoring() ? Infinity : FIRST_ENTRIES);
+  // A return is known as the address moves: an answer kept in memory draws in that frame (#3058), before the shell
+  // begins to put the place back.
+  let fill = $state(scrollRestoring() || arrivalAt(location.hash)?.returning === true ? Infinity : FIRST_ENTRIES);
   /** What is drawn now: to the entry the address leads to and a window past it at least, or it could not be scrolled to. */
   const drawn = $derived.by(() => {
     const least = focus === undefined ? 0 : shown.indexOf(focus) + 1 + FIRST_ENTRIES;

@@ -189,6 +189,9 @@ struct Inner {
     /// What a catch-up's refreshes left in the mirror (#2770): not a change
     /// that overtakes the read it followed.
     caught: Mutex<super::catch_up::Caught>,
+    /// The mirror's reads of a draw under way (#3060, #3064): the rail and
+    /// a list drawn at the same moment read them once.
+    draw_reads: super::page_draw::DrawReads,
 }
 
 /// How old an answer a page was given from what knobas held must be for the
@@ -341,7 +344,14 @@ impl LiveSources {
             recipes: Mutex::new(HashMap::new()),
             tried: Mutex::new(super::catch_up::Tried::default()),
             caught: Mutex::new(super::catch_up::Caught::default()),
+            draw_reads: super::page_draw::DrawReads::default(),
         }))
+    }
+
+    /// The mirror's reads of a draw under way (#3060, #3064,
+    /// [`super::page_draw::DrawReads`]).
+    pub(crate) fn draw_reads(&self) -> &super::page_draw::DrawReads {
+        &self.0.draw_reads
     }
 
     /// What a watch's catch-up tried and the mirror still does not hold as
@@ -905,32 +915,51 @@ impl LiveSources {
         super::held::put(&pool, &id, entity, ask, &recipe, read_at, answer).await;
     }
 
-    /// Hold `answer`, the view of the address `ask` names on page `role`,
-    /// read at `read_at` through the source `lent` names (#2730), and keep
-    /// that page's held answers within [`super::held::PAGE_HELD_COUNT`] and
-    /// [`super::held::PAGE_HELD_BYTES`], the oldest going first.
-    pub(crate) async fn hold_page(
+    /// Hold `view`, read at `read_at` for `address` through the source
+    /// `lent` names (#2730), under each address it answers
+    /// ([`knobas_sync::held_read::held_addresses`]), and keep that page's
+    /// held answers within [`super::held::PAGE_HELD_COUNT`] and
+    /// [`super::held::PAGE_HELD_BYTES`], the oldest going first: **behind
+    /// the read** (#3056), which answers first. Serialized, written and
+    /// pruned on a task of its own; a hold never replaces a newer one
+    /// (`knobas_sync::held_read::put`), so two reads of one address leave the
+    /// newer held whichever lands last. Best effort, as every hold. Counted
+    /// with the reads behind, so [`Self::settled`] waits for it.
+    pub(crate) fn hold_page_behind(
         &self,
         lent: &Lent,
-        role: &str,
-        ask: &str,
+        address: &knobas_source::page::PageAddress,
         read_at: DateTime<Utc>,
-        answer: &serde_json::Value,
+        view: SourceView,
     ) {
         let (Some(pool), Some((id, recipe))) = (self.store(), self.recipe_of(lent.generation))
         else {
             return;
         };
-        super::held::put(&pool, &id, role, ask, &recipe, read_at, answer).await;
-        super::held::bound_entity(
-            &pool,
-            &id,
-            role,
-            super::held::PAGE_ASK,
-            super::held::PAGE_HELD_COUNT,
-            super::held::PAGE_HELD_BYTES,
-        )
-        .await;
+        self.0.pending.fetch_add(1, Ordering::SeqCst);
+        let this = self.clone();
+        let address = address.clone();
+        tokio::spawn(async move {
+            if let Ok(answer) = serde_json::to_value(&view) {
+                for held in knobas_sync::held_read::held_addresses(&address, &view) {
+                    let ask = super::held::page_ask(&held);
+                    super::held::put(&pool, &id, &address.page, &ask, &recipe, read_at, &answer)
+                        .await;
+                    super::held::bound_entity(
+                        &pool,
+                        &id,
+                        &address.page,
+                        super::held::PAGE_ASK,
+                        super::held::PAGE_HELD_COUNT,
+                        super::held::PAGE_HELD_BYTES,
+                    )
+                    .await;
+                }
+            }
+            if this.0.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
+                this.0.idle.notify_waiters();
+            }
+        });
     }
 
     /// A source read other than a view, named `ask` (`run:log`, an

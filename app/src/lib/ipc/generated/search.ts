@@ -302,6 +302,20 @@ fields: Array<FieldSuggestion>, };
 export type FuzzyRanked = { index: number, loose: boolean, marks: Array<number>, };
 
 /**
+ * A source and the kinds its adapter keeps out of search (#3050, #3051):
+ * their items are mirrored and opened as any other, and never found.
+ */
+export type KeptOut = { 
+/**
+ * The source's display name.
+ */
+source: string, 
+/**
+ * The kinds' plural labels, in the adapter's order.
+ */
+kinds: Array<string>, };
+
+/**
  * Every key bound: the lists' by chord, the actions' by kind then chord.
  */
 export type Keys = { lists: Array<ListKey>, actions: Array<ActionKey>, };
@@ -866,7 +880,13 @@ repositories: number,
  * The files whose text is not read, by rule (`LeftOut::word`), over
  * every repository.
  */
-left_out: { [key in string]: number }, };
+left_out: { [key in string]: number }, 
+/**
+ * Each configured source whose adapter keeps kinds out of search
+ * (#3051, `KindInfo::searchable`), by its name; none for a source that
+ * keeps every kind in.
+ */
+kept_out: Array<KeptOut>, };
 
 /**
  * A run of excerpt text, and whether it is part of the match.

@@ -227,7 +227,13 @@ async fn the_estate_file_imports_into_a_fresh_profile_with_its_own_ids() {
 /// answering with a bare name has found the container and told nobody where it
 /// is. (Until #634 a Hetzner server carried the same name, and the path was the
 /// only thing telling the two hits apart; the filter below still reads every
-/// `knobas-teamcity` asset, so a second one arriving would be red here.)
+/// asset titled `knobas-teamcity`, so a second one arriving would be red
+/// here.)
+///
+/// The agent, `knobas-teamcity-agent`, is found too, after the container:
+/// a typed start ending inside a compound word finds the longer name (the
+/// Fable ruling for Björn on #3063, 2026-12-18, `sync.typed_query`'s
+/// add-only widening). It is another name, so it is not what this guards.
 ///
 /// Through `search_inner`, which is the command's own body, so this is the
 /// corpus and the ranking rather than a shape composed for the test.
@@ -239,18 +245,31 @@ async fn a_container_is_found_in_the_launcher_with_the_path_that_tells_it_apart(
         .await
         .expect("the launcher's answer");
 
-    let hits: Vec<(String, Option<String>)> = found
+    let assets: Vec<&knobas_search::SearchHit> = found
         .groups
         .iter()
         .flat_map(|group| &group.hits)
         .filter(|hit| hit.row.entity_id.starts_with("asset:knobas-teamcity"))
+        .collect();
+    let hits: Vec<(String, Option<String>)> = assets
+        .iter()
+        .filter(|hit| hit.row.title == "knobas-teamcity")
         .map(|hit| (hit.row.entity_id.clone(), hit.row.path.clone()))
         .collect();
 
     assert_eq!(
         hits,
         vec![(CONTAINER.to_owned(), Some(CONTAINER_PATH.to_owned()))],
-        "the container is found, with the path it sits at"
+        "the container is found, with the path it sits at, and nothing else of its name"
+    );
+    let ids: Vec<&str> = assets
+        .iter()
+        .map(|hit| hit.row.entity_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [CONTAINER, "asset:knobas-teamcity-agent"],
+        "the container first, then the longer name its name starts"
     );
 
     // And the group they arrive in is the estate's, so the launcher draws them

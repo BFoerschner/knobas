@@ -89,6 +89,7 @@ pub fn descriptor_template() -> SourceDescriptor {
                 full_sync_exhaustive: false,
                 refreshes: true,
                 title_stays_in_mirror: false,
+                searchable: true,
             },
             KindInfo {
                 id: KIND_BUILD_CONFIG.to_owned(),
@@ -103,6 +104,7 @@ pub fn descriptor_template() -> SourceDescriptor {
                 // builds.
                 refreshes: true,
                 title_stays_in_mirror: false,
+                searchable: true,
             },
         ],
         // **The reason that field exists.** A TeamCity full sync fetches the

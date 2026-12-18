@@ -7,7 +7,11 @@
 #   testenv/perf/open-budget.sh --real <port> [--inner [--no-big]] [--forge <ms>] [--syncing <source>] [--throttle 1,4,6]
 #                               [--only a,b] [--sizes "WxH@s ..." | none] [--out <dir>] [--trace <dir> [--trace-places a,b] [--trace-cpu]]
 #   testenv/perf/open-budget.sh --real <port> --moves [--keep-compares]
+#   testenv/perf/open-budget.sh --orchestra [--throttle 1,4,6] [--only a,b] [--out <dir>] [--hold <ms>] [--backend <path>]
 #
+# --orchestra    the Orchestra places alone (spec #3047, #3048; README, *The Orchestra places*): `orchestra-budget.sh`
+#                makes the multiplied sample's profile, starts the stand-in that holds every read, the windowless
+#                backend and the app itself, and checks the `orchestra` lines, where a place may be listed as owed
 # --real <port>  the windowless backend on the saved scale database (examples/headless_ipc.rs); the places are its
 #                pages (the SCLENG space, a TeamCity pipeline), so there is no fixture run. The nav pages' run first
 #                installs the fixture adapter into that copy, with a source whose page is the yard (`fixture-page.mjs`,
@@ -40,6 +44,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
+if [ "${1:-}" = --orchestra ]; then shift; exec "$here/orchestra-budget.sh" "$@"; fi
 real="" throttle="" asked="" only="" out="" trace=() inner="" forge="" syncing="" extremes="" keep="" nobig="" sizes="" moves="" keepcmp=""
 while [ $# -gt 0 ]; do
   case $1 in
@@ -59,13 +64,13 @@ while [ $# -gt 0 ]; do
     --keep-extremes) keep=1; shift ;;
     --moves) moves=1; shift ;;
     --keep-compares) keepcmp=1; shift ;;
-    *) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 # The nav pages and the inner pages at 1x, 4x and 6x (Björn's three lines, 2026-11-14; the inner pages' 6x items since
 # the inner-6x pass, 2026-11-15); the extremes at 1x and 4x, the throttles their items name.
 [ -n "$throttle" ] || { if [ -n "$extremes" ]; then throttle="1,4"; else throttle="1,4,6"; fi; }
-[ -n "$real" ] || { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ -n "$real" ] || { sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ -z "$extremes" ] || [ -z "$inner" ] || { echo "open-budget: --extremes and --inner are two runs" >&2; exit 2; }
 [ -z "$forge" ] || [ -n "$inner" ] || { echo "open-budget: --forge measures the inner pages: add --inner" >&2; exit 2; }
 [ -z "$nobig" ] || [ -n "$inner" ] || { echo "open-budget: --no-big leaves out the inner pages' big folders: add --inner" >&2; exit 2; }

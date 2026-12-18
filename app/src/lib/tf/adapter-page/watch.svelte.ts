@@ -16,7 +16,9 @@
  * - **A silent source costs less each time.** A read that fails doubles the wait before the next, up to a minute;
  *   the first answer restores the pace.
  * - **Four in flight per source** ({@link heldInFlight}): where the page issues its reads, so the HTTP crate is
- *   unchanged. A fifth waits for one to land.
+ *   unchanged. A fifth waits for one to land. The source's ticks share one of the four (#3057), so an opened page never
+ *   waits behind a tick, and a read the page left is called off at the backend and frees its slot at once
+ *   (`reads.svelte.ts`).
  *
  * The page owns one watch and tells it what it needs: the pace in force ({@link PageWatch.pace}), whether it is shown
  * ({@link PageWatch.show}), a new address ({@link PageWatch.start}). The watch tells the page nothing but when to read
@@ -33,8 +35,11 @@ import { secondsLabel } from "../../time/format";
  */
 export type ReadHow = "first" | "press" | "tick" | "follow";
 
-/** How a read ended: an answer landed, the source did not answer, or it no longer counts (the page moved on). */
-export type Landed = "answered" | "failed" | "gone";
+/**
+ * How a read ended: an answer landed, the source did not answer, or it no longer counts (the page moved on); or the
+ * answer kept in memory was drawn, read from the source within its pace, and the source was asked nothing (#3058).
+ */
+export type Landed = "answered" | "remembered" | "failed" | "gone" | "put off";
 
 /** The milliseconds between two reads at each pace; `null` reads only on a press. */
 export const PACE_MS: Readonly<Record<Pace, number | null>> = { "2s": 2_000, "5s": 5_000, "15s": 15_000, "1m": 60_000, press: null };
@@ -63,6 +68,8 @@ export function backedOff(every: number, fails: number): number {
 export interface WatchPorts {
   /** Read the address in front; settles when the read has ended. */
   read: (how: ReadHow) => Promise<Landed>;
+  /** When the source gave the answer a `remembered` read drew (`Date.now()`): the next read is one pace after it. */
+  answeredAt?: () => number | null;
 }
 
 export class PageWatch {
@@ -185,11 +192,12 @@ export class PageWatch {
     const turn = this.#turn;
     this.#out += 1;
     this.#clearTimer();
-    for (const read of this.#beside) read(how);
+    // The page's own read first: at a tick it takes the source's one tick slot (#3057), and the rail's waits behind it.
     void this.#ports.read(how).then(
       (landed) => this.#landed(turn, landed),
       () => this.#landed(turn, "failed"),
     );
+    for (const read of this.#beside) read(how);
   }
 
   #landed(turn: number, landed: Landed): void {
@@ -201,8 +209,16 @@ export class PageWatch {
       if (this.#out === 0) this.#schedule();
       return;
     }
-    this.last = Date.now();
-    this.fails = landed === "answered" ? 0 : this.fails + 1;
+    // A tick a person's read called off for its slot ({@link heldInFlight}): no answer and no failure, so the source's
+    // count of failures stands, and the next tick is one pace on, not at once.
+    if (landed === "put off") {
+      this.last = Date.now();
+      this.#schedule();
+      return;
+    }
+    // An answer drawn from memory was read when the source gave it: the next read is one pace after that (#3058).
+    this.last = landed === "remembered" ? (this.#ports.answeredAt?.() ?? Date.now()) : Date.now();
+    this.fails = landed === "failed" ? this.fails + 1 : 0;
     this.#schedule();
   }
 
@@ -302,23 +318,93 @@ export function liveWords(watch: PageWatch, source: string, now: number, own = f
 /** The most reads of one source's pages out at once (ADR-0067): older servers fell over under bursts. */
 export const IN_FLIGHT_MOST = 4;
 
-const going = new Map<string, number>();
-const queued = new Map<string, (() => void)[]>();
+/** How a read takes its slot ({@link heldInFlight}). */
+export interface InFlightHow {
+  /**
+   * A watch's tick (#3057): a source's ticks share one of its four slots, so at most one is out, and a person's read that
+   * waits goes before any tick that waits. A page opened while others tick is read at once.
+   */
+  tick?: boolean;
+  /**
+   * The call ends when the signal aborts while it is out, as a page read the backend calls off does (#3057): its slot is
+   * freed at once and it rejects with the signal's reason, without waiting for the backend to answer.
+   */
+  endsOnAbort?: boolean;
+}
+
+/**
+ * One source's reads: how many are out, how many of them ticks, who waits, a person's reads before the ticks, and how to
+ * call off the tick that is out.
+ */
+interface Slots {
+  going: number;
+  ticking: number;
+  people: (() => void)[];
+  ticks: (() => void)[];
+  putOff: (() => void) | null;
+}
+
+/**
+ * Why a tick ended unanswered: a person's read found the source's four slots taken, one by this tick, and took its slot
+ * (the Fable ruling for Björn on #3057, 2026-12-18). No failure: the tick reads again at its next pace.
+ */
+export class PutOff extends Error {
+  constructor() {
+    super("A person's read took this tick's slot.");
+    this.name = "PutOff";
+  }
+}
+
+const slots = new Map<string, Slots>();
+
+function slotsOf(sourceId: string): Slots {
+  let one = slots.get(sourceId);
+  if (one === undefined) slots.set(sourceId, (one = { going: 0, ticking: 0, people: [], ticks: [], putOff: null }));
+  return one;
+}
+
+/** Whether a read of this kind may go now. */
+function free(one: Slots, tick: boolean): boolean {
+  return one.going < IN_FLIGHT_MOST && (!tick || one.ticking === 0);
+}
+
+/** Start what waits while slots are free: a person's reads first, then a tick where no tick is out. */
+function pump(sourceId: string): void {
+  const one = slotsOf(sourceId);
+  for (;;) {
+    const next = one.going < IN_FLIGHT_MOST ? (one.people.shift() ?? (one.ticking === 0 ? one.ticks.shift() : undefined)) : undefined;
+    if (next === undefined) return;
+    next();
+  }
+}
 
 /**
  * Run `call`, a read of `sourceId`'s page, once fewer than {@link IN_FLIGHT_MOST} of that source's are out: a fifth
  * waits for one to land, and goes in the order it was asked. One whose `signal` aborts while it waits is dropped, never
  * called, and rejects with the signal's reason (a form's direct call on *Discard*, spec #2870: a typed secret waits
- * nowhere); one already out runs on. `call` runs when its turn comes, so what it checks first is checked then.
+ * nowhere); one already out runs on, unless `how` says it ends on the abort ({@link InFlightHow}). A tick waits for the
+ * source's one tick slot (#3057). `call` runs when its turn comes, so what it checks first is checked then.
+ *
+ * **A tick gives way to a person** (the Fable ruling for Björn on #3057): a person's read that finds all four slots
+ * taken while a tick is out calls that tick off and takes its slot at once. `call` is handed the signal to send its read
+ * under: the caller's, and for a tick one that also aborts when it is put off, so the backend calls the read off. The
+ * tick rejects with {@link PutOff}.
  */
-export function heldInFlight<T>(sourceId: string, call: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+export function heldInFlight<T>(
+  sourceId: string,
+  call: (signal?: AbortSignal) => Promise<T>,
+  signal?: AbortSignal,
+  how: InFlightHow = {},
+): Promise<T> {
+  const tick = how.tick === true;
   return new Promise<T>((resolve, reject) => {
     if (signal?.aborted === true) {
       reject(signal.reason);
       return;
     }
+    const one = slotsOf(sourceId);
+    const waiting = tick ? one.ticks : one.people;
     const drop = () => {
-      const waiting = queued.get(sourceId) ?? [];
       const at = waiting.indexOf(go);
       if (at < 0) return;
       waiting.splice(at, 1);
@@ -326,19 +412,51 @@ export function heldInFlight<T>(sourceId: string, call: () => Promise<T>, signal
     };
     const go = () => {
       signal?.removeEventListener("abort", drop);
-      going.set(sourceId, (going.get(sourceId) ?? 0) + 1);
-      call()
+      one.going += 1;
+      if (tick) one.ticking += 1;
+      let held = true;
+      // A tick's read goes under a signal of its own, aborted with the caller's or when it is put off.
+      const sent = tick ? new AbortController() : null;
+      const follow = () => sent?.abort(signal?.reason);
+      const release = () => {
+        if (!held) return;
+        held = false;
+        one.going -= 1;
+        if (tick) {
+          one.ticking -= 1;
+          if (one.putOff === putOff) one.putOff = null;
+        }
+        signal?.removeEventListener("abort", ended);
+        signal?.removeEventListener("abort", follow);
+        pump(sourceId);
+      };
+      // Called off while out: the slot is free now, and the late answer lands nowhere.
+      const ended = () => {
+        release();
+        reject(signal?.reason);
+      };
+      const putOff = () => {
+        sent?.abort(new PutOff());
+        release();
+        reject(new PutOff());
+      };
+      if (sent !== null) {
+        one.putOff = putOff;
+        if (signal?.aborted === true) follow();
+        else signal?.addEventListener("abort", follow, { once: true });
+      }
+      if (how.endsOnAbort === true) signal?.addEventListener("abort", ended, { once: true });
+      call(sent?.signal ?? signal)
         .then(resolve, reject)
-        .finally(() => {
-          going.set(sourceId, (going.get(sourceId) ?? 1) - 1);
-          const next = queued.get(sourceId)?.shift();
-          if (next !== undefined) next();
-        });
+        .finally(release);
     };
-    if ((going.get(sourceId) ?? 0) < IN_FLIGHT_MOST) go();
+    // A tick goes behind any person's read that waits.
+    if (free(one, tick) && (!tick || one.people.length === 0)) go();
     else {
-      queued.set(sourceId, [...(queued.get(sourceId) ?? []), go]);
+      waiting.push(go);
       signal?.addEventListener("abort", drop, { once: true });
+      // A person's read never waits behind a tick: the tick out gives its slot up.
+      if (!tick) one.putOff?.();
     }
   });
 }
@@ -376,8 +494,7 @@ export function silentLine(why: string): string {
 
 /** Tests only: forget the reads out and the silent sources. */
 export function forgetWatch(): void {
-  going.clear();
-  queued.clear();
+  slots.clear();
   silentSources.clear();
   unanswered.clear();
 }

@@ -35,6 +35,7 @@
 //! `sql.rs` so much as names the type, which is also why no other module here
 //! spells it out.
 
+mod business_key;
 pub mod corpus;
 pub(crate) mod coverage;
 pub mod excerpt;
@@ -214,6 +215,10 @@ pub struct Searcher {
     /// [`Self::declaring`] stores), so a bare searcher answers it from
     /// whatever was stored last.
     payload_paths: Vec<(String, Vec<knobas_core::payload::KindPaths>)>,
+    /// Each adapter kind's kinds it declares not searchable (#3050), read
+    /// from the same templates: [`Self::declaring`] stores them in the
+    /// kinds' declarations, which the database's triggers read.
+    unsearchable: Vec<(String, Vec<String>)>,
     /// Each adapter kind's declared search aliases (#2654), read from the
     /// same templates as [`Self::payload_paths`]: what every query's
     /// vocabulary resolves `in:` with after the built-in table.
@@ -266,6 +271,7 @@ impl Searcher {
             pool,
             kinds: KindCatalog::default(),
             payload_paths: Vec::new(),
+            unsearchable: Vec::new(),
             aliases: Vec::new(),
             notes_shown: true,
             bounds: (sql::RANKED_WHOLE, sql::WALK),
@@ -411,6 +417,7 @@ impl Searcher {
             pool,
             kinds,
             payload_paths: Vec::new(),
+            unsearchable: Vec::new(),
             aliases: Vec::new(),
             notes_shown: true,
             bounds: (sql::RANKED_WHOLE, sql::WALK),
@@ -440,6 +447,20 @@ impl Searcher {
                 (
                     template.adapter_kind.clone(),
                     template.search_aliases.clone(),
+                )
+            })
+            .collect();
+        self.unsearchable = templates
+            .iter()
+            .map(|template| {
+                (
+                    template.adapter_kind.clone(),
+                    template
+                        .entity_kinds
+                        .iter()
+                        .filter(|kind| !kind.searchable)
+                        .map(|kind| kind.id.clone())
+                        .collect(),
                 )
             })
             .collect();
@@ -506,11 +527,20 @@ impl Searcher {
             .iter()
             .map(|(kind, _)| kind.clone())
             .collect();
-        let paths: Vec<sqlx::types::Json<&Vec<knobas_core::payload::KindPaths>>> = searcher
+        let declared: Vec<serde_json::Value> = searcher
             .payload_paths
             .iter()
-            .map(|(_, paths)| sqlx::types::Json(paths))
+            .map(|(adapter, paths)| {
+                let unsearchable = searcher
+                    .unsearchable
+                    .iter()
+                    .find(|(kind, _)| kind == adapter)
+                    .map_or(&[][..], |(_, kinds)| kinds.as_slice());
+                stored_declaration(paths, unsearchable)
+            })
             .collect();
+        let paths: Vec<sqlx::types::Json<&serde_json::Value>> =
+            declared.iter().map(sqlx::types::Json).collect();
         // Read first, and write only on a difference: this runs on every
         // command, and an `on conflict do update` locks the row it matches
         // even when its `where` then declines to change it. Equal is the
@@ -525,15 +555,10 @@ impl Searcher {
         )
         .fetch_one(&searcher.pool)
         .await?;
-        let mut wanted: Vec<(String, serde_json::Value)> = searcher
-            .payload_paths
+        let mut wanted: Vec<(String, serde_json::Value)> = kinds
             .iter()
-            .map(|(kind, paths)| {
-                (
-                    kind.clone(),
-                    serde_json::to_value(paths).unwrap_or(serde_json::Value::Null),
-                )
-            })
+            .cloned()
+            .zip(declared.iter().cloned())
             .collect();
         wanted.sort_by(|a, b| a.0.cmp(&b.0));
         let stored: Vec<(String, serde_json::Value)> =
@@ -1246,6 +1271,7 @@ impl Searcher {
                 limit,
                 names,
                 walk,
+                ranked_whole,
             )
         };
         let Some(built) = built else {
@@ -1904,6 +1930,35 @@ struct PickedRows {
     rows: Vec<RawHit>,
     found: HashMap<String, group::InFiles>,
     text_only: HashSet<String>,
+}
+
+/// One adapter's declarations as `sync.parent_declaration` stores them: its
+/// payload paths, and `"searchable": false` on the entry of each kind in
+/// `unsearchable` (#3050, migration `0116`), which the triggers that write
+/// the search index read. A kind that declares no path gets an entry of its
+/// own. A searchable kind's entry says nothing, so the declarations of an
+/// adapter whose every kind is found are stored as before.
+fn stored_declaration(
+    paths: &[knobas_core::payload::KindPaths],
+    unsearchable: &[String],
+) -> serde_json::Value {
+    let mut entries = match serde_json::to_value(paths) {
+        Ok(serde_json::Value::Array(entries)) => entries,
+        _ => Vec::new(),
+    };
+    for kind in unsearchable {
+        let at = entries
+            .iter()
+            .position(|entry| entry.get("kind").and_then(serde_json::Value::as_str) == Some(kind));
+        let at = at.unwrap_or_else(|| {
+            entries.push(serde_json::json!({ "kind": kind }));
+            entries.len() - 1
+        });
+        if let Some(entry) = entries[at].as_object_mut() {
+            entry.insert("searchable".to_owned(), serde_json::Value::Bool(false));
+        }
+    }
+    serde_json::Value::Array(entries)
 }
 
 /// Whether `text` is a word's first characters as the stored ones hold them

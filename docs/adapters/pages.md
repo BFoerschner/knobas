@@ -47,7 +47,7 @@ An address is the page (your custom role), the source, a path you own, and the v
 
 ## Reads and draws
 
-Seven exports, each optional, each answering none by default in the SDK's `Adapter` ([interface.md](reference/interface.md#interface-page-views-exported-optional-since-190)):
+Eight exports, each optional, each answering none by default in the SDK's `Adapter` ([interface.md](reference/interface.md#interface-page-views-exported-optional-since-190)):
 
 | Export | SDK | Reads the source? | What it answers |
 |---|---|---|---|
@@ -58,12 +58,15 @@ Seven exports, each optional, each answering none by default in the SDK's `Adapt
 | `page-draws.page-draw` | `page_draw(&self, &PageAddress, &[PageRecord])` | no | the view of an address from mirrored records |
 | `page-draws.rail-draw` | `rail_draw(&self, page, &[PageRecord])` | no | the rail from mirrored records |
 | `rail-counts.rail-draw-with-counts` (1.12.0) | `rail_draw_with_counts(&self, page, &[PageRecord], &[RecordCount])` | no | the rail from mirrored records and the mirror's counts; defaults to `rail_draw` |
+| `page-counts.page-draw-with-counts` (1.20.0) | `page_draw_with_counts(&self, &PageAddress, &[PageRecord], &[RecordCount])` | no | a list address's view from mirrored records and the mirror's counts; defaults to `page_draw` |
 
-The two draws are what a page opens with. An address is drawn from the mirror first, from the records of your `draws` kinds (newest first, at most 1,000 of each kind, each `{"id", "kind", "payload"}` as your sync emitted it), and says it is as of the last sync; then `page-view` lands over it. Each kind is capped on its own, so a kind of few items, such as the scenarios a busy server's processes run under, is handed whole however many newer processes there are. Past 1,000 of a kind you hold its newest, not every one, so the rail is handed counts beside them (1.12.0, below). A draw is a pure call: no HTTP, no kept memory, the docs projection's deadline. Draw with the same blocks and the same code as `page-view`, so that where nothing changed the source's answer lands on the same picture and nothing moves. Answer none for an address the records cannot draw, such as an item the mirror does not hold; the page then waits for the source.
+The two draws are what a page opens with. An address is drawn from the mirror first, from the records of your `draws` kinds (newest first, at most 1,000 of each kind, each `{"id", "kind", "payload"}` as your sync emitted it), and says it is as of the last sync; then `page-view` lands over it. Each kind is capped on its own, so a kind of few items, such as the scenarios a busy server's processes run under, is handed whole however many newer processes there are. Past 1,000 of a kind you hold its newest, not every one, so the rail is handed counts beside them (1.12.0, below). An address that shows an item is handed that item, its parent and its children first, and none of the item's own kind besides them ([Items handed beside an address](#items-handed-beside-an-address)). A draw is a pure call: no HTTP, no kept memory, the docs projection's deadline. Draw with the same blocks and the same code as `page-view`, so that where nothing changed the source's answer lands on the same picture and nothing moves. Answer none for an address the records cannot draw, such as an item the mirror does not hold; the page then waits for the source.
 
 The rail drawn from the mirror is handed the mirror's counts beside the records (1.12.0, `rail-draw-with-counts`, #2826): each `{"kind", "parent", "tone", "count"}`, how many live items of a kind your page `draws` name that parent and draw their state chip in that tone, over every such item the mirror holds, not only the 1,000 newest. `parent` is the parent's entity id (`yard:lane-reefer`), its key read as your kind's `parent` declares it ([descriptor.md](reference/descriptor.md)), the last of a chain; `tone` is the chip's tone as your `state` map draws it, with the reader's own tone for a word over it, as the nav counts it ([The counts](#the-counts)). Either is left out for items that name no parent key or draw no tone, and a parent and tone no item stands in has no count. Count your rail from them, and draw its rows as `rail-draw` does. They say tones, not state words: a rail column that keeps two words of one tone apart can't be counted from them, so count that column from the records, as `rail-draw` does. Where the reader gave a word another tone, the counts follow the reader, so the drawn column can differ from what your `page-rail` answers until it lands. Handed the counts of exactly the records it is handed, it must draw what `rail-draw` draws (battery clause 42). knobas asks it in place of `rail-draw`, and asks `rail-draw` of a component built against 1.11.0 or earlier.
 
-knobas holds the last answer of each address it read, by its address and view state, and draws that instead of the mirror where it is newer than the source's last change ([ADR-0042](../adr/0042-a-page-shows-what-knobas-last-read-and-reads-the-source-behind-it.md)).
+A list is handed the same counts (1.20.0, `page-draw-with-counts`, #3060), so its pills can be counted on a real mirror. A list here is any address that names no item: the page's own, a group's, a lane's scope. Without the counts, a page whose kind has 1,000 items or more draws its pills from the newest 1,000 and they jump when the read lands. Count a pill from the counts where they say what it counts, a parent and a tone. Where the view state narrows further, by a search, a time range or two state words of one tone, count that pill from the records as `page-draw` does. An address that names an item is asked `page-draw` and handed no counts: it draws no pills, and knobas reads no counts for it. Handed the counts of exactly the records it is handed, your list must draw what `page-draw` draws (battery clause 55). knobas reads the counts once for the rail and the list when it draws both at the same moment, as a page's first paint does. It asks `page-draw` of a component built against 1.19.0 or earlier.
+
+knobas holds the last answer of each address it read, by its address and view state, and draws that instead of the mirror where it is newer than the last change to what the address draws: for an address that shows an item, that item, its children of the kinds in `with` and the items `beside` names; for any other, any item of the source. A sync that only sees what the mirror already holds changes nothing ([ADR-0042](../adr/0042-a-page-shows-what-knobas-last-read-and-reads-the-source-behind-it.md)).
 
 ## The rail
 
@@ -920,11 +923,31 @@ Each kind in `with` is a child of the shown kind: its first `parent` declaration
 What knobas hands:
 
 - **A read** of the address is asked `Adapter::page_view_with_items(address, payload, children)` in place of `page_view_with_payload`. `payload` is the shown item's, as [above](#an-item-the-source-no-longer-has). `children` are its live children of those kinds, each a `PageRecord` (`{"id", "kind", "payload"}`), newest first, at most 16. It is empty where the mirror holds none.
-- **A draw** of the address is handed the shown item's record and the same children first, then the newest records of the page's `draws`, each record once. They come first whatever the cap of 1,000, and whether or not their kinds are in `draws`. A shown item older than the newest 1,000 of its kind is still handed, so the draw and the read land on the same picture.
+- **A draw** of the address is handed the shown item's record, its parent's and the same children first, then the newest records of each other kind of the page's `draws`, each record once. They come first whatever the cap of 1,000, and whether or not their kinds are in `draws`. A shown item older than the newest 1,000 of its kind is still handed, so the draw and the read land on the same picture. No other item of the shown item's own kind is handed, so a process with a thousand siblings costs what one with none does: draw nothing from its siblings, and write what the item's page needs of them into its own record at sync (#3055). The parent is the first of the kind's `parent` declarations whose key names an item the mirror holds. This holds for every kind that `opens_at` the address, with or without `with`.
 
 Draw from the children what the mirror holds and your server can no longer change. The Orchestra adapter (`BFoerschner/knobas-adapter-orchestra`, an integration server's) keeps an ended process's trace as an item of its own under the process. From the trace it draws the process's *Trace*, *Messages*, *Variables* and *Diagram* with no read of the server, and they still draw while the server is down. Read the server for what can still change. The fixture shows the shape: with `"traces": true` its yard keeps each ended transfer's trace as a `trace` item keyed `trace:<transfer key>`. An ended transfer handed that trace is drawn from its record and the trace, on the read and on the draw, even with the yard down (`family/pages.rs`, `page_view_with_items`, and `traces.rs`).
 
 A kind with no `with` is asked as before. So is a component built against 1.15.0 or earlier: knobas drops its `with` and never hands it the children. The SDK's default `page_view_with_items` asks `page_view_with_payload`.
+
+### An item beside it, by a key
+
+From 1.20.0 the shown kind can also name items that are not its children, under `beside` in its `opens_at` (#3066). A process is drawn from its process model of its own version, and that model is a child of the process's scenario, not of the process. knobas can't know your key format, so you say how the shown item's payload builds the other item's key, part by part:
+
+```json
+{"kind": "process", "opens_at": {"page": "orchestra:processes", "path": "process/{key}",
+  "beside": [{"kind": "model", "key": [
+    {"text": "model:"}, {"at": [["scenarioID", "scenario"]]},
+    {"text": "|"}, {"at": [["modelNumber"]]},
+    {"text": "|"}, {"at": [["versionTag"]]}]}]}}
+```
+
+A `text` part is written as it stands. An `at` part is the first usable string of its candidate paths, the same rule as every declared path. If an `at` part reads nothing, there is no key and nothing is handed. A number or a value your payload spells another way is not read: write the string you need into the record at sync. knobas looks up `<source>:<key>` of that kind in the mirror. If it holds that item live, then:
+
+- **A read** of the address is asked `page_view_with_items`, the item in `children` after the real children, each record once. Your kind is asked `page_view_with_items` whenever it declares `beside`, even when no key reads or the mirror holds no such item.
+- **A draw** of the address is handed its record after the shown item's, its parent's and its children's, whatever the cap of 1,000 and whatever the page's `draws`.
+- **The held answer** gives way when that item changes or is tombstoned, as for a change to a child. A change to any other item of that kind keeps it.
+
+The fixture's transfer names the channel it waits on, `[{"text": "channel-"}, {"at": [["waits_on"]]}]`. Install refuses a `beside` of a kind the descriptor does not declare, a key with no `at` part (it would hand one item beside every item), and an `at` part with no path or an empty one. A component built against 1.19.0 or earlier has its `beside` dropped.
 
 ## Loose files
 
@@ -1193,6 +1216,7 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] `page-view` answers the empty path, each path you hand out, and an unknown path with a head of its own; a page head is the first block.
 - [ ] `page-draw` and `rail-draw` draw from records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
 - [ ] From 1.12.0, `rail-draw-with-counts` counts the rail from the counts it is handed, not the records; the battery's clause 42 passes.
+- [ ] From 1.20.0, `page-draw-with-counts` counts a list's pills from the counts where they say what a pill counts, and from the records where the view state narrows further; the battery's clause 55 passes.
 - [ ] A row's `key` is stable across reads and unique within its table; `no_match` is set only while a filter is.
 - [ ] A view with several tables gives every table but one an `id`, each its own.
 - [ ] `page-older` reads the table it names, narrows by the view state as that table does, and answers fewer than asked at the start.
@@ -1200,6 +1224,7 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] Every action is in `source_actions`; a write to an address reads it with `WriteOp::address()`.
 - [ ] `opens_at`, `nav_counts` and `expiry` keep their rules; the battery's clauses 29 to 33 pass.
 - [ ] Each kind an `opens_at` names in `with` is declared, and its first `parent` declaration names and keys the opening kind.
+- [ ] Each `beside` of an `opens_at` is of a declared kind, by a key with at least one `at` part, each with a path that is not empty.
 - [ ] A `steps`, `problem` or `timeline` block sets only `state_keys` in the state of a step, a pass, a chip, an `earlier` or a `later` link, and a timeline's `focus` comes from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too.
 - [ ] A table's `chip` cell sets only `state_keys`, a gone one names no address, and a `span` cell's `to` and `pieces` lie at or after its `from`, the pieces in order; clause 48 passes, on tabs and details too (1.16.0).
 - [ ] A loop is one step with its `passes`, each labelled, and no step or pass to come is sent; clause 36 passes.

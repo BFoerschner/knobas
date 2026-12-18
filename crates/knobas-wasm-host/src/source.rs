@@ -1996,6 +1996,17 @@ impl Source for WasmSource {
     ) -> Option<knobas_source::page::PageRail> {
         crate::family::pages::rail_draw_with_counts(self, page, records, counts)
     }
+
+    /// `page-counts.page-draw-with-counts` (1.20.0, #3060), else
+    /// `page-draws.page-draw` from the records alone: `family::pages`.
+    fn page_draw_with_counts(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        records: &[knobas_source::page::PageRecord],
+        counts: &[knobas_source::page::RecordCount],
+    ) -> Option<view::SourceView> {
+        crate::family::pages::page_draw_with_counts(self, address, records, counts)
+    }
 }
 
 impl WasmSource {

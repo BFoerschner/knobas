@@ -2,9 +2,9 @@
 //! wasmtime, is one more [`Source`].
 //!
 //! An external adapter is one WASM component built against the WIT world in
-//! `wit/`, `knobas:adapter@1.19.0`. [`WasmAdapter::load`] compiles
+//! `wit/`, `knobas:adapter@1.20.0`. [`WasmAdapter::load`] compiles
 //! it, refuses one built against a version this knobas cannot host, and
-//! reads its descriptor. A 1.0.0 to 1.18.0 component is hosted too: what
+//! reads its descriptor. A 1.0.0 to 1.19.0 component is hosted too: what
 //! the later minors added is an import it does not use (`download-sink` in
 //! 1.1.0, `sink.walked` in 1.3.0) and exports (`downloads` in 1.1.0, `query`
 //! in 1.2.0, `refresh` in 1.4.0, `docs` in 1.5.0, `tickets` in 1.6.0) the
@@ -54,6 +54,7 @@ mod declared_paths;
 pub mod docs_contract;
 mod family;
 mod interned;
+mod kept;
 pub mod limits;
 pub mod manifest;
 mod net;
@@ -62,6 +63,7 @@ mod rate;
 mod redact;
 mod source;
 
+pub use kept::{Compiled, KeptForms};
 pub use source::WasmSource;
 
 #[cfg(feature = "test-util")]
@@ -88,7 +90,7 @@ pub const PACKAGE: &str = "knobas:adapter";
 /// newer than this one is hosted; every other is refused at load.
 pub const INTERFACE_VERSION: Version = Version {
     major: 1,
-    minor: 19,
+    minor: 20,
     patch: 0,
 };
 
@@ -280,6 +282,12 @@ struct Inner {
     pub(crate) field_options: Option<ComponentExportIndex>,
     /// The optional exports of 1.8.0's families ([`family`], spec #2638).
     families: family::Families,
+    /// Whether this load compiled the component or read back its kept form
+    /// ([`KeptForms`], #3059).
+    compiled: Compiled,
+    /// The SHA-256 of the artifact the component was compiled from, which
+    /// [`WasmAdapter::keep`] keeps its form under.
+    digest: String,
     /// Which of the rate's two keys the component's own `config_schema`
     /// declares ([`rate`], #2655): the rest are the host's, and its sources
     /// never hand them to it.
@@ -331,6 +339,43 @@ impl WasmAdapter {
         let engine = limits::engine().clone();
         let component = Component::from_binary(&engine, bytes)
             .map_err(|e| LoadError::NotAComponent(format!("{e:#}")))?;
+        Self::from_component(engine, component, Compiled::Anew, manifest::sha256(bytes))
+    }
+
+    /// As [`Self::from_bytes`], with the compiled component read back from
+    /// the form `kept` holds for these bytes when one holds, and kept there
+    /// when it is compiled (#3059): a start loads an installed adapter
+    /// without compiling it again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_bytes`].
+    pub fn from_bytes_kept(bytes: &[u8], kept: &KeptForms) -> Result<Self, LoadError> {
+        let engine = limits::engine().clone();
+        let digest = manifest::sha256(bytes);
+        let (component, compiled) = kept
+            .component(&engine, bytes, &digest)
+            .map_err(|e| LoadError::NotAComponent(format!("{e:#}")))?;
+        Self::from_component(engine, component, compiled, digest)
+    }
+
+    /// Keep this adapter's compiled component in `kept`, under the digest of
+    /// the bytes it was compiled from, so the next start reads it back
+    /// instead of compiling (#3059): what an install or update does with the
+    /// component its static check compiled. Best-effort, and blocking.
+    pub fn keep(&self, kept: &KeptForms) {
+        kept.keep(
+            self.inner.pre.instance_pre().component(),
+            &self.inner.digest,
+        );
+    }
+
+    fn from_component(
+        engine: Engine,
+        component: Component,
+        compiled: Compiled,
+        digest: String,
+    ) -> Result<Self, LoadError> {
         let version = interface_version(&engine, &component)?;
         if !version.is_hosted() {
             return Err(LoadError::Unsupported { found: version });
@@ -374,6 +419,8 @@ impl WasmAdapter {
                 ticket_fields,
                 field_options,
                 families,
+                compiled,
+                digest,
                 rate_keys: rate::Declared::default(),
             }),
             hosts: Arc::from([]),
@@ -579,6 +626,15 @@ impl WasmAdapter {
         self.inner.families.pages.draws_rail_with_counts()
     }
 
+    /// Whether the component draws a page's list handed the mirror's
+    /// counts (`page-counts.page-draw-with-counts`, 1.20.0, #3060). A
+    /// source of one that does not is asked `page-draws.page-draw` with the
+    /// records alone.
+    #[must_use]
+    pub fn draws_lists_with_counts(&self) -> bool {
+        self.inner.families.pages.draws_lists_with_counts()
+    }
+
     /// Whether the component reads loose files (`loose-files.loose-bytes`,
     /// 1.13.0, #2842). A source of one that does not reads none, and its
     /// views name none.
@@ -700,6 +756,13 @@ impl WasmAdapter {
     #[must_use]
     pub fn version(&self) -> Version {
         self.inner.version
+    }
+
+    /// Whether this adapter's load compiled its component or read back the
+    /// form an earlier load kept ([`Self::from_bytes_kept`]).
+    #[must_use]
+    pub fn compiled(&self) -> Compiled {
+        self.inner.compiled
     }
 
     /// The descriptor template: the component's descriptor for an instance
@@ -1104,7 +1167,7 @@ fn fixture_stale(path: &Path) -> Option<String> {
 /// The variants `just wasm-fixture` builds, in its order, each kept beside
 /// the current one under its feature's name; the current one last.
 #[cfg(feature = "test-util")]
-const FIXTURE_VARIANTS: [Option<&str>; 17] = [
+const FIXTURE_VARIANTS: [Option<&str>; 18] = [
     Some("v1_0"),
     Some("v1_3"),
     Some("v1_5"),
@@ -1121,6 +1184,7 @@ const FIXTURE_VARIANTS: [Option<&str>; 17] = [
     Some("v1_16"),
     Some("v1_17"),
     Some("v1_18"),
+    Some("v1_19"),
     None,
 ];
 
@@ -1328,6 +1392,16 @@ pub fn fixture_component_v1_17() -> std::path::PathBuf {
 pub fn fixture_component_v1_18() -> std::path::PathBuf {
     let current = fixture_component();
     current.with_file_name("knobas_wasm_fixture_v1_18.wasm")
+}
+
+/// The fixture built against the frozen 1.19.0 world, released in
+/// v3.4.0-rc16 and rc17, which `just wasm-fixture` keeps beside
+/// [`fixture_component`] (#3050).
+#[cfg(feature = "test-util")]
+#[must_use]
+pub fn fixture_component_v1_19() -> std::path::PathBuf {
+    let current = fixture_component();
+    current.with_file_name("knobas_wasm_fixture_v1_19.wasm")
 }
 
 /// The fixture built against the frozen 1.0.0 world, which `just

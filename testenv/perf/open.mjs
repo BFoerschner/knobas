@@ -4,7 +4,7 @@
 // again on its return, at each CPU throttle. `open-probe.js` is the page half.
 //
 //   node testenv/perf/open.mjs --app <url> --out <file.json> [--throttle 1,4] [--only a,b] [--rounds first,return]
-//                               [--attach <debug port>] [--check budget-open.json --lines real] [--set nav|inner] [--items inner-items.json]
+//                               [--attach <debug port>] [--check budget-open.json --lines real] [--set nav|inner|orchestra [--standin <url>]] [--items inner-items.json]
 //                               [--no-big-folders] [--set extremes [--no-seed] [--keep-extremes]] [--trace <dir> [--trace-places a,b] [--trace-cpu]]
 //
 // --set   `nav` (the default): the nav pages and the detail pages their rows open; `inner` (the inner-pages pass,
@@ -19,6 +19,9 @@
 //         on the live products for the run (`testenv/seed-extremes.sh`, idempotent), synced through the profile's own
 //         sources, and removed after it; `--no-seed` takes them as already seeded and synced, `--keep-extremes` leaves
 //         them on the products
+//         `orchestra` (spec #3047, #3048; `orchestra-budget.sh`): the Orchestra places on the multiplied mirror sample,
+//         with `--standin <url>`, the stand-in that holds every read of the source: each open then says how many
+//         requests reached it before the useful frame and before settled
 // --app   a built app, `?fake-ipc&fake-real=<port>` on the saved scale database (examples/headless_ipc.rs), as
 //         `just frame-budget --real` runs it
 // --check fail (exit 1) when a place's useful or settled time, or rows moved after its first useful frame, is over
@@ -38,6 +41,7 @@ import * as bigFolders from "./big-folders.mjs";
 import * as bigCompare from "./big-compare.mjs";
 import * as extremes from "./extremes.mjs";
 import { looseDrawn } from "./loose-drawn.mjs";
+import { judge } from "./open-check.mjs";
 
 const args = process.argv.slice(2);
 /** `--size WxH@scale`: the page's CSS pixels and device scale (cdp.mjs; 1440x868@1 by default). */
@@ -53,6 +57,8 @@ const check = opt("--check");
 const firstAfter = Number(opt("--first-after", "6000"));
 const lines = opt("--lines") ?? "real";
 const set = opt("--set") ?? "nav";
+/** `--standin <url>`: the stand-in every read of the Orchestra source goes to, whose record each open counts from. */
+const standin = opt("--standin");
 /** `--trace <dir>`: each round of the places `--trace-places` names (every place without it) under a Chrome trace (`measure`). */
 const traceDir = opt("--trace");
 const tracePlaces = opt("--trace-places")?.split(",") ?? null;
@@ -182,6 +188,40 @@ const PLACES = [
   { name: "launcher", start: "#/tickets", key: { key: "k", code: "KeyK", modifiers: 4, windowsVirtualKeyCode: 75 }, hash: "#/", useful: "[role=dialog] [role=option], .tf-launch li, .tf-lr", min: 3, back: "Escape", anywhere: true },
 ];
 /**
+ * The Orchestra places (spec #3047, #3048; `just open-budget --orchestra`, `orchestra-budget.sh`): the Orchestra page on
+ * the source `orchestra-sample`, a mirror of the adapter's sample at a real server's counts, every read of it held by
+ * the stand-in, so each is useful only from what the mirror holds. Useful when its rows, or a process's head and facts,
+ * are drawn. The ids are the sample's at the pin `testenv/orchestra-sample.sh` names (a pin move checks them):
+ * BOLT_Mudguard, its busiest scenario (some 3,100 processes multiplied); the group *Bearing*; and a completed process
+ * the server still has, with its trace and three messages kept. A place is opened as a reader would: the nav entry,
+ * an address (a rail row's or a link's, `go`), a tab, or J on a process opened from its scenario's list. A tab place
+ * and the J press are `fresh`: what the page drew before the press does not count.
+ */
+const ORC_PAGE = "orchestra.server";
+const ORC = `#/${ORC_PAGE}/orchestra-sample`;
+const ORC_SCENARIO = `${ORC}/scenario/41ba78d4-dad1-6307-acba-f29b77a13a37`;
+const ORC_ENDED = `${ORC}/process/${encodeURIComponent("ORC:P:000000000000001020/0345")}`;
+const ORC_ROWS = `${shown} .tf-vt-body [role=row].tf-row`;
+const ORC_TAB = (tab) => `${shown} .tf-tabs a[href$="?tab=${tab}"]`;
+const ORC_FIRST_TAB = `${shown} .tf-tabs a:first-child`;
+const ORC_FACTS = `${shown} dl.tf-item-facts`;
+const ORC_PROCESS = [[`${shown} h1`, 1], [ORC_FACTS, 1]];
+const ORCHESTRA = [
+  { name: "orc-every", start: "#/time", press: nav(ORC_PAGE), hash: `#/${ORC_PAGE}`, useful: ORC_ROWS, min: 5, joins: ".tf-vt-body", away: "time" },
+  { name: "orc-scenario", start: "#/time", go: ORC_SCENARIO, hash: ORC_SCENARIO, useful: ORC_ROWS, min: 5, joins: ".tf-vt-body", away: "time" },
+  { name: "orc-group", start: "#/time", go: `${ORC}/group/1`, hash: `${ORC}/group/1`, useful: ORC_ROWS, min: 5, joins: ".tf-vt-body", away: "time" },
+  { name: "orc-channels", rounds: ["first", "return"], start: ORC_SCENARIO, press: ORC_TAB("channels"), hash: `${ORC_SCENARIO}?tab=channels`, useful: ORC_ROWS, min: 5, fresh: "nodes", back: ORC_FIRST_TAB },
+  { name: "orc-landscape", rounds: ["first", "return"], start: ORC_SCENARIO, press: ORC_TAB("landscape"), hash: `${ORC_SCENARIO}?tab=landscape`, useful: ORC_ROWS, min: 1, fresh: "nodes", back: ORC_FIRST_TAB },
+  { name: "orc-timers", rounds: ["first", "return"], start: ORC_SCENARIO, press: ORC_TAB("timers"), hash: `${ORC_SCENARIO}?tab=timers`, useful: ORC_ROWS, min: 1, fresh: "nodes", back: ORC_FIRST_TAB },
+  { name: "orc-health", start: "#/time", go: `${ORC}/server?tab=checks`, hash: `${ORC}/server?tab=checks`, useful: ORC_ROWS, min: 5, away: "time" },
+  { name: "orc-overview", start: "#/time", go: ORC_ENDED, hash: ORC_ENDED, useful: ORC_PROCESS, away: "time" },
+  { name: "orc-trace", rounds: ["first", "return"], start: ORC_ENDED, press: ORC_TAB("trace"), hash: `${ORC}/process/`, useful: `${shown} .tf-tl-e`, min: 1, back: ORC_FIRST_TAB },
+  { name: "orc-message", rounds: ["first", "return"], start: ORC_ENDED, press: ORC_TAB("messages"), hash: `${ORC}/process/`, useful: MESSAGE_DRAWN, min: 1, back: ORC_FIRST_TAB },
+  // J on a process opened from its scenario's list (`before`): the next process's facts, which name its own
+  // identifier. The return goes back with K and presses J again.
+  { name: "orc-j", rounds: ["first", "return"], start: ORC_SCENARIO, before: ORC_ROWS, key: { key: "j", code: "KeyJ", windowsVirtualKeyCode: 74 }, hash: `${ORC}/process/`, useful: ORC_FACTS, min: 1, fresh: "words", back: { key: "k", code: "KeyK", windowsVirtualKeyCode: 75 } },
+];
+/**
  * The inner pages at one throttle's items. Each starts at an address (`start`, drawn and quiet before the press), and
  * is opened by a press (`press`), a key and the words typed after it (`key`, `text`), or the address a link inside the
  * page would set (`go`). `useful` is a list of [selector, min, counted unseen] that must all hold with nothing waiting;
@@ -234,7 +274,7 @@ function innerPlaces(i) {
   ].map((p) => ({ ...p, inner: true }));
 }
 let extremeItems = null;
-const placesAt = (rate) => (set === "extremes" ? extremes.places(extremeItems, shown) : set === "inner" ? [...innerPlaces(items[String(rate)] ?? items["1"]), ...(withBig ? bigFolders.places(rate, shown) : []), ...(withCompares ? bigCompare.places(rate, shown) : [])] : PLACES);
+const placesAt = (rate) => (set === "orchestra" ? ORCHESTRA : set === "extremes" ? extremes.places(extremeItems, shown) : set === "inner" ? [...innerPlaces(items[String(rate)] ?? items["1"]), ...(withBig ? bigFolders.places(rate, shown) : []), ...(withCompares ? bigCompare.places(rate, shown) : [])] : PLACES);
 /** Whether the nav is drawn: a full page (a ticket, a run) keeps it in the document but shows none. */
 const NAV_SHOWN = `[...document.querySelectorAll(".tf-nav a")].some((a) => a.getBoundingClientRect().width > 0)`;
 /** Every section the nav and the cog reach, for the `late` round's tour. */
@@ -391,13 +431,30 @@ async function open(place) {
   const at = place.key || place.go ? null : await find(place.press);
   const titled = place.titled ? at.text : null;
   const maxMs = place.inner ? 30000 : 12000;
-  await js(`__open.arm(${JSON.stringify({ useful: place.useful, min: place.min, hash: place.hash, anyKey: !!place.key, anywhere: !!place.anywhere, titled, marks: place.marks ?? {}, joins: place.joins ?? null, maxMs })})`);
+  await js(`__open.arm(${JSON.stringify({ useful: place.useful, min: place.min, hash: place.hash, anyKey: !!place.key, anywhere: !!place.anywhere, titled, marks: place.marks ?? {}, joins: place.joins ?? null, fresh: place.fresh ?? false, maxMs })})`);
   if (place.go) await js(`__open.go(${JSON.stringify(place.go)})`);
   else if (place.key) {
     await key(place.key);
     if (place.text) await c.send("Input.insertText", { text: place.text });
   } else await press(place.press, at);
-  return await js("__open.result()", maxMs + 15000);
+  const r = await js("__open.result()", maxMs + 15000);
+  return standin ? { ...r, ...(await sentToStandin(r, maxMs)) } : r;
+}
+
+/**
+ * `--standin <url>` (the Orchestra places): how many requests the source sent the stand-in (`standin-hold.mjs`) between
+ * the press and the useful frame, and between the press and settled, on the machine's clock both share; for a place
+ * never useful, between the press and the end of the probe's wait (`maxMs`).
+ */
+async function sentToStandin(r, maxMs) {
+  if (r.pressAt === null) return { sentBeforeUseful: null, sentBeforeSettled: null };
+  // The page's clock against the machine's as it stands now, not at the page's load: `performance.now()` is monotonic
+  // and the wall clock is not, so `timeOrigin` drifts from `Date.now()` over a page's minutes.
+  const origin = await js("Date.now() - performance.now()");
+  const { requests } = await fetch(`${standin}/__standin/requests`).then((res) => res.json());
+  const press = origin + r.pressAt;
+  const within = (ms) => requests.filter((q) => q.at >= press && q.at <= press + ms).length;
+  return { sentBeforeUseful: r.usefulMs === null ? null : within(r.usefulMs), sentBeforeSettled: within(r.usefulMs === null ? maxMs : r.settledMs) };
 }
 
 /** The page at `hash`, as a link inside it would set it, drawn and quiet. */
@@ -413,16 +470,17 @@ async function leaveInner(place) {
   else await goTo(place.awayGo ?? place.start);
 }
 
-/** Leaves a place the way a reader would: `Escape`, or a press. */
+/** Leaves a place the way a reader would: `Escape`, a key (the Orchestra J place's K), or a press. */
 async function leave(how) {
   if (how === "Escape") await key(ESCAPE);
+  else if (typeof how === "object") await key(how);
   else await press(how);
   await quiet(1200);
 }
 
 const results = { app, at: new Date().toISOString(), size: size.name, throttles, places: [] };
 const save = () => writeFileSync(out, JSON.stringify(results, null, 1));
-const say = (r) => `useful ${r.usefulMs ?? "never"} ms, drawn ${r.drawnMs ?? "never"} ms, settled ${r.settledMs} ms, first frame ${r.firstFrameMs} ms, moved ${r.moved}${r.gone ? `, gone ${r.gone}` : ""}${r.joined ? `, joined ${r.joined}` : ""}, ${r.ipc.length} calls (${r.ipcBeforeUseful} before useful)${r.longestTaskMs ? `, longest task ${r.longestTaskMs} ms` : ""}${Object.keys(r.marks ?? {}).length ? `, ${Object.entries(r.marks).map(([k, v]) => `${k} ${v ?? "never"}`).join(", ")}` : ""}${r.heap ? `, heap ${r.heap.usedMB} of ${r.heap.totalMB} MB, ${r.heap.documents} documents` : ""}`;
+const say = (r) => `useful ${r.usefulMs ?? "never"} ms, drawn ${r.drawnMs ?? "never"} ms, settled ${r.settledMs} ms, first frame ${r.firstFrameMs} ms, moved ${r.moved}${r.gone ? `, gone ${r.gone}` : ""}${r.joined ? `, joined ${r.joined}` : ""}, ${r.ipc.length} calls (${r.ipcBeforeUseful} before useful)${r.sentBeforeSettled === undefined ? "" : r.sentBeforeUseful === null ? `, ${r.sentBeforeSettled} requests to the source while it waited` : `, ${r.sentBeforeUseful} requests to the source before useful (${r.sentBeforeSettled} before settled)`}${r.longestTaskMs ? `, longest task ${r.longestTaskMs} ms` : ""}${Object.keys(r.marks ?? {}).length ? `, ${Object.entries(r.marks).map(([k, v]) => `${k} ${v ?? "never"}`).join(", ")}` : ""}${r.heap ? `, heap ${r.heap.usedMB} of ${r.heap.totalMB} MB, ${r.heap.documents} documents` : ""}`;
 
 for (const rate of throttles) {
   for (const place of placesAt(rate).filter(picked)) {
@@ -550,29 +608,12 @@ await downAll();
 
 let failed = 0;
 if (check) {
-  const budget = JSON.parse(readFileSync(check, "utf8"))[lines] ?? {};
-  for (const e of results.places) {
-    // A place that failed to run measured nothing: it is never within its line.
-    if (e.failedToRun) { failed++; console.log(`OVER ${failedLine(e)}`); continue; }
-    const line = budget[e.name]?.[String(e.throttle)];
-    if (!line) continue;
-    for (const round of ["first", "return", "late", "synced"]) {
-      const r = e[round];
-      if (!r) continue;
-      const over = [];
-      // An inner page's first open may be a read knobas never made, which only the forge answers: its own line.
-      const useful = round === "first" && line.firstUsefulMs !== undefined ? line.firstUsefulMs : line.usefulMs;
-      if (r.usefulMs === null) over.push("never useful");
-      // The frame that shows the rows, drawn: its own line where a place has one (a big folder).
-      else if (line.drawnMs !== undefined && r.drawnMs > (round === "first" && line.firstDrawnMs !== undefined ? line.firstDrawnMs : line.drawnMs)) over.push(`drawn ${r.drawnMs} ms`);
-      else if (useful !== undefined && r.usefulMs > useful) over.push(`useful ${r.usefulMs} > ${useful} ms`);
-      if (line.settledMs !== undefined && r.settledMs > line.settledMs) over.push(`settled ${r.settledMs} > ${line.settledMs} ms`);
-      if (r.moved > (line.moved ?? 0)) over.push(`${r.moved} rows moved`);
-      if (over.length) { failed++; console.log(`OVER ${e.throttle}x ${e.name} ${round}: ${over.join(", ")}`); }
-    }
-    if (e.error) { failed++; console.log(`OVER ${e.throttle}x ${e.name}: ${e.error}`); }
-  }
-  console.log(failed ? `open budget: ${failed} over` : "open budget: every open within its line");
+  // The Orchestra set is judged whole: each of its places has a line at every throttle, so one without fails.
+  const judged = judge(results.places, JSON.parse(readFileSync(check, "utf8"))[lines] ?? {}, { lined: set === "orchestra" });
+  for (const l of judged.lines) console.log(l);
+  failed = judged.failed;
+  const owed = judged.lines.filter((l) => l.startsWith("OWED ")).length;
+  console.log(failed ? `open budget: ${failed} over` : `open budget: every open within its line${owed ? `, but ${owed} listed as owed` : ""}`);
 }
 c.close();
 browser.stop();

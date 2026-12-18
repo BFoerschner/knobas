@@ -166,6 +166,16 @@ pub mod bindings {
         runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
     });
 
+    #[cfg(world = "1.19")]
+    wit_bindgen::generate!({
+        world: "adapter",
+        path: "wit-1.19.0",
+        pub_export_macro: true,
+        export_macro_name: "export_world",
+        default_bindings_module: "knobas_adapter_sdk::bindings",
+        runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
+    });
+
     #[cfg(world = "1.18")]
     wit_bindgen::generate!({
         world: "adapter",
@@ -1476,6 +1486,33 @@ pub trait Adapter: Sized + 'static {
     ) -> Option<knobas_source::page::PageRail> {
         let _ = counts;
         self.rail_draw(page, records)
+    }
+
+    /// [`page_draw`](Adapter::page_draw) of a list address handed the
+    /// mirror's `counts` beside its `records` (1.20.0, #3060):
+    /// `knobas_source::Source::page_draw_with_counts`. knobas asks it in
+    /// place of `page_draw` for an address that names no item of the page,
+    /// and `page_draw` for one that does. The counts are those
+    /// [`rail_draw_with_counts`](Adapter::rail_draw_with_counts) is handed:
+    /// past 1,000 of a kind the records are its newest, the counts every
+    /// one. Count your pills from them where they say what a pill counts (a
+    /// parent and a tone), and from the records where the view state
+    /// narrows further (a search, a range). Battery clause 55 holds that
+    /// handed the counts of the records it is handed, your list draws what
+    /// `page_draw` draws from them.
+    ///
+    /// A pure call. The default draws from the records alone, as
+    /// `page_draw`. Built against 1.19.0 or earlier, it is never called:
+    /// knobas asks `page_draw`.
+    #[cfg(since_1_20)]
+    fn page_draw_with_counts(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        records: &[knobas_source::page::PageRecord],
+        counts: &[knobas_source::page::RecordCount],
+    ) -> Option<view::SourceView> {
+        let _ = counts;
+        self.page_draw(address, records)
     }
 
     /// A source action sent **directly** (1.15.0, spec #2870, #2874):

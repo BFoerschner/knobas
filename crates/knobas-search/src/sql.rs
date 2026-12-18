@@ -252,14 +252,17 @@ pub enum Names {
     /// few ([`probe_sql`] counted them).
     Ranked,
     /// Each kind's newest rows the word names: it names many rows too, and
-    /// none is ranked.
+    /// none is ranked. Each kind is walked newest first for them, as far as
+    /// its ten (#3049).
     Newest,
 }
 
 /// How many of a kind's newest rows [`broad_sql`] looks through for the
-/// rows whose text holds a word, before it asks the index for that kind
-/// instead: 1.3 µs a row on Björn's scale, so 0.7 ms a kind at most. A kind
-/// that holds the word in one row of fifty fills its ten within it.
+/// rows whose text holds a word, or that a word naming many rows names,
+/// before it asks the index for that kind instead: 1.3 µs a row on Björn's
+/// scale, so 0.7 ms a kind at most. A kind that holds the word in one row
+/// of fifty fills its ten within it. A kind of no more than
+/// [`RANKED_WHOLE`] rows is walked to its end instead (#3049).
 pub const WALK: u32 = 500;
 
 /// How many rows may hold a query for it to be ranked whole, as
@@ -273,14 +276,20 @@ pub const RANKED_WHOLE: u32 = 2_000;
 ///
 /// * `matched`: the rows the query's scope matches, the names under
 ///   *Titles* and the text under *Everything*.
-/// * `named`: the rows it names, counted only where `matched` is past the
-///   cap (under *Everything* the names are a part of the matches, so few
-///   matches are few names), and 0 otherwise.
+/// * `named`: the rows it names, under *Everything* counted first.
 ///
 /// The index gives every match's place whatever the cap (2.6 ms for the
 /// 19,146 places of `payout` on Björn's scale); the cap bounds the rows
 /// then fetched to be counted, 0.4 µs each. The mirror alone: knobas' own
 /// corpora hold tens of rows and are ranked whatever the count says.
+///
+/// **The names first** (#3049). Where the query leaves no word out
+/// (`q.plain`), every row it names is a row it matches, so names past the
+/// cap are matches past it: `matched` is then `cap + 1`, not counted, and
+/// the word's every place is read once, off the names' index, not twice.
+/// On an Orchestra mirror of 302,000 rows `trace` names 300,490, and each
+/// index read of its places took 20 to 25 ms of the probe's 50. Where the
+/// names are few the matches are counted as before.
 ///
 /// `None` for a query that asks what the narrow relation does not hold
 /// ([`asks_narrowly`]).
@@ -317,7 +326,7 @@ pub fn probe_sql(
     let matched = counted(corpus_predicates(mirror, Some("q.tsq"), &bound));
     let named = if filters.titles {
         // Under *Titles* the names are the matches.
-        "c.matched".to_owned()
+        String::new()
     } else {
         // By the names' own index alone: the whole vector's agreement
         // (`corpus_predicates`) reads each row's vector, 0.6 µs a row, to
@@ -335,12 +344,21 @@ pub fn probe_sql(
     };
     let mut sql = String::from("with\n");
     sql.push_str(&typed_words(&tsquery, prefix_last, true));
-    // One row; the names are counted only where the matches are many.
-    // Materialized: read twice below, and inlined it was counted twice.
-    let _ = write!(
-        sql,
-        "counted as materialized (select {matched} as matched)\nselect c.matched as matched,\n       case when c.matched > {cap} then {named} else 0 end as named\n  from counted c"
-    );
+    // One row. Under *Titles* the names are the matches; under *Everything*
+    // the names first, and the matches only where the names alone do not
+    // say they are many. Materialized: read twice below, and inlined it was
+    // counted twice.
+    if filters.titles {
+        let _ = write!(
+            sql,
+            "counted as materialized (select {matched} as matched)\nselect c.matched as matched, c.matched as named\n  from counted c"
+        );
+    } else {
+        let _ = write!(
+            sql,
+            "counted as materialized (select {named} as named)\nselect case when q.plain and c.named > {cap} then {cap} + 1 else {matched} end as matched,\n       c.named as named\n  from counted c cross join q"
+        );
+    }
     Some(SearchSql {
         sql,
         binds: builder.binds,
@@ -361,11 +379,15 @@ pub fn probe_sql(
 /// rows, and it ranks them by how often they say the word. Past
 /// [`RANKED_WHOLE`] matches nothing is read that grows with the match:
 ///
-/// * **The names** are the rows *Titles* matches the word by, off the index
-///   of the names (`fts_a`). [`Names::Ranked`] where they are few: each
-///   one ranked as [`search_sql`] ranks. [`Names::Newest`] where the word
-///   names more than [`RANKED_WHOLE`] rows too (a project's key): each
-///   kind's newest ten of them, none ranked.
+/// * **The names** are the rows *Titles* matches the word by. [`Names::Ranked`]
+///   where they are few: each one ranked as [`search_sql`] ranks, off the
+///   index of the names (`fts_a`). [`Names::Newest`] where the word names
+///   more than [`RANKED_WHOLE`] rows too (a project's key, the `trace` of
+///   every Orchestra title): each kind's newest ten of them, none ranked,
+///   read as the text is (below), each kind walked newest first and asked of
+///   the names' index only where the walk ran out of rows (#3049). It read
+///   every name of the word for its kind and date, 300,490 of them for
+///   `trace` on a mirror of 302,000, and kept thirty.
 /// * **The text** (not under *Titles*): for each kind the names do not
 ///   fill, its rows newest first off the empty start's index
 ///   (`sync.item_initial`, migration `0095`), each tested for the word,
@@ -374,7 +396,13 @@ pub fn probe_sql(
 ///   its end: after `walk` rows the kind is asked of the index instead,
 ///   which lists the word's every row once and keeps that kind's newest
 ///   (`late`). So the text's rows are each kind's newest, whichever way
-///   they were found.
+///   they were found. **A kind of no more than `whole` rows is walked to
+///   its end** (#3049): the index lists every row of the word, whatever its
+///   kind, so asking it for an Orchestra mirror's 600 channels read 300,490
+///   rows to find none. Walking 2,000 rows costs what ranking 2,000 matches
+///   does, the line a query is ranked whole under. What still grows with
+///   the word is the index read for a kind of more rows than that which the
+///   word is rare in.
 ///
 /// # What differs from [`search_sql`]
 ///
@@ -404,6 +432,7 @@ pub fn broad_sql(
     limit: u32,
     names: Names,
     walk: u32,
+    whole: u32,
 ) -> Option<SearchSql> {
     asks_narrowly(filters).then(|| {
         build_search_sql(
@@ -414,7 +443,7 @@ pub fn broad_sql(
             per_group,
             limit,
             KindCut::Limit,
-            Matching::Broad { names, walk },
+            Matching::Broad { names, walk, whole },
         )
     })
 }
@@ -659,9 +688,9 @@ enum Matching {
     /// ([`kept_search_sql`]).
     Kept,
     /// A word many rows hold: its names, and each kind's newest rows whose
-    /// text holds it, `walk` rows of a kind looked through at most
-    /// ([`broad_sql`]).
-    Broad { names: Names, walk: u32 },
+    /// text holds it, `walk` rows of a kind looked through at most, or every
+    /// row of a kind that holds no more than `whole` ([`broad_sql`]).
+    Broad { names: Names, walk: u32, whole: u32 },
     /// A word's first characters, one to three, by the names that hold a
     /// word beginning with them, the mirror's read off `sync.item_initial`
     /// ([`letter_sql`]).
@@ -719,24 +748,20 @@ fn typed_words(raw: &str, prefix_last: bool, kept: bool) -> String {
         "q as not materialized (\n  select "
     });
     if prefix_last {
-        // What makes the box answer while the word is still being typed.
-        // `websearch_to_tsquery` output is already a well-formed, quoted
-        // tsquery, so appending ':*' to its *text* and casting back turns
-        // only the last lexeme into a prefix. Two guards. A query of
-        // nothing but stopwords yields the empty tsquery, and ':*' on its
-        // own is a syntax error. And ':*' binds only to a quoted lexeme:
-        // a negated phrase followed by a word Postgres drops (a stopword,
-        // `or`, a lone `-`) ends its text in `)` whatever the parser saw
-        // typed last (#1971), so such text is matched whole. That makes
-        // `tsq` and `whole` the same tsquery, which `RANK_WHOLE` ranks by.
-        sql.push_str(concat!(
-            "case when t.tsq::text = '' then null::tsquery\n",
-            "              when right(t.tsq::text, 1) <> '''' then t.tsq\n",
-            "              else (t.tsq::text || ':*')::tsquery end as tsq,\n",
-            // The same words with none of them a prefix: what a row is
-            // ranked by when it holds the last word whole (`RANK_WHOLE`).
-            "         t.tsq as whole,\n"
-        ));
+        // What makes the box answer while the word is still being typed:
+        // the last word a prefix (`sync.typed_query`, migration `0117`,
+        // which appends ':*' to the text of `websearch_to_tsquery`'s
+        // output, as this builder did before). Two guards. A query of
+        // nothing but stopwords is null, where ':*' on its own is a syntax
+        // error. And ':*' binds only to a quoted lexeme: a negated phrase
+        // followed by a word Postgres drops (a stopword, `or`, a lone `-`)
+        // ends its text in `)` whatever the parser saw typed last (#1971),
+        // so such text is matched whole. That makes `tsq` and `whole` the
+        // same tsquery, which `RANK_WHOLE` ranks by.
+        let _ = writeln!(sql, "sync.typed_query({raw}, true) as tsq,");
+        // The same words with none of them a prefix: what a row is ranked
+        // by when it holds the last word whole (`RANK_WHOLE`).
+        sql.push_str("         t.tsq as whole,\n");
     } else {
         sql.push_str("t.tsq as tsq,\n");
     }
@@ -757,7 +782,7 @@ fn typed_words(raw: &str, prefix_last: bool, kept: bool) -> String {
     );
     let _ = writeln!(
         sql,
-        "    from (select websearch_to_tsquery('english', {raw}) as tsq) t\n),"
+        "    from (select sync.typed_query({raw}, false) as tsq) t\n),"
     );
     sql
 }
@@ -819,7 +844,7 @@ fn build_with(
     );
     let off_the_names = matches!(matching, Matching::Letter | Matching::Pages);
     let broad = match matching {
-        Matching::Broad { names, walk } => Some((names, walk)),
+        Matching::Broad { names, walk, whole } => Some((names, walk, whole)),
         _ => None,
     };
 
@@ -827,19 +852,32 @@ fn build_with(
     // statement below. That is not cosmetic: it is what keeps `$1..$n` dense
     // and in order, which `placeholders_are_numbered_in_bind_order` pins.
     let tsquery = text.map(|raw| builder.param(Bind::Text(raw.to_owned())));
+    // How far a word many rows hold walks a kind (`broad_sql`): every row of
+    // a kind that holds no more than `whole`, else `walk` of its newest.
+    // Read first of all, by `walk_bound`. A walk reads the names where they
+    // are many, and under *Everything* the text.
+    let walking = broad.filter(|(names, _, _)| !filters.titles || *names == Names::Newest);
+    let whole = walking.map(|(_, _, whole)| builder.param(Bind::I64(i64::from(whole.max(1)))));
+    let walk = walking.map(|(_, walk, _)| builder.param(Bind::I64(i64::from(walk.max(1)))));
+    // The text is walked under *Everything* alone.
+    let text_walks = broad.is_some() && !filters.titles;
     let mut bound = bind_filters(&mut builder, filters);
     // The kinds matched by their names alone (D13), where words are matched
     // and the statement reads more than names: last of the filters, as
-    // [`corpus_predicates`] reads it last.
-    bound.names_only = (text.is_some() && !by_letter && !filters.names_only_kinds.is_empty())
-        .then(|| builder.param(Bind::Texts(filters.names_only_kinds.clone())));
-    // How many of a kind's newest rows a word many rows hold is looked for
-    // in (`broad_sql`), read by its walk alone, which is the first stage to
-    // read a limit.
-    let walk = broad
-        .filter(|_| !filters.titles)
-        .map(|(_, walk)| builder.param(Bind::I64(i64::from(walk.max(1)))));
-    let per_group = builder.param(Bind::I64(i64::from(per_group)));
+    // [`corpus_predicates`] reads it last. The names' walk reads a limit
+    // before them, and a statement without it the filters first.
+    let names_only = |builder: &mut Builder| {
+        (text.is_some() && !by_letter && !filters.names_only_kinds.is_empty())
+            .then(|| builder.param(Bind::Texts(filters.names_only_kinds.clone())))
+    };
+    let per_group = if matches!(broad, Some((Names::Newest, _, _))) {
+        let per_group = builder.param(Bind::I64(i64::from(per_group)));
+        bound.names_only = names_only(&mut builder);
+        per_group
+    } else {
+        bound.names_only = names_only(&mut builder);
+        builder.param(Bind::I64(i64::from(per_group)))
+    };
     let limit = builder.param(Bind::I64(i64::from(limit)));
     let headline_opts = (text.is_some() && filters.headline)
         .then(|| builder.param(Bind::Text(crate::snippet::headline_options())));
@@ -919,10 +957,12 @@ fn build_with(
     }
 
     // A word many rows hold (`broad_sql`): the mirror's rows are read before
-    // `m`, the names off the names' index and the text's off each kind's
+    // `m`, the names off the names' index where they are few and off each
+    // kind's newest rows where they are many, and the text's off each kind's
     // newest rows.
-    if let (Some((names, _)), Some(_)) = (broad, mirror) {
+    if let (Some((names, _, _)), Some(_)) = (broad, mirror) {
         let matched = &crate::corpus::LIVE_ITEM_MATCH;
+        let walked = &crate::corpus::LIVE_ITEM_WALKED;
         let rank = if prefix_last {
             RANK_WHOLE.replace("{fts}", matched.fts)
         } else {
@@ -935,31 +975,15 @@ fn build_with(
         bound.titles = true;
         let named_by = corpus_predicates(matched, Some("q.tsq"), &bound).join("\n     and ");
         bound.titles = scope;
-        match names {
-            // Every row the word names, ranked.
-            Names::Ranked => {
-                let _ = writeln!(
-                    sql,
-                    "names as materialized (\n  select {} as entity_id, {answered} as kind, {} as raw, {rank} as rank, {named} as named,\n         {} as item_updated_at\n    from {} cross join q\n   where {named_by}\n),",
-                    matched.entity_id, matched.kind, matched.updated_at, matched.relation,
-                );
-            }
-            // Every row the word names with its kind and date and no rank:
-            // `top` keeps each kind's newest. Reading them is a third of
-            // ranking them (0.7 µs a row against 1.8 on Björn's scale), and
-            // less where the query leaves no word out (`q.plain`): the
-            // whole vector, 0.3 µs a row to test, is then not read at all.
-            Names::Newest => {
-                let agreement = format!("coalesce({} @@ q.tsq, false)", matched.fts);
-                let named_by = named_by.replace(&agreement, &format!("(q.plain or {agreement})"));
-                let _ = writeln!(
-                    sql,
-                    "names as materialized (\n  select {} as entity_id, {answered} as kind, {} as raw, 1::real as rank, false as named,\n         {} as item_updated_at\n    from {} cross join q\n   where {named_by}\n),",
-                    matched.entity_id, matched.kind, matched.updated_at, matched.relation,
-                );
-            }
+        // The kinds a walk looks through: those the query does not leave out.
+        let mut walked_kinds = vec!["k.kind is not null".to_owned()];
+        if let Some(hidden) = &bound.hidden {
+            walked_kinds.push(format!("k.kind <> all({hidden})"));
         }
-        if let Some(walk) = &walk {
+        if let Some(asked) = &bound.kinds {
+            walked_kinds.push(format!("k.kind = any({asked})"));
+        }
+        if let (Some(walk), Some(whole)) = (&walk, &whole) {
             // The kinds the mirror holds, off the empty start's index: its
             // first entry, then the first past each kind found (a loose
             // scan, as `letter_kinds` is).
@@ -976,11 +1000,63 @@ fn build_with(
                 "   where k.kind is not null\n",
                 "),\n",
             ));
+            // How far a kind is walked: `walk` rows, or to its end where it
+            // holds no more than `whole` (`broad_sql`), so a small kind the
+            // word is rare in is never asked of the word's index.
+            let _ = writeln!(
+                sql,
+                "{WALK_BOUND} as (\n  select k.kind, case when (select ii.entity_id from sync.item_initial ii\n                               where ii.initial = '' and ii.kind = k.kind and ii.leads\n                               order by ii.item_updated_at desc nulls last, ii.entity_id\n                              offset {whole} limit 1) is null\n                         then {whole} + 1 else {walk} end as bound\n    from kinds k\n   where k.kind is not null\n),"
+            );
+        }
+        match names {
+            // Every row the word names, ranked.
+            Names::Ranked => {
+                let _ = writeln!(
+                    sql,
+                    "names as materialized (\n  select {} as entity_id, {answered} as kind, {} as raw, {rank} as rank, {named} as named,\n         {} as item_updated_at\n    from {} cross join q\n   where {named_by}\n),",
+                    matched.entity_id, matched.kind, matched.updated_at, matched.relation,
+                );
+            }
+            // Each kind's newest rows the word names, with no rank: each
+            // kind walked newest first until it holds `per_group` of them
+            // (`name_walk`), and a kind the walk ran out of rows in asked of
+            // the names' index instead (`names_late`). Where the query
+            // leaves no word out (`q.plain`) the whole vector is not read.
+            Names::Newest => {
+                let agreement = format!("coalesce({} @@ q.tsq, false)", walked.fts);
+                let mut tested = vec![
+                    format!("{} = x.entity_id", walked.entity_id),
+                    format!(
+                        "coalesce({} @@ q.tsq, false)",
+                        walked.title_fts.unwrap_or(walked.fts)
+                    ),
+                    format!("(q.plain or {agreement})"),
+                ];
+                tested.extend(corpus_predicates(walked, None, &bound));
+                sql.push_str(&walk_cte(
+                    "name_walk",
+                    walked,
+                    &answered_as("k.kind", &bound),
+                    &tested,
+                    &walked_kinds,
+                    &per_group,
+                ));
+                let late_agreement = format!("coalesce({} @@ q.tsq, false)", matched.fts);
+                let late =
+                    named_by.replace(&late_agreement, &format!("(q.plain or {late_agreement})"));
+                let _ = writeln!(
+                    sql,
+                    "{}\nnames as materialized (\n  select t.entity_id as entity_id, {} as kind, t.raw as raw, 1::real as rank, false as named,\n         t.item_updated_at as item_updated_at\n    from (select w.entity_id, w.raw, w.item_updated_at from name_walk w\n           where w.hit and w.raw not in (select sp.kind from name_walk_sparse sp)\n          union all\n          select l.entity_id, l.raw, l.item_updated_at from name_walk_late l) t\n),",
+                    late_cte("name_walk", matched, &late, &per_group),
+                    answered_as("t.raw", &bound),
+                );
+            }
+        }
+        if text_walks {
             // A row the walk tests: live, within the query's sources and
             // dates, its text holding the word and no name of it doing so
             // (a name is in `names`). Each half of the match is wrapped, so
             // no index answers it: the walk is the read.
-            let walked = &crate::corpus::LIVE_ITEM_WALKED;
             let mut tested = vec![
                 format!("{} = x.entity_id", walked.entity_id),
                 format!("coalesce({} @@ q.tsq, false)", walked.fts),
@@ -990,17 +1066,11 @@ fn build_with(
                 ),
             ];
             tested.extend(corpus_predicates(walked, None, &bound));
-            let mut kinds = vec!["k.kind is not null".to_owned()];
-            if let Some(hidden) = &bound.hidden {
-                kinds.push(format!("k.kind <> all({hidden})"));
-            }
+            let mut kinds = walked_kinds.clone();
             // No walk of a kind matched by its names alone (D13): its text
             // finds nothing.
             if let Some(names_only) = &bound.names_only {
                 kinds.push(format!("k.kind <> all({names_only})"));
-            }
-            if let Some(asked) = &bound.kinds {
-                kinds.push(format!("k.kind = any({asked})"));
             }
             // No walk of a kind the names fill.
             sql.push_str(
@@ -1009,14 +1079,14 @@ fn build_with(
             kinds.push(format!(
                 "coalesce((select nk.held from named_kinds nk where nk.raw = k.kind), 0) < {per_group}"
             ));
-            let _ = writeln!(
-                sql,
-                "walk as materialized (\n  select k.kind as raw, w.entity_id, w.item_updated_at, w.hit, w.nth\n    from kinds k\n   cross join q\n   cross join lateral (\n     select x.entity_id, x.item_updated_at, x.nth, hit.entity_id is not null as hit\n       from (select ii.entity_id, ii.item_updated_at,\n                    row_number() over (order by ii.item_updated_at desc nulls last, ii.entity_id) as nth\n               from sync.item_initial ii\n              where ii.initial = '' and ii.kind = k.kind and ii.leads\n              order by ii.item_updated_at desc nulls last, ii.entity_id\n              limit {walk}) x\n       left join lateral (select {} as entity_id\n                            from {}\n                           where {}) hit on true\n      where hit.entity_id is not null or x.nth = {walk}\n      order by x.item_updated_at desc nulls last, x.entity_id\n      limit {per_group} + 1) w\n   where {}\n),",
-                walked.entity_id,
-                walked.relation,
-                tested.join("\n                             and "),
-                kinds.join("\n     and "),
-            );
+            sql.push_str(&walk_cte(
+                "walk",
+                walked,
+                &answered_as("k.kind", &bound),
+                &tested,
+                &kinds,
+                &per_group,
+            ));
             // The kinds the walk ran out of rows to look through before it
             // found their ten: asked of the index instead, which lists the
             // word's every row once, whatever its kind. No such kind, no
@@ -1026,19 +1096,13 @@ fn build_with(
                 "not coalesce({} @@ q.tsq, false)",
                 matched.title_fts.unwrap_or(matched.fts)
             ));
-            late.push(format!("{} = any(s.kinds)", matched.kind));
-            let _ = writeln!(
-                sql,
-                "sparse as (\n  select w.raw as kind from walk w\n   group by w.raw\n  having count(*) filter (where w.hit) < {per_group} and bool_or(w.nth = {walk})\n),\nlate as materialized (\n  select f.entity_id, f.raw, f.item_updated_at\n    from (select array_agg(sp.kind) as kinds from sparse sp having count(*) > 0) s\n   cross join q\n   cross join lateral (\n     select {} as entity_id, {} as raw, {} as item_updated_at,\n            row_number() over (partition by {} order by {} desc nulls last, {}) as nth\n       from {}\n      where {}) f\n   where f.nth <= {per_group}\n),",
-                matched.entity_id,
-                matched.kind,
-                matched.updated_at,
-                matched.kind,
-                matched.updated_at,
-                matched.entity_id,
-                matched.relation,
-                late.join("\n        and "),
-            );
+            sql.push_str(&late_cte(
+                "walk",
+                matched,
+                &late.join("\n        and "),
+                &per_group,
+            ));
+            sql.push('\n');
         }
     }
 
@@ -1055,12 +1119,12 @@ fn build_with(
                 "  select n.entity_id as entity_id, n.kind as kind, n.rank as rank, n.named as named,\n         n.item_updated_at as item_updated_at, {} as corpus\n    from names n",
                 drawn_by(index, corpus),
             );
-            if walk.is_some() {
+            if text_walks {
                 // The text's rows, not ranked: the walk's for a kind it
                 // filled or read to its end, the index's for the others.
                 let _ = writeln!(
                     sql,
-                    "  union all\n  select t.entity_id as entity_id, {} as kind, 0::real as rank, false as named,\n         t.item_updated_at as item_updated_at, {} as corpus\n    from (select w.entity_id, w.raw, w.item_updated_at from walk w\n           where w.hit and w.raw not in (select sp.kind from sparse sp)\n          union all\n          select l.entity_id, l.raw, l.item_updated_at from late l) t",
+                    "  union all\n  select t.entity_id as entity_id, {} as kind, 0::real as rank, false as named,\n         t.item_updated_at as item_updated_at, {} as corpus\n    from (select w.entity_id, w.raw, w.item_updated_at from walk w\n           where w.hit and w.raw not in (select sp.kind from walk_sparse sp)\n          union all\n          select l.entity_id, l.raw, l.item_updated_at from walk_late l) t",
                     answered_as("t.raw", &bound),
                     drawn_by(index, corpus),
                 );
@@ -1879,6 +1943,55 @@ struct BoundField {
     me: String,
 }
 
+/// The CTE that says how far [`broad_sql`] walks each kind the mirror
+/// holds: `(kind, bound)`, `bound` the rows of its newest it looks through.
+const WALK_BOUND: &str = "walk_bound";
+
+/// A walk of each kind's newest rows ([`broad_sql`]), the CTE `name`: for
+/// each kind `kinds` admits, its rows newest first off the empty start's
+/// index (`sync.item_initial`, migration `0095`), each tested by `tested`
+/// against the row of `walked` read by its key, until `per_group` pass or
+/// the kind's bound ([`WALK_BOUND`]) is reached. One row a row that passed
+/// (`hit`), and the row at the bound where the walk got that far, so a kind
+/// it ran out of rows in is known by `nth = bound`. Each row's kind as
+/// `raw`, and as the page answers it (`answered`, of `k.kind`) as `kind`.
+fn walk_cte(
+    name: &str,
+    walked: &Corpus,
+    answered: &str,
+    tested: &[String],
+    kinds: &[String],
+    per_group: &str,
+) -> String {
+    format!(
+        "{name} as materialized (\n  select k.kind as raw, {answered} as kind, b.bound, w.entity_id, w.item_updated_at, w.hit, w.nth\n    from kinds k\n    join {WALK_BOUND} b on b.kind = k.kind\n   cross join q\n   cross join lateral (\n     select x.entity_id, x.item_updated_at, x.nth, hit.entity_id is not null as hit\n       from (select ii.entity_id, ii.item_updated_at,\n                    row_number() over (order by ii.item_updated_at desc nulls last, ii.entity_id) as nth\n               from sync.item_initial ii\n              where ii.initial = '' and ii.kind = k.kind and ii.leads\n              order by ii.item_updated_at desc nulls last, ii.entity_id\n              limit b.bound) x\n       left join lateral (select {} as entity_id\n                            from {}\n                           where {}) hit on true\n      where hit.entity_id is not null or x.nth = b.bound\n      order by x.item_updated_at desc nulls last, x.entity_id\n      limit {per_group} + 1) w\n   where {}\n),\n",
+        walked.entity_id,
+        walked.relation,
+        tested.join("\n                             and "),
+        kinds.join("\n     and "),
+    )
+}
+
+/// What a walk ([`walk_cte`]) leaves to the index: `{walk}_sparse`, the
+/// kinds it ran out of rows in before `per_group` passed, and
+/// `{walk}_late`, each such kind's newest `per_group` rows of `matched`
+/// that `predicates` hold, read off the index they name. No such kind, no
+/// read.
+fn late_cte(walk: &str, matched: &Corpus, predicates: &str, per_group: &str) -> String {
+    format!(
+        "{walk}_sparse as (\n  select w.raw as kind from {walk} w\n   group by w.raw\n  having count(*) filter (where w.hit) < {per_group} and bool_or(w.nth = w.bound)\n),\n{walk}_late as materialized (\n  select f.entity_id, f.raw, f.item_updated_at\n    from (select array_agg(sp.kind) as kinds from {walk}_sparse sp having count(*) > 0) s\n   cross join q\n   cross join lateral (\n     select {} as entity_id, {} as raw, {} as item_updated_at,\n            row_number() over (partition by {} order by {} desc nulls last, {}) as nth\n       from {}\n      where {}\n        and {} = any(s.kinds)) f\n   where f.nth <= {per_group}\n),",
+        matched.entity_id,
+        matched.kind,
+        matched.updated_at,
+        matched.kind,
+        matched.updated_at,
+        matched.entity_id,
+        matched.relation,
+        predicates,
+        matched.kind,
+    )
+}
+
 /// `o (eid)`, the id of the mirror row `i`, joined beside it: what a walk
 /// made through the row's primary key reads the id from, since the probe
 /// rebinds `i` (`corpus::walked!`, [`WALKED_ASSIGNEE`]). One row a row and no
@@ -2370,7 +2483,7 @@ pub fn saved_summary_sql(corpora: &[&Corpus], queries: &[SavedQuery<'_>]) -> Opt
         let id = builder.param(Bind::Text(query.id.to_owned()));
         let fts = query.text.map(|raw| {
             let text = builder.param(Bind::Text(raw.to_owned()));
-            format!("websearch_to_tsquery('english', {text})")
+            format!("sync.typed_query({text}, false)")
         });
         let bound = bind_filters(&mut builder, query.filters);
 
@@ -3789,7 +3902,7 @@ mod tests {
                 for names in [Names::Ranked, Names::Newest] {
                     built.push((
                         "broad",
-                        broad_sql(&corpora, word, true, &asked, 10, 40, names, 500)
+                        broad_sql(&corpora, word, true, &asked, 10, 40, names, 500, 2_000)
                             .expect("narrow"),
                     ));
                 }
@@ -3842,16 +3955,17 @@ mod tests {
             40,
             Names::Ranked,
             500,
+            2_000,
         )
         .expect("narrow");
         // The names off their own index, ranked; the walk off the empty
         // start's, its match wrapped so that no index answers it.
         let names = &ranked.sql[ranked.sql.find("names as materialized").unwrap()
-            ..ranked.sql.find("kinds as (").unwrap()];
+            ..ranked.sql.find("named_kinds as").unwrap()];
         assert!(names.contains("where sx.fts_a @@ q.tsq"), "{names}");
         assert!(names.contains("ts_rank_cd(sx.fts, q.whole)"), "{names}");
-        let walk = &ranked.sql[ranked.sql.find("walk as materialized").unwrap()
-            ..ranked.sql.find("sparse as (").unwrap()];
+        let walk = &ranked.sql[ranked.sql.find("\nwalk as materialized").unwrap()
+            ..ranked.sql.find("walk_sparse as (").unwrap()];
         assert!(
             walk.contains("where ii.initial = '' and ii.kind = k.kind and ii.leads"),
             "{walk}"
@@ -3868,9 +3982,9 @@ mod tests {
         // read to be cut.
         assert!(
             walk.contains(
-                "where k.kind is not null\n     and k.kind <> all($3)\n     and k.kind <> all($7)\n     \
-                 and k.kind = any($5)\n     \
-                 and coalesce((select nk.held from named_kinds nk where nk.raw = k.kind), 0) < $9"
+                "where k.kind is not null\n     and k.kind <> all($5)\n     and k.kind = any($7)\n     \
+                 and k.kind <> all($9)\n     \
+                 and coalesce((select nk.held from named_kinds nk where nk.raw = k.kind), 0) < $10"
             ),
             "{walk}"
         );
@@ -3884,12 +3998,25 @@ mod tests {
             40,
             Names::Newest,
             500,
+            2_000,
         )
         .expect("narrow");
-        let names = &newest.sql[newest.sql.find("names as materialized").unwrap()
-            ..newest.sql.find("kinds as (").unwrap()];
+        let names = &newest.sql[newest.sql.find("name_walk as materialized").unwrap()
+            ..newest.sql.find("named_kinds as").unwrap()];
         assert!(!names.contains("ts_rank"), "{names}");
         assert!(names.contains("1::real as rank"), "{names}");
+        // Each kind walked newest first for its names, a match no index
+        // answers, and the names' index read for a kind the walk ran out of
+        // rows in.
+        assert!(
+            names.contains("where ii.initial = '' and ii.kind = k.kind and ii.leads"),
+            "{names}"
+        );
+        assert!(
+            names.contains("and coalesce(sx.fts_a @@ q.tsq, false)"),
+            "{names}"
+        );
+        assert!(names.contains("where sx.fts_a @@ q.tsq"), "{names}");
         // Nor the whole vector, where the query leaves no word out.
         assert!(
             names.contains("and (q.plain or coalesce(sx.fts @@ q.tsq, false))"),
@@ -3905,6 +4032,7 @@ mod tests {
             40,
             Names::Ranked,
             500,
+            2_000,
         )
         .expect("narrow");
         assert!(!titled.sql.contains("sync.item_initial"), "{}", titled.sql);
@@ -3914,7 +4042,7 @@ mod tests {
         assert!(
             ranked
                 .sql
-                .contains("select kind, least(count(*), $9) as kind_total from m group by kind"),
+                .contains("select kind, least(count(*), $10) as kind_total from m group by kind"),
             "{}",
             ranked.sql
         );
@@ -3957,7 +4085,18 @@ mod tests {
                 "{asked:?}"
             );
             assert!(
-                broad_sql(&corpora, "payout", true, &asked, 10, 40, Names::Ranked, 500).is_none(),
+                broad_sql(
+                    &corpora,
+                    "payout",
+                    true,
+                    &asked,
+                    10,
+                    40,
+                    Names::Ranked,
+                    500,
+                    2_000
+                )
+                .is_none(),
                 "{asked:?}"
             );
         }
@@ -4086,7 +4225,7 @@ mod tests {
                 .sql
                 .contains("knobas.entity e where e.id = i.entity_id")
         );
-        assert!(!built.sql.contains("websearch_to_tsquery"));
+        assert!(!built.sql.contains("typed_query"));
     }
 
     /// An `updated:` window Postgres cannot subtract must be clamped, never
