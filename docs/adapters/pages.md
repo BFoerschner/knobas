@@ -649,7 +649,7 @@ From 1.18.0 (#3019) a form can hold values the adapter proposes, such as an earl
  "save": {"id": "save_lane_settings"}}
 ```
 
-- Each editable value field (`text`, `long_text`, `number`, `choice`, `on_off`) takes an optional `proposed` of the same type as its `value` (`bool` for `on_off`). knobas sets each differing proposed value as an edit marked *was → is*, enables *Save* and *Reset*, and treats it as an edit when a watch read lands meanwhile.
+- Each editable value field (`text`, `long_text`, `number`, `choice`, `on_off`) takes an optional `proposed` of the same type as its `value` (`bool` for `on_off`). knobas sets each differing proposed value as an edit, marked with what the field was (*was X*), enables *Save* and *Reset*, and treats it as an edit when a watch read lands meanwhile.
 - `proposal` is required whenever any field carries `proposed`. `from` says where the values come from in your words; knobas draws it over the form followed by *Nothing is saved yet.* and *Dismiss*, and brings the form into view. `dismiss`, optional, names the view state on the same page and path that *Dismiss*, *Reset*, and a landed *Save* return to.
 - Leaving the preview (or pressing *Preview* on another row) asks nothing while the reader has not typed anything themselves; once they change a field, leaving asks once (*Discard your changes?*).
 - A `secret` field can never carry `proposed`, since no view holds a secret. Name the ids of any `secret` fields that differed in the proposed version in `proposal.unchanged_secrets`; knobas names them by their labels in the banner and says they stay as they are.
