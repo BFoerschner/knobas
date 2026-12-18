@@ -15,6 +15,7 @@
  * `payout-service` and its `genericFiles` for every other repository. A
  * divergence: the mock adapter draws no view for a repository at all.
  */
+import { longInvoiceText } from "./messages";
 import { keepSeed } from "../../fake-seed";
 import { JAR_FILES, jarSize } from "../jar";
 import { ASCII_AFTER, asciiArt } from "../../fake-ascii";
@@ -615,6 +616,7 @@ function filesOf(repoId: string, branch: string | null): Record<string, string> 
   if (repoId === PAYOUT) {
     const files = branch === FEATURE ? PAYOUT_FEATURE : PAYOUT_MAIN;
     const query = new URLSearchParams(globalThis.location?.search);
+    const invoice = longInvoiceText();
     // `?fake-file-kinds` (#2254): a TypeScript file and a file in no known language, for highlighting.
     const kinds = {
       ...(query.has("fake-file-kinds") ? FILE_KINDS : {}),
@@ -628,6 +630,9 @@ function filesOf(repoId: string, branch: string | null): Record<string, string> 
       ...(query.has("fake-binary") ? Object.fromEntries(Object.keys(BINARY).map((path) => [path, ""])) : {}),
       ...(query.has("fake-openapi") ? openapiFiles() : {}),
       ...(query.has("fake-xml") ? xmlFiles() : {}),
+      // `?fake-page-message=<n>` (#2887): the long invoice of a transfer's *Messages*, the same bytes as a file, so the
+      // frame budget scrolls one document on both pages.
+      ...(invoice === null ? {} : { "messages/invoiceOut.xml": invoice }),
       ...(query.has("fake-xsd") ? xsdFiles() : {}),
       // `?fake-ascii` (2026-11-21): ASCII art, box drawing and arrows, for the code face (`../../fake-ascii.ts`).
       ...(asciiArt() ? { "docs/states.txt": ASCII_AFTER } : {}),

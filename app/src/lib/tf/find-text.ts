@@ -9,6 +9,8 @@
  * only once it is stepped to: a selection takes the caret out of the box, so it can't draw under typing.
  */
 
+import { readyMarks } from "./theme/selection";
+
 /** What holds no words of the page. */
 const LEFT_OUT =
   'button, input, select, textarea, script, style, svg, [hidden], [aria-hidden="true"], .tf-no, .tf-findhold, details:not([open]) > :not(summary)';
@@ -101,6 +103,7 @@ export function drawMatches(matches: readonly Range[], current: number, stepped 
     if (stepped && now !== undefined) getSelection()?.setBaseAndExtent(now.startContainer, now.startOffset, now.endContainer, now.endOffset);
     return;
   }
+  readyMarks();
   const rest = new Highlight();
   matches.forEach((range, at) => {
     if (at !== current) rest.add(range);

@@ -141,6 +141,11 @@
     estimate: tall ?? rowsOf.estimate,
     // svelte-ignore state_referenced_locally
     from: wholeUpTo + 1,
+    // Rows of one height, each a dozen coloured tokens: they come 100 px at a time, not the 300 of other lists. 300 px
+    // of them, some fifteen rows, took 36 ms at CPU 6x, and the scroll lost a frame at each (51 fps; 59 at 100 px, #2887).
+    // Not fewer still: at 50 px the larger screens lost more than they won, and WKWebView pays for each change of rows
+    // (`margin`).
+    ...(fixed === null ? {} : { overscan: 600, margin: 500 }),
     textSize:
       fixed === null
         ? rowsOf.textSize
@@ -242,6 +247,8 @@
   let current = $state(0);
   const found = $derived(needles(typed));
   const hits = $derived(fileHits(lines, found));
+  /** The line (from 0) of the hit stepped to, -1 for none. */
+  const currentLine = $derived(hits.total === 0 ? -1 : lineOfHit(hits, current));
 
   /** Line `n`'s whole length where it is drawn cut, else 0. */
   const cut = (n: number): number => (clip !== null && (lines[n - 1]?.length ?? 0) > clip.over ? lines[n - 1]!.length : 0);
@@ -265,12 +272,57 @@
   }
   const plain = (at: string) => (clip !== null && at.length > clip.over ? at.slice(0, clip.keep) : at);
 
-  /** A drawn line's runs, cut where its links start and end. */
-  function pieces(n: number, at: string, segs: ReturnType<typeof segments>) {
-    const shown = plain(at);
-    const runs = segs ?? [{ text: shown || " ", kind: "", hit: null }];
-    const links = linksOf === null || shown.length < 4 ? [] : linksOf(n, shown);
-    return { links, pieces: piecesOf(runs, links) };
+  const NO_LINKS: readonly Link[] = [];
+  /**
+   * Line `n`'s text, on the element that holds it: a token in `.tf-hl-<kind>`, a hit of *Find in file* in a `mark`, what
+   * opens in a link's span around it; plain until its tokens arrive. Built here as one effect, as a comparison's lines
+   * are (`TfDiffCard`), where an `each` and two `if`s a piece made a line of a dozen tokens some thirty effects, on every
+   * line a scroll brought (#2887). It is built again only when what this line draws changes, not with each answer for
+   * others, nor with a step of Find between two others. Text nodes and elements, never markup: a line's text is the file's.
+   */
+  function written(n: number): Attachment<HTMLElement> {
+    let mine: ChildNode[] = [];
+    let was: readonly unknown[] = [];
+    return (node) => {
+      void painted;
+      const at = lines[n - 1] ?? "";
+      const shown = plain(at);
+      const first = firstHitOn(hits, n - 1);
+      const links = linksOf === null || shown.length < 4 ? NO_LINKS : linksOf(n, shown);
+      // Which of this line's own hits is stepped to: its place in the file moves with a hit above it.
+      const here = first !== undefined && currentLine === n - 1 ? current - first : null;
+      const now = [at, tokensOf[n - 1], links, first === undefined ? null : found, here];
+      if (was.length > 0 && now.every((one, k) => one === was[k])) return;
+      was = now;
+      const doc = node.ownerDocument;
+      const runs = shade(at, n - 1) ?? [{ text: shown || " ", kind: "", hit: null }];
+      const parts = piecesOf(runs, links).map(({ run, text, link }) => {
+        let part: ChildNode = doc.createTextNode(text);
+        const wrap = (tag: string, className: string) => {
+          const el = doc.createElement(tag);
+          if (className !== "") el.className = className;
+          el.append(part);
+          part = el;
+          return el;
+        };
+        const kind = run.kind === "" ? "" : `tf-hl-${run.kind}`;
+        if (run.hit !== null) wrap("mark", run.hit === here ? `${kind} tf-curm`.trim() : kind);
+        else if (kind !== "") wrap("span", kind);
+        if (link !== null) {
+          const to = links[link]!;
+          const el = wrap("span", `tf-xv-link tf-xv-${to.kind}`);
+          el.setAttribute("role", "link");
+          el.tabIndex = -1;
+          el.dataset["xvLink"] = `${n}:${link}`;
+          el.title = to.kind === "namespace" ? `The namespace ${to.to}: a name, not a page` : `Open ${to.to}`;
+        }
+        return part;
+      });
+      for (const old of mine) old.remove();
+      // Before what stands after the text in the same element (a fold's count).
+      node.prepend(...parts);
+      mine = parts;
+    };
   }
 
   function findIn(event: Event) {
@@ -428,8 +480,6 @@
   }
 </script>
 
-{#snippet piece(pc: { run: { kind: string; hit: number | null }; text: string }, base: number)}{#if pc.run.hit !== null}<mark class={pc.run.kind === "" ? undefined : `tf-hl-${pc.run.kind}`} class:tf-curm={base + pc.run.hit === current}>{pc.text}</mark>{:else if pc.run.kind !== ""}<span class="tf-hl-{pc.run.kind}">{pc.text}</span>{:else}{pc.text}{/if}{/snippet}
-
 {#if find === "bar"}
   <div class="tf-findbar">
     <label class="tf-fsearch">
@@ -449,10 +499,10 @@
   </div>
 {/if}
 {#if rows === null && caret === null && end === null && clip === null}
-  <pre class="tf-code" bind:this={code} oncopy={copyLines} {@attach win.list} {@attach area}>{#each win.slice(lines) as at, i (win.start + i)}{@const n = win.start + i + 1}{@const segs = shade(at, n - 1)}<div class="tf-l" class:tf-at={n === line} data-n={n} {@attach win.row(n)}><span>{n}</span><span>{#if segs === null}{at || " "}{:else}{@const base = firstHitOn(hits, n - 1) ?? 0}{#each segs as seg, k (k)}{#if seg.hit !== null}<mark class={seg.kind === "" ? undefined : `tf-hl-${seg.kind}`} class:tf-curm={base + seg.hit === current}>{seg.text}</mark>{:else if seg.kind !== ""}<span class="tf-hl-{seg.kind}">{seg.text}</span>{:else}{seg.text}{/if}{/each}{/if}</span></div>{/each}</pre>
+  <pre class="tf-code" bind:this={code} oncopy={copyLines} {@attach win.list} {@attach area}>{#each win.slice(lines) as _, i (win.start + i)}{@const n = win.start + i + 1}<div class="tf-l" class:tf-at={n === line} data-n={n} {@attach win.row(n)}><span>{n}</span><span {@attach written(n)}></span></div>{/each}</pre>
 {:else}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <pre class="tf-code tf-lines" class:tf-lscroll={scrolls} bind:this={code} oncopy={copyLines} tabindex={scrolls ? 0 : undefined} aria-label={label ?? undefined} {@attach rowSize} {@attach win.list} {@attach area}>{#if win.before > 0 && scrolls}<div class="tf-wgap" aria-hidden="true" {@attach win.room("before")}></div>{/if}{#each drawn as i (shownAt(i))}{@const n = shownAt(i)}{@const at = lines[n - 1] ?? ""}{@const segs = shade(at, n - 1)}<div class="tf-l {rowClass?.(n) ?? ''}" class:tf-at={n === line} data-n={n} {@attach win.row(n)} {@attach rowAttach?.(n) ?? noAttach}><span>{n}</span>{#if caret !== null}{@render caret(n)}{/if}<span class="tf-lt">{#if linksOf !== null}{@const cut = pieces(n, at, segs)}{@const base = firstHitOn(hits, n - 1) ?? 0}{#each cut.pieces as pc, k (k)}{#if pc.link !== null}{@const l = cut.links[pc.link]!}<span class="tf-xv-link tf-xv-{l.kind}" role="link" tabindex="-1" data-xv-link="{n}:{pc.link}" title={l.kind === "namespace" ? `The namespace ${l.to}: a name, not a page` : `Open ${l.to}`}>{@render piece(pc, base)}</span>{:else}{@render piece(pc, base)}{/if}{/each}{:else if segs === null}{plain(at) || " "}{:else}{@const base = firstHitOn(hits, n - 1) ?? 0}{#each segs as seg, k (k)}{#if seg.hit !== null}<mark class={seg.kind === "" ? undefined : `tf-hl-${seg.kind}`} class:tf-curm={base + seg.hit === current}>{seg.text}</mark>{:else if seg.kind !== ""}<span class="tf-hl-{seg.kind}">{seg.text}</span>{:else}{seg.text}{/if}{/each}{/if}{#if tail !== null}{@render tail(n, cut(n))}{/if}</span>{#if end !== null}{@render end(n)}{/if}</div>{/each}{#if win.after > 0 && scrolls}<div class="tf-wgap" aria-hidden="true" {@attach win.room("after")}></div>{/if}</pre>
+  <pre class="tf-code tf-lines" class:tf-lscroll={scrolls} bind:this={code} oncopy={copyLines} tabindex={scrolls ? 0 : undefined} aria-label={label ?? undefined} {@attach rowSize} {@attach win.list} {@attach area}>{#if win.before > 0 && scrolls}<div class="tf-wgap" aria-hidden="true" {@attach win.room("before")}></div>{/if}{#each drawn as i (shownAt(i))}{@const n = shownAt(i)}<div class="tf-l {rowClass?.(n) ?? ''}" class:tf-at={n === line} data-n={n} {@attach win.row(n)} {@attach rowAttach?.(n) ?? noAttach}><span>{n}</span>{#if caret !== null}{@render caret(n)}{/if}<span class="tf-lt" {@attach written(n)}>{#if tail !== null}{@render tail(n, cut(n))}{/if}</span>{#if end !== null}{@render end(n)}{/if}</div>{/each}{#if win.after > 0 && scrolls}<div class="tf-wgap" aria-hidden="true" {@attach win.room("after")}></div>{/if}</pre>
   {#if find === "overlay" && open}
     <div class="tf-findhold" {@attach hoist}>
       <div class="tf-findbar" role="search">
