@@ -6597,7 +6597,7 @@ export type Unfilled = "not_mirrored" | "no_excerpt" | "too_deep" | "cycle";
  * `kind`, one of the page's `draws`, whose state chip draws `tone`, one of
  * the tones the kind declares can be read
  * ([`KindPaths::unread`](crate::KindPaths::unread)). On the wire
- * `{"kind": "transfer", "tone": "err"}`. Clause 59 holds a rail to it
+ * `{"kind": "transfer", "tone": "err"}`. Clause 58 holds a rail to it
  * ([`PageRail::check_unread`]); knobas leaves a count that names another
  * kind or tone the adapter's own.
  */
