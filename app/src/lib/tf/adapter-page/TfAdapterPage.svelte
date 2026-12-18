@@ -105,7 +105,7 @@
   import TfScroller from "../TfScroller.svelte";
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
-  import { carriedAt, carriedOn, currentWalk, settleStep, settleWalk, startWalk, stayWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
+  import { carriedAt, carriedOn, currentWalk, settleTakenBack, settleWalk, startWalk, stayWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
   import { whenStayed } from "../leave-guard.svelte";
   import { heldInFlight, LONGEST_WAIT_MS, PACE_MS, PageWatch, silentSources, unanswered } from "./watch.svelte";
   import { pageHead } from "./head";
@@ -845,7 +845,7 @@
   // A step taken back before the page heard of it leaves the address as it was, so no arrival follows (#2953).
   onMount(() => {
     const onhash = () => {
-      if (shownSource !== undefined && shown() && location.hash === settledAt) settleStep(section, shownSource, shownPath, location.hash, place.state);
+      if (shownSource !== undefined && shown() && location.hash === settledAt) settleTakenBack(section, shownSource, shownPath, location.hash, place.state);
     };
     window.addEventListener("hashchange", onhash);
     return () => window.removeEventListener("hashchange", onhash);

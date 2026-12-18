@@ -86,17 +86,15 @@ test("three J and then a tab, all before the page arrives, leave the walk at the
 
 test("the tab already open, pressed in the gap, takes the step back too, though the page stands where it stood", async () => {
   const [, next] = await onTrace();
-  let events = 0;
-  const heard = new Promise<void>((done) => window.addEventListener("hashchange", function on() {
-    if (++events < 2) return;
-    window.removeEventListener("hashchange", on);
-    done();
-  }));
+  let heard = 0;
+  const hear = () => (heard += 1);
+  window.addEventListener("hashchange", hear);
   key("j");
   follow(tab("trace"));
   expect(location.hash).toBe(at(LOAD, "trace"));
   // The page hears of no new address, so there is no draw to wait for: both changes' events are.
-  await heard;
+  await until(() => heard === 2, "the step and the press back were never both heard");
+  window.removeEventListener("hashchange", hear);
   key("j");
   expect(location.hash, "the walk stands at the row left, so J steps on from it").toBe(at(next!, "trace"));
   await drawn(next!, "trace");
@@ -114,7 +112,7 @@ test("a tab pressed once the next row has drawn keeps the walk at that row", asy
   expect(location.hash).toBe(at(after!, "messages"));
 });
 
-test("the launcher to the row left ends the walk, in the gap as after it", async () => {
+test("the launcher to the row left ends the walk in the gap too", async () => {
   await onTrace();
   key("j");
   goLaunched(at(LOAD, "messages"));
