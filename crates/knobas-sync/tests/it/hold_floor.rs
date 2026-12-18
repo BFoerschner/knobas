@@ -645,11 +645,23 @@ impl tracing::Subscriber for Sent {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+/// Keep sqlx's line from being switched off for [`Sent`] by another test
+/// (#2697). While at most one subscriber is registered, `tracing` asks only the
+/// thread that reaches a line first whether anyone listens, and keeps the
+/// answer for the whole process. With two more registered for good, it asks
+/// every subscriber.
+fn ask_every_subscriber() {
+    use tracing::{Dispatch, subscriber::NoSubscriber};
+    static KEPT: std::sync::OnceLock<[Dispatch; 2]> = std::sync::OnceLock::new();
+    KEPT.get_or_init(|| [(); 2].map(|()| Dispatch::new(NoSubscriber::default())));
+}
+
 /// **Below the floor the hold asks nothing at all** (#3112), neither what was
 /// live nor what was tombstoned: told by the statements sent, whatever plan
 /// Postgres has for them. At ten it asks both, and an accepted run neither.
 #[tokio::test]
 async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
+    ask_every_subscriber();
     let sent = Sent::default();
     let _here = tracing::subscriber::set_default(sent.clone());
     let library = Fixture::holding("hold_floor_sent", some("book", "b", 100, false)).await;
