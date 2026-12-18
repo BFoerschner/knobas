@@ -744,8 +744,8 @@ just open-budget --orchestra --throttle 4 --only orc-j,orc-overview
   entry goes when that holds over runs. `node testenv/perf/open-check.mjs <out>/open.json --lines orchestra` judges a
   kept run again against the lines as they stand. An owed place's owner is the
   ticket of spec #3047 that changes its draw or its reads, or the adapter's issue, where the pinned release or its
-  sample cannot draw it from the mirror. Since the pin is 0.24.1 (#2932) only *Landscape* is owed: the sample holds no
-  landscape entry.
+  sample cannot draw it from the mirror. Since the sample holds the landscape entries (#3068) no Orchestra place is
+  owed.
 - **Before you read a number**, the same noise rule as everywhere (*Comparing two fronts*): one place's first open
   spreads by tens of milliseconds between runs at 4x and 6x.
 
