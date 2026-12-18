@@ -23,7 +23,7 @@
  */
 import type { DirectAction, DirectField, FormField, TableRow, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { DirectReply } from "../../../../ipc/sources";
-import { READ_FIELD, valuesAsRead } from "../../../../tf/blocks/form";
+import { LABELS_FIELD, READ_FIELD, valuesAsRead } from "../../../../tf/blocks/form";
 import { keyOf } from "../../../../time/format";
 import { keepSeed } from "../../fake-seed";
 
@@ -352,8 +352,9 @@ function saved(settings: Settings, fields: Record<string, string>): Settings | s
   const next = { ...settings };
   const widened = bayIds();
   for (const [id, value] of Object.entries(fields)) {
-    // The yard moves its cranes itself (#2878); the values as read are knobas's (#2935).
-    if (widened.has(id) || id === READ_FIELD) continue;
+    // The yard moves its cranes itself (#2878); the values as read (#2935) and the labels (#2967) are knobas's. The app
+    // drops the labels before an adapter's `write`; this fake has no host between, so it steps over them here.
+    if (widened.has(id) || id === READ_FIELD || id === LABELS_FIELD) continue;
     if (id === "name") {
       if (value.trim() === "") return "a lane's name can't be blank";
       next.name = value;

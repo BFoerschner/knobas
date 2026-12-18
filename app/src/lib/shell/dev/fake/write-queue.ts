@@ -177,7 +177,7 @@ const HELD_SAVE = {
   source_id: "a-yard",
   entity_id: "a-yard:lane-reefer",
   op: "source_action",
-  payload: { SourceAction: { entity: "a-yard:lane-reefer", id: "save_lane_settings", fields: { speed: "30", mode: "rush", "knobas:read": '{"speed":"25","mode":"steady"}' } } },
+  payload: { SourceAction: { entity: "a-yard:lane-reefer", id: "save_lane_settings", fields: { speed: "30", mode: "rush", "knobas:read": '{"speed":"25","mode":"steady"}', "knobas:labels": '{"speed":"Speed limit","mode":"Mode"}' } } },
   target_snapshot: { op: "source_action", live: true, text: "Reefer lane" },
   state: "held",
   wait_reason: null,
