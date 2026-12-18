@@ -20,8 +20,8 @@ use knobas_source::{
 };
 use knobas_sync::scheduler::{AdapterRegistry, RunConnections, SchedulerDeps, SyncEvents};
 use sqlx::PgPool;
-use tauri::{Listener as _, Manager};
 use tauri::test::MockRuntime;
+use tauri::{Listener as _, Manager};
 
 use crate::external_adapter_install::{install_fixture, scratch};
 

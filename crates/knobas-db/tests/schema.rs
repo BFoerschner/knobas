@@ -2495,10 +2495,7 @@ mod reporting {
     async fn reported(
         pool: &sqlx::PgPool,
         migrations: &[Migration],
-    ) -> (
-        Result<(), knobas_db::DbError>,
-        Vec<(usize, usize, String)>,
-    ) {
+    ) -> (Result<(), knobas_db::DbError>, Vec<(usize, usize, String)>) {
         let migrator = Migrator::with_migrations(migrations.to_vec());
         let mut seen = Vec::new();
         let outcome = migrate::run_with_reporting(&migrator, pool, |at: Migrating<'_>| {
@@ -2523,7 +2520,12 @@ mod reporting {
             .unwrap();
         let mut all = vec![
             migration(1, "the ships", Simple, "create table public.ship ()"),
-            migration(2, "the berths", ReversibleUp, "create table public.berth ()"),
+            migration(
+                2,
+                "the berths",
+                ReversibleUp,
+                "create table public.berth ()",
+            ),
             migration(2, "the berths", ReversibleDown, "drop table public.berth"),
         ];
 
@@ -2540,10 +2542,25 @@ mod reporting {
         assert_eq!(seen, [], "a database with nothing pending reports nothing");
 
         // Three more, the second of which fails.
-        all.push(migration(3, "the cranes", Simple, "create table public.crane ()"));
+        all.push(migration(
+            3,
+            "the cranes",
+            Simple,
+            "create table public.crane ()",
+        ));
         let mut broken = all.clone();
-        broken.push(migration(4, "the tides", Simple, "create table public.ship ()"));
-        broken.push(migration(5, "the pilots", Simple, "create table public.pilot ()"));
+        broken.push(migration(
+            4,
+            "the tides",
+            Simple,
+            "create table public.ship ()",
+        ));
+        broken.push(migration(
+            5,
+            "the pilots",
+            Simple,
+            "create table public.pilot ()",
+        ));
         let (outcome, seen) = reported(&pool, &broken).await;
         let error = outcome.expect_err("the fourth cannot run");
         assert!(
@@ -2560,8 +2577,18 @@ mod reporting {
         );
 
         // The next start begins again at what is left.
-        all.push(migration(4, "the tides", Simple, "create table public.tide ()"));
-        all.push(migration(5, "the pilots", Simple, "create table public.pilot ()"));
+        all.push(migration(
+            4,
+            "the tides",
+            Simple,
+            "create table public.tide ()",
+        ));
+        all.push(migration(
+            5,
+            "the pilots",
+            Simple,
+            "create table public.pilot ()",
+        ));
         let (outcome, seen) = reported(&pool, &all).await;
         outcome.expect("the mended migrations run");
         assert_eq!(seen, [at(0, 2, "the tides"), at(1, 2, "the pilots")]);
