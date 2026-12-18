@@ -55,8 +55,9 @@ It does not replace the gate. `just docs-check` is the three cheap checks alone
 `app/src/lib/`, and every path a row names), and in `testenv/README.md` the
 live-suite recipes (every `<x>-live` recipe) and the `live-up` products (every
 product `testenv/live-lib.sh`'s `_live_main` knows). A crate added without its
-row fails the gate. It also holds every glossary term in `CONTEXT.md` to its
-anchor and every link to one (`docs/agents/domain.md`).
+row fails the gate. The script also fails on a glossary term in `CONTEXT.md`
+without its anchor, and on a link to the glossary, from itself, `README.md` or
+`docs/`, that names no term or heading (`docs/agents/domain.md`).
 
 Clippy runs twice on purpose. `clippy` uses `--all-targets`, which pulls in
 every crate's dev-dependencies. Cargo unifies features across one invocation,

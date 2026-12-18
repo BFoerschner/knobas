@@ -18,7 +18,9 @@ trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/scripts" "$scratch/docs"
 cp "$repo/justfile" "$scratch/justfile"
 cp "$here/conflict-markers.sh" "$here/conflict-markers-allow.txt" "$scratch/scripts/"
-# What the doc-list check reads: the two documents, the live products' list,
+# What the doc-list check reads: the two documents, the glossary and the README
+# that links it (the documents under docs/ that do are left out, and the
+# glossary cases below plant one), the live products' list,
 # and the trees it holds them to: every crate manifest, and an empty file for
 # every file git lists under `app/src` (the Frontend table names files too).
 cp "$here/doc-lists.py" "$scratch/scripts/"
@@ -176,17 +178,23 @@ EOF
 glossary "a glossary whose every term has its anchor" green <<< "$good"
 glossary "a term without an anchor" 'no <a id="role"></a>' <<< "$(sed '/id="role"/d' <<< "$good")"
 glossary "a term whose anchor is another id" 'no <a id="role"></a>' <<< "${good/id=\"role\"/id=\"roles\"}"
-glossary "an id used twice" '`role` is the id of 2 anchors' <<< "${good/<a id=\"note\"/<a id=\"role\"><\/a>
+glossary "an id used twice" 'role` is the id of 2 anchors' <<< "${good/<a id=\"note\"/<a id=\"role\"><\/a>
 <a id=\"note\"}"
 glossary "a link in the glossary to an id that is not there" 'links #rolle' <<< "${good/(#external-adapter)/(#rolle)}"
-glossary "two terms of one name that nothing tells apart" '`note` is the id of 2 anchors' \
+glossary "two terms of one name that nothing tells apart" 'note` is the id of 2 anchors' \
     <<< "$(sed 's/ (on a card)//; s/note-on-a-card/note/' <<< "$good")"
-glossary "an anchor that stands above no term" '`gone` stands above no term' <<< "${good/<a id=\"role\"/<a id=\"gone\"><\/a>
+glossary "an anchor that stands above no term" 'gone` stands above no term' <<< "${good/<a id=\"role\"/<a id=\"gone\"><\/a>
 
 <a id=\"role\"}"
 glossary "a term with a second name" green <<< "${good/<a id=\"role\"/<a id=\"part\"><\/a>
 <a id=\"role\"}"
 glossary "a bold line that is not a term line" '**Role** is' <<< "${good/\*\*Role\*\*:/**Role** is}"
+glossary "a link with a title" green <<< "${good/(#external-adapter)/(#external-adapter \"a title\")}"
+glossary "a term directly under the heading of its name" green <<< "${good/\#\# Entities and kinds/## Role}"$'\n\n## Entities and kinds'
+glossary "a term whose name is a heading's further down" 'also the heading `## Role' <<< "$good"$'\n\n## Role'
+glossary "a term whose name is a heading's further up" 'also the heading `## Note' <<< "${good/\#\# Entities and kinds/## Note}"$'\n\n## Entities and kinds'
+printf 'A [role](../CONTEXT.md#role.x).\n' > "$scratch/docs/links.md"
+glossary "a link whose id only begins like a term's" 'links CONTEXT.md#role.x' <<< "$good"
 printf 'A [kind](../CONTEXT.md#kind).\n' > "$scratch/docs/links.md"
 glossary "a link under docs/ to an id that is not there" 'docs/links.md:1: links CONTEXT.md#kind' <<< "$good"
 rm "$scratch/docs/links.md"
