@@ -235,31 +235,49 @@ test("the rail's tick is named, and a person's read beside three others calls it
   expect(rail.due("y", PACE_MS["15s"]!), "nor a silence").toBe(true);
 });
 
-test("a tick put off counts no failure and reads again at its next pace", async () => {
+test("a tick put off counts no failure, keeps the source's backoff, and reads again at its next pace", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   try {
+    // The page's first read fails, so the watch waits twice its pace before the tick.
+    let first = true;
+    installFakeTauri({
+      page_view: (args) => {
+        const path = (args["address"] as PageAddress).path;
+        sent.push({ path, read: (args["read"] as string | null | undefined) ?? null, behind: args["behind"] === true });
+        if (first) {
+          first = false;
+          return Promise.reject(new Error("the source did not answer"));
+        }
+        return new Promise((resolve) => out.set(path, () => resolve(answer(path))));
+      },
+      page_held: () => Promise.resolve(null),
+      cancel_read: (args) => {
+        cancelled.push(pathOf(args["read"]));
+        return Promise.resolve(true);
+      },
+    });
     const page = reads();
     const watch = new PageWatch({ read: (how) => page.read("y", at("transfer/1"), how) });
     watch.show(true);
     watch.start();
     await vi.advanceTimersByTimeAsync(0);
-    out.get("transfer/1")!();
-    await vi.advanceTimersByTimeAsync(0);
+    expect(watch.fails).toBe(1);
+    const backedOffWait = 2 * PACE_MS["15s"]!;
 
-    await vi.advanceTimersByTimeAsync(PACE_MS["15s"]!);
+    await vi.advanceTimersByTimeAsync(backedOffWait);
     const ticks = () => sent.filter((one) => one.behind).length;
     expect(ticks(), "the tick went").toBe(1);
     for (const path of ["rail-a", "rail-b", "rail-c"]) void reads().read("y", at(path));
     void reads().read("y", at("transfer/9"));
     await vi.advanceTimersByTimeAsync(0);
     expect(cancelled).toEqual(["transfer/1"]);
-    expect(watch.fails).toBe(0);
+    expect(watch.fails, "no failure counted, and the one before stands").toBe(1);
     expect(watch.reading).toBe(false);
     // One of the person's reads lands, so a slot is free for the next tick.
     out.get("rail-a")!();
 
-    await vi.advanceTimersByTimeAsync(PACE_MS["15s"]! - 1);
-    expect(ticks(), "not read again at once").toBe(1);
+    await vi.advanceTimersByTimeAsync(backedOffWait - 1);
+    expect(ticks(), "not read again before its next pace").toBe(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(ticks(), "read again one pace on").toBe(2);
     watch.stop();
