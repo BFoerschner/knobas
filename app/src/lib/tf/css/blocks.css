@@ -188,6 +188,8 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-pv section > .tf-blk > .tf-fhead + :is(.tf-item-facts, .tf-facts-flow) { margin-block: 0 6px; }
 /* A page head's subline starts its own line whatever the actions take, as the mockup does (Builds' `.tf-bhead` relies on a long title). */
 .tf-pv .tf-fhead.tf-bhead::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
+/* An adapter's title may be a sentence: it wraps, where Builds' own name stays on one line and its chip would leave the page. */
+.tf-pv .tf-bhead h1 { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 900px) { .tf-pv { --page-inset: 16px; } }
 .tf-main.tf-zen .tf-pv:has(.tf-filelist-view, .tf-bform-open) { --page-inset: 0px; }
 .tf-pv .tf-pl-list { overflow-y: scroll; background: var(--sheet); }
