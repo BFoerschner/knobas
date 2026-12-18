@@ -473,8 +473,8 @@ const formField = (before) => `
   box.setSelectionRange(box.value.length, box.value.length);
   window.__formFrom = box.value;
   return true;`;
-/** The key's letter in the field and its mark saying the field is now what it holds: `was crane … → is <value>`. */
-const FORM_TYPED = `(() => { const box = document.querySelector("[data-perf-type]"); if (!box || box.value === window.__formFrom) return false; return [...document.querySelectorAll(${JSON.stringify(`${FORM_ROOT} .tf-bform-mark`)})].some((m) => m.textContent.endsWith("→ is " + box.value)); })()`;
+/** The key's letter in the field and its mark's title saying the field is now what it holds: `was crane … → is <value>`. */
+const FORM_TYPED = `(() => { const box = document.querySelector("[data-perf-type]"); if (!box || box.value === window.__formFrom) return false; return [...document.querySelectorAll(${JSON.stringify(`${FORM_ROOT} .tf-bform-mark`)})].some((m) => m.title.endsWith("→ is " + box.value)); })()`;
 /**
  * A waiting transfer's *Recover with changes…* form with its 1 MB invoice open in the editor (spec #2879, #2886):
  * `fixture-page.mjs` sets `"form_message_lines"`, so the form's `invoiceOut` is the long invoice. The first press of a
