@@ -18,7 +18,7 @@
 //!   at it, so a remote deletion only sets `deleted_at` -- the row itself stays
 //!   and everything referencing it survives.
 //! * `sync.item` is the synced mirror: title, body, author, raw payload, and
-//!   the generated `fts` column search reads. It is refreshed wholesale on
+//!   the `fts` column search reads (written by a trigger, `0117`). It is refreshed wholesale on
 //!   every run, including for a tombstoned entity, so the UI can still render
 //!   the last-known title of something that vanished upstream. "Deleted"
 //!   therefore lives on the entity alone, and the way to respect it is to read
@@ -1752,8 +1752,8 @@ select i.id, $9, i.kind, i.title, i.body_text, i.author,
 /// `sync.item`: this run saw every row of the batch, so each gets the run's
 /// `synced_at` -- what the sweep (`SWEEP`) reads "this run saw it" from. A row
 /// [`ITEM_UPSERT`] wrote has it already; the rest are the rows it left alone
-/// because nothing in them changed. Only `synced_at` is set, so no generated
-/// column is recomputed, and where the row's page has room for its next
+/// because nothing in them changed. Only `synced_at` is set, so no vector is
+/// written (`0117`'s trigger fires on its own columns), and where the row's page has room for its next
 /// version (migration `0064`) no index entry is added either (#2189).
 const ITEM_STAMP: &str = r#"
 update sync.item
