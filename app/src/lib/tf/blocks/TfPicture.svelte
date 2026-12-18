@@ -9,7 +9,8 @@
     stays on its item at every width. One that names its item's shape (#2902) is drawn as it, in its tone: the corners of
     a box scale with the picture, the line keeps its width. One that names none is its box's outline. Its label and count
     stand on a badge where the shape begins, which keeps its size. Its tip, where the source gives one, is said on hover
-    and is its name, as a step's is. One that names a view state is a link to it, pressed anywhere in its box.
+    and is its name, as a step's is. One that shows a card (`carded`) has no title: the browser would draw its tooltip
+    over the card (#3016). One that names a view state is a link to it, pressed anywhere in its box.
   - **In the model dialog** the dialog sets its size and place (`model-view.ts`, #2981): it fills its stage, which the
     dialog zooms and moves, and says its size once known (`onsize`). The marks are placed by their share as anywhere,
     and their badges keep their size at every zoom.
@@ -47,6 +48,7 @@
     ringed = () => false,
     onhover,
     onsize,
+    carded = false,
   }: {
     file: LooseFile;
     /** The picture's own size in pixels, where the source knows it. */
@@ -62,6 +64,8 @@
     onhover?: ((n: number | null) => void) | undefined;
     /** In the model dialog (#2981): the picture's own size, once it is known. */
     onsize?: ((size: { width: number; height: number }) => void) | undefined;
+    /** In the model dialog (#3016): a mark under the pointer shows a card that says its tip, so it has no title. */
+    carded?: boolean;
     /** The mark picked in the dialog, by its place in `marks`. */
     picked?: number | null;
     /** Whether the ring stands on a mark: the dialog's, on the step the address is on, then on the one the reader picked. */
@@ -144,6 +148,8 @@
   }
   /** A mark's class by its shape, which places its badge; with none, its box's frame is drawn too. */
   const SHAPED = { none: "tf-picture-frame", box: "tf-picture-box", ellipse: "tf-picture-ellipse", diamond: "tf-picture-diamond" };
+  /** What a mark's native tooltip says: its tip, or nothing where a card says it (#3016). */
+  const titled = (mark: PictureMark) => (carded ? undefined : mark.tip);
   /** What a mark is called: its tip, else its label, and how often where it says. */
   const called = (mark: PictureMark) => mark.tip ?? (mark.count === undefined ? mark.label : `${mark.label}, ${mark.count} ${mark.count === 1 ? "time" : "times"}`);
 </script>
@@ -187,7 +193,7 @@
                 type="button"
                 class={["tf-picture-mark", toneClass(mark), SHAPED[mark.shape ?? "none"], { "tf-picture-ring": ring, "tf-picture-picked": n === picked }]}
                 aria-pressed={n === picked}
-                title={mark.tip}
+                title={titled(mark)}
                 aria-label={called(mark)}
                 onclick={() => onpick(n)}
                 onpointerenter={() => onhover?.(n)}
@@ -195,9 +201,9 @@
                 {@attach boxed(mark, size)}>{@render drawing(mark)}</button
               >
             {:else if mark.state !== undefined}
-              <a class={["tf-picture-mark", toneClass(mark), SHAPED[mark.shape ?? "none"]]} href={hrefAt(mark.state)} title={mark.tip} aria-label={called(mark)} {@attach boxed(mark, size)}>{@render drawing(mark)}</a>
+              <a class={["tf-picture-mark", toneClass(mark), SHAPED[mark.shape ?? "none"]]} href={hrefAt(mark.state)} title={titled(mark)} aria-label={called(mark)} {@attach boxed(mark, size)}>{@render drawing(mark)}</a>
             {:else}
-              <span class={["tf-picture-mark", toneClass(mark), SHAPED[mark.shape ?? "none"]]} role="img" title={mark.tip} aria-label={called(mark)} {@attach boxed(mark, size)}>{@render drawing(mark)}</span>
+              <span class={["tf-picture-mark", toneClass(mark), SHAPED[mark.shape ?? "none"]]} role="img" title={titled(mark)} aria-label={called(mark)} {@attach boxed(mark, size)}>{@render drawing(mark)}</span>
             {/if}
           {/each}
         {/if}

@@ -18,7 +18,8 @@
     opens nothing is picked. `Esc` closes it and changes nothing.
   - **The card** (#2981, in the place of #2977's pane) stands beside the mark under the pointer, else the one picked with
     the keys, inside the room and never on its mark: its `tip` under its badge, its first four facts, each value cut to
-    a line, and the chips of what it called, wrapped. *Go to this step* stands in it for the mark the keys picked. The
+    a line and whole in its title where it is cut, and the chips of what it called, wrapped. The card says what a title
+    would, so no mark has one (#3016). *Go to this step* stands in it for the mark the keys picked. The
     pointer can leave the mark for the card, which stays while it is in it, so its chips can be pressed. With nothing
     under the pointer and nothing picked with the keys there is no card.
   - **A chip** opens what the step called with the model still open (`oncarry`): the page opens that item's own once it
@@ -248,6 +249,18 @@
     };
   }
 
+  /**
+   * A fact's whole value as its title where its line cuts it, and no title where the reader sees it whole (#3016).
+   * Measured for the mark the card is of (`_mark`): the next one's labels may leave the same value less room.
+   */
+  function cutTitle(value: string, _mark: PictureMark): Attachment<HTMLElement> {
+    return (node) => {
+      if (node.scrollWidth <= node.clientWidth) return;
+      node.title = value;
+      return () => node.removeAttribute("title");
+    };
+  }
+
   // ---- going ----
   function go(): void {
     if (mark === null || mark.state === undefined) return;
@@ -319,6 +332,7 @@
           onhover={hover}
           onsize={(size) => (own = size)}
           ringed={(one) => ring.has(one)}
+          carded
         />
       </div>
       {#if cardMark !== null}
@@ -329,7 +343,7 @@
             <dl class="tf-item-facts">
               {#each facts.slice(0, FACTS) as fact, f (f)}
                 <dt>{fact.label}</dt>
-                <dd class={["tf-cut", { "tf-err": fact.tone === "err", "tf-warn": fact.tone === "warn", "tf-ok": fact.tone === "ok" }]} title={fact.value}>{fact.value}</dd>
+                <dd class={["tf-cut", { "tf-err": fact.tone === "err", "tf-warn": fact.tone === "warn", "tf-ok": fact.tone === "ok" }]} {@attach cutTitle(fact.value, cardMark)}>{fact.value}</dd>
               {/each}
             </dl>
             {#if facts.length > FACTS}<p class="tf-model-more">and {facts.length - FACTS} more</p>{/if}

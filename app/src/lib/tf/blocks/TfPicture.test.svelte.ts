@@ -49,3 +49,24 @@ test("a page opened ahead or kept hidden reads no picture until it is shown, and
     ["SPAN", "2, 3 times", null, "40%", "10%"],
   ]);
 });
+
+test("inline, where no card is drawn, a mark says its tip on hover, as a link and with nowhere to go (#3016)", async () => {
+  URL.createObjectURL = () => "blob:1";
+  URL.revokeObjectURL = () => undefined;
+  const marks: PictureMark[] = [
+    { ...MARKS[0]!, tip: "Open, step 1 of 2", state: { step: ["0"] } },
+    { ...MARKS[1]!, tip: "Close, step 2 of 2" },
+  ];
+  const bytes = () => Promise.resolve({ read: { outcome: "read" as const }, bytes: new Uint8Array([1]) });
+  drawn = mount(TfPicture, {
+    target: document.body,
+    props: { file: FILE, width: 100, height: 50, marks, reads: { bytes }, hrefAt: () => "#/x" },
+    context: pageContext(() => true),
+  });
+  flushSync();
+  await vi.waitFor(() => expect(document.querySelector("img")).not.toBeNull());
+  expect([...document.querySelectorAll(".tf-picture-mark")].map((mark) => [mark.tagName, mark.getAttribute("title"), mark.getAttribute("aria-label")])).toEqual([
+    ["A", "Open, step 1 of 2", "Open, step 1 of 2"],
+    ["SPAN", "Close, step 2 of 2", "Close, step 2 of 2"],
+  ]);
+});

@@ -22,7 +22,10 @@ const ROOM = { width: 1800, height: 1500 };
 const laidOut = {
   width: Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth")!,
   height: Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!,
+  scroll: Object.getOwnPropertyDescriptor(Element.prototype, "scrollWidth")!,
 };
+/** The room a card's value has, in px, and how wide a character of it is drawn: a value over 20 characters is cut. */
+const FACT = { room: 200, char: 10 };
 
 // jsdom makes no blob URLs: each is named for its blob's type.
 beforeEach(() => {
@@ -32,7 +35,14 @@ beforeEach(() => {
   const room = (side: "width" | "height") => ({
     configurable: true,
     get(this: Element) {
+      if (side === "width" && this.matches(".tf-model-card dd")) return FACT.room;
       return this.classList.contains("tf-model-view") ? ROOM[side] : 0;
+    },
+  });
+  Object.defineProperty(Element.prototype, "scrollWidth", {
+    configurable: true,
+    get(this: Element) {
+      return this.matches(".tf-model-card dd") ? Math.max(FACT.room, text(this).length * FACT.char) : 0;
     },
   });
   Object.defineProperty(Element.prototype, "clientWidth", room("width"));
@@ -43,6 +53,7 @@ afterEach(() => {
   Reflect.deleteProperty(URL, "revokeObjectURL");
   Object.defineProperty(Element.prototype, "clientWidth", laidOut.width);
   Object.defineProperty(Element.prototype, "clientHeight", laidOut.height);
+  Object.defineProperty(Element.prototype, "scrollWidth", laidOut.scroll);
   drawPicturesAs(null);
 });
 
@@ -274,10 +285,28 @@ test("a mark with forty facts shows a card of its first four, as one with four d
   pointer(mark(1), "pointerenter");
   expect([...card()!.querySelectorAll("dt")].map(text)).toEqual(["Variable 1", "Variable 2", "Variable 3", "Variable 4"]);
   expect(text(card()!.querySelector(".tf-model-more"))).toBe("and 36 more");
-  // A long value is cut, and says itself whole on hover.
-  const first = card()!.querySelector("dd")!;
-  expect(first.classList.contains("tf-cut")).toBe(true);
-  expect(first.getAttribute("title")).toBe(text(first));
+  // A long value is cut, and says itself whole on hover; one in full view says nothing twice (#3016).
+  const values = () => [...card()!.querySelectorAll("dd")];
+  const long = "value 1 ".repeat(30).trim();
+  expect(values().every((value) => value.classList.contains("tf-cut"))).toBe(true);
+  expect(values().map((value) => value.getAttribute("title"))).toEqual([long, null, null, null]);
+  // The card moves on to a mark whose first value is whole, and back.
+  pointer(mark(2), "pointerenter");
+  expect(text(values()[0])).not.toBe(long);
+  expect(values().map((value) => value.getAttribute("title")).filter((title) => title !== null)).toEqual([]);
+  pointer(mark(1), "pointerenter");
+  expect(values()[0]!.getAttribute("title")).toBe(long);
+});
+
+test("no mark in the dialog has a title, the browser's tooltip over its card, and each is still named by its tip (#3016)", async () => {
+  await openPage(at("tab=trace&step=0"));
+  await until(() => opener() !== null, "the head never drew Model");
+  await opened("m");
+  pointer(mark(1), "pointerenter");
+  expect(card()).not.toBeNull();
+  expect(leftToRight().map((one) => one.getAttribute("title"))).toEqual([null, null, null, null]);
+  expect(mark(1).getAttribute("aria-label")).toBe("Open, step 1 of 5");
+  expect(mark(4).getAttribute("aria-label")).toBe("Compare, step 4 of 5, pass 3. Compare failed. The bay holds one container more than its plan.");
 });
 
 test("a mark says the number its step's row says on Step by step, a loop's boxes each the loop's", async () => {
