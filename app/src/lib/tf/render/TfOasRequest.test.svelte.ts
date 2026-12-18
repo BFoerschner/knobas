@@ -5,6 +5,7 @@
  */
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { waitFor } from "../../shell/test-wait";
 
 const calls: { cmd: string; args: unknown }[] = [];
 const heldByOrigin = new Map<string, Set<string>>();
@@ -84,7 +85,7 @@ function input(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
 async function openRequest(at: string) {
   view = mount(TfOpenApi, { target, props: { path: "shop.json", text: SPEC, engine: localEngine(), at, repo: "repo" } });
   // Under a loaded suite the page draws later than a fixed number of rounds: wait for its Request (light CI, 2026-11-25).
-  await vi.waitFor(() => expect(button("Request")).toBeDefined(), { timeout: 10_000, interval: 20 });
+  await waitFor(() => expect(button("Request")).toBeDefined());
   button("Request")!.click();
   await settle();
 }
@@ -164,7 +165,7 @@ test("switching to another origin clears typed credentials and editing state so 
   heldByOrigin.set("https://a.example.com", new Set(["__manual:basic"]));
   heldByOrigin.set("https://b.example.com", new Set(["__manual:basic"]));
   view = mount(TfOpenApi, { target, props: { path: "two.json", text: twoServers, engine: localEngine(), at: "get /ping", repo: "repo" } });
-  await vi.waitFor(() => expect(button("Request")).toBeDefined(), { timeout: 10_000, interval: 20 });
+  await waitFor(() => expect(button("Request")).toBeDefined());
   button("Request")!.click();
   await settle();
 

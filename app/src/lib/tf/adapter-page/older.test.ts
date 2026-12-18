@@ -2,11 +2,12 @@
  * The rows of a page's table past the mirror (#2747): read a page at a time for the address drawn, joining in order,
  * until the source says its history starts; each read one of the source's four in flight.
  */
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 
 import type { TableRow } from "../../ipc/entity";
 import type { PageOlder } from "../../ipc/sources";
 import { OlderRows } from "./older.svelte";
+import { waitFor } from "../../shell/test-wait";
 
 const row = (key: string): TableRow => ({ key, cells: [], path: null });
 const AT = JSON.stringify(["a", { page: "x:desk", path: "", state: {} }]);
@@ -25,10 +26,10 @@ test("older rows join in order for their address, stop at the start of the histo
   expect(asked, "one read out at a time").toEqual(["k3"]);
   expect(older.state(AT)).toBe("reading");
   answers.shift()!({ rows: [row("k4"), row("k5")], end: false });
-  await vi.waitFor(() => expect(older.state(AT)).toBe("more"));
+  await waitFor(() => expect(older.state(AT)).toBe("more"));
   older.more(AT, "k5");
   answers.shift()!({ rows: [row("k5"), row("k6")], end: true });
-  await vi.waitFor(() => expect(older.state(AT)).toBe("end"));
+  await waitFor(() => expect(older.state(AT)).toBe("end"));
   expect(older.rows(AT).map((one) => one.key), "a row read twice joins once").toEqual(["k4", "k5", "k6"]);
   older.more(AT, "k6");
   expect(asked, "nothing past the start").toEqual(["k3", "k5"]);

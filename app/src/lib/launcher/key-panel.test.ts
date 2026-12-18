@@ -10,6 +10,7 @@ import type { ActionKey, ListKey } from "../ipc";
 import { reset as resetToasts, toasts } from "../shell/toasts.svelte";
 import { KeyPanelMode, type KeyTarget } from "./key-panel.svelte";
 import { createKeys } from "./keys.svelte";
+import { waitFor } from "../shell/test-wait";
 
 const ON_PR: KeyTarget = { kind: "action", on: "pr", actionId: "approve", label: "Approve" };
 const ON_LIST: KeyTarget = { kind: "list", id: "sepa", label: "sepa payouts" };
@@ -42,7 +43,7 @@ test("a pressed chord is drawn, and Enter keeps it: written once, said, and the 
   expect(ports.bindActionKey).not.toHaveBeenCalled();
 
   panel.press(press("Enter"));
-  await vi.waitFor(() => expect(toasts.items).toHaveLength(1));
+  await waitFor(() => expect(toasts.items).toHaveLength(1));
   expect(ports.bindActionKey).toHaveBeenCalledExactlyOnceWith("pr", "approve", "⌘⇧O");
   expect(toasts.items[0]?.text).toBe("⌘⇧O runs Approve on any pull request");
   expect(host.leave).toHaveBeenCalledOnce();
