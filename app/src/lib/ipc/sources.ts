@@ -350,10 +350,16 @@ export function loosePipedSave(sourceId: string, at: LooseAt, file: LooseFile, s
 /**
  * The rail of source `sourceId`'s adapter page `page`, its custom role (spec #2719, #2735): that source's rows alone,
  * read live; `null` for no rail. The page stacks every source's rail into one tree. `behind` (#2744): the watch's
- * tick, in the background lane, as `pageView`'s.
+ * tick, in the background lane, as `pageView`'s. Handed a `signal`, it is sent under a name (`read`, #3066 bundle) and
+ * called off at the backend when the signal aborts, as `pageView`'s: the tick a person's read takes the slot of.
  */
-export function pageRail(sourceId: string, page: string, behind = false): Promise<PageRail | null> {
-  return invoke<PageRail | null>("page_rail", { sourceId, page, behind });
+export function pageRail(sourceId: string, page: string, behind = false, signal?: AbortSignal): Promise<PageRail | null> {
+  if (signal === undefined) return invoke<PageRail | null>("page_rail", { sourceId, page, behind });
+  const read = `rail:${crypto.randomUUID()}`;
+  const callOff = () => void cancelRead(read).catch(() => undefined);
+  const answer = invoke<PageRail | null>("page_rail", { sourceId, page, behind, read });
+  signal.addEventListener("abort", callOff, { once: true });
+  return answer.finally(() => signal.removeEventListener("abort", callOff));
 }
 
 /**

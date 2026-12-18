@@ -117,6 +117,7 @@ fn app(state: SourcesState) -> tauri::WebviewWindow<MockRuntime> {
     let app = tauri::test::mock_builder()
         .invoke_handler(tauri::generate_handler![
             knobas_app::commands::sources::page_view,
+            knobas_app::commands::sources::page_rail,
             knobas_app::commands::entity::cancel_read
         ])
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -211,5 +212,43 @@ async fn a_read_left_to_run_asks_twice_and_answers_the_page() {
         invoke(&webview, "cancel_read", json!({ "read": "page:kept" })),
         Ok(json!(false)),
         "nothing left to call off"
+    );
+}
+
+/// **A rail read called off ends its guest call too** (#3066 bundle, the
+/// Fable ruling for Björn on #3057): `page_rail` sent under a name, as the
+/// watch's tick sends it, is called off by `cancel_read` of that name while
+/// the stand-in holds its first request, answers as called off, and the
+/// guest sends no second request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_rail_read_ends_its_guest_call_and_sends_no_further_request() {
+    let stand_in = StandIn::start().await;
+    let webview = app(state("page_rail_cancel", &stand_in).await);
+    let read = {
+        let webview = webview.clone();
+        std::thread::spawn(move || {
+            invoke(
+                &webview,
+                "page_rail",
+                json!({ "sourceId": "yard", "page": PAGE, "behind": true, "read": "rail:tick" }),
+            )
+        })
+    };
+    stand_in.until_asked(1).await;
+
+    let called_off = invoke(&webview, "cancel_read", json!({ "read": "rail:tick" }));
+    assert_eq!(called_off, Ok(json!(true)), "the rail read was running");
+    let answer = tokio::task::spawn_blocking(move || read.join().expect("the read's thread"))
+        .await
+        .unwrap();
+    let error = answer.expect_err("a rail read called off answers no rail");
+    assert_eq!(error["code"], "conflict", "{error}");
+
+    stand_in.release.notify_one();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        stand_in.asked(),
+        1,
+        "no request after the rail read was called off"
     );
 }

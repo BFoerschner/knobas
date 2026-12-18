@@ -175,3 +175,95 @@ test("at a tick, the page's own read takes the tick slot and its rail's waits be
     vi.useRealTimers();
   }
 });
+
+test("a person's read that finds four slots taken, one by a tick, calls the tick off and goes at once", async () => {
+  const tick = reads().read("y", at("lane/1"), "tick");
+  for (const path of ["rail-a", "rail-b", "rail-c"]) void reads().read("y", at(path));
+  await settled();
+  expect(viewsSent()).toEqual(["lane/1", "rail-a", "rail-b", "rail-c"]);
+
+  void reads().read("y", at("transfer/9"));
+  await settled();
+
+  expect(cancelled, "the tick is called off at the backend").toEqual(["lane/1"]);
+  expect(viewsSent(), "the opened page's read went before the tick answered").toContain("transfer/9");
+  expect(running()).toEqual(["rail-a", "rail-b", "rail-c", "transfer/9"]);
+  await expect(tick, "no failure").resolves.toBe("put off" satisfies Landed);
+});
+
+test("four slots taken by a person's reads alone: the fifth waits, and nothing is called off", async () => {
+  for (const path of ["rail-a", "rail-b", "rail-c", "rail-d"]) void reads().read("y", at(path));
+  void reads().read("y", at("transfer/9"));
+  await settled();
+  expect(cancelled).toEqual([]);
+  expect(viewsSent()).not.toContain("transfer/9");
+});
+
+test("the rail's tick is named, and a person's read beside three others calls it off with no failure", async () => {
+  const rails: { read: string | null; behind: boolean }[] = [];
+  installFakeTauri({
+    page_view: (args) => {
+      const path = (args["address"] as PageAddress).path;
+      sent.push({ path, read: (args["read"] as string | null | undefined) ?? null, behind: args["behind"] === true });
+      return new Promise((resolve) => out.set(path, () => resolve(answer(path))));
+    },
+    page_held: () => Promise.resolve(null),
+    page_rail: (args) => {
+      rails.push({ read: (args["read"] as string | null | undefined) ?? null, behind: args["behind"] === true });
+      return new Promise(() => undefined);
+    },
+    cancel_read: (args) => {
+      const read = String(args["read"]);
+      cancelled.push(read.startsWith("rail:") ? "rail" : pathOf(read));
+      return Promise.resolve(true);
+    },
+  });
+  const rail = new PageRails({ pageRail, pageRailDrawn });
+  rail.read("y", "transfers", true);
+  for (const path of ["rail-a", "rail-b", "rail-c"]) void reads().read("y", at(path));
+  await settled();
+  expect(rails).toHaveLength(1);
+  expect(rails[0]!.behind).toBe(true);
+  expect(rails[0]!.read, "the rail's tick goes under a name").toMatch(/^rail:/);
+
+  void reads().read("y", at("transfer/9"));
+  await settled();
+
+  expect(cancelled).toEqual(["rail"]);
+  expect(viewsSent()).toContain("transfer/9");
+  expect(rail.answers.get("y")?.failed ?? null, "a tick put off is no failure").toBeNull();
+  expect(rail.due("y", PACE_MS["15s"]!), "nor a silence").toBe(true);
+});
+
+test("a tick put off counts no failure and reads again at its next pace", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  try {
+    const page = reads();
+    const watch = new PageWatch({ read: (how) => page.read("y", at("transfer/1"), how) });
+    watch.show(true);
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    out.get("transfer/1")!();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await vi.advanceTimersByTimeAsync(PACE_MS["15s"]!);
+    const ticks = () => sent.filter((one) => one.behind).length;
+    expect(ticks(), "the tick went").toBe(1);
+    for (const path of ["rail-a", "rail-b", "rail-c"]) void reads().read("y", at(path));
+    void reads().read("y", at("transfer/9"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cancelled).toEqual(["transfer/1"]);
+    expect(watch.fails).toBe(0);
+    expect(watch.reading).toBe(false);
+    // One of the person's reads lands, so a slot is free for the next tick.
+    out.get("rail-a")!();
+
+    await vi.advanceTimersByTimeAsync(PACE_MS["15s"]! - 1);
+    expect(ticks(), "not read again at once").toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ticks(), "read again one pace on").toBe(2);
+    watch.stop();
+  } finally {
+    vi.useRealTimers();
+  }
+});

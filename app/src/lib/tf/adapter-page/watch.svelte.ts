@@ -39,7 +39,7 @@ export type ReadHow = "first" | "press" | "tick" | "follow";
  * How a read ended: an answer landed, the source did not answer, or it no longer counts (the page moved on); or the
  * answer kept in memory was drawn, read from the source within its pace, and the source was asked nothing (#3058).
  */
-export type Landed = "answered" | "remembered" | "failed" | "gone";
+export type Landed = "answered" | "remembered" | "failed" | "gone" | "put off";
 
 /** The milliseconds between two reads at each pace; `null` reads only on a press. */
 export const PACE_MS: Readonly<Record<Pace, number | null>> = { "2s": 2_000, "5s": 5_000, "15s": 15_000, "1m": 60_000, press: null };
@@ -209,6 +209,13 @@ export class PageWatch {
       if (this.#out === 0) this.#schedule();
       return;
     }
+    // A tick a person's read called off for its slot ({@link heldInFlight}): no answer and no failure, so the source's
+    // count of failures stands, and the next tick is one pace on, not at once.
+    if (landed === "put off") {
+      this.last = Date.now();
+      this.#schedule();
+      return;
+    }
     // An answer drawn from memory was read when the source gave it: the next read is one pace after that (#3058).
     this.last = landed === "remembered" ? (this.#ports.answeredAt?.() ?? Date.now()) : Date.now();
     this.fails = landed === "failed" ? this.fails + 1 : 0;
@@ -325,19 +332,34 @@ export interface InFlightHow {
   endsOnAbort?: boolean;
 }
 
-/** One source's reads: how many are out, how many of them ticks, and who waits, a person's reads before the ticks. */
+/**
+ * One source's reads: how many are out, how many of them ticks, who waits, a person's reads before the ticks, and how to
+ * call off the tick that is out.
+ */
 interface Slots {
   going: number;
   ticking: number;
   people: (() => void)[];
   ticks: (() => void)[];
+  putOff: (() => void) | null;
+}
+
+/**
+ * Why a tick ended unanswered: a person's read found the source's four slots taken, one by this tick, and took its slot
+ * (the Fable ruling for Björn on #3057, 2026-12-18). No failure: the tick reads again at its next pace.
+ */
+export class PutOff extends Error {
+  constructor() {
+    super("A person's read took this tick's slot.");
+    this.name = "PutOff";
+  }
 }
 
 const slots = new Map<string, Slots>();
 
 function slotsOf(sourceId: string): Slots {
   let one = slots.get(sourceId);
-  if (one === undefined) slots.set(sourceId, (one = { going: 0, ticking: 0, people: [], ticks: [] }));
+  if (one === undefined) slots.set(sourceId, (one = { going: 0, ticking: 0, people: [], ticks: [], putOff: null }));
   return one;
 }
 
@@ -362,8 +384,18 @@ function pump(sourceId: string): void {
  * called, and rejects with the signal's reason (a form's direct call on *Discard*, spec #2870: a typed secret waits
  * nowhere); one already out runs on, unless `how` says it ends on the abort ({@link InFlightHow}). A tick waits for the
  * source's one tick slot (#3057). `call` runs when its turn comes, so what it checks first is checked then.
+ *
+ * **A tick gives way to a person** (the Fable ruling for Björn on #3057): a person's read that finds all four slots
+ * taken while a tick is out calls that tick off and takes its slot at once. `call` is handed the signal to send its read
+ * under: the caller's, and for a tick one that also aborts when it is put off, so the backend calls the read off. The
+ * tick rejects with {@link PutOff}.
  */
-export function heldInFlight<T>(sourceId: string, call: () => Promise<T>, signal?: AbortSignal, how: InFlightHow = {}): Promise<T> {
+export function heldInFlight<T>(
+  sourceId: string,
+  call: (signal?: AbortSignal) => Promise<T>,
+  signal?: AbortSignal,
+  how: InFlightHow = {},
+): Promise<T> {
   const tick = how.tick === true;
   return new Promise<T>((resolve, reject) => {
     if (signal?.aborted === true) {
@@ -383,12 +415,19 @@ export function heldInFlight<T>(sourceId: string, call: () => Promise<T>, signal
       one.going += 1;
       if (tick) one.ticking += 1;
       let held = true;
+      // A tick's read goes under a signal of its own, aborted with the caller's or when it is put off.
+      const sent = tick ? new AbortController() : null;
+      const follow = () => sent?.abort(signal?.reason);
       const release = () => {
         if (!held) return;
         held = false;
         one.going -= 1;
-        if (tick) one.ticking -= 1;
+        if (tick) {
+          one.ticking -= 1;
+          if (one.putOff === putOff) one.putOff = null;
+        }
         signal?.removeEventListener("abort", ended);
+        signal?.removeEventListener("abort", follow);
         pump(sourceId);
       };
       // Called off while out: the slot is free now, and the late answer lands nowhere.
@@ -396,8 +435,18 @@ export function heldInFlight<T>(sourceId: string, call: () => Promise<T>, signal
         release();
         reject(signal?.reason);
       };
+      const putOff = () => {
+        sent?.abort(new PutOff());
+        release();
+        reject(new PutOff());
+      };
+      if (sent !== null) {
+        one.putOff = putOff;
+        if (signal?.aborted === true) follow();
+        else signal?.addEventListener("abort", follow, { once: true });
+      }
       if (how.endsOnAbort === true) signal?.addEventListener("abort", ended, { once: true });
-      call()
+      call(sent?.signal ?? signal)
         .then(resolve, reject)
         .finally(release);
     };
@@ -406,6 +455,8 @@ export function heldInFlight<T>(sourceId: string, call: () => Promise<T>, signal
     else {
       waiting.push(go);
       signal?.addEventListener("abort", drop, { once: true });
+      // A person's read never waits behind a tick: the tick out gives its slot up.
+      if (!tick) one.putOff?.();
     }
   });
 }

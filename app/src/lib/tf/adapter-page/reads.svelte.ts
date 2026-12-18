@@ -35,7 +35,7 @@ import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/en
 import { arrangedIn, mapBlocks, rearranged } from "../blocks/arrange";
 import { fromSync } from "./from-sync";
 import { forget, recall, remember, remembers, unfresh, type Remembered } from "./remembered";
-import { heldInFlight, type Landed, type ReadHow } from "./watch.svelte";
+import { heldInFlight, type Landed, PutOff, type ReadHow } from "./watch.svelte";
 
 /** The page's reads, injectable so a test needs no bridge. */
 export interface PageReadPorts {
@@ -128,7 +128,9 @@ export class PageReads {
     const under = { left: new AbortController(), tick };
     this.#under = under;
     const { signal } = under.left;
-    return heldInFlight(sourceId, () => this.#ports.pageView(sourceId, address, tick, signal), signal, { tick, endsOnAbort: true }).then(
+    // A tick is sent under the signal `heldInFlight` hands it, which a person's read may also abort for its slot.
+    const send = (sent?: AbortSignal) => this.#ports.pageView(sourceId, address, tick, sent);
+    return heldInFlight(sourceId, send, signal, { tick, endsOnAbort: true }).then(
       (view): Landed => {
         if (this.#under === under) this.#under = null;
         if (turn !== this.#turn) return "gone";
@@ -149,6 +151,8 @@ export class PageReads {
       (error: unknown): Landed => {
         if (this.#under === under) this.#under = null;
         if (turn !== this.#turn || signal.aborted) return "gone";
+        // A tick that gave its slot to a person's read: nothing to draw, and no failure.
+        if (error instanceof PutOff) return "put off";
         // Not `source.landed`: a held answer that comes after the failure still draws, under it (ADR-0042). Drawn a task
         // later (#2775), it would otherwise be lost to a source that fails at once, as an unreachable one does.
         this.failed = ipcErrorMessage(error);

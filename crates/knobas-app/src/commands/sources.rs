@@ -779,28 +779,39 @@ fn counted(name: &str, version: Option<u32>) -> String {
 /// which reads the rail's open sources with the page, in the background lane
 /// (`knobas_http::behind`), as [`page_view`]'s. The rail's own reads and a
 /// press are a person's.
+///
+/// `read` (optional, additive; #3066 bundle, the Fable ruling for Björn on
+/// #3057): the name the page sent the read under, which
+/// [`cancel_read`](super::entity::cancel_read) calls it off by, as
+/// [`page_view`]'s: a person's read that finds the source's four slots
+/// taken calls off the tick among them. Called off, it answers
+/// [`Conflict`](crate::IpcErrorCode::Conflict). Without a name it runs in
+/// place, as before.
 #[tauri::command]
 pub async fn page_rail<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
     page: String,
     behind: Option<bool>,
+    read: Option<String>,
 ) -> Result<Option<knobas_source::page::PageRail>, IpcError> {
     let state = crate::sources::state(&app)?;
-    let read = crud::page_rail(
-        &state.pool,
-        &state.secrets,
-        &state.registry,
-        &state.live,
-        &source_id,
-        &page,
+    let (pool, secrets, registry, live) = (
+        state.pool.clone(),
+        state.secrets.clone(),
+        state.registry.clone(),
+        state.live.clone(),
     );
-    let answer = if behind == Some(true) {
-        knobas_http::behind(read).await
-    } else {
-        read.await
-    };
-    answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+    crate::reads::run(read, async move {
+        let rail = crud::page_rail(&pool, &secrets, &registry, &live, &source_id, &page);
+        let answer = if behind == Some(true) {
+            knobas_http::behind(rail).await
+        } else {
+            rail.await
+        };
+        answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+    })
+    .await
 }
 
 /// The rows of `address`'s table `table` (its `id`, empty for the table that
