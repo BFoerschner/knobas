@@ -9,6 +9,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 
 import { appStatus, pagesKeptOpen, setPagesKeptOpen, setSmoothScrolling, smoothScrolling, type AppStatus, type InstalledFont } from "../../ipc/app";
+import { forgetAnswers } from "../../ipc/answer-cache";
 import { monitoringSettings, setMonitoringSettings, type MonitoringSettings } from "../../ipc/assets";
 import {
   backupNow,
@@ -45,6 +46,7 @@ import {
   type TicketViewRow,
 } from "../../ipc/search";
 import { passiveAttribution, setPassiveAttribution } from "../../ipc/time";
+import { kindRegistry } from "../../shell/kind-registry.svelte";
 import type { RefusedWritesPort } from "../../shell/refused-writes";
 import {
   addSource,
@@ -165,6 +167,17 @@ export interface SettingsPorts {
 }
 
 /**
+ * `command`'s answer; once it is in, the window reads again what the adapters declare about their kinds (#2931), and
+ * forgets the answers kept while the command ran, which the old adapters gave.
+ */
+async function adaptersChange<T>(command: Promise<T>): Promise<T> {
+  const answer = await command;
+  forgetAnswers();
+  void kindRegistry.reload();
+  return answer;
+}
+
+/**
  * The real commands, each looked up when it is called rather than when this
  * module loads, so a test that mocks `ipc/sources` with only the functions it
  * needs can still mount the shell.
@@ -195,13 +208,13 @@ export const realSettingsPorts: SettingsPorts = {
   syncAll: () => syncAll(),
   addSource: (input) => addSource(input),
   previewInstallAdapter: (manifest) => previewInstallAdapter(manifest),
-  installAdapter: (manifest, sha256, declined) => installAdapter(manifest, sha256, declined),
+  installAdapter: (manifest, sha256, declined) => adaptersChange(installAdapter(manifest, sha256, declined)),
   listInstalledAdapters: () => listInstalledAdapters(),
   checkAdapterUpdates: () => checkAdapterUpdates(),
   previewUpdateAdapter: (kind) => previewUpdateAdapter(kind),
-  updateAdapter: (kind, sha256, declined) => updateAdapter(kind, sha256, declined),
+  updateAdapter: (kind, sha256, declined) => adaptersChange(updateAdapter(kind, sha256, declined)),
   switchAdapterPermission: (kind, permission, held) => switchAdapterPermission(kind, permission, held),
-  uninstallAdapter: (kind, removals) => uninstallAdapter(kind, removals),
+  uninstallAdapter: (kind, removals) => adaptersChange(uninstallAdapter(kind, removals)),
   installedPages: () => installedPages(),
   setPageHidden: (role, hidden) => setPageHidden(role, hidden),
   countedOnNav: (sourceId) => countedOnNav(sourceId),
@@ -307,7 +320,7 @@ export const realSectionPorts: SectionPorts = {
   backupNow: () => backupNow(),
   setBackupSchedule: (schedule) => setBackupSchedule(schedule),
   shareExport: (parts) => shareExport(parts),
-  restoreBackup: (file) => restoreBackup(file),
+  restoreBackup: (file) => adaptersChange(restoreBackup(file)),
   smartLists: () => smartLists(),
   favourites: () => favourites(),
   keys: () => keys(),

@@ -434,6 +434,81 @@ async fn uninstall_with_two_sources_asks_once_per_source_and_does_what_each_says
     assert!(!compiled.exists(), "its compiled form goes with it");
 }
 
+/// The launcher's words for the fixture's `survey` kind, as a search that
+/// finds its items answers them.
+async fn survey_words(pool: &PgPool, registry: &Registry) -> (String, String, String) {
+    let answer = knobas_app::commands::search::search_inner(
+        pool,
+        registry,
+        knobas_search::SearchQuery {
+            titles: false,
+            raw: "type:survey".to_owned(),
+            limit: 10,
+            filters: knobas_search::SearchFilters::default(),
+        },
+    )
+    .await
+    .unwrap();
+    let [group] = answer.groups.as_slice() else {
+        panic!("surveys alone answer: {:?}", answer.groups);
+    };
+    (
+        group.label.clone(),
+        group.plural.clone(),
+        group.monogram.clone(),
+    )
+}
+
+/// The launcher names an external adapter's kind with the words the release
+/// running now declares (#2931): an install's, an update's after it, and
+/// words made from the kind's id once no loaded adapter declares it. The
+/// items answer `type:survey` throughout.
+#[tokio::test]
+async fn the_launcher_s_words_for_a_kind_follow_an_install_an_update_and_a_removal() {
+    let words = |label: &str, plural: &str, monogram: &str| {
+        (label.to_owned(), plural.to_owned(), monogram.to_owned())
+    };
+    let forge = Forge::start().await;
+    let first = patched(&fixture_bytes(), "Surveys", "Surveyz");
+    forge.publish("v0.1.0", &first, |_| {}).await;
+    let (pool, connector) = scratch("kind-words").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_from(&pool, &registry, store.path(), &forge, &forge.repo_url()).await;
+    add_and_sync(&pool, &connector, &registry, "quay").await;
+    assert_eq!(
+        survey_words(&pool, &registry).await,
+        words("Survey", "Surveyz", "SV")
+    );
+
+    let second = patched(&newer_bytes(), "Surveys", "Reviews");
+    forge.publish("v0.2.0", &second, |_| {}).await;
+    installed::update(
+        &pool,
+        &registry,
+        &knobas_app::sources::live::LiveSources::default(),
+        store.path(),
+        &forge.endpoints(),
+        "wasm-fixture",
+        None,
+        &[],
+    )
+    .await
+    .expect("the update lands");
+    assert_eq!(
+        survey_words(&pool, &registry).await,
+        words("Survey", "Reviews", "SV")
+    );
+
+    // Out of the registry, as an uninstall takes it out and a refusal at the
+    // next start leaves it out; the source and its items are still there.
+    registry.remove("wasm-fixture");
+    assert_eq!(
+        survey_words(&pool, &registry).await,
+        words("Survey", "Surveys", "SU")
+    );
+}
+
 // -- backup and restore (#1210) --------------------------------------------------
 
 /// A backup service over a scratch database, reinstalling restored adapters

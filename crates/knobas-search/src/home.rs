@@ -155,7 +155,7 @@ const EXPLAIN_RECENT_SQL: &str = recent_named_sql!("explain (analyze false, cost
 /// Which kinds to read the newest of.
 ///
 /// Read from the **mirror**, not from the kind catalog, and deliberately so.
-/// The catalog says what the compiled-in adapters *declare*; the board shows
+/// The catalog says what the loaded adapters *declare*; the board shows
 /// what the mirror *holds*. Those differ in both directions: a declared kind
 /// with no rows contributes nothing to the board (so consulting the catalog
 /// buys nothing), and a kind the catalog does not declare -- an adapter since
