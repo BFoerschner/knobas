@@ -29,9 +29,9 @@
 //!
 //! Every budget in this file is wall-clock. Load changes none of what
 //! [`the_match_set_is_not_joined_row_by_row`],
-//! [`the_saved_lists_are_read_and_not_counted`] and
-//! [`a_word_with_an_author_reads_what_a_word_in_a_source_reads`] count, buffers
-//! and rows, and all of the rest. On a machine carrying another agent's
+//! [`the_saved_lists_are_read_and_not_counted`],
+//! [`a_word_with_an_author_reads_what_a_word_in_a_source_reads`] and the two after
+//! it count, buffers and rows, and all of the rest. On a machine carrying another agent's
 //! `just check` this file fails on cases that have never been near the budget:
 //! `browse, no text` was measured at 27 ms and at **429 ms** on the same tree
 //! within an hour of each other on 2026-09-08.
@@ -947,14 +947,18 @@ async fn the_saved_lists_are_read_and_not_counted() {
     );
 }
 
-/// A word with an author reads what the word in one source reads (#3110).
+/// A word with an author reads what the word in one source reads (#3110, the bound
+/// as Fable ruled it on 2026-12-19).
 ///
-/// Both are answered from the search copy alone. Until migration `0122` the
-/// copy had no author, so each row that held the word cost its row of
-/// `sync.item` and of `knobas.entity` before the author was asked: 48,374
-/// buffers for `@me payout` against 11,182 for `in:jira payout`, and 235,201
-/// for `@me ledger`. An author's search also asks which sources know an author
-/// at all (`knobas_search::coverage`), which is what the half is for.
+/// Both are answered from the search copy alone. Until migration `0122` the copy
+/// had no author, so each row that held the word cost its row of `sync.item` and
+/// of `knobas.entity` before the author was asked: 47,529 buffers for `@me payout`
+/// against 10,240 for `in:jira payout`, and 233,146 for `@me ledger`.
+///
+/// **An author's search also asks which sources name anybody**
+/// (`knobas_search::coverage`, about 2,050 buffers for three sources), and how much
+/// the author wrote ([`corpus::written`]). Neither hangs on the word, so both are
+/// measured beside a word no row holds and taken off.
 #[tokio::test]
 #[ignore = "needs a mirror large enough for a probe a match to show"]
 async fn a_word_with_an_author_reads_what_a_word_in_a_source_reads() {
@@ -963,31 +967,164 @@ async fn a_word_with_an_author_reads_what_a_word_in_a_source_reads() {
     testing::seed_corpus(&pool, 100_000).await.unwrap();
     let one = one_connection(&pool).await;
     let searcher = Searcher::new(one.clone());
+    let read = async |raw: String, finds: bool| {
+        searcher.search(q(&raw)).await.unwrap();
+        let before = touched(&one).await;
+        let found = searcher.search(q(&raw)).await.unwrap();
+        let buffers = touched(&one).await - before;
+        assert_eq!(found.total > 0, finds, "{raw}: the fixture moved");
+        println!("{raw:<28} {buffers:>7} buffers, {} rows", found.total);
+        buffers
+    };
+    let beside = read("@me zzzznothing".to_owned(), false).await
+        - read("in:jira zzzznothing".to_owned(), false).await;
     let mut over = Vec::new();
+    if beside >= 2_500 {
+        over.push(format!("{beside} buffers beside any word, 2,500 allowed"));
+    }
     for word in ["ledger", "payout", "settlement", "tombstone"] {
-        let mut read = Vec::new();
-        for filter in ["in:jira", "@me", "by:jonas.becker"] {
-            let raw = format!("{filter} {word}");
-            searcher.search(q(&raw)).await.unwrap();
-            let before = touched(&one).await;
-            let found = searcher.search(q(&raw)).await.unwrap();
-            let buffers = touched(&one).await - before;
-            assert!(found.total > 0, "{raw} found nothing: the fixture moved");
-            println!("{raw:<28} {buffers:>7} buffers, {} rows", found.total);
-            read.push(buffers);
-        }
-        for (filter, buffers) in ["@me", "by:jonas.becker"].iter().zip(&read[1..]) {
-            if *buffers * 2 > read[0] * 3 {
-                over.push(format!("{filter} {word}: {buffers} against {}", read[0]));
+        let source = read(format!("in:jira {word}"), true).await;
+        for author in ["@me", "by:jonas.becker"] {
+            let buffers = read(format!("{author} {word}"), true).await;
+            let most = beside + source + source / 10;
+            if buffers > most {
+                over.push(format!(
+                    "{author} {word}: {buffers} buffers, {most} allowed"
+                ));
             }
-        }
-        if word == "ledger" && read[1] >= 12_000 {
-            over.push(format!("@me ledger: {} buffers, 12,000 allowed", read[1]));
+            if word == "ledger" && buffers >= 12_000 {
+                over.push(format!(
+                    "{author} ledger: {buffers} buffers, 12,000 allowed"
+                ));
+            }
         }
     }
     assert!(
         over.is_empty(),
-        "an author costs more than half again what a source does: {over:#?}"
+        "an author costs more than a source: {over:#?}"
+    );
+}
+
+/// An author who wrote little, and a name nobody has, cost their own items and not
+/// the word's rows (#3110, Fable's ruling of 2026-12-19).
+///
+/// Matched in the copy, a mistyped name read every row of the word to find none:
+/// 16,410 buffers for `by:nobody ledger`, where the mirror's read, which starts
+/// from the author's items, took 2,234. So the author's items are counted first.
+/// The bounds are what the searches read before the copy held an author.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe a match to show"]
+async fn a_rare_author_reads_their_own_items() {
+    // One of its own: it gives items another author, which no other test expects.
+    let pool = knobas_db::test_util::scratch_database("perf_rare_author")
+        .await
+        .pool(5)
+        .await
+        .expect("a pool on the scratch database");
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    // A hundred items of one person's, spread over the mirror: every one holds
+    // `payout`, and some each of the other words.
+    sqlx::query(
+        "update sync.item set author = 'rare.person'
+          where entity_id in (select 'bench:' || g * 200 from generate_series(1, 100) g)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    testing::prepare(&pool).await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    let mut over = Vec::new();
+    for (author, most) in [("nobody", NOBODY_BEFORE), ("rare.person", RARE_BEFORE)] {
+        for word in ["ledger", "payout", "settlement", "tombstone", "b"] {
+            let raw = format!("by:{author} {word}");
+            searcher.search(q(&raw)).await.unwrap();
+            let before = touched(&one).await;
+            let found = searcher.search(q(&raw)).await.unwrap();
+            let buffers = touched(&one).await - before;
+            println!(
+                "{raw:<28} {buffers:>7} buffers of {most}, {} rows",
+                found.total
+            );
+            assert_eq!(found.total > 0, author != "nobody", "{raw}");
+            if buffers > most {
+                over.push(format!("{raw}: {buffers} buffers, {most} allowed"));
+            }
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "read past what the author wrote: {over:#?}"
+    );
+
+    // And the count stays on its index for an author of a third of the rows.
+    for author in ["nobody", "rare.person", "mara.lindqvist"] {
+        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "explain (costs off) {}",
+            corpus::WRITTEN_SQL
+        )))
+        .bind(vec![author.to_owned()])
+        .bind(i64::from(sql::RANKED_WHOLE))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let plan = plan.join("\n");
+        assert!(
+            plan.contains("Index Only Scan using item_author_idx") && !plan.contains("Seq Scan"),
+            "{author}:\n{plan}"
+        );
+    }
+}
+
+/// What `by:nobody` read for each of the words before the copy held an author, the
+/// least of them.
+const NOBODY_BEFORE: i64 = 2_215;
+
+/// What an author of a hundred items read for each of the words before, the least.
+const RARE_BEFORE: i64 = 4_000;
+
+/// A date that moves is a heap-only update of the search copy, where its page has
+/// room (`0084`'s `fillfactor`): no index of the copy holds a column a sync's write
+/// changes, the author's among them (#3110).
+///
+/// A thousand items, no two of which share a page of the copy: rows beside each
+/// other fill the page's free space between them, and then the count measures how
+/// wide a row is.
+#[tokio::test]
+#[ignore = "needs a copy of many pages"]
+async fn a_date_that_moves_writes_no_index_of_the_copy() {
+    let pool = knobas_db::test_util::scratch_database("perf_heap_only")
+        .await
+        .pool(2)
+        .await
+        .expect("a pool on the scratch database");
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    let one = one_connection(&pool).await;
+    let updates = async || -> (i64, i64) {
+        touched(&one).await;
+        sqlx::query_as(
+            "select n_tup_upd, n_tup_hot_upd from pg_stat_user_tables
+              where schemaname = 'sync' and relname = 'item_search'",
+        )
+        .fetch_one(&one)
+        .await
+        .unwrap()
+    };
+    let before = updates().await;
+    sqlx::query(
+        "update sync.item set item_updated_at = item_updated_at + interval '1 minute'
+          where entity_id in (select 'bench:' || g * 100 from generate_series(1, 1000) g)",
+    )
+    .execute(&one)
+    .await
+    .unwrap();
+    let after = updates().await;
+    assert_eq!(
+        (after.0 - before.0, after.1 - before.1),
+        (1_000, 1_000),
+        "updates of the copy, and the heap-only ones among them"
     );
 }
 

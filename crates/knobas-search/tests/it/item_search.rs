@@ -460,10 +460,18 @@ async fn the_fill_fills_every_copy_once() {
     assert_eq!(knobas_core::item_search::fill(&pool).await.unwrap(), 0);
 }
 
-/// The ids of `raw`'s answer over `source`, a kind at a time, in order, with
-/// each kind's total and each row's rank.
+/// What `raw` answers over `source`: each kind's total, and its rows with their
+/// ranks in order. Asked at a bound fewer items than Mara wrote below, so her
+/// searches are the copy's to answer ([`corpus::written`]), and more than hold
+/// any of the words with her, so each is ranked whole before the fill and after.
 async fn answered(pool: &sqlx::PgPool, source: &str, raw: &str) -> String {
-    super::one_letter::said(&super::one_letter::ask(pool, source, raw, false).await)
+    let searcher = knobas_search::Searcher::new(pool.clone()).bounded_at(200, 500);
+    super::one_letter::said(
+        &searcher
+            .search(super::one_letter::query(source, raw, false))
+            .await
+            .unwrap(),
+    )
 }
 
 /// What an author is asked with below: a word many of the rows hold, one few
@@ -553,6 +561,13 @@ async fn an_older_mirror_is_given_its_authors_behind_the_app() {
         .await
         .unwrap()
     };
+    assert_eq!(
+        corpus::written(&pool, &["mara".to_owned()], 200)
+            .await
+            .unwrap(),
+        corpus::Written::Many,
+        "her searches are not read from her own items"
+    );
     let before = versions().await;
     knobas_db::migrate::run(&pool)
         .await

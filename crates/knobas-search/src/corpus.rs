@@ -1269,8 +1269,8 @@ pub const LIVE_ITEM_FILLED: Corpus = Corpus {
 };
 
 /// [`LIVE_ITEM_FILLED`] while the copies' authors are not all filled (migration
-/// `0122`): the same, but a query with an author is matched through
-/// [`LIVE_ITEM`]'s own relation.
+/// `0122`), and for authors who wrote [`Written::Few`] items: the same, but a
+/// query with an author is matched through [`LIVE_ITEM`]'s own relation.
 pub const LIVE_ITEM_FILLED_UNAUTHORED: Corpus = Corpus {
     matched: Some(&LIVE_ITEM_MATCH_UNAUTHORED),
     ..LIVE_ITEM
@@ -1332,6 +1332,21 @@ impl Stored {
     pub fn whole(&self) -> bool {
         self.names && self.mirror.relation_is_narrowed()
     }
+
+    /// The same mirror for a search whose authors wrote few items: read as it is
+    /// before its copies hold an author.
+    #[must_use]
+    pub fn by_their_items(self) -> Self {
+        Self {
+            mirror: if self.mirror.relation_is_narrowed() {
+                &LIVE_ITEM_FILLED_UNAUTHORED
+            } else {
+                self.mirror
+            },
+            authors: false,
+            ..self
+        }
+    }
 }
 
 /// [`Stored`] of this database now.
@@ -1357,6 +1372,63 @@ pub async fn stored(pool: &sqlx::PgPool) -> Result<Stored, sqlx::Error> {
         },
         names,
         authors,
+    })
+}
+
+/// What the named authors' own items say of how a search with them is read
+/// (#3110).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// No item is theirs, a name nobody has: the answer is empty.
+    Nothing,
+    /// No more than the bound: the mirror's own rows answer, where the planner
+    /// can start from the authors' items (`item_author_idx`).
+    Few,
+    /// More than the bound: the search copy answers, off the word's index.
+    Many,
+}
+
+/// How many items the names in `$1` wrote, each counted no further than one past
+/// `$2`: [`written`]'s read, entries of `item_author_idx` and nothing else.
+///
+/// **The two comparisons and the `order by` are what keep it there.** As
+/// `author = any(...)` the planner takes `@me`, a third of the rows, for a table
+/// scan that would meet its limit soon. An equality makes the order redundant and
+/// drops it. A range does not, and the index alone gives it without reading
+/// everything first (`crate::coverage`'s walk has the same reason).
+pub const WRITTEN_SQL: &str = "\
+select count(*) from unnest($1::text[]) a(name) \
+ cross join lateral (select from sync.item i \
+                      where i.author >= a.name and i.author <= a.name \
+                      order by i.author limit $2::bigint + 1) own";
+
+/// How much `authors` wrote, counted no further than one past `bound`.
+///
+/// The search copy holds the author and no index of it, so it is read from the
+/// word's rows: right for `@me`, whose items are a large part of the mirror, and
+/// 12,000 buffers for a mistyped name beside a word 5,000 rows hold, where that
+/// name's own items, none, took 2,200 (#3110). **Few items are few matches**: a
+/// query can hold no more rows than its authors wrote, so within
+/// [`crate::sql::RANKED_WHOLE`] it is ranked whole by ruling 2 of 2026-11-16,
+/// which is the mirror's read and the same answer.
+///
+/// # Errors
+///
+/// [`sqlx::Error`] if the read fails.
+pub async fn written(
+    pool: &sqlx::PgPool,
+    authors: &[String],
+    bound: u32,
+) -> Result<Written, sqlx::Error> {
+    let counted: i64 = sqlx::query_scalar(WRITTEN_SQL)
+        .bind(authors)
+        .bind(i64::from(bound))
+        .fetch_one(pool)
+        .await?;
+    Ok(match counted {
+        0 => Written::Nothing,
+        n if n <= i64::from(bound) => Written::Few,
+        _ => Written::Many,
     })
 }
 

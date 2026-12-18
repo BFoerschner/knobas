@@ -25,7 +25,7 @@
 
 use std::collections::BTreeMap;
 
-use knobas_search::{SearchQuery, SearchResponse, Searcher};
+use knobas_search::{SearchFilters, SearchQuery, SearchResponse, Searcher};
 
 use super::item_search::{seed_scale_words, source};
 use super::one_letter::{Answer, at, item, pool, query, read, said};
@@ -425,6 +425,112 @@ async fn an_author_is_counted_and_answered_as_a_source_is() {
         let now = bounded(&pool, &both, &by, false, (3, 500), 200).await;
         assert_eq!(said(&now), said(&ranked(&pool, &both, &by, false).await));
     }
+}
+
+/// **An author who wrote little is answered from their own items, and a name
+/// nobody has by nothing** (#3110): the same rows, ranks and totals as the copy
+/// gives where the bound is below what they wrote. Beside a word, a word's first
+/// letters, a kind, and no word at all, in the launcher and in the Docs search.
+#[tokio::test]
+async fn an_author_who_wrote_little_answers_the_same() {
+    let pool = pool().await;
+    let s = source("little");
+    let name = format!("few-{s}");
+    let mut hers = Vec::new();
+    for n in 0..24_i64 {
+        let kind = ["ticket", "page"][usize::try_from(n % 2).unwrap()];
+        // Half of hers say `ledger`, the other half `payout`.
+        let word = ["payout", "ledger"][usize::try_from(n / 4 % 2).unwrap()];
+        let id = item(
+            &pool,
+            &s,
+            kind,
+            &format!("L-{n:02}"),
+            &format!("{word} {n}"),
+            "a plain row",
+            at(n),
+        )
+        .await;
+        if n % 4 < 2 {
+            hers.push(id);
+        }
+    }
+    sqlx::query("update sync.item set author = $2 where entity_id = any($1)")
+        .bind(&hers)
+        .bind(&name)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let wrote = async |author: &str, bound: u32| {
+        knobas_search::corpus::written(&pool, &[author.to_owned()], bound)
+            .await
+            .unwrap()
+    };
+    use knobas_search::corpus::Written;
+    assert_eq!(wrote(&name, 12).await, Written::Few, "twelve, at the bound");
+    assert_eq!(wrote(&name, 11).await, Written::Many);
+    assert_eq!(wrote("nobody-at-all", 12).await, Written::Nothing);
+
+    // Read through the mirror's own rows, as before the copy held an author.
+    let reference = async |raw: &str| {
+        let searcher = Searcher::new(pool.clone());
+        let vocab = searcher.vocabulary().await.unwrap();
+        let parsed = knobas_search::query::parse(raw, &vocab);
+        let filters = knobas_search::query::EffectiveFilters {
+            sources: vec![s.clone()],
+            hidden_kinds: vec!["commit".to_owned()],
+            ..knobas_search::query::merge(&parsed, &SearchFilters::default())
+        };
+        let built = knobas_search::sql::search_sql(
+            &[&knobas_search::corpus::LIVE_ITEM],
+            Some(parsed.query.text.as_str()),
+            parsed.prefix_last_term,
+            &filters,
+            10,
+            200,
+        );
+        super::one_letter::answer(
+            knobas_search::sql::fetch_matched(&pool, built)
+                .await
+                .unwrap(),
+        )
+    };
+    // Twelve items: at a bound of twelve they are read from hers, at eleven from
+    // the copy, where the six that hold a word are ranked whole too.
+    for raw in ["payout", "payo", "pa", "#t payout", "ledger plain"] {
+        let by = format!("by:{name} {raw}");
+        let expected = reference(&by).await;
+        assert!(!expected.is_empty(), "{raw:?}");
+        for bound in [12, 11] {
+            let answer = bounded(&pool, &s, &by, false, (bound, 500), 200).await;
+            assert_eq!(read(&answer), expected, "{raw:?} at {bound}");
+        }
+        let nobody = format!("by:nobody-at-all {raw}");
+        let none = bounded(&pool, &s, &nobody, false, (12, 500), 200).await;
+        assert_eq!((none.total, none.groups.len()), (0, 0), "{raw:?}");
+        assert_eq!(none.interpreted.filters.authors, ["nobody-at-all"]);
+    }
+    // The Docs search, her six pages, and nobody's.
+    let docs = async |raw: &str, bound: u32| {
+        Searcher::new(pool.clone())
+            .bounded_at(bound, 500)
+            .page_search(raw, None, 50)
+            .await
+            .unwrap()
+            .expect("a filter")
+    };
+    let pages = async |bound: u32| -> Vec<String> {
+        docs(&format!("by:{name} plain"), bound)
+            .await
+            .hits
+            .into_iter()
+            .map(|hit| hit.row.entity_id)
+            .collect()
+    };
+    assert_eq!(pages(12).await.len(), 6);
+    assert_eq!(pages(12).await, pages(11).await, "her items, and the copy");
+    let none = docs("by:nobody-at-all payout", 12).await;
+    assert_eq!((none.total, none.hits.len()), (0, 0));
 }
 
 /// **The page is dealt a row a kind at a time, at every length.** Five kinds

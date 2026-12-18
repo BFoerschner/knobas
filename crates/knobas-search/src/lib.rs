@@ -398,6 +398,25 @@ impl Searcher {
         self
     }
 
+    /// `stored` as a search with these filters reads it, and whether its authors
+    /// wrote nothing at all ([`corpus::written`]). One read more, of a query with
+    /// an author alone.
+    async fn by_author(
+        &self,
+        stored: corpus::Stored,
+        filters: &EffectiveFilters,
+    ) -> Result<(corpus::Stored, bool), sqlx::Error> {
+        if !filters.filters_by_author() {
+            return Ok((stored, false));
+        }
+        let wrote = corpus::written(&self.pool, &filters.authors(), self.bounds.0).await?;
+        Ok(match wrote {
+            corpus::Written::Nothing => (stored, true),
+            corpus::Written::Few => (stored.by_their_items(), false),
+            corpus::Written::Many => (stored, false),
+        })
+    }
+
     /// The corpora a statement is built over: [`corpus::ALL`], less notes
     /// while they are hidden.
     fn corpora(&self) -> &'static [&'static corpus::Corpus] {
@@ -750,6 +769,12 @@ impl Searcher {
             ..parsed.query.clone()
         };
 
+        // What the authors asked for wrote decides how they are read (#3110).
+        let (stored, nobody) = self.by_author(stored, &filters).await?;
+        // Nothing can answer: a parent with nothing admitted beneath it, or a
+        // name no item carries.
+        let admits_nothing = known_under.admits_nothing || nobody;
+
         let text = (!parsed.query.text.is_empty()).then_some(parsed.query.text.as_str());
 
         // An empty box is the *board's* job (see `launcher_board`), and so is
@@ -770,7 +795,7 @@ impl Searcher {
         let picking = self
             .picker
             .as_ref()
-            .filter(|picker| picker.holds_names() && !known_under.admits_nothing)
+            .filter(|picker| picker.holds_names() && !admits_nothing)
             .and(text)
             .and_then(|typed| {
                 picker::Typed::read(typed)
@@ -797,7 +822,7 @@ impl Searcher {
         // nothing, it reads the whole mirror twice, for the live items and
         // for the run logs (#2495).
         let ask = async |text: Option<&str>, prefix_last: bool| {
-            if known_under.admits_nothing {
+            if admits_nothing {
                 return Ok::<Vec<RawHit>, SearchError>(Vec::new());
             }
             // A word's first characters are read off the stored ones only
@@ -860,7 +885,7 @@ impl Searcher {
             .files
             .as_ref()
             .filter(|files| files.holds_files())
-            .filter(|_| !filters.titles && !file_reads.none() && !known_under.admits_nothing)
+            .filter(|_| !filters.titles && !file_reads.none() && !admits_nothing)
             .filter(|_| {
                 let kinds = filters.kind_scope();
                 kinds.is_empty() || kinds.iter().any(|kind| kind == "repo")
@@ -888,9 +913,7 @@ impl Searcher {
         };
         let parts = async {
             match reading.parts.as_deref() {
-                Some(parts) if !known_under.admits_nothing => {
-                    ask(Some(parts), false).await.map(Some)
-                }
+                Some(parts) if !admits_nothing => ask(Some(parts), false).await.map(Some),
                 _ => Ok::<Option<Vec<RawHit>>, SearchError>(None),
             }
         };
@@ -899,11 +922,9 @@ impl Searcher {
         // a word nobody wrote waits for one round trip, not two.
         let corrected = async {
             match reading.corrected.as_deref() {
-                Some(corrected) if !known_under.admits_nothing => {
-                    ask(Some(corrected), parsed.prefix_last_term)
-                        .await
-                        .map(Some)
-                }
+                Some(corrected) if !admits_nothing => ask(Some(corrected), parsed.prefix_last_term)
+                    .await
+                    .map(Some),
                 _ => Ok::<Option<Vec<RawHit>>, SearchError>(None),
             }
         };
@@ -1469,7 +1490,12 @@ impl Searcher {
                 me: Vec::new(),
             });
         }
-        let stored = corpus::stored(&self.pool).await?;
+        let (stored, nobody) = self
+            .by_author(corpus::stored(&self.pool).await?, &filters)
+            .await?;
+        if nobody {
+            return Ok(Some(answer(Vec::new(), 0)));
+        }
         let whole = || {
             sql::search_sql(
                 &[stored.mirror],
