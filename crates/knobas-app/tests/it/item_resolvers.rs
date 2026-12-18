@@ -3,6 +3,10 @@
 //! `sync.item_updated()`. Held here to what they replaced: the rows the
 //! earlier function bodies write, over real row shapes of every adapter and
 //! kind, and the key cell under each kind of write.
+//!
+//! Migration `0119` states the field and mention resolvers again. Both are
+//! held to the bodies before them, and the fields to writing only the rows
+//! that differ from what is stored.
 
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
@@ -184,6 +188,170 @@ async fn a_batch_resolves_to_the_rows_the_earlier_resolvers_wrote() {
             .unwrap();
         assert_eq!(rows_of(&mut conn, table, &ids).await, before);
     }
+}
+
+/// Run `sync.<name>` over `ids`.
+async fn resolve(conn: &mut PgConnection, name: &str, ids: &[String]) {
+    sqlx::query(sqlx::AssertSqlSafe(format!("select sync.{name}($1)")))
+        .bind(ids)
+        .execute(conn)
+        .await
+        .unwrap();
+}
+
+/// Where each stored field of `ids` lies: the row's key, and the version of
+/// it (`ctid`), which any write to the row changes.
+async fn field_versions(
+    conn: &mut PgConnection,
+    ids: &[String],
+) -> std::collections::BTreeMap<(String, String, String), String> {
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "select f.entity_id, f.field, f.paths::text, f.ctid::text
+           from sync.item_field f where f.entity_id = any($1)",
+    )
+    .bind(ids)
+    .fetch_all(conn)
+    .await
+    .unwrap();
+    rows.into_iter()
+        .map(|(id, field, paths, at)| ((id, field, paths), at))
+        .collect()
+}
+
+/// A batch read again writes the field rows that differ and no other
+/// (migration `0119`): one with nothing to change leaves every row where it
+/// lies, and one with a wrong value, a missing row and a row no declaration
+/// gives mends those three alone. An id named twice counts once.
+#[tokio::test]
+async fn a_batch_read_again_writes_only_the_fields_that_differ() {
+    let pool = pool("resolvers_3").await;
+    let ids = seed(&pool).await;
+    let mut conn = pool.acquire().await.unwrap();
+    let rows = rows_of(&mut conn, "item_field", &ids).await;
+    let versions = field_versions(&mut conn, &ids).await;
+    assert!(versions.len() > 20, "the fixture stores fields: {rows}");
+
+    resolve(&mut conn, "resolve_item_fields", &ids).await;
+    assert_eq!(
+        field_versions(&mut conn, &ids).await,
+        versions,
+        "nothing changed, so no row is written"
+    );
+
+    let ticket = ids
+        .iter()
+        .find(|id| id.contains("SCLPAY-2001"))
+        .expect("the fixture's Jira ticket");
+    for spoil in [
+        "update sync.item_field set value = 'nobody' where entity_id = $1 and field = 'status_name'",
+        "delete from sync.item_field where entity_id = $1 and field = 'project_key'",
+        "insert into sync.item_field (entity_id, field, paths, value)
+         values ($1, 'assignee', '[[\"nowhere\"]]', 'nobody')",
+    ] {
+        let hit = sqlx::query(spoil)
+            .bind(ticket)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        assert!(hit.rows_affected() > 0, "{spoil}");
+    }
+    let twice: Vec<String> = ids.iter().chain(&ids).cloned().collect();
+    resolve(&mut conn, "resolve_item_fields", &twice).await;
+
+    assert_eq!(rows_of(&mut conn, "item_field", &ids).await, rows);
+    let mended = field_versions(&mut conn, &ids).await;
+    for (key, at) in &versions {
+        let spoiled = key.0 == *ticket && ["status_name", "project_key"].contains(&key.1.as_str());
+        if !spoiled {
+            assert_eq!(mended.get(key), Some(at), "{key:?} was right and is left");
+        }
+    }
+}
+
+/// The mentions are the rows `0109`'s body stored, over every place and
+/// shape a declaration reads one from: threads and records, an account named
+/// twice, blanks and numbers, entries with no date or none that is one, and
+/// an adapter whose declaration spells out nulls.
+#[tokio::test]
+async fn a_batchs_mentions_are_the_rows_the_earlier_resolver_wrote() {
+    let pool = pool("resolvers_4").await;
+    let ids = seed(&pool).await;
+    sqlx::query(
+        "insert into sync.parent_declaration (adapter_kind, payload_paths) values ('nulls', $1)",
+    )
+    .bind(serde_json::json!([{
+        "kind": "ticket", "created": null, "author": null,
+        "comments": [{
+            "at": ["fields", "comment", "comments"], "body": [["body"]], "created": null,
+            "mentions": [{ "at": ["mentions"], "entry": null }, null],
+        }],
+        "mentions": [{ "at": ["mentions"], "entry": [] }, { "at": null, "entry": [] }],
+    }]))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let thread = serde_json::json!([
+        { "body": "a", "created": "2026-12-01T09:00:00Z", "mentions": ["mara", "mara", " jonas "] },
+        { "body": "b", "created": "2026-12-03T09:00:00Z", "mentions": ["mara", "", 7, null] },
+        { "body": "c", "created": "not a time", "mentions": ["tomasz"] },
+        { "body": "d", "mentions": ["jonas"] },
+        { "body": " ", "created": "2026-12-04T09:00:00Z", "mentions": ["unsaid"] },
+        "no entry",
+    ]);
+    sqlx::query(
+        "update sync.item
+            set payload = payload
+              || jsonb_build_object('mentions', '[\"mara\", \"eva\"]'::jsonb)
+              || jsonb_build_object('fields', coalesce(payload->'fields', '{}'::jsonb)
+                   || jsonb_build_object('comment', jsonb_build_object('comments', $2::jsonb)))
+              || jsonb_build_object('knobas', coalesce(payload->'knobas', '{}'::jsonb)
+                   || jsonb_build_object('comments', $2::jsonb, 'mentions', '[\"eva\"]'::jsonb))
+          where entity_id = any($1)",
+    )
+    .bind(&ids)
+    .bind(&thread)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut conn = pool.acquire().await.unwrap();
+    let now = rows_of(&mut conn, "item_mention", &ids).await;
+    let mentioned = |id: &str, who: &str| {
+        now.as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| {
+                row["entity_id"].as_str().unwrap().contains(id) && row["mention"] == *who
+            })
+            .count()
+    };
+    assert_eq!(mentioned("SCLPAY-2001", "unsaid"), 0, "an entry with no body");
+    for (id, who) in [
+        ("SCLPAY-2001", "tomasz"),
+        ("ledger-api#139", "jonas"),
+        ("360454", "eva"),
+    ] {
+        assert!(mentioned(id, who) > 0, "{id} mentions {who}: {now}");
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "create function pg_temp.resolve_item_mentions(ids text[]) returns void
+         language plpgsql as $before${}$before$",
+        body_of(
+            include_str!(
+                "../../../knobas-db/migrations/0109_the_names_an_adapter_says_are_mentioned.sql"
+            ),
+            "resolve_item_mentions"
+        )
+    )))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query("select pg_temp.resolve_item_mentions($1)")
+        .bind(&ids)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(now, rows_of(&mut conn, "item_mention", &ids).await);
 }
 
 /// `(entity id, stored key cell, sync.key_cell_of over the stored row)` of
