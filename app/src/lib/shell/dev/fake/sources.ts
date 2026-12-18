@@ -447,6 +447,8 @@ const FIXTURE_DB_STATS = {
 /** `sync_status` for one fixture source, derived from its last run. */
 /** The runs under way: each source's run, and whether it is its first (#3004). */
 const UNDER_WAY = new Map<string, { run_id: number; first: boolean }>();
+/** The sources whose run {@link endFakeSync} ended: they have synced from then on. */
+const FINISHED = new Set<string>();
 let nextRun = 700;
 
 /**
@@ -466,6 +468,7 @@ export function endFakeSync(id: string): void {
   const source = FIXTURE_SOURCES.find((row) => row.id === id);
   if (run === undefined || source === undefined) return;
   UNDER_WAY.delete(id);
+  FINISHED.add(id);
   bridge?.emit("sync:state", { ...fakeStatus(source), run_id: run.run_id, last_outcome: "ok", last_changed: false });
 }
 
@@ -486,7 +489,7 @@ function fakeStatus(source: (typeof FIXTURE_SOURCES)[number]): SourceSyncStatus 
     running: run !== undefined,
     run_id: run?.run_id ?? source.last_run?.id ?? null,
     started_at: null,
-    last_finished_at: run?.first ? null : (source.last_run?.finished_at ?? (run === undefined ? null : SYNCED_AT)),
+    last_finished_at: run?.first ? null : (source.last_run?.finished_at ?? (run === undefined && !FINISHED.has(source.id) ? null : SYNCED_AT)),
     last_outcome: source.last_run?.outcome ?? null,
     next_run_at: source.next_run_at,
     backoff_until: null,
@@ -827,6 +830,7 @@ export function attach(installed: FakeBridge): void {
 onFakeReset(() => {
   bridge = null;
   UNDER_WAY.clear();
+  FINISHED.clear();
 });
 
 let changedRun = 900;
