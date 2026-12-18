@@ -45,7 +45,7 @@ use knobas_core::entity::EntityRef;
 use knobas_core::payload::KindPaths;
 use knobas_core::write_queue::{self as store, QueuedWrite, WaitReason, WriteState};
 use knobas_http::LocalQuota;
-use knobas_source::{Source, SourceError, WriteOp, WriteReceipt};
+use knobas_source::{Source, SourceDescriptor, SourceError, WriteOp, WriteReceipt};
 
 use crate::config;
 use crate::scheduler::{RunFailure, SchedulerDeps};
@@ -863,6 +863,19 @@ async fn declared_paths(
     else {
         return Ok(None);
     };
+    Ok(template(deps, entity)
+        .await?
+        .and_then(|d| d.payload_paths.into_iter().find(|p| p.kind == target.kind)))
+}
+
+/// The template descriptor of `entity`'s source, by its adapter's kind.
+/// `None` for a source knobas has no configuration of, and for one whose
+/// adapter is not compiled in or installed. An external component's is as
+/// the host read it, what its interface version can't declare dropped.
+async fn template(
+    deps: &SchedulerDeps,
+    entity: &EntityRef,
+) -> Result<Option<SourceDescriptor>, FlushError> {
     let Some(source) = config::get(&deps.pool, &entity.namespace).await? else {
         return Ok(None);
     };
@@ -870,13 +883,12 @@ async fn declared_paths(
         .registry
         .descriptors()
         .into_iter()
-        .filter(|d| d.adapter_kind == source.adapter_kind)
-        .flat_map(|d| d.payload_paths)
-        .find(|paths| paths.kind == target.kind))
+        .find(|d| d.adapter_kind == source.adapter_kind))
 }
 
-/// The op's target as the mirror holds it now, projected by the shape its
-/// delivery states: the snapshot a queued write is taken with and the value a
+/// The op's target as the mirror holds it now, projected by the shape
+/// [`WriteOp::projection`] answers: its delivery's, or liveness for a form's
+/// *Save* whose adapter compares the values as read (#2966). The snapshot a queued write is taken with and the value a
 /// held one is compared against. With it, the declared paths the projection
 /// read, which the comparison reads again ([`store::same_target`]).
 async fn project_now(
@@ -885,7 +897,12 @@ async fn project_now(
     entity: &EntityRef,
     payload: &serde_json::Value,
 ) -> Result<(serde_json::Value, Option<KindPaths>), FlushError> {
-    let shape = op.delivery().projection;
+    // Only such a save asks what its adapter declares.
+    let descriptor = match op.values_as_read() {
+        Some(_) => template(deps, entity).await?,
+        None => None,
+    };
+    let shape = op.projection(descriptor.as_ref());
     let target = store::target_of(&deps.pool, entity).await?;
     let paths = declared_paths(deps, entity, shape, target.as_ref()).await?;
     let projected = store::project(

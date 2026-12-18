@@ -411,7 +411,9 @@ fn fake_descriptor(id: &str) -> SourceDescriptor {
         accepts_account: false,
         min_sync_interval_secs: 60,
         roles: Vec::new(),
-        source_actions: vec!["add_label".to_owned(), "save_lane_settings".to_owned()],
+        source_actions: ["add_label", "save_lane_settings", "save_berth"]
+            .map(str::to_owned)
+            .to_vec(),
         clone_from: Vec::new(),
         url_forms: Vec::new(),
         mirror_listings: Vec::new(),
@@ -421,6 +423,9 @@ fn fake_descriptor(id: &str) -> SourceDescriptor {
         tree_sections: None,
         held_shape: None,
         direct_actions: Vec::new(),
+        // The lane's *Save*, and not the berth's, which the fake compares as
+        // well and doesn't say so (#2966).
+        compares_read: vec!["save_lane_settings".to_owned()],
         credential_spelling: None,
         undeclared_reasons: Default::default(),
         code_pages: None,
@@ -1920,6 +1925,102 @@ async fn a_bulk_s_second_save_is_made_against_its_first() {
     for write in queued {
         assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
     }
+}
+
+/// #2966: a change the mirror sees to the record doesn't hold a *Save* whose
+/// adapter compares the values as read.
+#[tokio::test]
+async fn a_declared_save_is_sent_though_the_mirrored_record_changed() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-c", "Feeder lane").await;
+    h.file_at("25");
+    let save = flusher::queue(&h.deps, &h.source, save_speed(&lane, "25", "30"))
+        .await
+        .unwrap();
+    h.mirror("lane-2966-c", "Feeder lane, resurfaced").await;
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+    let sent = h.reload(save.id).await;
+    assert_eq!(sent.state, WriteState::Sent, "{sent:?}");
+}
+
+/// #2966: a *Save* the source held as moved, sent again with *Send mine
+/// anyway* after the mirror caught up with the source's change, is sent: the
+/// reader already agreed to overwrite it.
+#[tokio::test]
+async fn a_declared_save_sent_anyway_is_not_held_again_by_the_mirror_catching_up() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-d", "Feeder lane").await;
+    h.file_at("35");
+    let save = flusher::submit(&h.deps, &h.source, save_speed(&lane, "25", "30"))
+        .await
+        .unwrap();
+    assert_eq!(h.reload(save.id).await.state, WriteState::Held);
+    h.mirror("lane-2966-d", "Feeder lane at 35").await;
+    flusher::apply_anyway(&h.deps, save.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let sent = h.reload(save.id).await;
+    assert_eq!(sent.state, WriteState::Sent, "{sent:?}");
+}
+
+/// #2966: a declared save's queue holds on one thing still, its target
+/// leaving the mirror.
+#[tokio::test]
+async fn a_declared_save_whose_target_left_the_mirror_is_held() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-g", "Feeder lane").await;
+    h.file_at("25");
+    let save = flusher::queue(&h.deps, &h.source, save_speed(&lane, "25", "30"))
+        .await
+        .unwrap();
+    sqlx::query("delete from sync.item where entity_id = $1")
+        .bind(lane.to_string())
+        .execute(h.pool())
+        .await
+        .unwrap();
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+    let held = h.reload(save.id).await;
+    assert_eq!(held.state, WriteState::Held, "{held:?}");
+    assert_eq!(held.held_snapshot.unwrap()["live"], false);
+    assert!(h.delivered().is_empty());
+}
+
+/// #2966: what isn't a declared save with every value as read holds on the
+/// whole record as before: an action its adapter doesn't declare, a save
+/// without its values as read, and one whose values as read leave a field
+/// out. Each is held over a change the mirror saw, and nothing is sent.
+#[tokio::test]
+async fn every_other_save_is_held_where_the_mirrored_record_changed() {
+    let h = harness().await;
+    h.file_at("25");
+    let berth = |op: &mut String, _: &mut std::collections::BTreeMap<String, String>| {
+        "save_berth".clone_into(op);
+    };
+    type Change = fn(&mut String, &mut std::collections::BTreeMap<String, String>);
+    let cases: [(&str, Change); 3] = [
+        ("an undeclared action", berth),
+        ("no values as read", |_, fields| {
+            fields.remove(knobas_source::READ_FIELD);
+        }),
+        ("a field left out of them", |_, fields| {
+            fields.insert("note".to_owned(), "Resurfaced".to_owned());
+        }),
+    ];
+    for (n, (why, change)) in cases.into_iter().enumerate() {
+        let key = format!("lane-2966-h{n}");
+        let lane = h.mirror(&key, "Feeder lane").await;
+        let mut op = save_speed(&lane, "25", "30");
+        let WriteOp::SourceAction { id, fields, .. } = &mut op else {
+            unreachable!()
+        };
+        change(id, fields);
+        let save = flusher::queue(&h.deps, &h.source, op).await.unwrap();
+        h.mirror(&key, "Feeder lane, resurfaced").await;
+        flusher::flush_source(&h.deps, &h.source).await.unwrap();
+        assert_eq!(h.reload(save.id).await.state, WriteState::Held, "{why}");
+    }
+    assert!(h.delivered().is_empty());
 }
 
 /// #2935: *Apply anyway* writes the source's `base` into a source action's

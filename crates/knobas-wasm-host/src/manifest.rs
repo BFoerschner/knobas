@@ -228,13 +228,16 @@ pub enum Rule {
     /// Each of `direct_actions` is a source action the descriptor declares,
     /// named once (battery clause 47's static half, #2877).
     DirectActions,
+    /// Each of `compares_read` is a source action the descriptor declares,
+    /// named once (battery clause 58, #2966).
+    ComparesRead,
 }
 
 impl Rule {
     /// Every rule, in the order [`broken_rules`] checks them. Install checks
     /// [`Rule::Pages`] first, before the role claims, so a page's own fault
     /// is named (#2725); the others after the role claims, in this order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
@@ -255,6 +258,7 @@ impl Rule {
         Self::OpensAt,
         Self::NavCounts,
         Self::DirectActions,
+        Self::ComparesRead,
     ];
 
     /// The rule's name, as the reader is shown it.
@@ -281,6 +285,7 @@ impl Rule {
             Self::OpensAt => "opens at",
             Self::NavCounts => "nav counts",
             Self::DirectActions => "direct actions",
+            Self::ComparesRead => "compares read",
         }
     }
 
@@ -308,6 +313,7 @@ impl Rule {
             Self::OpensAt => "payload_paths",
             Self::NavCounts => "payload_paths",
             Self::DirectActions => "direct_actions",
+            Self::ComparesRead => "compares_read",
         }
     }
 
@@ -361,6 +367,7 @@ impl Rule {
             // direct-only action is a write, never a check.
             Self::DirectActions => knobas_source::direct::check(descriptor)
                 .and_then(|()| knobas_source::direct::check_only(descriptor)),
+            Self::ComparesRead => knobas_source::contract::check_compares_read(descriptor),
         }
     }
 }
@@ -1169,6 +1176,7 @@ mod rule_tests {
             Rule::DirectActions => {
                 serde_json::json!({ "direct_actions": [{ "id": "test_berth" }] })
             }
+            Rule::ComparesRead => serde_json::json!({ "compares_read": ["save_berth"] }),
         })
     }
 
@@ -1344,6 +1352,12 @@ mod rule_tests {
                 "the adapter's descriptor breaks the direct actions rule (direct_actions): direct \
                  action \"test_berth\" is no source action the descriptor declares",
             ),
+            (
+                Rule::ComparesRead,
+                "the adapter's descriptor breaks the compares read rule (compares_read): \
+                 `compares_read` names \"save_berth\", which is no source action the descriptor \
+                 declares",
+            ),
         ] {
             let refused = check_descriptor(&manifest(), &breaking(rule)).unwrap_err();
             assert!(
@@ -1475,7 +1489,7 @@ mod rule_tests {
     fn the_guide_names_every_rule_install_checks() {
         const TESTING: &str = include_str!("../../../docs/adapters/testing.md");
         const CHECKLIST: &str = include_str!("../../../docs/adapters/checklist.md");
-        const COUNTS: [&str; 21] = [
+        const COUNTS: [&str; 22] = [
             "",
             "one",
             "two",
@@ -1497,6 +1511,7 @@ mod rule_tests {
             "eighteen",
             "nineteen",
             "twenty",
+            "twenty-one",
         ];
         let count = COUNTS[Rule::ALL.len()];
         let opening = format!("the descriptor keeps the {count} static rules (");

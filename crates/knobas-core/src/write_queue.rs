@@ -765,6 +765,17 @@ pub async fn target_of(pool: &PgPool, entity: &EntityRef) -> Result<Option<Targe
 /// carried. What the projection still holds it on is the repository leaving
 /// the mirror.
 ///
+/// **A form's *Save* whose adapter compares the values as read is in that
+/// group for the same reason** (#2966), though its op, `"source_action"`,
+/// states the whole record: the save carries what each changed field was
+/// read as, the source refuses it with `SourceError::Moved` where one moved,
+/// and the flush holds it with both sides. The mirror's record can't say more:
+/// it changes with every other field, and with the refresh after the reader's
+/// own last save. It is so only where the adapter **declares** it
+/// (`SourceDescriptor::compares_read`), which `knobas_source`'s
+/// `WriteOp::projection` decides in one statement that fails wide; every
+/// other source action stays on the whole record.
+///
 /// `"create_page"` is in that group for the additive reason and not by
 /// analogy: a new page goes *beside* whatever else sits under its parent, so a
 /// parent whose title or discussion moved on is not a parent this write would

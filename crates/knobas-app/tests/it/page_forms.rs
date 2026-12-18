@@ -195,6 +195,133 @@ async fn a_save_whose_lane_changed_since_it_was_read_is_held() {
     state.scheduler.shutdown().await;
 }
 
+/// [`save`] as the form queues it: with the value `read` each changed field
+/// was read as (#2935) and its label (#2967).
+fn queued_save(item: &str, id: &str, field: &str, read: &str, to: &str) -> serde_json::Value {
+    save(
+        item,
+        id,
+        &[
+            (field, to),
+            ("knobas:read", &json!({ field: read }).to_string()),
+            ("knobas:labels", &json!({ field: "A label" }).to_string()),
+        ],
+    )
+}
+
+/// Somebody else sets the reefer lane's settings on the source, and a
+/// refresh brings them into the mirror.
+async fn set_by_another_hand(state: &SourcesState, item: &str, settings: serde_json::Value) {
+    let kept = knobas_app::sources::crud::reachable_transitions(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &format!("yard:kept:set lane-settings-reefer {settings}"),
+    )
+    .await
+    .expect("the script runs");
+    assert_eq!(kept, ["ok"]);
+    refreshed(state, item).await;
+    assert_eq!(mirrored(state, item).await["speed"], settings["speed"]);
+    assert_eq!(mirrored(state, item).await["note"], settings["note"]);
+}
+
+/// Read `item` back into the mirror.
+async fn refreshed(state: &SourcesState, item: &str) {
+    knobas_app::sources::refresh::refresh(
+        &state.scheduler,
+        item,
+        None,
+        knobas_sync::refresh::Lock::Wait,
+    )
+    .await
+    .expect("the refresh answers");
+}
+
+/// **A save the fixture compares is not held over another field** (#2966):
+/// the fixture declares its lanes' *Save* as comparing the values as read,
+/// so a change somebody else made to the lane's note, which the mirror has
+/// seen, doesn't hold a save of its speed limit. It lands beside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compared_save_is_sent_though_the_mirror_saw_another_field_change() {
+    let state = movable("page_forms_compared").await;
+    synced(&state).await;
+    let (item, _, action) = form_of(&state, "reefer").await;
+    let queued = write_queue::queue_all(
+        &state,
+        vec![queued_save(&item, &action, "speed", "25", "30")],
+    )
+    .await
+    .expect("queued, not sent yet");
+    set_by_another_hand(
+        &state,
+        &item,
+        json!({ "name": "Reefer lane", "note": "Resurfaced", "speed": "25",
+                "mode": "steady", "night": false }),
+    )
+    .await;
+
+    write_queue::flush_now(&state, Some("yard".to_owned()))
+        .await
+        .expect("flushed");
+    assert_eq!(settled(&state, queued[0].id).await, WriteState::Sent);
+    let (_, fields, _) = form_of(&state, "reefer").await;
+    assert_eq!(
+        (value(&fields, "speed"), value(&fields, "note")),
+        ("30".into(), "Resurfaced".into())
+    );
+    state.scheduler.shutdown().await;
+}
+
+/// **One change is asked about once** (#2966): somebody else set the speed
+/// limit, so the fixture refuses the save as moved. The mirror then catches
+/// up with that change, and *Send mine anyway*, which the reader pressed over
+/// it, is sent rather than held a second time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_save_sent_anyway_is_not_held_again_once_the_mirror_caught_up() {
+    let state = movable("page_forms_asked_once").await;
+    synced(&state).await;
+    let (item, _, action) = form_of(&state, "reefer").await;
+    let queued = write_queue::queue_all(
+        &state,
+        vec![queued_save(&item, &action, "speed", "22", "30")],
+    )
+    .await
+    .expect("queued, not sent yet");
+    write_queue::flush_now(&state, Some("yard".to_owned()))
+        .await
+        .expect("flushed");
+    let id = queued[0].id;
+    assert_eq!(settled(&state, id).await, WriteState::Held);
+    let held = knobas_core::write_queue::get(&state.pool, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        held.held_snapshot.unwrap()["base"],
+        r#"{"speed":"25"}"#,
+        "held by the source, over the value it holds"
+    );
+
+    set_by_another_hand(
+        &state,
+        &item,
+        json!({ "name": "Reefer lane", "note": "Resurfaced", "speed": "25",
+                "mode": "steady", "night": false }),
+    )
+    .await;
+    write_queue::apply_anyway(&state.scheduler, id)
+        .await
+        .expect("the write is held");
+    assert_eq!(settled(&state, id).await, WriteState::Sent);
+    until("the save read back into the mirror", || async {
+        mirrored(&state, &item).await["speed"] == "30"
+    })
+    .await;
+    state.scheduler.shutdown().await;
+}
+
 /// The history beside a lane's form (#2876): each version's key, newest
 /// first, with what stands under it, and the write its *Revert…* queues as
 /// the shell builds it from the row, `None` on a version that offers none.

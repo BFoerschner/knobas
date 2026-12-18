@@ -1540,6 +1540,7 @@ impl Adapter for Fixture {
             tree_sections: None,
             held_shape: None,
             direct_actions: Vec::new(),
+            compares_read: Vec::new(),
             credential_spelling: self.credential_spelling.clone(),
             undeclared_reasons: Default::default(),
         };

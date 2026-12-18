@@ -409,6 +409,31 @@ pub fn check_source_action_ids(d: &crate::SourceDescriptor) -> Result<(), String
     Ok(())
 }
 
+/// Clause 58 (#2966): each action `compares_read` names is a source action the
+/// descriptor declares, named once. Install holds an external adapter to it,
+/// and the battery panics with its sentence. That the adapter does compare is
+/// [`refuses_a_moved_save`]'s to show, since the battery performs no write.
+///
+/// # Errors
+///
+/// A sentence naming the action and what is wrong with it.
+pub fn check_compares_read(d: &crate::SourceDescriptor) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for id in &d.compares_read {
+        if !d.source_actions.contains(id) {
+            return Err(format!(
+                "`compares_read` names {id:?}, which is no source action the descriptor declares \
+                 in `source_actions` ({:?})",
+                d.source_actions
+            ));
+        }
+        if !seen.insert(id) {
+            return Err(format!("`compares_read` names {id:?} twice"));
+        }
+    }
+    Ok(())
+}
+
 /// Clause 20's static half (#2663): each op `undeclared_reasons` names is a
 /// [`WriteOp`] identifier the SPI knows and one `write_ops` does not
 /// declare, and each reason is non-blank. Install holds an external adapter
@@ -813,6 +838,14 @@ where
     //     A declared one is never sent: a direct write would change the
     //     source.
     check_direct_actions(&*s, &d).await;
+    // 58. The saves whose values as read the adapter compares (#2966,
+    //     interface 1.21.0): each a source action it declares, named once --
+    //     see `check_compares_read`. The comparison itself is a write, which
+    //     the battery never performs: `refuses_a_moved_save` holds it,
+    //     against a test instance.
+    if let Err(error) = check_compares_read(&d) {
+        panic!("descriptor.compares_read: clause 58: {error}");
+    }
     // 12. Web-address forms (#1475): each names a declared kind and reads as
     //     the paste resolver needs it to -- see `url_forms::check`.
     if let Err(error) = crate::url_forms::check(&d) {
@@ -2685,6 +2718,65 @@ async fn check_direct_actions(s: &dyn crate::Source, d: &crate::SourceDescriptor
     }
 }
 
+/// What an adapter promises for an action in
+/// [`compares_read`](crate::SourceDescriptor::compares_read) (#2966), held
+/// by a write: `save`, a form's queued *Save* of one such action, is sent as
+/// made against values its server does not hold, and has to come back
+/// [`SourceError::Moved`](crate::SourceError::Moved), its `base` every changed
+/// field's value now.
+///
+/// [`battery`] never performs a declared write, as it may run against a live
+/// server, so this is a call of its own, for a **test instance**: an adapter
+/// that breaks the promise stores `save`. Hand it a save that changes every
+/// field it carries, since a field already at the value to store is no move.
+///
+/// # Panics
+///
+/// When the write queue would still hold `save` on the whole record (the
+/// action is not in `compares_read`, or `save` names no value as read for a
+/// field it sets), or when the source answers anything but `Moved`.
+pub async fn refuses_a_moved_save(source: &dyn crate::Source, save: crate::WriteOp) {
+    let d = source.descriptor();
+    assert_eq!(
+        save.projection(Some(&d)),
+        knobas_spi_types::delivery::Projection::Liveness,
+        "{save:?} is no save whose values as read the descriptor says it compares ({:?})",
+        d.compares_read
+    );
+    let mut read = save.values_as_read().unwrap_or_default();
+    for value in read.values_mut() {
+        value.push_str(" (a value the contract check made up)");
+    }
+    let crate::WriteOp::SourceAction {
+        entity,
+        id,
+        mut fields,
+    } = save
+    else {
+        unreachable!("only a source action compares its values as read");
+    };
+    fields.insert(crate::READ_FIELD.to_owned(), crate::read_field(&read));
+    let answered = source
+        .write(crate::WriteOp::SourceAction {
+            entity,
+            id: id.clone(),
+            fields,
+        })
+        .await;
+    let Err(crate::SourceError::Moved { base, .. }) = answered else {
+        panic!(
+            "descriptor.compares_read names {id:?}, and a save made against values the source \
+             does not hold must be refused with SourceError::Moved, got {answered:?}"
+        );
+    };
+    let now: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&base).unwrap_or_default();
+    assert!(
+        now.keys().eq(read.keys()) && now.iter().all(|(field, value)| read[field] != *value),
+        "the base of a moved {id:?} must hold every changed field's value now, got {base:?}"
+    );
+}
+
 /// The data half of the role check (#1199, ADR-0028), held to a corpus that
 /// should hold every kind its roles need: a full sync of `source`, and every
 /// built-in role its descriptor claims **filled** on what it emitted, by
@@ -4199,6 +4291,11 @@ mod tests {
         /// Says its tickets leave with their parent, and declares none
         /// (clause 56, #2855).
         LeavesWithAParentItDoesNotDeclare,
+        /// Declares the source action `add_label` and says it compares the
+        /// values `ship_label` was read as (clause 58, #2966).
+        ComparesReadOfAnActionItDoesNotDeclare,
+        /// The same, naming `add_label` twice (clause 58).
+        ComparesReadOfOneActionTwice,
         /// Opens its tickets on its page, whose view it never answers.
         OpensItsTicketsWhereItAnswersNoPage,
         /// Claims `test:thing` with a page whose first address answers two
@@ -4913,6 +5010,8 @@ mod tests {
                     | Behavior::DrawsAFormWithProposal
                     | Behavior::DrawsAFormWithProposedWithoutProposal
                     | Behavior::DrawsAFormWithProposalDismissingUnknownKey
+                    | Behavior::ComparesReadOfAnActionItDoesNotDeclare
+                    | Behavior::ComparesReadOfOneActionTwice
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction => {
                         vec!["source_action".into()]
@@ -4927,6 +5026,8 @@ mod tests {
                     | Behavior::PerformsAnUndeclaredSourceAction
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction
+                    | Behavior::ComparesReadOfAnActionItDoesNotDeclare
+                    | Behavior::ComparesReadOfOneActionTwice
                     | Behavior::SourceActionsWithoutTheOp => vec!["add_label".into()],
                     Behavior::RepeatsASourceAction => vec!["add_label".into(), "add_label".into()],
                     Behavior::DrawsAFormOnATab
@@ -4949,6 +5050,16 @@ mod tests {
                     | Behavior::DrawsALooseFileFieldOfNoPath
                     | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
                         vec!["save_thing".into(), "check_thing".into()]
+                    }
+                    _ => Vec::new(),
+                },
+                compares_read: match self.behavior {
+                    Behavior::DeclaresASourceAction => vec!["add_label".into()],
+                    Behavior::ComparesReadOfAnActionItDoesNotDeclare => {
+                        vec!["ship_label".into()]
+                    }
+                    Behavior::ComparesReadOfOneActionTwice => {
+                        vec!["add_label".into(), "add_label".into()]
                     }
                     _ => Vec::new(),
                 },
@@ -7257,6 +7368,23 @@ mod tests {
         rejects(
             Behavior::SaysItsDetailsTimesInAnAbbreviation,
             "clause 57: the view's `zone` is \"CET\", no zone knobas knows",
+        )
+        .await;
+    }
+
+    // -- clause 58: the saves whose values as read are compared (#2966) ---
+
+    #[tokio::test]
+    async fn rejects_a_compared_save_that_is_no_source_action_or_is_named_twice() {
+        rejects(
+            Behavior::ComparesReadOfAnActionItDoesNotDeclare,
+            "descriptor.compares_read: clause 58: `compares_read` names \"ship_label\", which is \
+             no source action the descriptor declares",
+        )
+        .await;
+        rejects(
+            Behavior::ComparesReadOfOneActionTwice,
+            "descriptor.compares_read: clause 58: `compares_read` names \"add_label\" twice",
         )
         .await;
     }
@@ -9686,6 +9814,7 @@ mod password_tests {
                 tree_sections: None,
                 held_shape: None,
                 direct_actions: Vec::new(),
+                compares_read: Vec::new(),
                 credential_spelling: None,
                 undeclared_reasons: Default::default(),
                 by_hand_by_default: true,

@@ -3,6 +3,8 @@
 //! moved on the yard since the form was read, and the host never hands the
 //! values to a component built before 1.17.0. Nor does it hand any component
 //! the changed fields' labels (#2967), which are for the write queue's panel.
+//! The fixture says it compares them (#2966, `knobas:adapter@1.21.0`), so the
+//! queue leaves the hold to it.
 
 use crate::pages::{at_noon, yard};
 use knobas_source::{LABELS_FIELD, READ_FIELD, SourceError, WriteOp};
@@ -76,6 +78,36 @@ async fn a_component_before_1_17_is_never_handed_the_values_as_read() {
         .write(save("35", "rush"))
         .await
         .expect("handed no values as read, the 1.16.0 build stores it");
+}
+
+/// The fixture declares that it compares the values its lanes' *Save* was
+/// read as (#2966), and does: one made against values the yard doesn't hold
+/// is refused as moved. The 1.20.0 build says the same in its descriptor,
+/// and the host drops it, so its saves hold on the whole record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_component_from_1_21_says_which_save_it_compares() {
+    use knobas_spi_types::delivery::Projection;
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let descriptor = source.descriptor();
+    assert_eq!(descriptor.compares_read, ["save_lane_settings"]);
+    assert_eq!(
+        knobas_source::contract::check_compares_read(&descriptor),
+        Ok(())
+    );
+    assert_eq!(
+        save("40", "rush").projection(Some(&descriptor)),
+        Projection::Liveness
+    );
+    knobas_source::contract::refuses_a_moved_save(&*source, save("40", "rush")).await;
+
+    let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_20());
+    assert_eq!(older.version().to_string(), "1.20.0");
+    let descriptor = yard(&older, at_noon()).descriptor();
+    assert!(descriptor.compares_read.is_empty());
+    assert_eq!(
+        save("40", "rush").projection(Some(&descriptor)),
+        Projection::WHOLE
+    );
 }
 
 /// No component is handed the changed fields' labels (#2967), the current
