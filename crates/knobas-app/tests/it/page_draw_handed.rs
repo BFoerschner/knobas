@@ -597,7 +597,10 @@ async fn a_kind_that_declares_nothing_beside_it_is_handed_the_item_and_its_paren
             .filter(|(id, kind)| kind != "transfer" && *id != lane)
             .map(|(id, _)| id),
     );
-    assert_eq!(handed, expected, "the item, its lane, then the list's others");
+    assert_eq!(
+        handed, expected,
+        "the item, its lane, then the list's others"
+    );
     assert!(!handed.contains(&channel), "no channel beside it");
 
     let read = yard.read(&address).await;

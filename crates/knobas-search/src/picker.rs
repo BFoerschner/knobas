@@ -1460,7 +1460,8 @@ impl Picker {
         for (id, kind, source, title) in rows {
             push_name(&mut names, id, kind, source, title);
         }
-        *picker.held.write().expect("a new lock") = Arc::new(Held::new(names, Vec::new(), None, None));
+        *picker.held.write().expect("a new lock") =
+            Arc::new(Held::new(names, Vec::new(), None, None));
         picker
     }
 }

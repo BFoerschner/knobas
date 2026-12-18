@@ -798,7 +798,10 @@ async fn a_business_key_s_pieces_are_no_words_of_the_list() {
     }
     // The trace id's last piece is a word to `0100`, but the file's other
     // tests write it too: only this test's own piece is asked.
-    assert!(!listed(&pool, &piece).await, "{piece} is a piece of a value");
+    assert!(
+        !listed(&pool, &piece).await,
+        "{piece} is a piece of a value"
+    );
 }
 
 /// **The word list written before is read again**, behind the app's

@@ -1465,7 +1465,11 @@ fn check_rail_counts(
 fn drawn_pages<'d>(
     d: &'d crate::SourceDescriptor,
     items: &[crate::SyncItem],
-) -> Vec<(&'d str, Vec<crate::page::PageRecord>, Vec<crate::page::RecordCount>)> {
+) -> Vec<(
+    &'d str,
+    Vec<crate::page::PageRecord>,
+    Vec<crate::page::RecordCount>,
+)> {
     d.roles
         .iter()
         .filter_map(|claim| {
