@@ -548,8 +548,8 @@ button.tf-tl-name:hover { text-decoration: underline; text-underline-offset: 2px
 .tf-sbs-row.tf-sbs-err > :first-child { box-shadow: inset 3px 0 0 var(--err); }
 .tf-sbs-row.tf-sbs-warn .tf-sbs-span > i { background: var(--warn); }
 /* *Step by step*'s switches and panel (#2944). The switches are the toolbar's pill toggles, left; the keys strip keeps the
-   right end. The panel stands beside the table in a side panel's room, in view while the table scrolls, and below 900 px
-   it stacks under the table, as every side panel does. */
+   right end. The panel stands beside the table in a side panel's room, in view while the table scrolls, and stacks under
+   it where the block is too narrow for both (below). */
 .tf-sbs-bar > .tf-fchips { flex: none; }
 /* *Clock times* says *Began* to the millisecond, `12:59:40.500`: its column takes the room. */
 .tf-sbs-clocked :is(th, td).tf-sbs-began { width: max(116px, var(--sbs-t)); }
@@ -573,7 +573,10 @@ button.tf-tl-name:hover { text-decoration: underline; text-underline-offset: 2px
 .tf-sbs-pv .tf-vbs-v:not(.tf-chip) { display: inline; white-space: normal; overflow-wrap: anywhere; }
 .tf-sbs-pv .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
 .tf-sbs-was { font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@media (max-width: 900px) {
+/* By the block's own width, not the window's (#3091): the rail beside it is as wide as the reader drags it. *Step* is the
+   only column without a width, and from 910 px up it has over 120 px beside the panel at the default sizes, 115 with
+   *Clock times*. */
+@container vbs (max-width: 909px) {
   .tf-sbs-paneled { grid-template-columns: minmax(0, 1fr); }
   .tf-sbs-panel { position: static; max-height: none; overflow-y: visible; }
 }
