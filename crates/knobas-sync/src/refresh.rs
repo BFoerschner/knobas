@@ -358,13 +358,12 @@ async fn refresh_locked(
             // the accept, so the hold is still there for the run's own
             // tombstones. A walk that hands fewer than the hold's floor is
             // never held, and counts nothing (#3112).
-            let gone_kinds: Vec<String> = items
-                .iter()
-                .filter(|item| item.deleted)
-                .map(|item| item.kind.clone())
-                .collect();
-            let live_before = if gone_kinds.len() as u64 >= HOLD_AT_LEAST {
-                Some(live_per_kind(&mut **tx, source_id, &gone_kinds).await?)
+            let tombstones = || items.iter().filter(|item| item.deleted);
+            let live_before = if tombstones().count() as u64 >= HOLD_AT_LEAST {
+                let mut kinds: Vec<String> = tombstones().map(|item| item.kind.clone()).collect();
+                kinds.sort();
+                kinds.dedup();
+                Some(live_per_kind(&mut **tx, source_id, &kinds).await?)
             } else {
                 None
             };

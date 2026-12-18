@@ -42,8 +42,8 @@ struct Peek {
 struct Saw {
     /// A refresh that does not wait for the source's lock.
     refresh: RefreshOutcome,
-    /// Whether a direct write got the lock within 300 ms.
-    direct_write_landed: bool,
+    /// Whether a direct write waits for that lock.
+    direct_write_waits: bool,
     /// The live books, as committed.
     live: i64,
 }
@@ -166,12 +166,27 @@ impl Library {
             self,
             self.item("book", "written", false),
         );
-        let direct_write_landed = tokio::time::timeout(Duration::from_millis(300), write)
+        let mut outside = connector.connect().await.unwrap();
+        let waiting = async {
+            while !sqlx::query_scalar::<_, bool>(
+                "select exists (select 1 from pg_locks l join pg_database d on d.oid = l.database
+                                 where l.locktype = 'advisory' and not l.granted
+                                   and d.datname = current_database())",
+            )
+            .fetch_one(&mut outside)
             .await
-            .is_ok();
+            .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let direct_write_waits = tokio::select! {
+            _ = write => false,
+            () = waiting => true,
+        };
         Saw {
             refresh,
-            direct_write_landed,
+            direct_write_waits,
             live,
         }
     }
@@ -489,7 +504,7 @@ async fn while_a_run_goes_the_committed_mirror_is_the_one_it_found() {
         saw.lock().unwrap().take(),
         Some(Saw {
             refresh: RefreshOutcome::RunInFlight,
-            direct_write_landed: false,
+            direct_write_waits: true,
             live: 20,
         })
     );

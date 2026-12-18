@@ -1808,8 +1808,10 @@ fn state_of_run(
 /// Its own, deliberately: the application's five are the UI's, and a scheduler
 /// doing its bookkeeping -- opening a run row, closing it, writing health,
 /// reading status -- while six sources are mid-sync must not be competing for
-/// them. The *runs* take no pool connection at all (§10.6(c),
-/// [`RunConnections`]), so this pool is sized for bookkeeping, not for runs.
+/// them. The *runs* hold no pool connection (§10.6(c), [`RunConnections`]), so
+/// this pool is sized for bookkeeping, not for runs. A run borrows one for a
+/// single count once its adapter is done, and only where it may be held
+/// (`knobas_sync`'s tombstone hold, #3112).
 pub const SYNC_POOL_SIZE: u32 = 4;
 
 /// Runs allowed at once.
@@ -1820,8 +1822,8 @@ pub const SYNC_POOL_SIZE: u32 = 4;
 /// remote calls. Five, so three long Jira, Confluence or Gitea syncs cannot
 /// keep Kuma and TeamCity from polling; monitor polls can wait again only when
 /// five or more heavy sources sync at once (#1189). One shared pool, no lanes.
-/// It is not bounded by [`SYNC_POOL_SIZE`]: runs hold their own connections and
-/// leave the bookkeeping pool untouched by design rather than by arithmetic.
+/// It is not bounded by [`SYNC_POOL_SIZE`]: runs hold their own connections,
+/// and none waits on the network with one of the bookkeeping pool's.
 pub const SYNC_CONCURRENCY: usize = 5;
 
 /// How often the ticker looks for due sources, unless [`SchedulerTiming`]

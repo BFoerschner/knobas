@@ -48,12 +48,13 @@
 //! anonymous guest, with a `200` and a smaller listing; a whole walk on that
 //! answer sweeps what the guest cannot see, and an adapter that diffs a
 //! listing tombstones the rest. The engine's other guards do not see it,
-//! because a guest usually sees *something*. So before it commits, a run
-//! counts per kind what it would retire, the sweep's rows and the adapter's
-//! own new tombstones alike, and a run past [`HOLD_AT_LEAST`] and more than
+//! because a guest usually sees *something*. So before it commits, a run with
+//! at least [`HOLD_AT_LEAST`] tombstones counts per kind what it would retire,
+//! the sweep's rows and the adapter's own new tombstones alike (one with fewer
+//! cannot be held, and counts nothing, #3112), and a run past it and more than
 //! half of a kind's live items is rolled back as [`SyncError::Held`]. The
 //! reader accepts it once (`config::accept_tombstones`) and the next run
-//! goes through. A refresh under a parent (ADR-0047) is counted the same
+//! goes through. A refresh under a parent (ADR-0047) is judged the same
 //! way, since its walk may hand any number of tombstones; it honours an
 //! accept but leaves it for the run to spend.
 
@@ -276,7 +277,9 @@ fn check_source_id(id: &str) -> Result<(), SyncError> {
 /// outside the source's own namespace.
 ///
 /// A run **pins one pool connection for its whole duration**, which for a real
-/// adapter means for as long as the remote system takes to answer. A scheduler
+/// adapter means for as long as the remote system takes to answer. One that may
+/// be held (ten tombstones or more, #3112) borrows a second for one count, so
+/// `pool` needs room for two. A scheduler
 /// syncing many sources at once must cap its concurrency below the pool size
 /// (or hold a pool of its own), or the sync will starve the UI's queries.
 ///
@@ -389,10 +392,15 @@ pub async fn run_once(
 /// `tests/it/dedicated.rs` is what checks it, by measuring the pool from outside
 /// while a run is parked.
 ///
-/// `pool` is used for exactly one thing: the activity line, written **after**
+/// `pool` is used for two things. One is the activity line, written **after**
 /// the commit, when nothing is held. It is a single insert on a connection
 /// borrowed for microseconds, and it goes through `knobas_core::activity` so
-/// that this crate does not carry a second copy of the activity schema.
+/// that this crate does not carry a second copy of the activity schema. The
+/// other is one count before the commit, only for a run with at least
+/// [`HOLD_AT_LEAST`] tombstones (#3112): what was live before it, which its
+/// own transaction can no longer see. The adapter is done by then, so the
+/// connection waits on no network. A run that gets none fails. (Where a hold
+/// is kept, after the rollback, that goes through `pool` as well.)
 ///
 /// # Errors
 ///
@@ -1153,7 +1161,7 @@ pub(crate) enum Before<'a> {
 /// not among, so it can only make the hold more careful.
 ///
 /// Asked only where [`HOLD_AT_LEAST`] tombstones were handed or swept
-/// (#3112). The live items are counted for the kinds that reached it and for
+/// (#3112). A run counts the live items of the kinds that reached it and of
 /// no other, and a count that cannot be read fails the run: nothing goes
 /// through unjudged.
 pub(crate) async fn would_hold(
