@@ -2720,10 +2720,12 @@ async fn check_direct_actions(s: &dyn crate::Source, d: &crate::SourceDescriptor
 
 /// What an adapter promises for an action in
 /// [`compares_read`](crate::SourceDescriptor::compares_read) (#2966), held
-/// by a write: `save`, a form's queued *Save* of one such action, is sent as
-/// made against values its server does not hold, and has to come back
-/// [`SourceError::Moved`](crate::SourceError::Moved), its `base` every changed
-/// field's value now.
+/// by writes. `save` is a form's queued *Save* of one such action, made
+/// against the values the server holds now. It is sent once for each field it
+/// carries, that one field's value as read made up, and each has to come
+/// back [`SourceError::Moved`](crate::SourceError::Moved) with `base` the
+/// values `save` was read as. One field at a time, so an adapter that checks
+/// some fields and not others is caught.
 ///
 /// [`battery`] never performs a declared write, as it may run against a live
 /// server, so this is a call of its own, for a **test instance**: an adapter
@@ -2734,7 +2736,7 @@ async fn check_direct_actions(s: &dyn crate::Source, d: &crate::SourceDescriptor
 ///
 /// When the write queue would still hold `save` on the whole record (the
 /// action is not in `compares_read`, or `save` names no value as read for a
-/// field it sets), or when the source answers anything but `Moved`.
+/// field it sets), or when the source answers any of them another way.
 pub async fn refuses_a_moved_save(source: &dyn crate::Source, save: crate::WriteOp) {
     let d = source.descriptor();
     assert_eq!(
@@ -2743,38 +2745,29 @@ pub async fn refuses_a_moved_save(source: &dyn crate::Source, save: crate::Write
         "{save:?} is no save whose values as read the descriptor says it compares ({:?})",
         d.compares_read
     );
-    let mut read = save.values_as_read().unwrap_or_default();
-    for value in read.values_mut() {
-        value.push_str(" (a value the contract check made up)");
-    }
-    let crate::WriteOp::SourceAction {
-        entity,
-        id,
-        mut fields,
-    } = save
-    else {
-        unreachable!("only a source action compares its values as read");
-    };
-    fields.insert(crate::READ_FIELD.to_owned(), crate::read_field(&read));
-    let answered = source
-        .write(crate::WriteOp::SourceAction {
-            entity,
-            id: id.clone(),
-            fields,
-        })
-        .await;
-    let Err(crate::SourceError::Moved { base, .. }) = answered else {
-        panic!(
-            "descriptor.compares_read names {id:?}, and a save made against values the source \
-             does not hold must be refused with SourceError::Moved, got {answered:?}"
+    let held = save.values_as_read().unwrap_or_default();
+    for field in held.keys() {
+        let mut read = held.clone();
+        read.insert(field.clone(), "a value the contract check made up".into());
+        let mut moved = save.clone();
+        if let crate::WriteOp::SourceAction { fields, .. } = &mut moved {
+            fields.insert(crate::READ_FIELD.to_owned(), crate::read_field(&read));
+        }
+        let answered = source.write(moved).await;
+        let Err(crate::SourceError::Moved { base, .. }) = answered else {
+            panic!(
+                "a save whose field {field:?} the source holds as neither the value read nor the \
+                 one to store must be refused with SourceError::Moved, as \
+                 descriptor.compares_read promises, got {answered:?}"
+            );
+        };
+        let now: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&base).unwrap_or_default();
+        assert_eq!(
+            now, held,
+            "the base of a save refused over {field:?} must hold every changed field's value now"
         );
-    };
-    let now: std::collections::BTreeMap<String, String> =
-        serde_json::from_str(&base).unwrap_or_default();
-    assert!(
-        now.keys().eq(read.keys()) && now.iter().all(|(field, value)| read[field] != *value),
-        "the base of a moved {id:?} must hold every changed field's value now, got {base:?}"
-    );
+    }
 }
 
 /// The data half of the role check (#1199, ADR-0028), held to a corpus that
@@ -4296,6 +4289,14 @@ mod tests {
         ComparesReadOfAnActionItDoesNotDeclare,
         /// The same, naming `add_label` twice (clause 58).
         ComparesReadOfOneActionTwice,
+        /// Declares the source action `save_thing` as comparing the values
+        /// as read, over a thing whose speed is 25 and mode steady, and does
+        /// (#2966).
+        ComparesASave,
+        /// The same, but looks at the speed alone.
+        ComparesOneFieldOfASave,
+        /// The same, but stores whatever it is handed.
+        ComparesNoFieldOfASave,
         /// Opens its tickets on its page, whose view it never answers.
         OpensItsTicketsWhereItAnswersNoPage,
         /// Claims `test:thing` with a page whose first address answers two
@@ -5012,6 +5013,9 @@ mod tests {
                     | Behavior::DrawsAFormWithProposalDismissingUnknownKey
                     | Behavior::ComparesReadOfAnActionItDoesNotDeclare
                     | Behavior::ComparesReadOfOneActionTwice
+                    | Behavior::ComparesASave
+                    | Behavior::ComparesOneFieldOfASave
+                    | Behavior::ComparesNoFieldOfASave
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction => {
                         vec!["source_action".into()]
@@ -5030,6 +5034,9 @@ mod tests {
                     | Behavior::ComparesReadOfOneActionTwice
                     | Behavior::SourceActionsWithoutTheOp => vec!["add_label".into()],
                     Behavior::RepeatsASourceAction => vec!["add_label".into(), "add_label".into()],
+                    Behavior::ComparesASave
+                    | Behavior::ComparesOneFieldOfASave
+                    | Behavior::ComparesNoFieldOfASave => vec!["save_thing".into()],
                     Behavior::DrawsAFormOnATab
                     | Behavior::DrawsAFormWithProposal
                     | Behavior::DrawsAFormWithProposedWithoutProposal
@@ -5061,6 +5068,9 @@ mod tests {
                     Behavior::ComparesReadOfOneActionTwice => {
                         vec!["add_label".into(), "add_label".into()]
                     }
+                    Behavior::ComparesASave
+                    | Behavior::ComparesOneFieldOfASave
+                    | Behavior::ComparesNoFieldOfASave => vec!["save_thing".into()],
                     _ => Vec::new(),
                 },
                 direct_actions: match self.behavior {
@@ -6667,6 +6677,23 @@ mod tests {
                 // every op it knows, and refusing the undeclared ones is what
                 // this adapter is otherwise required to do.
                 unreachable!("battery must not perform a write the descriptor declares");
+            }
+            if let WriteOp::SourceAction { id, .. } = &op
+                && id == "save_thing"
+                && matches!(
+                    self.behavior,
+                    Behavior::ComparesASave
+                        | Behavior::ComparesOneFieldOfASave
+                        | Behavior::ComparesNoFieldOfASave
+                )
+            {
+                let moved = op.moved_since_read(|field| match (field, self.behavior) {
+                    (_, Behavior::ComparesNoFieldOfASave) => None,
+                    ("speed", _) => Some(("Speed", "25".to_owned())),
+                    ("mode", Behavior::ComparesASave) => Some(("Mode", "steady".to_owned())),
+                    _ => None,
+                });
+                return moved.map_or_else(|| Ok(crate::WriteReceipt::none()), Err);
             }
             if self.behavior == Behavior::AcceptsUndeclaredWrite
                 || self.behavior == Behavior::PerformsAnUndeclaredSourceAction
@@ -9342,6 +9369,51 @@ mod tests {
             fault: Fault::None,
             behavior,
         })
+    }
+
+    /// A *Save* of the thing's speed and mode, made against what it holds.
+    fn save_thing() -> WriteOp {
+        WriteOp::SourceAction {
+            entity: "test:thing".into(),
+            id: "save_thing".into(),
+            fields: [
+                ("speed".to_owned(), "30".to_owned()),
+                ("mode".to_owned(), "rush".to_owned()),
+                (
+                    crate::READ_FIELD.to_owned(),
+                    r#"{"mode":"steady","speed":"25"}"#.to_owned(),
+                ),
+            ]
+            .into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_adapter_that_compares_every_field_refuses_a_moved_save() {
+        super::refuses_a_moved_save(&*source(Behavior::ComparesASave), save_thing()).await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a save whose field \"mode\" the source holds as neither")]
+    async fn an_adapter_that_compares_one_field_of_two_is_caught() {
+        super::refuses_a_moved_save(&*source(Behavior::ComparesOneFieldOfASave), save_thing())
+            .await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "must be refused with SourceError::Moved")]
+    async fn an_adapter_that_compares_nothing_is_caught() {
+        super::refuses_a_moved_save(&*source(Behavior::ComparesNoFieldOfASave), save_thing()).await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "is no save whose values as read the descriptor says it compares")]
+    async fn an_adapter_that_declares_no_compared_save_is_not_asked() {
+        super::refuses_a_moved_save(
+            &*source(Behavior::PerformsAnUndeclaredDirectAction),
+            save_thing(),
+        )
+        .await;
     }
 
     #[tokio::test]

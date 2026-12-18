@@ -150,6 +150,10 @@ struct Fake {
     /// [`SourceError::Moved`] with this version and its text, as Gitea's
     /// `sha` check answers a stale base.
     file_at: Arc<Mutex<Option<String>>>,
+    /// Whether the source built compares no save's values as read, though
+    /// the registry's template says its adapter does (#2966): one built
+    /// before its adapter was updated.
+    compares_none: Arc<Mutex<bool>>,
     /// A door for some targets only, and which of their writes reached it;
     /// see [`Doors`].
     doors: Arc<Mutex<Doors>>,
@@ -171,7 +175,11 @@ impl Source for Fake {
     }
 
     fn descriptor(&self) -> SourceDescriptor {
-        fake_descriptor(&self.id)
+        let mut descriptor = fake_descriptor(&self.id);
+        if *self.compares_none.lock().unwrap() {
+            descriptor.compares_read.clear();
+        }
+        descriptor
     }
 
     async fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
@@ -369,6 +377,7 @@ struct FakeRegistry {
     receipt: Arc<Mutex<Option<String>>>,
     interrupt: Arc<Mutex<Option<Interrupt>>>,
     file_at: Arc<Mutex<Option<String>>>,
+    compares_none: Arc<Mutex<bool>>,
     doors: Arc<Mutex<Doors>>,
     pool: sqlx::PgPool,
 }
@@ -388,6 +397,7 @@ impl AdapterRegistry for FakeRegistry {
             receipt: Arc::clone(&self.receipt),
             interrupt: Arc::clone(&self.interrupt),
             file_at: Arc::clone(&self.file_at),
+            compares_none: Arc::clone(&self.compares_none),
             doors: Arc::clone(&self.doors),
             pool: self.pool.clone(),
         }))
@@ -581,6 +591,7 @@ struct Harness {
     receipt: Arc<Mutex<Option<String>>>,
     interrupt: Arc<Mutex<Option<Interrupt>>>,
     file_at: Arc<Mutex<Option<String>>>,
+    compares_none: Arc<Mutex<bool>>,
     doors: Arc<Mutex<Doors>>,
     source: String,
 }
@@ -950,6 +961,7 @@ async fn harness() -> Harness {
     let receipt = Arc::new(Mutex::new(None));
     let interrupt = Arc::new(Mutex::new(None));
     let file_at = Arc::new(Mutex::new(None));
+    let compares_none = Arc::new(Mutex::new(false));
     let doors = Arc::new(Mutex::new(Doors::default()));
     let events = Arc::new(Recorder::default());
     let locked_with: LockedWith = Arc::new(Mutex::new(None));
@@ -966,6 +978,7 @@ async fn harness() -> Harness {
                 receipt: Arc::clone(&receipt),
                 interrupt: Arc::clone(&interrupt),
                 file_at: Arc::clone(&file_at),
+                compares_none: Arc::clone(&compares_none),
                 doors: Arc::clone(&doors),
                 pool,
             }),
@@ -988,6 +1001,7 @@ async fn harness() -> Harness {
         receipt,
         interrupt,
         file_at,
+        compares_none,
         doors,
         source,
     }
@@ -1983,6 +1997,29 @@ async fn a_declared_save_whose_target_left_the_mirror_is_held() {
     let held = h.reload(save.id).await;
     assert_eq!(held.state, WriteState::Held, "{held:?}");
     assert_eq!(held.held_snapshot.unwrap()["live"], false);
+    assert!(h.delivered().is_empty());
+}
+
+/// #2966: the flush asks the source it is about to send to. One built
+/// before its adapter was updated compares nothing, whatever the updated
+/// adapter's descriptor says, so a save queued by that descriptor is held
+/// rather than stored over the change.
+#[tokio::test]
+async fn a_save_is_held_by_what_the_source_it_is_sent_to_declares() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-i", "Feeder lane").await;
+    let save = flusher::queue(&h.deps, &h.source, save_speed(&lane, "25", "30"))
+        .await
+        .unwrap();
+    assert_eq!(
+        save.target_snapshot,
+        serde_json::json!({ "op": "source_action", "live": true }),
+        "queued by the template, which compares it"
+    );
+    *h.compares_none.lock().unwrap() = true;
+    h.mirror("lane-2966-i", "Feeder lane, resurfaced").await;
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+    assert_eq!(h.reload(save.id).await.state, WriteState::Held);
     assert!(h.delivered().is_empty());
 }
 

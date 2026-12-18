@@ -887,22 +887,20 @@ async fn template(
 }
 
 /// The op's target as the mirror holds it now, projected by the shape
-/// [`WriteOp::projection`] answers: its delivery's, or liveness for a form's
-/// *Save* whose adapter compares the values as read (#2966). The snapshot a queued write is taken with and the value a
-/// held one is compared against. With it, the declared paths the projection
-/// read, which the comparison reads again ([`store::same_target`]).
+/// [`WriteOp::projection`] answers for a source that declares `descriptor`:
+/// the op's delivery's, or liveness for a form's *Save* whose adapter
+/// compares the values as read (#2966). The snapshot a queued write is taken
+/// with and the value a held one is compared against. With it, the declared
+/// paths the projection read, which the comparison reads again
+/// ([`store::same_target`]).
 async fn project_now(
     deps: &SchedulerDeps,
     op: &WriteOp,
     entity: &EntityRef,
     payload: &serde_json::Value,
+    descriptor: Option<&SourceDescriptor>,
 ) -> Result<(serde_json::Value, Option<KindPaths>), FlushError> {
-    // Only such a save asks what its adapter declares.
-    let descriptor = match op.values_as_read() {
-        Some(_) => template(deps, entity).await?,
-        None => None,
-    };
-    let shape = op.projection(descriptor.as_ref());
+    let shape = op.projection(descriptor);
     let target = store::target_of(&deps.pool, entity).await?;
     let paths = declared_paths(deps, entity, shape, target.as_ref()).await?;
     let projected = store::project(
@@ -935,7 +933,13 @@ async fn snapshot(
     if let Some(address) = op.address() {
         return Ok(address_snapshot(deps, op, entity, &address).await);
     }
-    let (mut snapshot, _) = project_now(deps, op, entity, payload).await?;
+    // No source is built to queue a write, so its template says what it
+    // compares; only a save with its values as read asks.
+    let template = match op.values_as_read() {
+        Some(_) => template(deps, entity).await?,
+        None => None,
+    };
+    let (mut snapshot, _) = project_now(deps, op, entity, payload, template.as_ref()).await?;
     if op.delivery().projection.reads_declared_status() {
         let mut after = store::statuses_on_their_way(&deps.pool, entity, amended).await?;
         after.extend(ahead.iter().copied().filter_map(store::status_of));
@@ -1071,7 +1075,13 @@ async fn attempt(
     // (#2749, ADR-0066): the mirror holds no record of an address, so there
     // is nothing to compare, and it is never held for a changed target.
     if op.address().is_none() {
-        let (current, paths) = project_now(deps, &op, &entity, &write.payload).await?;
+        // What the source about to be sent to declares, not the registry's
+        // template: an adapter updated since this flush built its source may
+        // compare values the older one stores over (#2966). Where the two
+        // disagree the projections differ, and the write is held.
+        let built = source.descriptor();
+        let (current, paths) =
+            project_now(deps, &op, &entity, &write.payload, Some(&built)).await?;
         if !store::same_target(&write.target_snapshot, &current, paths.as_ref()) {
             if let Some(held) = store::hold(&deps.pool, write.id, current).await? {
                 announce(deps, "held", &held).await;

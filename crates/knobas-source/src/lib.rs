@@ -1582,8 +1582,9 @@ pub enum WriteOp {
     /// act on is promoted to a variant of its own, in a §10.8 entry.
     ///
     /// Hold detection takes the whole mirrored record: knobas cannot know
-    /// what the action overwrites, so any change to the target holds it. A
-    /// resend is not harmless for the same reason, so a write sent once and
+    /// what the action overwrites, so any change to the target holds it, but
+    /// for a form's *Save* whose adapter declares that it compares the values
+    /// as read ([`WriteOp::projection`], #2966). A resend is not harmless for the same reason, so a write sent once and
     /// unanswered is held for a person. A form's queued *Save* also carries
     /// each changed field's value as read under [`READ_FIELD`] (#2935), so
     /// the adapter, which reads the source and not the mirror, refuses one
