@@ -5,6 +5,7 @@ import type { WriteAsk } from "../../ipc/entity";
 import { credentialSaved } from "../../shell/credential-saved.svelte";
 import { sourceRoles } from "../roles.svelte";
 import { askReach, forgetReach, moveRefusal, reachOf, setReachClock, type ReachKey } from "./reach.svelte";
+import { waitFor } from "../../shell/test-wait";
 
 const ticket = (key: string, over: Partial<ReachKey> = {}): ReachKey => ({
   entity_id: `jira:${key}`,
@@ -54,7 +55,7 @@ test("a saved credential asks a ticket's move grant again on its next ask (#2712
   const grantsRead = vi.fn(async (asks: WriteAsk[]) => (reason === null ? [] : asks.map((ask) => ({ ...ask, reason: reason! }))));
   const { read } = port();
   await askReach(ticket("PAY-1"), "press", read, grantsRead);
-  await vi.waitFor(() => expect(moveRefusal("jira:PAY-1")).toBe(reason));
+  await waitFor(() => expect(moveRefusal("jira:PAY-1")).toBe(reason));
   await askReach(ticket("PAY-1"), "press", read, grantsRead);
   expect(grantsRead, "once a session while the credential stands").toHaveBeenCalledTimes(1);
 
@@ -62,7 +63,7 @@ test("a saved credential asks a ticket's move grant again on its next ask (#2712
   credentialSaved();
   await askReach(ticket("PAY-1"), "press", read, grantsRead);
   expect(grantsRead).toHaveBeenCalledTimes(2);
-  await vi.waitFor(() => expect(moveRefusal("jira:PAY-1")).toBeNull());
+  await waitFor(() => expect(moveRefusal("jira:PAY-1")).toBeNull());
 });
 
 test("a grant asked before a credential was saved and answered after the new one lands nothing (#2712)", async () => {
@@ -74,7 +75,7 @@ test("a grant asked before a credential was saved and answered after the new one
   await askReach(ticket("PAY-1"), "press", read, grantsRead);
   expect(grantsRead).toHaveBeenCalledTimes(2);
   pending[1]!([]);
-  await vi.waitFor(() => expect(moveRefusal("jira:PAY-1")).toBeNull());
+  await waitFor(() => expect(moveRefusal("jira:PAY-1")).toBeNull());
   pending[0]!([{ entity: "jira:PAY-1", op: "transition", reason: "No account" }]);
   await Promise.resolve();
   await Promise.resolve();
