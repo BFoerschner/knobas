@@ -290,6 +290,10 @@ export const valuesGrid = Object.assign(
       if (!found) throw new Error("no grid is drawn");
       return found;
     },
+    /** How many columns the grid says it has to a screen reader, the names' too, however many are drawn (#2868). */
+    count: (): number => Number(valuesGrid.element()?.getAttribute("aria-colcount")),
+    /** The column each drawn header stands in, as a screen reader counts them. */
+    places: (): number[] => [...(valuesGrid.element()?.querySelectorAll("thead th") ?? [])].map((header) => Number(header.getAttribute("aria-colindex"))),
     /** The row of `name`, and its cells' words. */
     row: (name: string): string[] => {
       const found = valuesGrid().rows.find((row) => row.name === name);
@@ -299,12 +303,11 @@ export const valuesGrid = Object.assign(
     /** The cell of `name` under the column headed `column`, as drawn. */
     cell: (name: string, column: string): HTMLTableCellElement => {
       const grid = valuesGrid.element();
-      const at = [...(grid?.querySelectorAll("thead th") ?? [])].findIndex((header) => text(header) === column) - 1;
+      const at = Number([...(grid?.querySelectorAll("thead th") ?? [])].find((header) => text(header) === column)?.getAttribute("aria-colindex"));
       const row = [...(grid?.querySelectorAll("tbody tr") ?? [])].find((row) => text(row.querySelector("th")?.children[0]) === name);
-      let place = 0;
-      for (const cell of row?.querySelectorAll<HTMLTableCellElement>("td") ?? []) {
-        if (at >= place && at < place + cell.colSpan) return cell;
-        place += cell.colSpan;
+      for (const cell of row?.querySelectorAll<HTMLTableCellElement>("td[aria-colindex]") ?? []) {
+        const first = Number(cell.getAttribute("aria-colindex"));
+        if (at >= first && at < first + cell.colSpan) return cell;
       }
       throw new Error(`no cell of ${name} under ${column}`);
     },

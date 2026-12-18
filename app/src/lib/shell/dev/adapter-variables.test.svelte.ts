@@ -172,11 +172,11 @@ test("a grid at its end that loses a column keeps the others where they are", as
     fakeClock();
     let many = 40;
     await openSliding(() => sliding(500, many--), viewPicked("grid"));
-    await until(() => valuesGrid().columns.length === 42, "the grid never drew");
+    await until(() => valuesGrid.count() === 42, "the grid never drew");
     const opened = left;
     expect(opened).toBe(end());
     await advanceWatch(2_000);
-    await until(() => valuesGrid().columns.length === 41, "the next read never landed");
+    await until(() => valuesGrid.count() === 41, "the next read never landed");
     expect(left).toBe(opened - 104);
     expect(left).toBe(end());
   } finally {
