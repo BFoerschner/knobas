@@ -165,12 +165,9 @@ fn comments_of(
 /// The identity behind `@me`: the one place "who am I" lives
 /// (`knobas_search::Vocabulary`), as the inbox reads it.
 async fn identity(pool: &PgPool) -> Result<Vec<String>, IpcError> {
-    Ok(
-        knobas_search::Vocabulary::load(pool, knobas_search::KindCatalog::default())
-            .await
-            .map_err(IpcError::internal)?
-            .identity,
-    )
+    knobas_search::identity(pool)
+        .await
+        .map_err(IpcError::internal)
 }
 
 /// The thread of `entity_id`: its comments in the source's order, oldest

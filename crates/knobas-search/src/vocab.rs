@@ -1,8 +1,7 @@
 //! What the grammar parses *against*.
 //!
-//! [`parse`] on its own cannot tell `in:ji` from `in:nope`, `type:build` from
-//! `type:hypervisor`, or `@me` from a stranger: all three depend on what this
-//! installation is actually configured with. That knowledge is collected here,
+//! [`parse`] on its own cannot tell `in:ji` from `in:nope`, or `@me` from a
+//! stranger: both depend on what this installation is actually configured with. That knowledge is collected here,
 //! once per query, so the parser stays pure and testable.
 //!
 //! Three things live in a [`Vocabulary`]:
@@ -16,6 +15,7 @@
 //! [`parse`]: crate::query::parse
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use knobas_core::payload::{Declarations, KindPaths};
 use knobas_source::{KindInfo, SourceDescriptor};
@@ -160,12 +160,25 @@ struct SourceConfigRow {
     username: Option<String>,
 }
 
+/// The identity behind `@me`, and nothing else a [`Vocabulary`] holds: for a
+/// read that names no kind and parses no query, and so has no adapter's words
+/// to hand over (#2931).
+///
+/// # Errors
+///
+/// [`SearchError::Db`] if the configuration cannot be read.
+pub async fn identity(pool: &PgPool) -> Result<Vec<String>, SearchError> {
+    Ok(Vocabulary::load(pool, KindCatalog::default())
+        .await?
+        .identity)
+}
+
 impl Vocabulary {
     /// Read the configured sources and the identity behind `@me`.
     ///
     /// The [`KindCatalog`] is passed in rather than loaded: it comes from the
-    /// compiled-in adapters, not from the database, and the caller is the one
-    /// that has the registry (open question **E-Q2**).
+    /// adapters, not from the database, and the caller is the one that has
+    /// their descriptors ([`crate::Searcher::with_payload_paths`]).
     ///
     /// A **disabled** source is in the list and carries `enabled: false`
     /// (issues #200, #202). `in:ji` still stops resolving to it and the token is
@@ -409,50 +422,39 @@ const MONOGRAM_PAD: char = '·';
 ///
 /// Spec §3a is explicit that this comes from the adapter's
 /// `SourceDescriptor::entity_kinds`, so that adding a source needs no change in
-/// search or in the UI. A kind no compiled-in adapter declares -- an older
-/// mirror, a disabled adapter, a source added by a plugin -- still has to be
-/// grouped, labelled and chipped, so everything is *derivable* and declared
-/// metadata merely wins where it exists.
+/// search or in the UI. A kind no loaded adapter declares -- an older mirror,
+/// an adapter refused at load -- still has to be grouped, labelled and
+/// chipped, so everything is *derivable* and declared metadata merely wins
+/// where it exists.
+///
+/// **Words, and nothing else** (ruled on #2931): kinds are open, so a kind
+/// missing here is not a kind that does not exist, and the grammar reads
+/// `type:` and `kind:` without asking.
 #[derive(Debug, Clone)]
 pub struct KindCatalog {
-    /// `BTreeMap` rather than `HashMap`: [`Self::declared_kinds`] feeds chips
-    /// and generated SQL, and both want a stable order.
-    declared: BTreeMap<String, KindInfo>,
+    /// Shared, because every query's vocabulary takes a copy of the catalog.
+    declared: Arc<BTreeMap<String, KindInfo>>,
     /// The kinds knobas **owns**, which no descriptor declares.
     ///
-    /// Separate from `declared` rather than merged into it, and that is the
-    /// whole shape of the seam. Two reasons, and both are load-bearing:
-    ///
-    /// * [`Self::is_empty`] means *"nothing has told me what kinds exist"* --
-    ///   the E-Q2 state the product ships in. Owned kinds are compiled in and
-    ///   are always here, so folding them into `declared` would make the
-    ///   catalog claim to have been told, and `type:hypervisor` would start
-    ///   being reported as unknown while nothing had wired the registry
-    ///   through.
-    /// * a descriptor must not be able to claim one. Merged, "first
-    ///   declaration wins" would hand `note` to whichever adapter declared it
-    ///   first; kept apart, [`Self::info`] can prefer the owner.
-    owned: BTreeMap<String, KindInfo>,
+    /// Separate from `declared` because a descriptor must not be able to claim
+    /// one. Merged, "first declaration wins" would hand `note` to whichever
+    /// adapter declared it first; kept apart, [`Self::info`] can prefer the
+    /// owner.
+    owned: Arc<BTreeMap<String, KindInfo>>,
 }
 
 impl Default for KindCatalog {
-    /// The honest default while nothing wires the adapter registry through
-    /// (**E-Q2**): no descriptor has spoken, and knobas' own kinds are still
-    /// knobas'.
+    /// No descriptor has spoken, and knobas' own kinds are still knobas'.
     fn default() -> Self {
-        Self {
-            declared: BTreeMap::new(),
-            owned: owned_kinds(),
-        }
+        Self::of([])
     }
 }
 
 impl KindCatalog {
-    /// Build a catalog from what the compiled-in adapters declare, plus what
-    /// knobas owns.
+    /// Build a catalog from what the adapters declare, plus what knobas owns.
     ///
-    /// First declaration of a kind wins, so the result does not depend on how
-    /// a registry happens to order two adapters that both emit `"ticket"`.
+    /// First declaration of a kind wins, in the registry's order, which is the
+    /// answer the front's `KindRegistry.info` gives for the same kind.
     ///
     /// A descriptor that declares a kind knobas owns is **ignored for that
     /// kind** -- see [`Self::owned`]. It is not an error here: refusing an
@@ -462,17 +464,23 @@ impl KindCatalog {
     ///
     /// [`Self::owned`]: KindCatalog
     pub fn from_descriptors(descriptors: impl IntoIterator<Item = SourceDescriptor>) -> Self {
+        Self::of(descriptors.into_iter().flat_map(|d| d.entity_kinds))
+    }
+
+    /// [`Self::from_descriptors`], from the kinds alone, in the descriptors'
+    /// order.
+    pub(crate) fn of(kinds: impl IntoIterator<Item = KindInfo>) -> Self {
         let owned = owned_kinds();
         let mut declared: BTreeMap<String, KindInfo> = BTreeMap::new();
-        for descriptor in descriptors {
-            for kind in descriptor.entity_kinds {
-                if owned.contains_key(&kind.id) {
-                    continue;
-                }
+        for kind in kinds {
+            if !owned.contains_key(&kind.id) {
                 declared.entry(kind.id.clone()).or_insert(kind);
             }
         }
-        Self { declared, owned }
+        Self {
+            declared: Arc::new(declared),
+            owned: Arc::new(owned),
+        }
     }
 
     /// Display metadata for one kind: knobas' own if it owns the kind, the
@@ -490,71 +498,21 @@ impl KindCatalog {
             .unwrap_or_else(|| derive_kind_info(kind))
     }
 
-    /// The kinds knobas owns rather than mirrors, in a stable order.
-    #[must_use]
-    pub fn owned_kinds(&self) -> Vec<String> {
-        self.owned.keys().cloned().collect()
-    }
-
-    /// Whether this catalog knows the kind at all -- declared by an adapter, or
-    /// owned by knobas.
-    ///
-    /// This is what the grammar disambiguates on: `type:note` is a kind filter
-    /// because knobas owns notes, even though no descriptor mentions them.
-    #[must_use]
-    pub fn is_known(&self, kind: &str) -> bool {
-        self.owned.contains_key(kind)
-            || launcher_kind(kind).is_some()
-            || self.declared.contains_key(kind)
-    }
-
-    /// Every kind a compiled-in adapter declares, in a stable order.
-    #[must_use]
-    pub fn declared_kinds(&self) -> Vec<String> {
-        self.declared.keys().cloned().collect()
-    }
-
-    /// Whether any **adapter** has told this catalog what kinds it emits.
-    ///
-    /// An empty catalog is **not** the statement "there are no kinds"; it is
-    /// knobas not yet knowing what kinds sources have, because nothing wires
-    /// the adapter registry through until stream F's `list_adapters` (open
-    /// question **E-Q2**). Callers that disambiguate on [`Self::is_known`] have
-    /// to check this first, or they will read "I have not been told" as "no".
-    ///
-    /// Owned kinds are deliberately *not* counted. They are compiled in, so
-    /// they are here in every catalog including the default one -- and a
-    /// predicate that they made non-empty would answer "I have been told"
-    /// before anybody had said anything.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.declared.is_empty()
-    }
-
-    /// Whether an **adapter** declared this kind.
-    ///
-    /// Deliberately narrower than [`Self::is_known`]: a kind knobas owns is
-    /// declared by nobody, which is the whole of story 21, and a predicate that
-    /// blurred the two would make "no descriptor declares it" untestable. The
-    /// grammar wants `is_known`; this is for anything asking about descriptors.
-    #[must_use]
-    pub fn is_declared(&self, kind: &str) -> bool {
-        self.declared.contains_key(kind)
-    }
-
     /// A catalog that declares these kind ids with derived metadata.
     ///
-    /// For tests and for the `KindCatalog::default()` path: it makes
-    /// `type:build` resolve without inventing a descriptor around it.
+    /// For tests that want declared kinds without inventing descriptors
+    /// around them.
     #[cfg(any(test, feature = "test-util"))]
     #[must_use]
     pub fn from_kinds<'a>(kinds: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
-            declared: kinds
-                .into_iter()
-                .map(|kind| (kind.to_owned(), derive_kind_info(kind)))
-                .collect(),
-            owned: owned_kinds(),
+            declared: Arc::new(
+                kinds
+                    .into_iter()
+                    .map(|kind| (kind.to_owned(), derive_kind_info(kind)))
+                    .collect(),
+            ),
+            owned: Arc::new(owned_kinds()),
         }
     }
 }
