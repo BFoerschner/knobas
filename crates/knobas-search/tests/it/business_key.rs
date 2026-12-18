@@ -864,3 +864,73 @@ async fn the_word_list_written_before_is_read_again() {
         "nothing left to read"
     );
 }
+
+/// **A run under way as the word list is emptied loses no word**: a run
+/// writes in one transaction, and a word the list already held it did not
+/// write again. Emptied under it, the list would lack that word, and the
+/// fill, which does not see the run's new item before it commits, would
+/// mark the list whole without it. So the emptying waits for the run.
+#[tokio::test]
+async fn a_run_under_way_as_the_list_is_emptied_loses_no_word() {
+    let pool = knobas_db::test_util::scratch_database("business_key_word_list_run")
+        .await
+        .pool(4)
+        .await
+        .expect("a pool on the scratch database");
+    let s = source("word-list-run");
+    keyed(&pool, &s).await;
+    // A word only the run's item says, in the list from before.
+    let word = "qzunderway";
+    sqlx::query("insert into sync.word (word) values ($1)")
+        .bind(word)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("delete from sync.word_keys_whole")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // The run: its item written, not yet committed.
+    let mut run = pool.begin().await.unwrap();
+    let id = format!("{s}:P-2");
+    sqlx::query("insert into knobas.entity (id, kind) values ($1, 'process')")
+        .bind(&id)
+        .execute(&mut *run)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into sync.item (entity_id, source_id, kind, title, body_text, payload)
+         values ($1, $2, 'process', $3, '', '{}'::jsonb)",
+    )
+    .bind(&id)
+    .bind(&s)
+    .bind(word)
+    .execute(&mut *run)
+    .await
+    .unwrap();
+
+    let fill = tokio::spawn({
+        let pool = pool.clone();
+        async move { knobas_core::word_list::fill(&pool).await }
+    });
+    // Until the fill waits for the run, or has ended without waiting.
+    loop {
+        let waits: bool = sqlx::query_scalar(
+            "select exists (select from pg_locks
+              where not granted and relation = 'sync.word'::regclass
+                and database = (select oid from pg_database where datname = current_database()))",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if waits || fill.is_finished() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    run.commit().await.unwrap();
+    fill.await.unwrap().unwrap();
+    assert!(knobas_core::word_list::whole(&pool).await.unwrap());
+    assert!(listed(&pool, word).await, "the run's word is listed");
+}

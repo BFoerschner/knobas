@@ -31,7 +31,8 @@
 --   since. A mirror that holds nothing yet is marked at once.
 -- * **`sync.words_anew()`**: where that row is missing, empties the list,
 --   unmarks it (`sync.word_whole`, `sync.word_filled_to`) and marks the
---   row, in one transaction. `knobas_core::word_list::fill` calls it first,
+--   row, in one transaction, once no run that wrote a word is under way
+--   (a lock on `sync.word`). `knobas_core::word_list::fill` calls it first,
 --   behind the app, and then reads every item again as it read them after
 --   `0100`. `0100` keeps no count of who holds a word, so a piece cannot be
 --   taken out alone. Until the fill marks the list whole again the launcher
@@ -82,6 +83,9 @@ begin
   if exists (select from sync.word_keys_whole) then
     return false;
   end if;
+  -- A run under way wrote no word the list already held, and its items are
+  -- not yet the fill's to see: wait for it, so its words are read after.
+  lock table sync.word in share row exclusive mode;
   delete from sync.word;
   delete from sync.word_whole;
   delete from sync.word_filled_to;
