@@ -377,7 +377,7 @@ function readScope(marks: ScopeMarks | null): Item[] {
 
 /** *Mark as read* or *Mark as unread* on an item of an adapter page's list (#3020); nothing on one that can't be read. */
 function readItem(marked: ItemMarked | undefined): Item[] {
-  return marked === undefined ? [] : [{ id: marked.read ? "unread" : "read", label: marked.read ? "Mark as unread" : "Mark as read", act: { do: "run", run: () => marked.turn() } }];
+  return marked === undefined ? [] : [{ id: marked.read ? "unread" : "read", label: marked.read ? "Mark as unread" : "Mark as read", act: { do: "run", run: () => marked.toggle() } }];
 }
 
 /** *Mark 3 runs as read*, *Mark 1 run as read*: N the red and blue of `pipelines`; nothing at none (#2527, #2543, #2575). */
@@ -654,12 +654,12 @@ function thingEntries(thing: Thing, ctx: MenuContext, facts: MenuFacts): Entry[]
     case "scope": {
       // A rail scope that is a parent (#2753): how long its finished items stay, set in the shell's dialog.
       const keep = thing.keep;
-      return grouped(readScope(thing.marks ?? null), keep === null ? [] : [{ id: "keep", label: "Keep finished…", act: { do: "run", run: () => keep() } }], [
+      return grouped([...readScope(thing.marks ?? null), ...(keep === null ? [] : [{ id: "keep", label: "Keep finished…", act: { do: "run", run: () => keep() } } satisfies Item])], [
         { id: "copy-name", label: "Copy name", act: { do: "copy", text: thing.label, said: "Copied the name" } },
       ]);
     }
     case "page-entry":
-      return grouped(open(thing.hash, ctx), [{ id: "read-all", label: "Mark all as read", act: { do: "run", run: () => thing.mark() } }]);
+      return [...open(thing.hash, ctx), { id: "read-all", label: "Mark all as read", act: { do: "run", run: () => thing.mark() } }];
     case "test":
       return [{ id: "copy-name", label: "Copy name", hint: thing.name, act: { do: "copy", text: thing.name, said: "Copied the test's name" } }];
     case "web": {

@@ -108,7 +108,7 @@
   import { PageRails, pickedLine, railBehind, RailMemory, railTree } from "./rail.svelte";
   import { countsAsked } from "./counts.svelte";
   import { itemMarks } from "./item-marks.svelte";
-  import { NEW_KEY, newOf, unreadList, unreadUnder, withoutNew, type RowMarks } from "./unread";
+  import { NEW_KEY, newOf, railNames, unreadList, unreadUnder, withoutNew, type RowMarks } from "./unread";
   import TfPageRail from "./TfPageRail.svelte";
   import TfKeepDialog from "./TfKeepDialog.svelte";
   import TfDialog from "../settings/TfDialog.svelte";
@@ -205,8 +205,13 @@
    * `ports` with the page's reads told what the address narrows its list to (#3020): knobas' own key goes to no
    * adapter, and the backend is handed the kind, the tone and the parents of the rail row the address stands on.
    */
+  let askedUnder = "null";
   function narrowedPorts(ports: AdapterPagePorts): AdapterPagePorts {
-    const asked = (id: string, address: PageAddress) => [{ ...address, state: withoutNew(address.state) }, unreadList(address.state, parentsAt(id, address))] as const;
+    const asked = (id: string, address: PageAddress) => {
+      const under = parentsAt(id, address);
+      askedUnder = JSON.stringify(under);
+      return [{ ...address, state: withoutNew(address.state) }, unreadList(address.state, under)] as const;
+    };
     return {
       ...ports,
       pageView: (id, address, behind, signal) => {
@@ -219,12 +224,15 @@
       },
     };
   }
-  /** The parents of the rail row `address` stands on; `null` for a whole source, or none drawn yet. */
-  function parentsAt(id: string, address: PageAddress): string[] | null {
-    const at = pickedLine(tree.map(({ line }) => ({ line, shown: true })), { source: id, path: address.path, state: withoutNew(address.state) });
-    const line = tree.find((one) => one.line.key === at)?.line;
-    return line?.kind === "row" ? (line.marks?.parents ?? null) : null;
+  /** The rail line an address of source `id` stands on, folded away or not: the scope its list is of. */
+  function lineAt(id: string, path: string, state: ViewState) {
+    const all = tree.map(({ line }) => ({ line, shown: true }));
+    const at = pickedLine(all, { source: id, path, state: withoutNew(state) }) ?? id;
+    const line = all.find((one) => one.line.key === at)?.line;
+    return line?.kind === "row" ? line : null;
   }
+  /** The parents that scope's items stand under; `null` for a whole source, and where no rail says them. */
+  const parentsAt = (id: string, address: PageAddress): string[] | null => lineAt(id, address.path, address.state)?.marks?.parents ?? null;
   /**
    * What the page draws, from the held answer and the source (`reads.svelte.ts`). An address a row of the drawn call tree
    * leads to moves the mark at once and keeps the drawn tree across the mirror draw until the source answers (#2982, #3035).
@@ -494,20 +502,29 @@
   const tree = $derived(railTree(section, railSources, rails.answers, memory));
 
   // ---- what the reader has read (#3020, ADR-0073) ----
-  /** The rail line the address stands on, folded away or not: the scope *Mark all as read* marks. */
-  const scopeLine = $derived.by(() => {
-    if (source === undefined) return null;
-    const all = tree.map(({ line }) => ({ line, shown: true }));
-    const at = pickedLine(all, { source: source.id, path: place.path, state: withoutNew(place.state) });
-    const line = all.find((one) => one.line.key === at)?.line ?? all.find((one) => one.line.key === source.id)?.line;
-    return line?.kind === "row" ? line : null;
-  });
+  /** The scope the page stands on, which *Mark all as read* marks. */
+  const scopeLine = $derived(source === undefined ? null : lineAt(source.id, place.path, place.state));
   /** *Mark … as read* on what `marks` covers of source `id`. */
   function markScope(id: string, marks: RowMarks) {
     void itemMarks.mark(marks.parents === null ? { type: "source", source_id: id } : { type: "under", source_id: id, entities: marks.parents, of: marks.of });
   }
-  /** What the address narrows its list to, where its page can say so. */
-  const narrowedTo = $derived(page?.readable === true ? newOf(place.state) : null);
+  /** What the address narrows its list to: `null` for the whole list, and for what its source's rail says can't be read. */
+  const narrowedTo = $derived.by(() => {
+    const of = page?.readable === true ? newOf(place.state) : null;
+    const rail = source === undefined ? null : (rails.answers.get(source.id)?.rail ?? null);
+    return of === null || (rail !== null && !railNames(rail, of)) ? null : of;
+  });
+  /** The most records a draw is handed (`PAGE_DRAW_RECORDS`). */
+  const DRAWN_MOST = 1000;
+  // A narrowed address opened before its rail was drawn asked for its whole source's newest. Where those are more than a
+  // draw is handed, its scope's may not be among them: asked again once the rail says the scope.
+  $effect(() => {
+    if (narrowedTo === null || source === undefined || asking === null || reads.drawn !== asking || !visible) return;
+    const under = JSON.stringify(scopeLine?.marks?.parents ?? null);
+    const unread = rails.answers.get(source.id)?.rail?.unread ?? [];
+    if (under === askedUnder || unreadUnder(unread, narrowedTo, null) <= DRAWN_MOST) return;
+    untrack(() => watch.press());
+  });
   // A mark, a sync and a refresh change the numbers beside every rail: read again alone, which asks the sources nothing.
   let numbersAsked = untrack(() => countsAsked());
   $effect(() => {
@@ -521,15 +538,20 @@
   });
   /**
    * Arriving at an item's address reads it, once an arrival (the Fable ruling on #3020): not a tab or a pick on it, a
-   * read behind it, nor a page opened ahead or kept hidden. One that fails anew while it is open stays unread until the
-   * reader arrives again or marks it.
+   * read behind it, nor a page opened ahead or kept hidden, and the window hidden and shown again is no arrival. One that
+   * fails anew while it is open stays unread until the reader arrives again or marks it.
    */
-  const arrival = $derived(page?.readable === true && ready && visible && windowShown && source !== undefined && place.path !== "" ? JSON.stringify([source.id, place.path]) : null);
+  let arrivedOn: string | null = null;
   $effect(() => {
-    if (arrival === null) return;
-    const [id, path] = JSON.parse(arrival) as [string, string];
-    untrack(() => void itemMarks.opened(id, { page: page!.role, path, state: {} }));
+    const at = page?.readable === true && ready && visible && source !== undefined && place.path !== "" ? JSON.stringify([source.id, page.role, place.path]) : null;
+    if (at !== null && !windowShown) return;
+    if (at === arrivedOn) return;
+    arrivedOn = at;
+    if (at === null) return;
+    const [id, role, path] = JSON.parse(at) as [string, string, string];
+    untrack(() => void itemMarks.opened(id, { page: role, path, state: {} }));
   });
+
   /**
    * The sources silent while this page is shown, by id with the reader's name: the page's own while its watch's reads
    * fail and it shows its last answer (#2744), and each source whose rail read failed (#2737). The status bar names them.
@@ -574,17 +596,6 @@
   const view = $derived(reads.view);
   /** Every block of the view, those an arrangement holds too. */
   const drawnBlocks = () => view?.sections.flatMap((s) => s.blocks).flatMap(everyBlock) ?? [];
-  /** The items the tables drawn name, in one string: asked again when others are drawn, and after a mark elsewhere. */
-  const listed = $derived(
-    page?.readable === true ? JSON.stringify([...new Set(drawnBlocks().flatMap((block) => (block.type === "table" ? block.rows.flatMap((row) => row.entity ?? []) : [])))]) : "[]",
-  );
-  $effect(() => {
-    const items = JSON.parse(listed) as string[];
-    void countsAsked();
-    const id = source?.id;
-    if (!visible || id === undefined || items.length === 0) return;
-    untrack(() => void itemMarks.look(id, items));
-  });
   /** The address drawn, where its view has one *values by step* block: of two, one place would be the other's too. */
   const valuesAt = $derived(drawnBlocks().filter((block) => block.type === "values_by_step").length === 1 ? reads.drawn : null);
   /** The picture the view drawn holds as a dialog (spec #2939, #2949), which its button in the head and `M` open. */
@@ -680,8 +691,8 @@
   }
 
   // ---- writes (#2748): a press through the page's one write path (`writes.svelte.ts`, #2798) ----
-  /** The address in front, as the page reads it; `null` while it names no source that fills the page. */
-  const here = $derived<PageAddress | null>(page === undefined || source === undefined ? null : { page: page.role, path: place.path, state: place.state });
+  /** The address in front, as its adapter is handed it; `null` while it names no source that fills the page. */
+  const here = $derived<PageAddress | null>(page === undefined || source === undefined ? null : { page: page.role, path: place.path, state: withoutNew(place.state) });
 
   /**
    * A read of a loose file on the address in front (#2842, #2843): `read` asked of the page's source at that address, a
@@ -728,24 +739,30 @@
 
   /** The reader's marks on the lists drawn (#3020). */
   const marks: ReadsHost = {
+    look: (entities) => {
+      void countsAsked();
+      const id = source?.id;
+      if (visible && id !== undefined) untrack(() => void itemMarks.look(id, entities));
+    },
     of: (entity) => itemMarks.of(entity),
-    turn: (entity) => {
+    toggle: (entity) => {
       if (source === undefined) return;
       void (itemMarks.of(entity) === "read" ? itemMarks.unmark([entity]) : itemMarks.mark({ type: "items", source_id: source.id, items: [entity] }, true));
     },
-    fresh: () => {
+    narrowed: () => {
       if (narrowedTo === null || source === undefined) return null;
-      const unread = rails.answers.get(source.id)?.rail?.unread ?? [];
-      return { tone: narrowedTo.tone, count: unreadUnder(unread, narrowedTo, scopeLine?.marks?.parents ?? null) };
+      return { tone: narrowedTo.tone, count: unreadUnder(rails.answers.get(source.id)?.rail?.unread ?? [], narrowedTo, scopeLine?.marks?.parents ?? null) };
     },
-    whole: () => go(withState(place.state, NEW_KEY, []), false),
-    all: () => {
+    widen: () => go(withState(place.state, NEW_KEY, []), false),
+    readAll: () => {
       const [id, line] = [source?.id, scopeLine];
-      if (id === undefined || line === null || rails.answers.get(id)?.rail == null) return { mark: null, said: "Mark all as read: the rail is still being read" };
-      // A source whose rail counts nothing readable is marked whole all the same: its page says its items can be read.
-      const of = line.marks ?? (line.top ? { parents: null, of: [], count: 0 } : null);
-      if (of === null) return { mark: null, said: "Mark all as read: knobas can't tell which items this row holds" };
-      return { mark: () => markScope(id, of), said: `Mark all as read: every new item in ${line.label}` };
+      const answer = id === undefined ? undefined : rails.answers.get(id);
+      if (id === undefined || line === null || answer === undefined) return { mark: null, said: "Mark all as read: the rail is still being read" };
+      // With no rail, only the source's own first address is known to be the whole source.
+      const told = answer.rail !== null || (place.path === "" && Object.keys(withoutNew(place.state)).length === 0);
+      const scope = told ? line.marks : null;
+      if (scope === null) return { mark: null, said: "Mark all as read: knobas can't tell which items this row holds" };
+      return { mark: () => markScope(id, scope), said: `Mark all as read: every new item in ${line.label}` };
     },
   };
 

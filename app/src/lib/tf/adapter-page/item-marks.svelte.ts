@@ -3,14 +3,14 @@
  * the lists drawn are unread and which are read, and the presses that change it. The backend holds the marks; nothing
  * is sent to a source.
  *
- * - **What stands is asked** ({@link ItemMarks.look}) for the items a list draws, as it draws them and after a sync.
- * - **A press** (*Mark … as read*, *Mark as unread*) is drawn at once on the rows it names and written behind; one that
- *   fails puts them back and says so. *Mark … as read* says how many it marked, with *Undo*, which takes back exactly
- *   those ({@link ItemMarks.mark}).
+ * - **What stands is asked** ({@link ItemMarks.look}) for the items a table draws, and again after a mark or a sync.
+ * - ***Mark … as read*** is drawn at once on the rows it names and written behind; one that fails puts them back and
+ *   says so. It says how many it marked, with *Undo*, which takes back exactly those ({@link ItemMarks.mark}). *Mark as
+ *   unread* and *Undo* draw what the backend says it took back: an item that changed since stays as it is.
  * - **Opening an item reads it** ({@link ItemMarks.opened}): the page tells each arrival at an address, and the backend
  *   writes only for an unread item.
- * - Every change asks the nav's counts again and tells the pages ({@link ItemMarks.turn}), which read the numbers beside
- *   their rails again.
+ * - Every change asks the nav's counts again (`askCounts`), which the pages follow (`countsAsked`) for the numbers beside
+ *   their rails.
  */
 import { SvelteMap } from "svelte/reactivity";
 
@@ -33,8 +33,6 @@ const BRIDGE: ItemMarksPorts = { stand: itemsStand, mark: markItemsRead, unmark:
 export type Stand = "unread" | "read";
 
 export class ItemMarks {
-  /** Moves with each change of the marks this window made or heard of. */
-  turn = $state(0);
   readonly #stand = new SvelteMap<string, Stand>();
   /** Moves with each press, so an answer asked before it never draws over it. */
   #pressed = 0;
@@ -50,7 +48,9 @@ export class ItemMarks {
     if (ids.length === 0) return;
     const before = this.#pressed;
     const stand = await this.ports.stand(sourceId, [...ids]).catch(() => null);
-    if (stand === null || before !== this.#pressed) return;
+    if (stand === null) return;
+    // A press was made while it was asked: ask again, so what it answers is drawn after the press.
+    if (before !== this.#pressed) return this.look(sourceId, ids);
     const now = new Map<string, Stand>([...stand.unread.map((id) => [id, "unread"] as const), ...stand.read.map((id) => [id, "read"] as const)]);
     for (const id of ids) this.#draw(id, now.get(id));
   }
@@ -63,7 +63,6 @@ export class ItemMarks {
 
   #changed(): void {
     this.#pressed += 1;
-    this.turn += 1;
     askCounts();
   }
 
@@ -110,7 +109,6 @@ export class ItemMarks {
   forget(): void {
     this.#stand.clear();
     this.#pressed = 0;
-    this.turn = 0;
     this.ports = BRIDGE;
   }
 }

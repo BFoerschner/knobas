@@ -145,7 +145,16 @@ test("arriving at an item reads it, a read behind it does not, and arriving agai
   await itemMarks.unmark([`a-yard:${FAILED}`]);
   await until(() => onNav() === "1", "it was not unread again");
   await advanceWatch(16_000);
-  expect(opened).toHaveLength(1);
+  let hidden = true;
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+  document.dispatchEvent(new Event("visibilitychange"));
+  flushSync();
+  hidden = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  flushSync();
+  location.hash = `${YARD}/transfer/${FAILED}?tab=trace`;
+  await until(() => location.hash.endsWith("tab=trace") && shown()!.querySelector('[aria-selected="true"], [aria-current="page"]') !== null, "the tab never opened");
+  expect(opened, "no read behind it, hidden window or tab is an arrival").toHaveLength(1);
   expect(onNav()).toBe("1");
   location.hash = YARD;
   await until(() => drawnRows().length === 39, "the yard never came back");
@@ -180,4 +189,43 @@ test("a page whose kinds name nothing readable draws no pill, no control and no 
     installed_pages: async (args) => ((await handlers["installed_pages"]!(args)) as object[]).map((page) => ({ ...page, readable: false })),
   }));
   expect(shown()!.querySelector(".tf-vf-new, .tf-vf .tf-readall, .tf-vt-new")).toBeNull();
+});
+
+test("the nav entry's menu marks every source of the page, and a mark that fails puts the dots back", async () => {
+  let fails = false;
+  await openYard(YARD, (handlers) => ({
+    ...handlers,
+    mark_items_read: (args) => {
+      if (fails) throw { code: "internal", message: "the database is away", source_id: null };
+      return handlers["mark_items_read"]!(args);
+    },
+  }));
+  await until(() => dot(FAILED) && onNav() === "1", "nothing was new");
+  fails = true;
+  await menu(row(FAILED)!);
+  choose("Mark as read");
+  await until(() => document.body.textContent!.includes("Could not mark as read") && dot(FAILED), "the dot never came back");
+  fails = false;
+  const entry = document.querySelector('[data-testid="page-counts"]')!.closest("a")!;
+  expect(await menu(entry)).toContain("Mark all as read");
+  choose("Mark all as read");
+  await until(() => reds().length === 0 && onNav() === "" && !dot(FAILED), "the nav's mark left something new");
+});
+
+test("an address narrowed to the new ones reaches no adapter by any other read or write either", async () => {
+  const sent: string[] = [];
+  await openYard(NARROWED, (handlers) =>
+    Object.fromEntries(
+      Object.entries(handlers).map(([name, answer]) => [
+        name,
+        (args: Record<string, unknown>) => {
+          if (JSON.stringify(args ?? {}).includes(NEW_KEY)) sent.push(name);
+          return answer(args);
+        },
+      ]),
+    ),
+  );
+  await until(() => drawnRows().length === 1 && pills().includes("New 1*"), "the address never narrowed the list");
+  await advanceWatch(16_000);
+  expect(sent).toEqual([]);
 });

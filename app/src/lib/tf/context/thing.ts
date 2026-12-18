@@ -98,10 +98,10 @@ export interface ScopeMarks {
   mark: () => void;
 }
 
-/** An item of an adapter page's list that can be read (#3020): whether it is, and the press that turns it. */
+/** An item of an adapter page's list that can be read (#3020): whether it is, and the press that marks it the other way. */
 export interface ItemMarked {
   read: boolean;
-  turn: () => void;
+  toggle: () => void;
 }
 
 /** What a document view does for a value's rows. */

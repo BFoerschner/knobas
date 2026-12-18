@@ -34,6 +34,8 @@
   import { inTextField } from "../../shell/keys";
   import { thousands } from "../counted";
   import { toneClass } from "../tone";
+  import { countText } from "../adapter-page/rail.svelte";
+  import TfReadAllButton from "../TfReadAllButton.svelte";
   import { filterKeys } from "../filter-keys";
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
@@ -212,24 +214,13 @@
       {/if}
       {#if block.note !== null}<span class="tf-vf-note">{block.note}</span>{/if}
       {#if marks !== undefined}
-        {@const fresh = marks.fresh()}
-        {@const all = marks.all()}
-        <div class="tf-fchips tf-vf-new" class:tf-unseen={fresh === null} role="group" aria-label="Show only" aria-hidden={fresh === null ? "true" : undefined}>
-          <button type="button" aria-pressed="true" tabindex={fresh === null ? -1 : undefined} title="Show every item, read ones too" onclick={() => marks.whole()}
-            >New {" "}<span class="tf-vf-n {fresh === null ? '' : toneClass(fresh)}">{fresh === null || fresh.count === 0 ? "" : fresh.count > 999 ? "999+" : fresh.count}</span></button
+        {@const now = marks.narrowed()}
+        <div class="tf-fchips tf-vf-new" class:tf-unseen={now === null} role="group" aria-label="Show only" aria-hidden={now === null ? "true" : undefined}>
+          <button type="button" aria-pressed="true" tabindex={now === null ? -1 : undefined} title="Show every item, read ones too" onclick={() => marks.widen()}
+            >New {" "}<span class="tf-vf-n {now === null ? '' : toneClass(now)}">{now === null ? "" : countText(now.count)}</span></button
           >
         </div>
-        <button
-          type="button"
-          class="tf-iconbtn tf-sm tf-readall"
-          aria-label="Mark all as read"
-          aria-disabled={all.mark === null ? "true" : undefined}
-          title={all.said}
-          onclick={() => all.mark?.()}
-          ><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-            ><path d="M1.5 8.5l3 3 6-7M7.5 11.5l1 0.5 6-7.5" /></svg
-          ></button
-        >
+        <TfReadAllButton {...marks.readAll()} />
       {/if}
     </div>
   {/if}

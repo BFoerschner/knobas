@@ -52,24 +52,31 @@ export function unreadUnder(unread: readonly UnreadCount[], of: UnreadOf, parent
     .reduce((sum, one) => sum + one.count, 0);
 }
 
-/** What a rail row's *Mark … as read* marks and how many it says; `null` for a row that counts nothing readable. */
+/** What a rail row's *Mark … as read* marks and how many it says; `null` for a row whose items knobas can't tell. */
 export interface RowMarks {
   /** The parents, or `null` for the whole source. */
   parents: string[] | null;
-  /** What its counts name, once each. */
+  /** What its counts name, once each; none means everything that can be read. */
   of: UnreadOf[];
   /** How many are unread in all of them. */
   count: number;
 }
 
-/** The {@link RowMarks} of a row with `counts` over `parents`. */
-export function rowMarks(unread: readonly UnreadCount[], counts: readonly RailCount[], parents: string[] | null): RowMarks | null {
+/** What `counts` name, once each. */
+function named(counts: readonly RailCount[]): UnreadOf[] {
   const of: UnreadOf[] = [];
   for (const { unread: one } of counts) {
     if (one !== undefined && !of.some((held) => held.kind === one.kind && held.tone === one.tone)) of.push(one);
   }
-  if (of.length === 0 || (parents !== null && parents.length === 0)) return null;
-  return { parents, of, count: of.reduce((sum, one) => sum + unreadUnder(unread, one, parents), 0) };
+  return of;
+}
+
+/** The {@link RowMarks} of a row with `counts` over `parents`. */
+export function rowMarks(unread: readonly UnreadCount[], counts: readonly RailCount[], parents: string[] | null): RowMarks | null {
+  if (parents !== null && parents.length === 0) return null;
+  const of = named(counts);
+  const all = of.length > 0 ? of : unread.filter((one, at) => unread.findIndex((other) => other.kind === one.kind && other.tone === one.tone) === at);
+  return { parents, of, count: all.reduce((sum, one) => sum + unreadUnder(unread, one, parents), 0) };
 }
 
 /**
@@ -83,12 +90,12 @@ export function countNew(unread: readonly UnreadCount[], count: RailCount, paren
   return { count: fresh, title: `${fresh} new, ${count.title}`, state: { ...count.state, [NEW_KEY]: [newValue(of)] } };
 }
 
-/** Whether any count of `rail` names what can be read. */
-export function railReads(rail: PageRail | null): boolean {
-  if (rail === null) return false;
-  const reads = (counts: readonly RailCount[]) => counts.some((count) => count.unread !== undefined);
-  const down = (rows: readonly RailRow[]): boolean => rows.some((row) => reads(row.counts) || down(row.rows));
-  return reads(rail.counts) || down(rail.rows);
+/** Whether `rail` says items of `of` can be read: a count of it names them, or one is unread. */
+export function railNames(rail: PageRail, of: UnreadOf): boolean {
+  const same = (one: UnreadOf) => one.kind === of.kind && one.tone === of.tone;
+  const names = (counts: readonly RailCount[]) => named(counts).some(same);
+  const down = (rows: readonly RailRow[]): boolean => rows.some((row) => names(row.counts) || down(row.rows));
+  return names(rail.counts) || down(rail.rows) || (rail.unread ?? []).some(same);
 }
 
 /** The list an address narrows to its unread items, for the backend; `undefined` for a whole list. */

@@ -6,8 +6,8 @@ import { expect, test } from "vitest";
 
 import type { PageRail, RailCount, RailRow, UnreadCount } from "../../ipc/entity";
 import { pageHash } from "./address";
-import { RailMemory, railTree, type RailLine } from "./rail.svelte";
-import { NEW_KEY, newOf, newValue, unreadList, withoutNew } from "./unread";
+import { PageRails, RailMemory, railTree, type RailLine } from "./rail.svelte";
+import { NEW_KEY, newOf, newValue, railNames, unreadList, withoutNew } from "./unread";
 
 const FAILED = { kind: "transfer", tone: "err" } as const;
 
@@ -56,7 +56,7 @@ test("a row with no parent under it keeps the adapter's count, and nothing on it
   expect(other.counts[0]).toMatchObject({ count: 30, title: "30 failed in other", href: pageHash("desk", "yard", "", { state: ["failed"] }) });
   expect(other.marks).toBeNull();
   const plain = lines({ rows: [row("a", [failed(3, "a", false)], "yard:a")], counts: [failed(3, "the yard", false)] });
-  expect([plain.get("a")!.counts[0]!.count, plain.get("a")!.marks, plain.get("Yard")!.marks]).toEqual([3, null, null]);
+  expect([plain.get("a")!.counts[0]!.count, plain.get("a")!.marks?.count, plain.get("Yard")!.marks?.count], "its menu offers no mark").toEqual([3, 0, 0]);
 });
 
 test("a row's mark covers what its bubble counts", () => {
@@ -77,4 +77,37 @@ test("the address's own key reads back, and a bad value is the whole list", () =
   expect(unreadList({ [NEW_KEY]: ["transfer.err"] }, ["yard:reefer"])).toEqual({ of: FAILED, under: ["yard:reefer"] });
   expect(unreadList({ [NEW_KEY]: ["transfer.err"] }, null)).toEqual({ of: FAILED });
   expect(unreadList({ scope: ["a"] }, null)).toBeUndefined();
+});
+
+test("a row whose own counts name nothing still says which items are its own, and a rail says what can be read", () => {
+  const waiting: RailCount = { ...failed(2, "reefer", false), tone: "warn" };
+  const rail: PageRail = { counts: [], rows: [row("reefer", [waiting], "yard:reefer")], unread: UNREAD };
+  expect(lines(rail).get("reefer")!.marks).toEqual({ parents: ["yard:reefer"], of: [], count: 21 });
+  expect(railNames(RAIL, FAILED)).toBe(true);
+  expect(railNames(RAIL, { kind: "transfer", tone: "muted" })).toBe(false);
+});
+
+test("a rail read out while the reader marked draws the newest numbers, never the old ones back", async () => {
+  const held: ((rail: PageRail) => void)[] = [];
+  const numbers: ((unread: UnreadCount[]) => void)[] = [];
+  const rails = new PageRails({
+    pageRail: () => new Promise((resolve) => held.push(resolve)),
+    pageRailDrawn: () => Promise.resolve(RAIL),
+    pageUnread: () => new Promise((resolve) => numbers.push(resolve)),
+  });
+  const now = () => rails.answers.get("yard")?.rail?.unread;
+  rails.draw("yard", "desk");
+  await Promise.resolve();
+  expect(now()).toEqual(UNREAD);
+  rails.read("yard", "desk");
+  rails.again("yard", "desk");
+  held[0]!(RAIL);
+  await new Promise((done) => setTimeout(done, 0));
+  numbers[0]!([]);
+  await new Promise((done) => setTimeout(done, 0));
+  expect(now(), "the numbers asked after the read was").toEqual([]);
+  rails.read("yard", "desk");
+  held[1]!(RAIL);
+  await new Promise((done) => setTimeout(done, 0));
+  expect(now(), "a read asked since brings its own").toEqual(UNREAD);
 });

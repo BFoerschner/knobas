@@ -101,10 +101,13 @@
 .tf-vt-span-v.tf-vt-span-run { fill: color-mix(in srgb, var(--info) 18%, transparent); stroke: var(--info); stroke-width: 1px; }
 .tf-vt-span-v.tf-vt-span-cut:not(.tf-vt-span-run) { fill: transparent; stroke: var(--ink-2); stroke-width: 1px; }
 .tf-vt-span-piece { fill: var(--ink-2); }
+/* An unread item (#3020): Builds' dot in its state's tone, hung in the row's own gutter (a cell's 10 px), so a mark moves
+   nothing. */
+.tf-vt-new { position: absolute; left: 3px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--muted); }
+.tf-vt-new.tf-err { background: var(--err); } .tf-vt-new.tf-warn { background: var(--warn); }
+.tf-vt-new.tf-ok { background: var(--ok); } .tf-vt-new.tf-info { background: var(--info); }
 /* A row's tone (#2972), as *Step by step* draws a step's row: `err` and `warn` a rule at its start, its first words and
    its span in the tone; `info` its span; `muted` its words quieter; `ok` nothing. */
-/* An unread item (#3020): Builds' dot, hung in the row's own gutter (a cell's 10 px), so a mark moves nothing. */
-.tf-vt-new { position: absolute; left: 3px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--err); }
 .tf-vt-body > .tf-vt-row.tf-vt-tone-err { box-shadow: inset 3px 0 0 var(--err); }
 .tf-vt-body > .tf-vt-row.tf-vt-tone-warn { box-shadow: inset 3px 0 0 var(--warn); }
 .tf-vt-tone-err > .tf-vt-lead { color: var(--err); }

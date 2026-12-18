@@ -19,6 +19,7 @@
 <script module lang="ts">
   import type { Snippet } from "svelte";
   import type { Tone, FileListEntry, TableRow, ViewAction } from "../../ipc/entity";
+  import type { Stand } from "../adapter-page/item-marks.svelte";
   import type { ViewState } from "../adapter-page/address";
   import type { EscTarget } from "../escape";
   import type { OlderState } from "../adapter-page/older.svelte";
@@ -84,21 +85,23 @@
     on: ActOn;
   }
 
-  /** What a block may ask of where it stands. */
   /** What a list on a page whose items can be read does with the reader's marks (#3020, ADR-0073). */
   export interface ReadsHost {
-    /** Whether item `entity` is unread or read; `undefined` for one that can't be read. */
-    of: (entity: string) => "unread" | "read" | undefined;
-    /** Mark one item read, or unread. */
-    turn: (entity: string) => void;
-    /** What the list is narrowed to, its tone and how many are unread; `null` for the whole list. */
-    fresh: () => { tone: Tone; count: number } | null;
+    /** Ask what the items a table draws stand at. Read in an effect, it asks again when the marks or the mirror changed. */
+    look: (entities: readonly string[]) => void;
+    /** Whether item `entity` is unread or read; `undefined` for one that can't be read, or not asked yet. */
+    of: (entity: string) => Stand | undefined;
+    /** Mark one item read if it is unread, else unread. */
+    toggle: (entity: string) => void;
+    /** What the list is narrowed to, by its tone, and how many are unread; `null` for the whole list. */
+    narrowed: () => { tone: Tone; count: number } | null;
     /** Take the narrowing off. */
-    whole: () => void;
+    widen: () => void;
     /** *Mark all as read* over the scope the page stands on, `null` while it can't act, and its tip. */
-    all: () => { mark: (() => void) | null; said: string };
+    readAll: () => { mark: (() => void) | null; said: string };
   }
 
+  /** What a block may ask of where it stands. */
   export interface BlockHost {
     /** The reader's marks, on a page whose items can be read (#3020); absent, nothing of them is drawn. */
     marks?: ReadsHost | undefined;

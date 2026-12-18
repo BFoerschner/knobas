@@ -2,7 +2,8 @@
  * **The counts on an adapter page's nav entry** (spec #2719, #2741): the items that wait for the reader (`warn`, amber)
  * and the ones that failed (`err`, red), as `page_counts` reads them from the mirror over the sources whose *Count on
  * the navigation* is on. A closed page costs no request to its source: the counts are read again when a run or a
- * refresh changed a page source's items, when the pages or a switch changed, and when a state's colour was set.
+ * refresh changed a page source's items, when the pages or a switch changed, when a state's
+ * colour was set, and when the reader marked or opened an item that can be read (#3020).
  *
  * The shell hands this the read ({@link useCountsRead}) and asks ({@link askCounts}); one read is in flight at a time,
  * and asks while it is out make one more read after it, so a burst of refreshes is two reads, not one per refresh.
