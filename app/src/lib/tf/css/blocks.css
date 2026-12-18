@@ -574,7 +574,8 @@ button.tf-tl-name:hover { text-decoration: underline; text-underline-offset: 2px
 .tf-sbs-pv .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
 .tf-sbs-was { font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* By the block's own width, not the window's (#3091): the rail beside it is as wide as the reader drags it. *Step* is the
-   only column without a width, and from 910 px up it has 120 px beside the panel, 115 px with *Clock times*. */
+   only column without a width, and from 910 px up it has over 120 px beside the panel at the default sizes, 115 with
+   *Clock times*. */
 @container vbs (max-width: 909px) {
   .tf-sbs-paneled { grid-template-columns: minmax(0, 1fr); }
   .tf-sbs-panel { position: static; max-height: none; overflow-y: visible; }
