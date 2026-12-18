@@ -4,7 +4,7 @@
 //! criterion (interfaces §6.3): *"< 100 ms measured over a ≥ 100 k-item seeded
 //! corpus (a bench, not a claim)"*.
 //!
-//! Both tests here are `#[ignore]`d. Seeding 100 k rows costs tens of seconds,
+//! The tests here are `#[ignore]`d. Seeding 100 k rows costs tens of seconds,
 //! and a timing assertion on a shared CI runner is a coin flip rather than a
 //! signal -- so they are run deliberately:
 //!
@@ -27,8 +27,9 @@
 //!
 //! # Take it on a machine that is doing nothing else
 //!
-//! Every assertion in this file is wall-clock against a fixed budget, which is
-//! why all of them are `#[ignore]`d. On a machine carrying another agent's
+//! Every assertion in this file but one is wall-clock against a fixed budget.
+//! [`the_match_set_is_not_joined_row_by_row`] counts buffers, which load does
+//! not change. On a machine carrying another agent's
 //! `just check` this file fails on cases that have never been near the budget:
 //! `browse, no text` was measured at 27 ms and at **429 ms** on the same tree
 //! within an hour of each other on 2026-09-08, and the rail curve came back
@@ -71,12 +72,11 @@
 //! [`testing::seed_estate`] beside it, because #436's claim is about the estate.
 //!
 //! [`the_match_set_is_not_joined_row_by_row`] needs a third thing again: it
-//! pins a **plan**, and a plan is only a plan over relations the planner has
-//! rows in. So it seeds all four branches the launcher unions -- the mirror,
-//! [`testing::seed_notes`], and the estate's assets and routes -- and
+//! pins what a search **reads**, and a plan is only a plan over relations the
+//! planner has rows in. So it seeds every corpus the launcher unions, and
 //! [`assert_every_branch_has_rows`] refuses to measure anything until each of
 //! them answers. It has twice measured a statement the app had stopped running
-//! (#541, #3062), so it now checks the launcher's against the server.
+//! (#541, #3062), so it now counts what the app's own searches touch.
 //!
 //! **One database, so what a test seeds the later ones inherit.**
 //! `knobas_db::test_util` gives this *binary* one database and libtest runs the
@@ -897,7 +897,7 @@ async fn the_artifact_this_harness_is_built_to_avoid() {
 /// What each branch of [`corpus::ALL`] is called in the report below, in the
 /// launcher's own order.
 ///
-/// Positional, and checked against `corpus::ALL.len()` before it is used. A
+/// Positional, and checked against the corpora it is zipped with. A
 /// fifth corpus added to the launcher with no fixture behind it should stop the
 /// plan pin rather than arrive silently as a branch nobody named. The *order* is
 /// the report's and nothing else's: a reordered `corpus::ALL` would print the
@@ -907,8 +907,8 @@ const BRANCHES: [&str; 8] = [
     "mirror", "notes", "assets", "routes", "views", "sets", "lists", "logs",
 ];
 
-/// Every branch the launcher unions holds rows, read through the launcher's own
-/// statement -- and how many of them the pinned query matches, printed.
+/// Every branch the launcher unions holds rows, read through the crate's own
+/// builder -- and how many of them the pinned query matches, printed.
 ///
 /// **The line between widening a plan pin and appearing to.** The pin below is
 /// on a plan, and a plan over an empty relation is not a plan the planner had
@@ -968,8 +968,8 @@ async fn assert_every_branch_has_rows(
 /// How many rows one corpus answers with, over every kind it holds.
 ///
 /// `text` is `None` for browse -- every row the branch can reach -- and
-/// `Some(q)` for the rows that query matches. Either way it is the launcher's
-/// own statement over that one corpus, and the count is the `totals` CTE's,
+/// `Some(q)` for the rows that query matches. Either way it is
+/// `sql::search_sql` over that one corpus, and the count is the `totals` CTE's,
 /// which is taken over the whole match and not over the page.
 async fn branch_total(pool: &sqlx::PgPool, branch: &corpus::Corpus, text: Option<&str>) -> u64 {
     let built = sql::search_sql(&[branch], text, false, &EffectiveFilters::default(), 10, 40);
@@ -980,44 +980,37 @@ async fn branch_total(pool: &sqlx::PgPool, branch: &corpus::Corpus, text: Option
         .sum()
 }
 
-/// The app does not read the mirror row by row to find what matches a word.
+/// A plain word's matches are found without reading the mirror row by row.
 ///
 /// Pinned here and not in `tests/it/`, because a few thousand rows show
 /// nothing: PostgreSQL picks a hash join there whatever it believes about
-/// selectivity. The observable is **buffers**, not the plan node. A probe a
-/// match cannot touch fewer than about four buffers a row, and a pin on the
-/// node would fail on a later PostgreSQL that found a better plan.
+/// selectivity. What is read is **buffers**, not a plan node. A probe a match
+/// cannot touch fewer than about four a row, and a pin on the node would fail
+/// on a later PostgreSQL that found a better plan.
 ///
-/// # What the app runs, and so what is measured (#3062)
+/// # What is measured is the app's own search (#3062)
 ///
-/// Over a mirror whose stored copies are filled ([`corpus::Stored::whole`]),
-/// a plain word is answered by one of two callers:
+/// [`Searcher::search`] and [`Searcher::page_search`] run on a connection of
+/// their own, and the server says how many buffers that connection touched
+/// ([`touched`]). No statement is spelled here, so none can go stale: this
+/// built its own until #3062, and twice went on measuring one the app had left
+/// (#541, #3062). Nor is a plan asked for with `explain`, which folds the typed
+/// word into a statement the launcher runs under one plan for every word.
 ///
-/// * **The launcher** counts the word's rows no further than
-///   [`sql::RANKED_WHOLE`] and answers a broader one from its names and each
-///   kind's newest rows ([`sql::probe_sql`], [`sql::broad_sql`]). It ranks no
-///   match set at all ([`the_launcher_reads_a_bounded_answer`]).
+/// * **The launcher** counts the rows that hold the word, no further than
+///   [`sql::RANKED_WHOLE`], and answers a broader word from its names and each
+///   kind's newest rows. It ranks no match set.
 /// * **The Docs search** ranks every match, off `sync.item_search` alone, its
-///   withdrawn entities read once as a set
-///   ([`the_docs_search_joins_its_matches_as_a_set`]).
+///   withdrawn entities read once as a set.
 ///
-/// Until #3062 this built [`sql::search_sql`] over [`corpus::ALL`], whose
-/// mirror is the join to `sync.item` that only an unfilled database reads.
-/// That is four buffers a match by construction, and a plan nobody waits on.
-/// A query with an author, a parent, a reach, a name glob or a ticket key
-/// still takes that join on a filled mirror, since only the mirror's own row
-/// answers it, and is not pinned
-/// (`docs/decisions/2026-11-16-a-word-many-rows-hold.md`, ruling 11).
+/// A search that also asks for an author, a parent, a reach, a name glob or a
+/// ticket key, a Docs search within one space, and a saved list's count are
+/// not pinned: each still reads the mirror's own row of every match.
 ///
 /// # The fixture
 ///
 /// Every corpus the launcher unions holds rows, because a plan over an empty
-/// relation is not one the planner had to choose (#541):
-/// [`assert_every_branch_has_rows`] refuses to measure until each answers.
-///
-/// That the statement is not left to a cached plan is the other half of the
-/// same defect, and no plan shows it:
-/// [`the_plan_does_not_decay_after_the_fifth_execution`].
+/// relation is not one the planner had to choose (#541).
 #[tokio::test]
 #[ignore = "needs a corpus large enough for the planner's choice to be real"]
 async fn the_match_set_is_not_joined_row_by_row() {
@@ -1048,110 +1041,87 @@ async fn the_match_set_is_not_joined_row_by_row() {
     let stored = corpus::stored(&pool).await.unwrap();
     assert!(
         stored.whole(),
-        "the seeded mirror is not filled, so the app would not run over it \
-         what is measured below"
+        "the seeded mirror is not filled, and the app reads an unfilled one \
+         another way"
     );
-    let corpora = corpus::with_mirror(corpus::searched(corpus::ALL, false, true), stored.mirror);
+    let corpora = corpus::with_mirror(corpus::ALL.to_vec(), stored.mirror);
     assert_every_branch_has_rows(&pool, &corpora, "ledger").await;
-    assert_eq!(
-        testing::match_count(&pool, "ledger").await.unwrap(),
-        100_000,
-        "`ledger` is in every row of the mirror"
-    );
 
-    the_launcher_reads_a_bounded_answer(&pool, &corpora).await;
-    the_docs_search_joins_its_matches_as_a_set(&pool, stored.mirror).await;
-}
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    // Once to warm the connection: its first search reads the catalog too.
+    searcher.search(q("ledger")).await.unwrap();
+    searcher.page_search("ledger", None, 50).await.unwrap();
 
-/// The launcher's half: the two statements `Searcher::search` runs for a word
-/// many rows hold, the count and then the bounded answer.
-async fn the_launcher_reads_a_bounded_answer(pool: &sqlx::PgPool, corpora: &[&corpus::Corpus]) {
-    let filters = EffectiveFilters {
-        excerpts: true,
-        hidden_kinds: vec!["commit".to_owned()],
-        ..EffectiveFilters::default()
-    };
-    let count = sql::probe_sql("ledger", true, &filters, sql::RANKED_WHOLE).unwrap();
-    let answer = sql::broad_sql(
-        corpora,
-        "ledger",
-        true,
-        &filters,
-        10,
-        40,
-        sql::Names::Ranked,
-        sql::WALK,
-        sql::RANKED_WHOLE,
-    )
-    .unwrap();
+    let before = touched(&one).await;
+    let found = searcher.search(q("ledger")).await.unwrap();
+    let launcher = touched(&one).await - before;
+    assert!(!found.groups.is_empty(), "the launcher found no `ledger`");
 
-    // That these are the searcher's own statements is read off a connection it
-    // just searched on: it prepares both by name, so the server holds the text.
-    let one = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with((*pool.connect_options()).clone())
-        .await
-        .unwrap();
-    Searcher::new(one.clone())
-        .search(q("ledger"))
-        .await
-        .unwrap();
-    let ran: Vec<String> = sqlx::query_scalar("select statement from pg_prepared_statements")
-        .fetch_all(&one)
-        .await
-        .unwrap();
-    one.close().await;
-    for (name, built) in [("count", &count), ("answer", &answer)] {
-        assert!(
-            ran.iter().any(|text| text == built.sql()),
-            "the launcher no longer runs the {name} this pin measures: build \
-             here what `Searcher::search` runs for `ledger` on a filled mirror"
-        );
-    }
+    let before = touched(&one).await;
+    let pages = searcher.page_search("ledger", None, 50).await.unwrap();
+    let docs = touched(&one).await - before;
+    let matches = i64::from(pages.expect("a query with a word").total);
+    assert_eq!(matches, 20_000, "one seeded row in five is a page");
 
-    let mut buffers = 0;
-    for (name, built) in [("count", count), ("answer", answer)] {
-        let plan = sql::explain_kept(pool, built, false).await.unwrap();
-        println!("--- the launcher's {name}\n{plan}");
-        buffers += total_buffers(&plan);
-    }
-    println!("the launcher touched {buffers} buffers");
+    println!("buffers: the launcher {launcher}, the Docs search {docs}");
     assert!(
-        buffers < 80_000,
-        "the launcher touched {buffers} buffers for a word 80,000 of its rows hold"
+        launcher < 20_000,
+        "the launcher touched {launcher} buffers for a word 80,000 of its rows \
+         hold: its answer is no longer bounded"
+    );
+    assert!(
+        docs < matches,
+        "the Docs search touched {docs} buffers for {matches} matches: each is \
+         looked up by its key again, in `sync.item` or among the withdrawn \
+         entities"
     );
 }
 
-/// The Docs search's half (`Searcher::page_search`), where words still rank
-/// every match.
-async fn the_docs_search_joins_its_matches_as_a_set(
-    pool: &sqlx::PgPool,
-    mirror: &'static corpus::Corpus,
-) {
-    let pages = EffectiveFilters {
-        kinds: vec!["page".to_owned()],
-        ..EffectiveFilters::default()
-    };
-    let built = sql::search_sql(&[mirror], Some("ledger"), true, &pages, 50, 50);
-    let plan = sql::explain_matched(pool, built, cfg!(windows))
-        .await
-        .unwrap();
-    println!("--- the Docs search\n{plan}");
-    let buffers = total_buffers(&plan);
-    let found = Searcher::new(pool.clone())
-        .page_search("ledger", None, 50)
+/// A pool of one connection to `pool`'s database, so what it touched is what
+/// was asked through it ([`touched`]).
+///
+/// No worker starts for it: a worker counts its buffers under its own process,
+/// and the plan is the same with the leader doing their share.
+async fn one_connection(pool: &sqlx::PgPool) -> sqlx::PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            (*pool.connect_options())
+                .clone()
+                .options([("max_parallel_workers", "0")]),
+        )
         .await
         .unwrap()
+}
+
+/// How many buffers `one`'s connection has touched so far, found in the cache
+/// or read from disk. A sort's temp files are not among them.
+async fn touched(one: &sqlx::PgPool) -> i64 {
+    // The counts reach the view when a statement ends, at most once a second
+    // unless the next flush is forced.
+    sqlx::query("select pg_stat_force_next_flush()")
+        .execute(one)
+        .await
         .unwrap();
-    let matches = i64::from(found.total);
-    assert_eq!(matches, 20_000, "one seeded row in five is a page");
-    assert!(
-        buffers < matches,
-        "the Docs search touched {buffers} buffers for {matches} matches"
-    );
+    sqlx::query_scalar(
+        "select (sum(hits) + sum(read_bytes) / current_setting('block_size')::int)::bigint
+           from pg_stat_get_backend_io(pg_backend_pid())
+          where object = 'relation'",
+    )
+    .fetch_one(one)
+    .await
+    .unwrap()
 }
 
 /// The plan does not decay once PostgreSQL stops custom-planning.
+///
+/// **Since the long-words pass (2026-11-16) the launcher keeps one generic plan
+/// for a plain word** (`sql::fetch_kept`), so `ledger` has no sixth execution to
+/// switch at. What is below is how the switch was found and why
+/// `sql::query_as_with`, which still runs the statements planned for the word,
+/// sends them unnamed. The ratio now says that a search does not slow down over
+/// a session, whatever the cause.
 ///
 /// A named prepared statement is custom-planned for five executions and then
 /// may go generic -- and a generic plan cannot know the tsquery, so it
@@ -1204,56 +1174,10 @@ async fn the_plan_does_not_decay_after_the_fifth_execution() {
     assert!(
         late < early * 2,
         "the last five searches averaged {late} ms against the first five's \
-         {early} ms. PostgreSQL switches a named prepared statement to a \
-         generic plan after the fifth execution, and a generic plan cannot know \
-         the tsquery -- see `sql::query_as_with`, which asks for the unnamed \
-         statement precisely to stop this.\nruns: {runs:?}"
+         {early} ms. The launcher keeps one plan for a plain word \
+         (`sql::fetch_kept`) and sends every other statement unnamed \
+         (`sql::query_as_with`), so neither should slow down as it repeats.\nruns: {runs:?}"
     );
-}
-
-/// The most shared buffers any node of an `explain (buffers)` output touched,
-/// found in the cache or read from disk.
-///
-/// A node's count already includes its children's, so the largest is the whole
-/// statement's. The read ones count too: a page evicted before the plan ran was
-/// still touched. The `temp` ones, a sort's or a hash's own files, do not.
-///
-/// # Panics
-///
-/// If the plan carries no buffer count: a zero would satisfy every bound above
-/// on a run that measured nothing.
-fn total_buffers(plan: &str) -> i64 {
-    let counted = |shared: &str, word: &str| {
-        shared
-            .split_whitespace()
-            .find_map(|part| part.strip_prefix(word))
-            .and_then(|n| n.parse::<i64>().ok())
-            .unwrap_or(0)
-    };
-    let most = plan
-        .lines()
-        .filter_map(|line| line.split("Buffers: shared ").nth(1))
-        .filter_map(|rest| rest.split(',').next())
-        .map(|shared| counted(shared, "hit=") + counted(shared, "read="))
-        .max()
-        .unwrap_or(0);
-    assert!(
-        most > 0,
-        "no buffer counts in the plan, so this test measured nothing:\n{plan}"
-    );
-    most
-}
-
-/// Lines of the plans read for #3062. Adding the second's `temp read` made its
-/// 412,688 buffers 424,584.
-#[test]
-fn a_plans_buffers_are_the_shared_ones_hit_or_read() {
-    let before = "  Buffers: shared hit=13408 read=8344, temp read=1411 written=1413\n\
-                  \x20   Buffers: shared hit=13195 read=8344";
-    let base = "  Buffers: shared hit=412688, temp read=11896 written=6264\n\
-                \x20   Buffers: temp read=1411 written=710";
-    assert_eq!(total_buffers(before), 21_752);
-    assert_eq!(total_buffers(base), 412_688);
 }
 
 /// The launcher's estate queries, over an estate beside the 100 k mirror
