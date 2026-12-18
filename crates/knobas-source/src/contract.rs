@@ -1131,10 +1131,10 @@ pub struct ViewWalk {
 
 /// Walk `s`'s pages as the battery reads them and hold each view to the
 /// view clauses (33, 35 to 39, 41, 43 to 46 and 48), and each page's rail to
-/// clause 59: the first address of each
-/// page `d` declares, the address each row of its rail opens, every tab a
-/// page head of those names, and, for each kind that opens at an address,
-/// that address for the first of `items` of it (clause 31). The battery
+/// clause 59: the first address of each page `d` declares, the address each
+/// row of its rail opens, every tab a page head of those names, and, for each
+/// kind that opens at an address, that address for the first of `items` of it
+/// (clause 31). The battery
 /// hands its full sync's items and fails on the first fault; the local
 /// check (`knobas-adapter-check --views`) runs no sync, hands none, and
 /// names every fault (spec #2870, Björn's ruling of 2026-12-12).
@@ -1558,7 +1558,8 @@ fn drawn_kinds<'d>(d: &'d crate::SourceDescriptor, role: &str) -> &'d [String] {
 /// Each page of `d` drawn from the mirror, by its role: the live items of
 /// the kinds it draws, as records, and their counts
 /// ([`RecordCount::of`](crate::page::RecordCount::of)). What clauses 42
-/// and 55 hand a draw with counts and one without.
+/// and 55 hand a draw with counts and one without, and what clause 59 draws a
+/// rail from.
 fn drawn_pages<'d>(
     d: &'d crate::SourceDescriptor,
     items: &[crate::SyncItem],
@@ -4283,6 +4284,9 @@ mod tests {
         /// Its rail counts its unread tickets in a tone it declares no
         /// ticket can be read in (clause 59, #3020).
         CountsUnreadInAToneItDoesNotDeclare,
+        /// The rail its source answers counts the unread items of a kind its
+        /// page does not draw (clause 59, #3020).
+        AnswersARailThatCountsUnreadOfAKindItDoesNotDraw,
         /// Opens its tickets on its page, whose view it never answers.
         OpensItsTicketsWhereItAnswersNoPage,
         /// Claims `test:thing` with a page whose first address answers two
@@ -4842,7 +4846,8 @@ mod tests {
                         | Behavior::DrawsARowActionNamingItsItems
                         | Behavior::OpensItsTicketsOnItsPage
                         | Behavior::OpensItsTicketsWhereItAnswersNoPage
-                        | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
+                        | Behavior::OpensItsTicketsAtAPathWithoutTheKey
+                        | Behavior::AnswersARailThatCountsUnreadOfAKindItDoesNotDraw => {
                             vec![RoleClaim::new("test:thing", []).with_page("Things")]
                         }
                         Behavior::DrawsItsRailWithCounts
@@ -6722,6 +6727,22 @@ mod tests {
             &self,
             page: &str,
         ) -> Result<Option<crate::page::PageRail>, SourceError> {
+            if self.behavior == Behavior::AnswersARailThatCountsUnreadOfAKindItDoesNotDraw {
+                return Ok((page == "test:thing").then(|| crate::page::PageRail {
+                    rows: Vec::new(),
+                    counts: vec![crate::page::RailCount {
+                        tone: crate::Tone::Err,
+                        count: 1,
+                        title: "1 failed gadget".into(),
+                        path: String::new(),
+                        state: crate::page::ViewState::new(),
+                        unread: Some(crate::page::UnreadOf {
+                            kind: "gadget".into(),
+                            tone: crate::Tone::Err,
+                        }),
+                    }],
+                }));
+            }
             let scoped = self.behavior == Behavior::DrawsAFormNamedAlikeOnARailRowsTab;
             if !(scoped || self.behavior == Behavior::DrawsAFormNamedAlikeWhereItsRailLeads)
                 || page != "test:thing"
@@ -7316,6 +7337,17 @@ mod tests {
         rejects(
             Behavior::CountsUnreadInAToneItDoesNotDeclare,
             r#"clause 59: the source's own row counts the unread items of kind "ticket" in the tone "err", which the kind does not declare in its `unread`"#,
+        )
+        .await;
+    }
+
+    /// The rail the source answers is held too: the battery and
+    /// `knobas-adapter-check --views` walk it ([`super::walk_page_views`]).
+    #[tokio::test]
+    async fn rejects_an_answered_rail_that_counts_unread_items_of_a_kind_it_does_not_draw() {
+        rejects(
+            Behavior::AnswersARailThatCountsUnreadOfAKindItDoesNotDraw,
+            r#"page_rail of page "test:thing": clause 59: the source's own row counts the unread items of kind "gadget", which the page does not draw"#,
         )
         .await;
     }

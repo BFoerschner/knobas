@@ -153,7 +153,8 @@ pub struct RailRow {
     /// one column each by its place in the list: keep a column's tone the
     /// same on every row, and give a zero rather than leave one out, so the
     /// columns line up. A group row's counts are the adapter's own: the
-    /// shell sums nothing. Past three are not drawn.
+    /// shell sums nothing, but for a count that says what can be read
+    /// ([`RailCount::unread`]). Past three are not drawn.
     #[serde(default)]
     pub counts: Vec<RailCount>,
     /// The item the row is a scope of, by entity id, where it is one: a
@@ -638,6 +639,63 @@ fn check_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Clause 59 on a rail (#3020): a count that names what can be read is
+    /// held wherever it stands, a nested row's as the top row's, and the
+    /// sentence names the row. One that names nothing is the adapter's own.
+    #[test]
+    fn a_count_names_a_drawn_kind_and_a_tone_it_declares_on_every_row() {
+        use crate::{KindPaths, Tone};
+        let failed = |unread: Option<(&str, Tone)>| RailCount {
+            tone: Tone::Err,
+            count: 3,
+            title: "3 failed".into(),
+            path: String::new(),
+            state: ViewState::new(),
+            unread: unread.map(|(kind, tone)| UnreadOf {
+                kind: kind.into(),
+                tone,
+            }),
+        };
+        let row = |label: &str, rows: Vec<RailRow>, count: RailCount| RailRow {
+            key: label.into(),
+            label: label.into(),
+            tone: None,
+            path: String::new(),
+            state: ViewState::new(),
+            rows,
+            folded: false,
+            counts: vec![count],
+            entity: None,
+        };
+        let rail = |lane: RailCount| PageRail {
+            rows: vec![row(
+                "Lanes",
+                vec![row("Reefer lane", Vec::new(), lane)],
+                failed(Some(("transfer", Tone::Err))),
+            )],
+            counts: vec![failed(None)],
+        };
+        let draws = ["transfer".to_owned()];
+        let paths = [KindPaths {
+            kind: "transfer".into(),
+            unread: vec![Tone::Err],
+            ..KindPaths::default()
+        }];
+        let held = |lane| rail(lane).check_unread(&draws, &paths);
+        assert_eq!(held(failed(Some(("transfer", Tone::Err)))), Ok(()));
+        assert_eq!(held(failed(None)), Ok(()));
+        assert_eq!(
+            held(failed(Some(("transfer", Tone::Warn)))).unwrap_err(),
+            "the rail's row \"Reefer lane\" counts the unread items of kind \"transfer\" in the \
+             tone \"warn\", which the kind does not declare in its `unread`"
+        );
+        assert_eq!(
+            held(failed(Some(("slip", Tone::Err)))).unwrap_err(),
+            "the rail's row \"Reefer lane\" counts the unread items of kind \"slip\", which the \
+             page does not draw"
+        );
+    }
 
     /// #2826: records are counted by kind, by the key of the parent they
     /// name (the direct one, the last of a chain), and by their chip's

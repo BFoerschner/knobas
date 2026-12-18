@@ -11,8 +11,7 @@
 //! and the source's search aliases) are dropped here too, and a kind's
 //! `searchable` from a component built before 1.20.0 (#3050), and a kind's
 //! `leaves_with_parent` (#2855) and `unread` (#3020) from one built before
-//! 1.21.0. A later
-//! declared path or descriptor key joins [`trim`].
+//! 1.21.0. A later declared path or descriptor key joins [`trim`].
 
 use knobas_source::SourceDescriptor;
 

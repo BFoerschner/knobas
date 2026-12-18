@@ -507,7 +507,7 @@ Only `warn` and `err` are drawn on the nav: another tone of the map (`info`, `ok
 
 #### Items that can be read
 
-Read since 1.21.0 (#3020, [ADR-0073](../../adr/0073-an-adapter-s-item-is-unread-until-opened-or-marked.md)). A kind whose failed items the reader works through may say in which tones of its state chip an item **can be read**. Its `KindPaths` carries `unread`, a list of tones its own `state` map draws:
+Read since 1.21.0 (#3020). A kind whose failed items the reader works through may say in which tones of its state chip an item **can be read**. Its `KindPaths` carries `unread`, a list of tones its own `state` map draws:
 
 ```json
 {"kind": "transfer",

@@ -82,7 +82,7 @@ The rail stacks every source that fills the role, each a top row knobas names. Y
 
 - A row is a scope: its `path` and `state` are the address it opens. The row whose address the page stands on is drawn picked, so name the scope as a key of your view state and narrow the view's table by it.
 - `rows` fold under their parent; `folded` starts the fold shut; knobas remembers the reader's folds by `key`. A press on a row that has rows under it, or on a source's top row, opens its address and toggles its fold: a first press on an open row folds it, the next unfolds it, and the page stays on the row. The chevron folds without opening the address. A press on a count, on a row with nothing under it, or with Ctrl, ⌘, ⇧ or ⌥ held folds nothing. A shut top row is a source knobas reads nothing of until it is opened again.
-- `counts`, up to three, are bubbles in fixed columns by their place in the list. Keep a column's tone the same down the rail and give a zero rather than leave one out. knobas sums nothing: a group's counts are yours. The rail's own `counts` are the source's top row's.
+- `counts`, up to three, are bubbles in fixed columns by their place in the list. Keep a column's tone the same down the rail and give a zero rather than leave one out. knobas sums nothing, but for [a count the reader can clear](#a-count-the-reader-can-clear): a group's counts are yours. The rail's own `counts` are the source's top row's.
 - `entity` names the item a row is a scope of. Where that item is the parent of a kind that expires, the row's menu offers *Keep finished…*.
 - knobas draws at most 7 levels and 500 rows a source.
 
@@ -99,7 +99,7 @@ On a busy server the failed items of a scope are hundreds, the same yesterday an
 - `kind` is one of your page's `draws`, and `tone` one that kind declares in its own [`unread`](reference/descriptor.md#items-that-can-be-read).
 - knobas then draws how many of those items are unread in place of your `count`, and says both in the title, its own first: *3 new, 930 aborted processes in Order intake*. So begin the title with your number. With nothing unread it draws no bubble, and the column stays.
 - It counts them in the mirror, so the number follows the sync and not your `page-rail`. On a row with an `entity` it counts the items whose parent that is, as the mirror's counts name it. A row without one sums the rows under it, and the rail's own `counts` count your whole source.
-- Keep sending `count` and `title` as you do. An older knobas draws them, and so does this one for a count whose kind or tone is not declared.
+- Keep sending `count` and `title` as you do. knobas draws them as they are for a count whose kind or tone is not declared, and where it can't count a row: one with no `entity` and no row under it that has one.
 
 Leave `unread` off a count the reader cannot clear, such as running items. The battery's clause 59 holds the rest.
 
