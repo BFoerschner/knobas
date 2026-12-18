@@ -4867,7 +4867,16 @@ count: number,
  * What it counts, as its title says it: `3 failed transfers in
  * Reefer lane`.
  */
-title: string, path: string, state: Record<string, string[]>, };
+title: string, path: string, state: Record<string, string[]>, 
+/**
+ * That it counts items the reader can read, and which (#3020,
+ * ADR-0073): knobas then draws how many of them are unread under the
+ * row's `entity`, from the mirror, in place of `count`, and says both
+ * in the title, its own before this one. `None` for a count that is the
+ * adapter's own, which nothing the reader does clears. Off the wire
+ * when `None`.
+ */
+unread?: UnreadOf, };
 
 /**
  * One pipeline as the Builds rail draws it (#2571): a [`PipelineRow`]
@@ -4924,7 +4933,8 @@ folded: boolean,
  * one column each by its place in the list: keep a column's tone the
  * same on every row, and give a zero rather than leave one out, so the
  * columns line up. A group row's counts are the adapter's own: the
- * shell sums nothing. Past three are not drawn.
+ * shell sums nothing, but for a count that says what can be read
+ * ([`RailCount::unread`]). Past three are not drawn.
  */
 counts: Array<RailCount>, 
 /**
@@ -6547,6 +6557,17 @@ stamp?: string, };
  *   or one including a page that includes it.
  */
 export type Unfilled = "not_mirrored" | "no_excerpt" | "too_deep" | "cycle";
+
+/**
+ * The items a [`RailCount`] counts that can be read (#3020): those of
+ * `kind`, one of the page's `draws`, whose state chip draws `tone`, one of
+ * the tones the kind declares can be read
+ * ([`KindPaths::unread`](crate::KindPaths::unread)). On the wire
+ * `{"kind": "transfer", "tone": "err"}`. Clause 59 holds a rail to it
+ * ([`PageRail::check_unread`]); knobas leaves a count that names another
+ * kind or tone the adapter's own.
+ */
+export type UnreadOf = { kind: string, tone: Tone, };
 
 /**
  * A row's children that were not sent.

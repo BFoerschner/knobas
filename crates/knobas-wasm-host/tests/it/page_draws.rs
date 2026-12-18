@@ -314,9 +314,15 @@ async fn the_rail_drawn_with_the_mirror_s_counts_counts_from_them() {
         older.rail_draw(PAGE, &records),
         "the 1.11.0 build draws from the records alone"
     );
+    // But for what a count says can be read (#3020), which the host drops from
+    // the older build.
+    let mut plain = read;
+    for count in plain.every_count_mut() {
+        count.unread = None;
+    }
     assert_eq!(
         older.rail_draw(PAGE, &records),
-        Some(read),
+        Some(plain),
         "which count what they hold"
     );
 }
