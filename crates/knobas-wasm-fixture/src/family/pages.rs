@@ -562,21 +562,17 @@ fn drawn(
     }
     if fixture.draw_handed {
         let ids: Vec<&str> = records.iter().map(|record| record.id.as_str()).collect();
-        let mut blocks = vec![json!({ "type": "text", "text": ids.join("\n"), "markdown": false })];
         // The counts it was handed (#3060), one a line: none where it was
         // handed none.
-        if let Some(counts) = counts {
+        let counted = counts.map(|counts| {
             let lines: Vec<String> = counts
                 .iter()
                 .map(|count| json!(count).to_string())
                 .collect();
-            blocks.push(json!({ "type": "text", "text": lines.join("\n"), "markdown": false }));
-        }
+            lines.join("\n")
+        });
         if let Some(sections) = view["sections"].as_array_mut() {
-            sections.push(json!({
-                "id": HANDED, "title": "Handed", "count": null, "deferred": false,
-                "blocks": blocks,
-            }));
+            sections.push(handed(std::iter::once(ids.join("\n")).chain(counted)));
         }
     }
     Some(decoded(view))
@@ -609,12 +605,9 @@ fn counted_pills(view: &mut Value, source: &str, address: &PageAddress, counts: 
         sections.flat_map(|section| section["blocks"].as_array_mut().into_iter().flatten());
     for block in blocks.filter(|block| block["type"] == "filters") {
         for pill in block["pills"].as_array_mut().into_iter().flatten() {
-            let tone = match pill["value"].as_str() {
-                Some("running") => Tone::Info,
-                Some("waiting") => Tone::Warn,
-                Some("failed") => Tone::Err,
-                Some("done") => Tone::Ok,
-                _ => continue,
+            let tone = match pill["value"].as_str().map(tone_of) {
+                None | Some(Tone::Muted) => continue,
+                Some(tone) => tone,
             };
             pill["count"] = json!(of(tone));
         }
@@ -625,29 +618,35 @@ fn counted_pills(view: &mut Value, source: &str, address: &PageAddress, counts: 
 /// with `"draw_handed": true` (#3054).
 pub(crate) const HANDED: &str = "handed";
 
+/// The section [`HANDED`], a text block for each of `texts`: what a draw
+/// and a read say they were handed.
+fn handed(texts: impl IntoIterator<Item = String>) -> Value {
+    let blocks: Vec<Value> = texts
+        .into_iter()
+        .map(|text| json!({ "type": "text", "text": text, "markdown": false }))
+        .collect();
+    json!({ "id": HANDED, "title": "Handed", "count": null, "deferred": false, "blocks": blocks })
+}
+
 /// `view`, a read's answer handed `items` beside the shown item's payload,
 /// with the section [`HANDED`] listing their ids, one a line, where the
 /// config says `"draw_handed": true` (#3066): what a test reads a read's
-/// handed items from.
+/// handed items from. A read handed its payload alone (`None`) has the
+/// section with no block, so a test tells it from one handed no item.
 #[cfg(since_1_20)]
 pub(crate) fn read_handed(
     fixture: &Fixture,
     mut view: SourceView,
-    items: &[PageRecord],
+    items: Option<&[PageRecord]>,
 ) -> SourceView {
     if fixture.draw_handed {
-        let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
-        view.sections
-            .push(knobas_adapter_sdk::spi::view::ViewSection {
-                id: HANDED.into(),
-                title: "Handed".into(),
-                count: None,
-                deferred: false,
-                blocks: vec![knobas_adapter_sdk::spi::view::Block::Text {
-                    text: ids.join("\n"),
-                    markdown: false,
-                }],
-            });
+        let ids = items.map(|items| {
+            let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+            ids.join("\n")
+        });
+        view.sections.push(
+            serde_json::from_value(handed(ids)).expect("the handed section is a view's section"),
+        );
     }
     view
 }
@@ -714,7 +713,7 @@ pub(crate) fn rail_counted(
     let source = &fixture.id;
     let n = |lane: Option<&str>, state: &str| {
         let (tone, parent) = (
-            state_tone(state),
+            tone_of(state),
             lane.map(|key| format!("{source}:lane-{key}")),
         );
         counts
@@ -727,15 +726,10 @@ pub(crate) fn rail_counted(
     Some(rail(source, &n))
 }
 
-/// The tone of a state the rail counts, as the transfer's `state` map
-/// draws it (`lanes::payload_paths`).
-#[cfg(since_1_12)]
-fn state_tone(state: &str) -> knobas_adapter_sdk::spi::Tone {
-    match state {
-        "running" => knobas_adapter_sdk::spi::Tone::Info,
-        "waiting" => knobas_adapter_sdk::spi::Tone::Warn,
-        _ => knobas_adapter_sdk::spi::Tone::Err,
-    }
+/// [`tone`] as the SDK's [`Tone`]: the tone a state draws, as the
+/// transfer's `state` map declares it (`lanes::payload_paths`).
+fn tone_of(state: &str) -> Tone {
+    serde_json::from_value(json!(tone(state))).unwrap_or(Tone::Muted)
 }
 
 /// The yard's rail over `held`: the group *Lanes*, and under it a row per

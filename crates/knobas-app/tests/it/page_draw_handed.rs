@@ -45,11 +45,16 @@ struct Yard {
 
 impl Yard {
     async fn synced(label: &str) -> Self {
+        Self::synced_with(label, config()).await
+    }
+
+    /// [`Yard::synced`], the source configured with `config`.
+    async fn synced_with(label: &str, config: serde_json::Value) -> Self {
         let (pool, connector) = scratch(label).await;
         let store = tempfile::tempdir().unwrap();
         let registry = Registry::default();
         install_fixture(&pool, &registry, store.path()).await;
-        let source = add_source(&pool, &registry, "yard", config()).await;
+        let source = add_source(&pool, &registry, "yard", config).await;
         sqlx::query("update knobas.source_config set auth_kind = 'none' where id = 'yard'")
             .execute(&pool)
             .await
@@ -551,6 +556,59 @@ async fn a_change_to_the_item_beside_sets_the_held_answer_aside() {
     );
 }
 
+/// A kind that declares nothing beside it is handed exactly what #3055
+/// hands (#3066): with the transfer declaring neither children nor items
+/// beside it (`"opens_bare"`), a draw of its address is handed the item,
+/// its parent and each other kind as the list is, and not the channel it
+/// waits on, which no newest 1,000 reach; a read is asked with its payload
+/// alone, handed nothing beside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kind_that_declares_nothing_beside_it_is_handed_the_item_and_its_parent() {
+    let mut bare = config();
+    bare["opens_bare"] = serde_json::json!(true);
+    let yard = Yard::synced_with("handed-bare", bare).await;
+    let (key, channel) = yard.waiting().await;
+    yard.crowd_channels().await;
+    let listed = yard
+        .handed(&yard.first(&PageAddress::new(PAGE, "")).await.view)
+        .await;
+    let address = transfer(&key);
+
+    let shown = yard.first(&address).await;
+    assert!(shown.drawn, "the mirror's draw");
+    let handed: Vec<String> = yard
+        .handed(&shown.view)
+        .await
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let item = format!("yard:{key}");
+    let lane: String = sqlx::query_scalar(
+        "select 'yard:' || (payload->'lane'->>'key') from sync.item where entity_id = $1",
+    )
+    .bind(&item)
+    .fetch_one(&yard.pool)
+    .await
+    .unwrap();
+    let mut expected = vec![item, lane.clone()];
+    expected.extend(
+        listed
+            .into_iter()
+            .filter(|(id, kind)| kind != "transfer" && *id != lane)
+            .map(|(id, _)| id),
+    );
+    assert_eq!(handed, expected, "the item, its lane, then the list's others");
+    assert!(!handed.contains(&channel), "no channel beside it");
+
+    let read = yard.read(&address).await;
+    let handed = read
+        .sections
+        .iter()
+        .find(|section| section.id == "handed")
+        .expect("a read handed the payload says so");
+    assert!(handed.blocks.is_empty(), "handed its payload alone");
+}
+
 impl Yard {
     /// The source's answer for `address`, without waiting for its hold.
     async fn read_only(&self, address: &PageAddress) -> SourceView {
@@ -937,6 +995,31 @@ async fn an_address_naming_an_item_is_handed_no_counts_and_reads_none() {
         .is_err(),
         "a list's draw reads the counts"
     );
+    sqlx::query("rollback").execute(&mut taken).await.unwrap();
+}
+
+/// An address that names an item the mirror does not hold, one not synced
+/// yet or gone, is still an item's address (#3060): its draw reads no
+/// counts, so it ends with the counts tables taken from every reader.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_naming_an_item_the_mirror_lacks_reads_no_counts() {
+    let yard = Yard::synced("handed-counts-unheld").await;
+    let mut taken = yard.counts_taken().await;
+    let shown = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        knobas_app::sources::crud::page_held(
+            &yard.pool,
+            &Yard::secrets(),
+            &yard.registry,
+            &yard.live,
+            "yard",
+            &transfer("lane-1-9999999"),
+        ),
+    )
+    .await
+    .expect("an item's draw waits for no count")
+    .expect("the first answer runs");
+    assert!(shown.is_none(), "nothing of it to draw");
     sqlx::query("rollback").execute(&mut taken).await.unwrap();
 }
 

@@ -157,14 +157,22 @@ pub(crate) struct Shown {
     pub(crate) with: Vec<String>,
     /// Its [`children`] of those kinds; empty where `with` is.
     pub(crate) children: Vec<PageRecord>,
-    /// Whether its kind declares items handed beside it by a key
-    /// ([`OpensAt::beside`](knobas_source::page::OpensAt::beside), #3066).
-    pub(crate) hands_beside: bool,
-    /// The ids of the items its payload's keys name beside it, live or
-    /// not: what a change to sets a held answer aside ([`item_changed_at`]).
-    pub(crate) beside_ids: Vec<String>,
+    /// The items handed beside it by a key ([`Beside`], #3066).
+    pub(crate) beside: Beside,
+}
+
+/// The items a shown item's kind declares handed beside it, each by a key
+/// its payload builds
+/// ([`OpensAt::beside`](knobas_source::page::OpensAt::beside), #3066).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Beside {
+    /// Whether its kind declares any.
+    pub(crate) declared: bool,
+    /// The ids its payload's keys name, live or not: what a change to sets
+    /// a held answer aside ([`item_changed_at`]).
+    pub(crate) ids: Vec<String>,
     /// Those items the mirror holds live, each as a record of its kind.
-    pub(crate) beside: Vec<PageRecord>,
+    pub(crate) records: Vec<PageRecord>,
 }
 
 impl Shown {
@@ -172,7 +180,7 @@ impl Shown {
     /// ([`Source::page_view_with_items`]): its kind names children to hand
     /// with it, or items beside it, whether or not the mirror holds any.
     pub(crate) fn hands_items(&self) -> bool {
-        !self.with.is_empty() || self.hands_beside
+        !self.with.is_empty() || self.beside.declared
     }
 
     /// What a read of its address is handed beside its payload: its
@@ -181,11 +189,26 @@ impl Shown {
         let mut handed = std::collections::HashSet::new();
         self.children
             .iter()
-            .chain(&self.beside)
+            .chain(&self.beside.records)
             .filter(|record| handed.insert(record.id.as_str()))
             .cloned()
             .collect()
     }
+}
+
+/// The kind whose item `address` names: the first kind that opens on its
+/// page at a path its own matches with a key in place of `{key}`
+/// ([`OpensAt::key_of`](knobas_source::page::OpensAt::key_of)), whether or
+/// not the mirror holds that item. `None` for a list.
+pub(crate) fn names_item<'p>(
+    paths: &'p [knobas_source::KindPaths],
+    address: &PageAddress,
+) -> Option<&'p str> {
+    paths.iter().find_map(|paths| {
+        let opens = paths.opens_at.as_ref()?;
+        (opens.page == address.page && opens.key_of(&address.path).is_some())
+            .then_some(paths.kind.as_str())
+    })
 }
 
 /// The item `address` shows on source `source_id` ([`Shown`]), with its
@@ -228,9 +251,10 @@ pub(crate) async fn shown(
                 key: key.to_owned(),
                 with: opens.with.clone(),
                 children: Vec::new(),
-                hands_beside: !opens.beside.is_empty(),
-                beside_ids: Vec::new(),
-                beside: Vec::new(),
+                beside: Beside {
+                    declared: !opens.beside.is_empty(),
+                    ..Beside::default()
+                },
             };
             if !shown.with.is_empty() {
                 shown.children = children(pool, source_id, &declared, &shown).await;
@@ -240,13 +264,13 @@ pub(crate) async fn shown(
                 if let Some(payload) =
                     super::live::live_payload(pool, source_id, &id, Some(kind)).await
                 {
-                    shown.beside.push(PageRecord {
+                    shown.beside.records.push(PageRecord {
                         id: id.clone(),
                         kind: kind.to_owned(),
                         payload,
                     });
                 }
-                shown.beside_ids.push(id);
+                shown.beside.ids.push(id);
             }
             return Some(shown);
         }
@@ -486,7 +510,7 @@ pub(crate) async fn item_changed_at(
     .bind(&shown.key)
     .bind(
         std::iter::once(&shown.record.id)
-            .chain(&shown.beside_ids)
+            .chain(&shown.beside.ids)
             .collect::<Vec<_>>(),
     )
     .bind(&ids)
@@ -757,11 +781,13 @@ pub(crate) async fn rail(
 /// async workers: it blocks on its own instance until it answers or its
 /// deadline passes.
 ///
-/// An address that shows no item, a list, is drawn handed the mirror's
+/// An address that names no item, a list, is drawn handed the mirror's
 /// [`counts`] of the page's kinds beside its records (#3060,
 /// [`Source::page_draw_with_counts`]), read beside them, as the rail's are,
-/// and from the records alone where they cannot be read. One that shows an
-/// item draws no pills and reads no counts.
+/// and from the records alone where they cannot be read. One that names an
+/// item draws no pills and reads no counts, whether or not the mirror holds
+/// the item ([`names_item`]): one not synced yet, or gone, is handed the
+/// other kinds' records as one it holds is, with none of its own kind.
 pub(crate) async fn draw(
     pool: &PgPool,
     reads: &DrawReads,
@@ -776,17 +802,24 @@ pub(crate) async fn draw(
         return None;
     }
     let paths = source.descriptor().payload_paths;
-    let (records, synced, counts) = match shown {
+    let (records, synced, counts) = match (shown, names_item(&paths, address)) {
+        // An item the mirror does not hold: no counts, no kind of its own.
+        (None, Some(own)) => {
+            kinds.retain(|kind| kind != own);
+            let (records, synced) =
+                tokio::join!(records(pool, source_id, &kinds), synced_at(pool, source_id));
+            (Arc::new(records), synced, None)
+        }
         // A list: the records, when the source synced and the counts, each
         // read once with a rail drawn beside it.
-        None => {
+        (None, None) => {
             let ((records, synced), counts) = tokio::join!(
                 reads.newest(pool, source_id, &kinds),
                 reads.counts(pool, source_id, &kinds, &paths)
             );
             (records, synced, counts)
         }
-        Some(shown) => {
+        (Some(shown), _) => {
             kinds.retain(|kind| *kind != shown.record.kind);
             let parent = parent(pool, source_id, &paths, &shown).await;
             let (newest, synced) =
@@ -795,7 +828,7 @@ pub(crate) async fn draw(
             let records: Vec<PageRecord> = std::iter::once(shown.record)
                 .chain(parent)
                 .chain(shown.children)
-                .chain(shown.beside)
+                .chain(shown.beside.records)
                 .chain(newest)
                 .filter(|record| handed.insert(record.id.clone()))
                 .collect();
