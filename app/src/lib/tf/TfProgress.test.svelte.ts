@@ -2,8 +2,8 @@
  * A long wait's bar (#2980, the design system's *A long wait's bar*): a share of the track filled and counted when the
  * total is known, an indeterminate track when it is not, and never a `<progress>`.
  */
-import { flushSync, mount, unmount } from "svelte";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { flushSync, mount, unmount, type ComponentProps } from "svelte";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import TfProgress from "./TfProgress.svelte";
 
@@ -19,10 +19,14 @@ afterEach(() => {
   if (view) unmount(view);
   view = null;
   target.remove();
+  vi.useRealTimers();
 });
 
-function bar(props: { done?: number | null; total?: number | null; label: string; unit?: string; reading?: string }) {
-  view = mount(TfProgress, { target, props });
+type Props = ComponentProps<typeof TfProgress>;
+
+/** A bar whose wait is known to be long, so it draws at once. */
+function bar(props: Props) {
+  view = mount(TfProgress, { target, props: { long: true, ...props } });
   flushSync();
   return target.querySelector<HTMLElement>("[role=progressbar]")!;
 }
@@ -58,4 +62,76 @@ test("nothing counted yet draws the track alone; the caller's own words replace 
   bar({ done: 3, total: 4, label: "Downloading", reading: "3 MB of 4 MB" });
   expect(line()).toBe("3 MB of 4 MB");
   expect(target.querySelector("progress")).toBeNull();
+});
+
+/** Whether anything at all is drawn. */
+const drawn = () => target.querySelector(".tf-prog") !== null;
+const later = (ms: number) => {
+  vi.advanceTimersByTime(ms);
+  flushSync();
+};
+
+test("a wait over within 400 ms draws nothing; one that goes on draws from then", () => {
+  vi.useFakeTimers();
+  view = mount(TfProgress, { target, props: { label: "Syncing Harbour yard" } });
+  flushSync();
+  expect(target.textContent).toBe("");
+  later(399);
+  expect(drawn()).toBe(false);
+  // Over before it was due: nothing was ever drawn, and nothing comes after.
+  unmount(view);
+  view = null;
+  later(1_000);
+  expect(drawn()).toBe(false);
+
+  view = mount(TfProgress, { target, props: { label: "Syncing Harbour yard" } });
+  flushSync();
+  later(400);
+  expect(drawn()).toBe(true);
+});
+
+test("a wait that began before the bar's place opened counts from its own start", () => {
+  vi.useFakeTimers();
+  const began = performance.now();
+  later(300);
+  view = mount(TfProgress, { target, props: { label: "Syncing Quay", since: began } });
+  flushSync();
+  expect(drawn()).toBe(false);
+  later(100);
+  expect(drawn()).toBe(true);
+  unmount(view);
+
+  // One already 400 ms old draws in its first frame.
+  view = mount(TfProgress, { target, props: { label: "Syncing Quay", since: began } });
+  flushSync();
+  expect(drawn()).toBe(true);
+});
+
+test("the row form is the track alone, its count read out by name", () => {
+  const track = bar({ done: 12, total: 48, label: "Syncing Harbour yard", row: true });
+
+  expect(track.getAttribute("aria-label")).toBe("Syncing Harbour yard");
+  expect(track.getAttribute("aria-valuenow")).toBe("12");
+  expect(target.querySelector(".tf-prog")?.classList.contains("tf-prog-row")).toBe(true);
+  expect(line()).toBeNull();
+});
+
+test("the arrowhead says there is somewhere to go, and is whole once the track is", () => {
+  let track = bar({ done: 41, total: 89, label: "Downloading", row: true, arrow: true });
+  expect(track.classList.contains("tf-prog-go")).toBe(true);
+  expect(track.classList.contains("tf-prog-whole")).toBe(false);
+  unmount(view!);
+
+  track = bar({ done: 89, total: 89, label: "Downloading", row: true, arrow: true });
+  expect(track.classList.contains("tf-prog-whole")).toBe(true);
+});
+
+test("a track that measures nothing now is empty, still, and no progress bar to a screen reader", () => {
+  view = mount(TfProgress, { target, props: { label: null, row: true, long: true, arrow: true } });
+  flushSync();
+
+  const track = target.querySelector<HTMLElement>(".tf-prog-track")!;
+  expect(track.hasAttribute("role")).toBe(false);
+  expect(track.classList.contains("tf-prog-any")).toBe(false);
+  expect(track.querySelector<HTMLElement>(".tf-prog-fill")?.style.width).toBe("0%");
 });
