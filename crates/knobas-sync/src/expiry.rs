@@ -19,6 +19,14 @@
 //! never expires. An expired item the source hands again in a state that is
 //! kept is written as any item is, and is live again.
 //!
+//! A kind may also declare that its items **leave with their parent**
+//! (#2855): after each run, a live item of such a kind whose parent is
+//! expired or tombstoned expires as well, whatever its own state, unless it
+//! is itself linked or anchors a job's context. Its parent may have gone in
+//! any earlier run. One whose parent key names nothing in the mirror stays,
+//! and a parent that comes back live brings no item under it back: those
+//! are live again only once the source hands them.
+//!
 //! The first sync's data check ([`ExpiryCheck`]) must resolve the finished
 //! instant and the group on the records: a miss turns expiry off for the
 //! kind and the health line names the path ([`misses`]).
@@ -54,15 +62,23 @@ pub fn now() -> DateTime<Utc> {
     Utc::now()
 }
 
-/// Whether the entity `e` is linked or anchors a job's context: such an
-/// item never expires. Linked means a confirmed link: a proposal nobody
-/// confirmed is not one (#2769), and `knobas.confirmed_link` holds only
-/// live, confirmed rows.
+/// Whether the entity whose id is the SQL expression `$id` is linked or
+/// anchors a job's context: such an item never expires. Linked means a
+/// confirmed link: a proposal nobody confirmed is not one (#2769), and
+/// `knobas.confirmed_link` holds only live, confirmed rows.
 macro_rules! exempt {
-    () => {
-        "(exists (select 1 from knobas.confirmed_link l
-                   where l.from_id = e.id or l.to_id = e.id)
-          or exists (select 1 from knobas.context c where c.anchor_id = e.id))"
+    ($id:literal) => {
+        concat!(
+            "(exists (select 1 from knobas.confirmed_link l
+                       where l.from_id = ",
+            $id,
+            " or l.to_id = ",
+            $id,
+            ")
+              or exists (select 1 from knobas.context c where c.anchor_id = ",
+            $id,
+            "))"
+        )
     };
 }
 
@@ -357,17 +373,133 @@ impl Keeps {
     }
 }
 
-/// The expiring kinds of a run whose expiry is on, and the keep times.
+/// The expiring kinds of a run whose expiry is on, with the keep times,
+/// and the kinds whose items leave with their parent.
 #[derive(Debug, Clone, Default)]
 pub struct Enforce {
     kinds: HashMap<String, KindPaths>,
+    /// The kinds that declare `leaves_with_parent` (#2855).
+    following: Vec<Following>,
     keeps: Keeps,
     now: DateTime<Utc>,
 }
 
+/// A kind whose items leave with their parent.
+#[derive(Debug, Clone)]
+struct Following {
+    kind: String,
+    /// Where its items name their parent, keyed by source and kind as
+    /// [`declared_parent_key!`](knobas_core::declared_parent_key) reads it.
+    declared: serde_json::Value,
+}
+
+/// Read the parent of each live item of a kind that has not been read since
+/// the item last changed, or was read by another declaration, into
+/// `sync.item_leaves_with` (migration `0120`). `$1` the declaration, `$2` the
+/// source, `$3` the kind. The only read of these items' payloads: each once,
+/// and again when it changes. The items to read are picked by id first:
+/// picked together with their payloads, 300,000 of 400 bytes spilled the
+/// join to disk and took three times as long.
+const READ_PARENTS: &str = concat!(
+    "with by as materialized (select hashtextextended(($1::jsonb)::text, 0) as hash),
+          stale as materialized (
+            select i.entity_id
+              from sync.item i
+             cross join by
+              join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
+              left join sync.item_leaves_with l on l.entity_id = i.entity_id
+             where i.source_id = $2 and i.kind = $3
+               and (l.entity_id is null or l.read_at <> i.changed_at
+                    or l.declared <> by.hash))
+     insert into sync.item_leaves_with
+            (entity_id, source_id, kind, parent_id, read_at, declared)
+     select i.entity_id, i.source_id, i.kind, i.source_id || ':' || ",
+    knobas_core::declared_parent_key!("$1"),
+    ", i.changed_at, by.hash
+       from stale s
+       join sync.item i on i.entity_id = s.entity_id
+      cross join by
+     on conflict (entity_id) do update
+        set source_id = excluded.source_id, kind = excluded.kind,
+            parent_id = excluded.parent_id, read_at = excluded.read_at,
+            declared = excluded.declared"
+);
+
+/// The live items of kind `$2` at source `$1` whose parent the mirror holds
+/// as a tombstone, expired or not, and which are not exempt themselves, from
+/// what [`READ_PARENTS`] stored. A parent whose item went with a removed
+/// source left only its entity behind: the mirror does not hold it, so it
+/// takes nothing along. The items are joined, and the exemption asked, for
+/// the few whose parent is gone alone; one that another writer changed since
+/// its parent was read waits for the next run, which reads it again.
+const ORPHANED: &str = concat!(
+    "with gone as materialized (
+       select l.entity_id as id, l.parent_id, l.read_at
+         from sync.item_leaves_with l
+         join knobas.entity p on p.id = l.parent_id and p.deleted_at is not null
+         join knobas.entity live on live.id = l.entity_id and live.deleted_at is null
+        where l.source_id = $1 and l.kind = $2)
+     select gone.id
+       from gone
+       join sync.item i on i.entity_id = gone.id and i.source_id = $1 and i.kind = $2
+                       and i.changed_at = gone.read_at
+       join sync.item parent on parent.entity_id = gone.parent_id
+      where not ",
+    exempt!("gone.id")
+);
+
+impl Following {
+    /// `None` for a kind that does not declare it.
+    fn of(source_id: &str, paths: &KindPaths) -> Option<Self> {
+        paths.leaves_with_parent.then(|| Self {
+            kind: paths.kind.clone(),
+            declared: serde_json::json!({
+                source_id: { paths.kind.as_str(): { "parent": paths.parent } }
+            }),
+        })
+    }
+
+    async fn read_parents(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(READ_PARENTS)
+            .bind(&self.declared)
+            .bind(source_id)
+            .bind(&self.kind)
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Expire the items of the kind whose parent is gone, and drop what was
+    /// stored of them. Answers how many.
+    async fn expire_orphaned(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+    ) -> Result<u64, sqlx::Error> {
+        let orphaned: Vec<String> = sqlx::query_scalar(ORPHANED)
+            .bind(source_id)
+            .bind(&self.kind)
+            .fetch_all(&mut *conn)
+            .await?;
+        let left = expire_counted(&mut *conn, source_id, &orphaned).await?;
+        if left > 0 {
+            sqlx::query("delete from sync.item_leaves_with where entity_id = any($1)")
+                .bind(&orphaned)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Ok(left)
+    }
+}
+
 impl Enforce {
-    /// What a run of `source_id` enforces: every kind `descriptor` declares
-    /// expiring whose data check has not missed.
+    /// What a run of `source_id` enforces: every kind `descriptor_paths`
+    /// declares expiring whose data check has not missed, and every kind
+    /// they declare to leave with its parent.
     ///
     /// # Errors
     ///
@@ -381,8 +513,15 @@ impl Enforce {
             .iter()
             .filter(|paths| paths.expiry.is_some())
             .collect();
+        let following = descriptor_paths
+            .iter()
+            .filter_map(|paths| Following::of(source_id, paths))
+            .collect();
         if expiring.is_empty() {
-            return Ok(Self::default());
+            return Ok(Self {
+                following,
+                ..Self::default()
+            });
         }
         let missed: Vec<String> = sqlx::query_scalar(
             "select kind from sync.expiry_check
@@ -398,6 +537,7 @@ impl Enforce {
             .collect();
         Ok(Self {
             kinds,
+            following,
             keeps: Keeps::new(source_id, settings(&mut *conn, source_id).await?),
             now: now(),
         })
@@ -411,7 +551,7 @@ impl Enforce {
         }
     }
 
-    /// Whether this run expires anything at all.
+    /// Whether no kind of this run has keep times.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.kinds.is_empty()
@@ -460,7 +600,7 @@ impl Enforce {
         }
         let exempt: Vec<String> = sqlx::query_scalar(concat!(
             "select e.id from knobas.entity e where e.id = any($1) and ",
-            exempt!()
+            exempt!("e.id")
         ))
         .bind(&past)
         .fetch_all(&mut *conn)
@@ -477,7 +617,8 @@ impl Enforce {
     }
 
     /// After the run: expire every live item of the source's expiring kinds
-    /// that is past its keep time and not exempt. Answers how many.
+    /// that is past its keep time, then every one that leaves with a parent
+    /// that is gone, none of them exempt. Answers how many.
     ///
     /// # Errors
     ///
@@ -487,8 +628,38 @@ impl Enforce {
         conn: &mut PgConnection,
         source_id: &str,
     ) -> Result<u64, sqlx::Error> {
+        let past = self.rested_out(&mut *conn, source_id).await?;
+        let mut expired = expire_counted(&mut *conn, source_id, &past).await?;
+        for kind in &self.following {
+            kind.read_parents(&mut *conn, source_id).await?;
+        }
+        // Again while something left: an item that left may be the parent
+        // of another that leaves with it.
+        loop {
+            let mut left = 0;
+            for kind in &self.following {
+                left += kind.expire_orphaned(&mut *conn, source_id).await?;
+            }
+            if left == 0 {
+                break;
+            }
+            expired += left;
+        }
+        if expired > 0 {
+            crate::source_changed::stamp(&mut *conn, source_id).await?;
+        }
+        Ok(expired)
+    }
+
+    /// The live items of the source's expiring kinds that are past their
+    /// keep time and not exempt.
+    async fn rested_out(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+    ) -> Result<Vec<String>, sqlx::Error> {
         if self.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         let kinds: Vec<&str> = self.kinds.keys().map(String::as_str).collect();
         let rows: Vec<(String, String, serde_json::Value)> = sqlx::query_as(concat!(
@@ -497,29 +668,34 @@ impl Enforce {
                join knobas.entity e on e.id = i.entity_id
               where i.source_id = $1 and i.kind = any($2)
                 and e.deleted_at is null and not ",
-            exempt!()
+            exempt!("e.id")
         ))
         .bind(source_id)
         .bind(&kinds)
         .fetch_all(&mut *conn)
         .await?;
-        let gone: Vec<String> = rows
+        Ok(rows
             .into_iter()
             .filter(|(_, kind, payload)| self.past(kind, payload))
             .map(|(id, _, _)| id)
-            .collect();
-        if gone.is_empty() {
-            return Ok(0);
-        }
-        // The kinds' counts move with what expires (#2828).
-        let shares = crate::kind_count::Shares::before(&mut *conn, source_id, &gone).await?;
-        let expired = expire(&mut *conn, &gone).await?;
-        shares.settle(&mut *conn, source_id, &gone).await?;
-        if expired > 0 {
-            crate::source_changed::stamp(&mut *conn, source_id).await?;
-        }
-        Ok(expired)
+            .collect())
     }
+}
+
+/// Expire `gone` after a run, the kinds' counts moved with them (#2828).
+/// Answers how many were live.
+async fn expire_counted(
+    conn: &mut PgConnection,
+    source_id: &str,
+    gone: &[String],
+) -> Result<u64, sqlx::Error> {
+    if gone.is_empty() {
+        return Ok(0);
+    }
+    let shares = crate::kind_count::Shares::before(&mut *conn, source_id, gone).await?;
+    let expired = expire(&mut *conn, gone).await?;
+    shares.settle(&mut *conn, source_id, gone).await?;
+    Ok(expired)
 }
 
 /// What [`Enforce::arrived`] took out of a batch.

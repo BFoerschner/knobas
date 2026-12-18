@@ -215,6 +215,9 @@ pub enum Rule {
     /// is and which states of its map rest, and a group with a label and a
     /// path where it has one (battery clause 30, #2751, ADR-0068).
     Expiry,
+    /// Each kind whose items leave with their parent is declared and says
+    /// where its parent's key is (battery clause 56, #2855, ADR-0068).
+    LeavesWithParent,
     /// Each kind that declares where its items open names a page the
     /// adapter brings and a path of plain segments holding `{key}` once
     /// (battery clause 31, #2740).
@@ -231,7 +234,7 @@ impl Rule {
     /// Every rule, in the order [`broken_rules`] checks them. Install checks
     /// [`Rule::Pages`] first, before the role claims, so a page's own fault
     /// is named (#2725); the others after the role claims, in this order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
@@ -248,6 +251,7 @@ impl Rule {
         Self::SavedViewPaths,
         Self::Pages,
         Self::Expiry,
+        Self::LeavesWithParent,
         Self::OpensAt,
         Self::NavCounts,
         Self::DirectActions,
@@ -273,6 +277,7 @@ impl Rule {
             Self::SavedViewPaths => "saved view paths",
             Self::Pages => "pages",
             Self::Expiry => "expiry",
+            Self::LeavesWithParent => "leaves with parent",
             Self::OpensAt => "opens at",
             Self::NavCounts => "nav counts",
             Self::DirectActions => "direct actions",
@@ -299,6 +304,7 @@ impl Rule {
             Self::SavedViewPaths => "payload_paths",
             Self::Pages => "roles",
             Self::Expiry => "payload_paths",
+            Self::LeavesWithParent => "payload_paths",
             Self::OpensAt => "payload_paths",
             Self::NavCounts => "payload_paths",
             Self::DirectActions => "direct_actions",
@@ -348,6 +354,7 @@ impl Rule {
             Self::SavedViewPaths => knobas_source::contract::check_saved_view_paths(descriptor),
             Self::Pages => knobas_source::role::check_pages(descriptor),
             Self::Expiry => knobas_source::expiry::check(descriptor),
+            Self::LeavesWithParent => knobas_source::expiry::check_leaves_with_parent(descriptor),
             Self::OpensAt => knobas_source::page::check_opens_at(descriptor),
             Self::NavCounts => knobas_source::contract::check_nav_counts(descriptor),
             // Clause 47's static half, then clause 49's (#2885): a
@@ -793,20 +800,20 @@ mod interface_tests {
         .unwrap()
     }
 
-    /// A manifest that asks for 1.19.0 or 1.20.0 gets past the interface
-    /// check (to the hash, which the empty artifact fails); 1.21.0 and 2.0.0
+    /// A manifest that asks for 1.20.0 or 1.21.0 gets past the interface
+    /// check (to the hash, which the empty artifact fails); 1.22.0 and 2.0.0
     /// are refused, naming what this knobas hosts (#2648, #2721, #2778,
-    /// #2787, #2825, #2839, #2858, #2871, #2937, #2935, #3019, #3039, #3050).
+    /// #2787, #2825, #2839, #2858, #2871, #2937, #2935, #3019, #3039, #3050, #2855).
     #[test]
-    fn a_manifest_asking_for_1_20_is_hosted_and_1_21_or_2_0_refused() {
-        for version in ["1.19.0", "1.20.0"] {
+    fn a_manifest_asking_for_1_21_is_hosted_and_1_22_or_2_0_refused() {
+        for version in ["1.20.0", "1.21.0"] {
             let hosted = check(asking_for(version), Vec::new()).err();
             assert!(
                 matches!(hosted, Some(Refusal::HashMismatch { .. })),
                 "{version}: {hosted:?}"
             );
         }
-        for version in ["1.21.0", "2.0.0"] {
+        for version in ["1.22.0", "2.0.0"] {
             let refused = check(asking_for(version), Vec::new()).unwrap_err();
             assert!(
                 matches!(refused, Refusal::UnsupportedInterface { .. }),
@@ -816,7 +823,7 @@ mod interface_tests {
                 refused.to_string(),
                 format!(
                     "the manifest asks for knobas:adapter@{version}, and this knobas hosts \
-                     knobas:adapter@1.x up to 1.20.0"
+                     knobas:adapter@1.x up to 1.21.0"
                 )
             );
         }
@@ -1148,6 +1155,9 @@ mod rule_tests {
                 "payload_paths": [{ "kind": "berth", "expiry": {
                     "finished": [], "rest": [{ "value": "done", "keep": "1d" }] } }]
             }),
+            Rule::LeavesWithParent => serde_json::json!({
+                "payload_paths": [{ "kind": "berth", "leaves_with_parent": true }]
+            }),
             Rule::OpensAt => serde_json::json!({
                 "payload_paths": [{ "kind": "berth", "opens_at": {
                     "page": "harbour:desk", "path": "berth" } }]
@@ -1279,6 +1289,11 @@ mod rule_tests {
                 "the adapter's descriptor breaks the undeclared reasons rule \
                  (undeclared_reasons): descriptor.undeclared_reasons gives a reason for \
                  \"comment\", which write_ops declares",
+            ),
+            (
+                Rule::LeavesWithParent,
+                "the adapter's descriptor breaks the leaves with parent rule (payload_paths): \
+                 kind \"berth\" leaves with its parent, and ",
             ),
             (
                 Rule::EditorName,
@@ -1460,7 +1475,7 @@ mod rule_tests {
     fn the_guide_names_every_rule_install_checks() {
         const TESTING: &str = include_str!("../../../docs/adapters/testing.md");
         const CHECKLIST: &str = include_str!("../../../docs/adapters/checklist.md");
-        const COUNTS: [&str; 20] = [
+        const COUNTS: [&str; 21] = [
             "",
             "one",
             "two",
@@ -1481,6 +1496,7 @@ mod rule_tests {
             "seventeen",
             "eighteen",
             "nineteen",
+            "twenty",
         ];
         let count = COUNTS[Rule::ALL.len()];
         let opening = format!("the descriptor keeps the {count} static rules (");
