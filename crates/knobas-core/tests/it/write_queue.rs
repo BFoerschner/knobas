@@ -687,7 +687,9 @@ fn as_read(write: &wq::QueuedWrite) -> serde_json::Value {
 
 /// #2966: a *Save* queued behind the reader's own is made against what those
 /// are going to store, each field by the newest one that sets it. The rest of
-/// the payload is as given, and a discarded or refused one sets nothing.
+/// the payload is as given. One held as a send its source may have taken
+/// counts as a pending one does; one held otherwise, refused, discarded or
+/// already sent sets nothing, so the form's own value stands.
 #[tokio::test]
 async fn a_save_is_made_against_what_the_earlier_open_ones_store() {
     let (pool, lane) = seeded_pool().await;
@@ -701,11 +703,9 @@ async fn a_save_is_made_against_what_the_earlier_open_ones_store() {
         serde_json::json!({ "name": "Lane", "speed": "25" }),
         "nothing before it"
     );
-    let mode = save(serde_json::json!({ "mode": "rush", "knobas:read": r#"{"mode":"steady"}"# }));
-    assert_eq!(
-        as_read(&mode.await),
-        serde_json::json!({ "mode": "steady" })
-    );
+    let mode =
+        save(serde_json::json!({ "mode": "rush", "knobas:read": r#"{"mode":"steady"}"# })).await;
+    assert_eq!(as_read(&mode), serde_json::json!({ "mode": "steady" }));
 
     let third = save(serde_json::json!({
         "speed": "35", "note": "ü", "knobas:read": r#"{"note":"","speed":"25"}"#,
@@ -726,26 +726,52 @@ async fn a_save_is_made_against_what_the_earlier_open_ones_store() {
 
     let speed =
         |to: &str| save(serde_json::json!({ "speed": to, "knobas:read": r#"{"speed":"25"}"# }));
-    wq::hold(&pool, third.id, serde_json::json!({ "base": "{}" }))
-        .await
-        .unwrap()
-        .unwrap();
+    let in_doubt = wq::unconfirmed("source_action", serde_json::json!({}), "Yard", "timed out");
+    wq::hold(&pool, third.id, in_doubt).await.unwrap().unwrap();
     let fourth = speed("40").await;
     assert_eq!(
         as_read(&fourth),
         serde_json::json!({ "speed": "35" }),
-        "held"
+        "held as a send the source may have taken"
     );
-    wq::refuse(&pool, fourth.id, "over the limit")
+    wq::hold(&pool, fourth.id, serde_json::json!({ "base": "{}" }))
+        .await
+        .unwrap()
+        .unwrap();
+    let fifth = speed("45").await;
+    assert_eq!(
+        as_read(&fifth),
+        serde_json::json!({ "speed": "35" }),
+        "one held as moved was never stored"
+    );
+    wq::refuse(&pool, fifth.id, "over the limit")
         .await
         .unwrap()
         .unwrap();
     wq::discard(&pool, third.id).await.unwrap().unwrap();
     assert_eq!(
-        as_read(&speed("45").await),
+        as_read(&speed("50").await),
         serde_json::json!({ "speed": "30" }),
-        "the refused and the discarded one set nothing"
+        "nor was a refused or a discarded one"
     );
+}
+
+/// #2966: an earlier *Save* that was sent doesn't count. The form may have
+/// been read again since it landed, with somebody else's value, so what the
+/// form says it read stands.
+#[tokio::test]
+async fn a_save_already_sent_is_not_what_the_next_one_read() {
+    let (pool, lane) = seeded_pool().await;
+    let save = |to: &str, read: &str| {
+        let fields = serde_json::json!({
+            "speed": to, "knobas:read": format!(r#"{{"speed":"{read}"}}"#)
+        });
+        queue_save(&pool, &lane, "save_lane", fields)
+    };
+    let first = save("30", "25").await;
+    wq::sent(&pool, first.id, None).await.unwrap().unwrap();
+    let second = save("35", "40").await;
+    assert_eq!(as_read(&second), serde_json::json!({ "speed": "40" }));
 }
 
 /// #2966, the rewrite's failure direction (ADR-0007, requirement 3): what it

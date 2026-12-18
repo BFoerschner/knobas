@@ -1851,6 +1851,77 @@ async fn a_second_save_whose_first_was_discarded_is_held_with_both_sides() {
     assert!(h.delivered().is_empty());
 }
 
+/// #2966, the rewrite's one fail-open, ruled: the first *Save* is withdrawn
+/// and somebody else sets its very value at the source. The second was made
+/// against that value, so it is sent. The source would end the same had the
+/// first stood.
+#[tokio::test]
+async fn a_withdrawn_save_s_value_set_by_another_hand_is_taken_as_the_reader_s_own() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-e", "Feeder lane").await;
+    h.file_at("25");
+    let mut saves = Vec::new();
+    for speed in ["30", "35"] {
+        let op = save_speed(&lane, "25", speed);
+        saves.push(flusher::queue(&h.deps, &h.source, op).await.unwrap().id);
+    }
+    h.file_at("30");
+    flusher::discard(&h.deps, saves[0]).await.unwrap().unwrap();
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+    let second = h.reload(saves[1]).await;
+    assert_eq!(second.state, WriteState::Sent, "{second:?}");
+}
+
+/// #2966: a form that stands on a page address rather than an item. Its
+/// second *Save* there is made against the first. One on the same path with
+/// another view state may be another object's, so it keeps the form's value.
+/// The address is the app's own spelling of it, so a renamed key fails here.
+#[tokio::test]
+async fn a_save_on_an_address_is_made_against_the_same_address_alone() {
+    let h = harness().await;
+    let save = async |pick: &str, speed: &str| {
+        let mut address = knobas_source::page::PageAddress::new("mock:desk", "lanes");
+        address.state.insert("pick".into(), vec![pick.into()]);
+        let fields = [
+            ("speed".to_owned(), speed.to_owned()),
+            (
+                knobas_source::READ_FIELD.to_owned(),
+                r#"{"speed":"25"}"#.to_owned(),
+            ),
+        ];
+        let op =
+            WriteOp::source_action_at(&h.source, &address, "save_lane_settings", fields.into());
+        let queued = flusher::queue(&h.deps, &h.source, op).await.unwrap();
+        let op: WriteOp = serde_json::from_value(queued.payload).unwrap();
+        op.values_as_read().unwrap()["speed"].clone()
+    };
+    assert_eq!(save("feeder", "30").await, "25");
+    assert_eq!(save("feeder", "35").await, "30");
+    assert_eq!(save("reefer", "40").await, "25", "another view state");
+}
+
+/// #2966: two *Save*s of one field queued in one command, in one
+/// transaction: the second is made against the first as well.
+#[tokio::test]
+async fn a_bulk_s_second_save_is_made_against_its_first() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-f", "Feeder lane").await;
+    h.file_at("25");
+    let mut checked = Vec::new();
+    for speed in ["30", "35"] {
+        let op = save_speed(&lane, "25", speed);
+        let one = flusher::check(&h.deps, &h.source, &op, &checked)
+            .await
+            .unwrap();
+        checked.push(one);
+    }
+    let queued = flusher::queue_checked(&h.deps, checked).await.unwrap();
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+    for write in queued {
+        assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
+    }
+}
+
 /// #2935: *Apply anyway* writes the source's `base` into a source action's
 /// values as read, and only where the payload carries them: a dialog's
 /// action the source held as moved is sent again with the fields it had,

@@ -302,25 +302,37 @@ pub struct UnconfirmedSend<'a> {
 /// The payload a write is queued with: `$4` as given, but for a form's *Save*
 /// queued behind the reader's own earlier one (#2966). There each changed
 /// field's value as read (`knobas:read`, `knobas_source::READ_FIELD`) becomes
-/// the value the newest earlier open *Save* of the same item and action is
-/// going to store for that field, where there is one: ADR-0054's `after`, in
-/// the one place the adapter makes this comparison. It read 25, the first
-/// stores 30, and the second then says it read 30, so the adapter doesn't
-/// answer the reader's own change as a move.
+/// the value the newest earlier *Save* of the same item and action is going
+/// to store for that field, where there is one. The form read 25 for both
+/// saves and the first stores 30: the second then says it read 30, so the
+/// adapter doesn't answer the reader's own change as a move.
 ///
 /// Read in the `insert` itself, so a bulk's earlier writes, rows of the same
-/// transaction, count as any other does. Open is pending or held: a refused
-/// *Save* sets nothing, as ADR-0054 leaves a refused move out. "The same
-/// action" is the same id on the same page address, where the write stands on
-/// one, its view state included.
+/// transaction, count as any other does. An earlier *Save* counts while it is
+/// pending, or held as a send its source may have taken
+/// ([`QueuedWrite::may_have_landed`]), as ADR-0054 counts a move. One held
+/// otherwise or refused sets nothing. One already sent doesn't count either,
+/// unlike a move: the form may have been read again since, with somebody
+/// else's value. "The same action" is the same id on the same page address,
+/// where the write stands on one, its view state included, since a view state
+/// may pick another object.
 ///
 /// It reads knobas' own `WriteOp` serde shape, so ADR-0007's requirements 2
 /// and 3 bind it: it is this one statement, and **a miss keeps the form's
 /// value as read**. The adapter then answers `Moved` and the write is held, a
-/// false hold and never a missed one. `a_payload_the_rewrite_does_not_know_keeps_the_form_s_value_as_read`
-/// (`tests/it/write_queue.rs`) pins that. An earlier *Save* that is then
-/// discarded leaves the later one made against a value the source never took,
-/// which holds it too.
+/// false hold and never a missed one.
+/// `a_payload_the_rewrite_does_not_know_keeps_the_form_s_value_as_read`
+/// (`tests/it/write_queue.rs`) pins that. `knobas:address` is the one key
+/// whose drift would match more, and
+/// `a_save_on_an_address_is_made_against_the_same_address_alone`
+/// (`knobas-sync`) pins it.
+///
+/// **It fails open in one case, ruled and pinned**: the earlier *Save* is
+/// discarded and somebody else sets its very value at the source. The later
+/// one is then sent over a value the reader had chosen to replace, as
+/// ADR-0054's `after` keeps a withdrawn move's status
+/// (`a_withdrawn_save_s_value_set_by_another_hand_is_taken_as_the_reader_s_own`
+/// in `knobas-sync`). Any other value at the source holds it.
 ///
 /// `given` is materialized so the cast is never folded at plan time: text
 /// that is no `jsonb` has to stay behind the `case`.
@@ -345,7 +357,8 @@ macro_rules! behind_own_saves {
                  from knobas.write_queue earlier
                 where earlier.source_id = $1 and earlier.entity_id = $2
                   and earlier.op = 'source_action'
-                  and earlier.state in ('pending','held')
+                  and (earlier.state = 'pending'
+                       or earlier.state = 'held' and earlier.held_snapshot ? 'unconfirmed')
                   and earlier.payload #> '{SourceAction,id}' = given.action
                   and earlier.payload #> '{SourceAction,fields,knobas:address}'
                         is not distinct from given.address
