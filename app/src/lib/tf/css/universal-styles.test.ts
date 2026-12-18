@@ -24,7 +24,7 @@ test("a highlight's rule names one element, or every element only where highligh
   );
   expect(named.length).toBeGreaterThan(5);
   // Bare, or after a space: every element's own. Chromium then works out a style for each name on each element drawn.
-  const every = named.filter(({ one }) => /(?:^|[\s>+~])::(?:highlight|selection)\b/.test(one) && !/\[data-(?:hl|sel)-each\]/.test(one));
+  const every = named.filter(({ one }) => /(?:^|[\s>+~])::(?:highlight|selection)\b/.test(one) && !/\[data-sel-each\]/.test(one));
   expect(every.map(({ file, one }) => `${file}: ${one}`)).toEqual(["code.css: .tf-pdf-text ::selection"]);
 });
 

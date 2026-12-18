@@ -2,8 +2,8 @@
  * Whether this engine's highlights inherit: an element's `::selection` takes what its parent's has when no rule names
  * the element's own (CSS Pseudo-Elements 4, highlight inheritance). Chromium's do, so WebView2's; WebKit's do not.
  * `tokens.css` colours a theme's selected text through `<html>`'s own `::selection`, and gives an engine without it
- * the rules for every element under `data-sel-each` (`tf/themes.svelte.ts`). Asked once, the first time a theme's
- * selection is drawn: a frame-free style read of two elements, put in and taken out at once. Anything that cannot be
+ * the rules for every element under `data-sel-each` (`tf/themes.svelte.ts`). The marks of a find and of the launcher
+ * (`::highlight(…)`, `docs.css`) go the same way. Asked once ({@link highlightsInherit}): a frame-free style read of two elements, put in and taken out at once. Anything that cannot be
  * read answers no, which draws the selection the way that works everywhere.
  */
 export function selectionInherits(doc: Document | undefined = typeof document === "undefined" ? undefined : document): boolean {
@@ -31,14 +31,14 @@ export function selectionInherits(doc: Document | undefined = typeof document ==
   }
 }
 
-let asked = false;
+/** {@link selectionInherits}' answer, once it is asked: a theme's selection and the first marks ask, whichever comes first. */
+let known: boolean | null = null;
+export const highlightsInherit = (): boolean => (known ??= selectionInherits());
 
 /**
- * Called before the first marks are drawn (`find-text.ts`, `launcher/marks.ts`): an engine whose highlights do not
- * inherit gets `data-hl-each` on `<html>`, and with it the `::highlight(…)` rules for every element. Asked once.
+ * Called before marks are drawn (`find-text.ts`, `launcher/marks.ts`): an engine whose highlights do not inherit gets
+ * `data-sel-each` on `<html>`, and with it the `::highlight(…)` rules for every element.
  */
 export function readyMarks(): void {
-  if (asked) return;
-  asked = true;
-  if (!selectionInherits()) document.documentElement.setAttribute("data-hl-each", "");
+  if (!highlightsInherit()) document.documentElement.setAttribute("data-sel-each", "");
 }

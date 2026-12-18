@@ -114,7 +114,7 @@
 /* The letters of a title what was typed matched (`launcher/marks.ts`): paint over the text node, never a node of its
    own, so nothing moves; the find bar's and `.tf mark`'s token, which reads on the active row's sheet too. The rule names
    `<html>` (`docs.css`, the find bar's says why). */
-:root::highlight(tf-pick), :root[data-hl-each] ::highlight(tf-pick) { background-color: var(--mark); }
+:root::highlight(tf-pick), :root[data-sel-each] ::highlight(tf-pick) { background-color: var(--mark); }
 
 /* A line with a name and what it does: the palette, the board's Retry, a suggestion, a sheet's action. */
 .tf .tf-ln-opt {

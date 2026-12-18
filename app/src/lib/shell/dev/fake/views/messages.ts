@@ -73,8 +73,9 @@ const GOODS = ["Lashing rod, galvanised", "Twistlock, semi-automatic", "Turnbuck
  * transfer's address says its size, and making it there would land in the scroll the frame budget measures.
  */
 let longInvoice: Uint8Array | null = null;
+let longText: string | null = null;
 onFakeReset(() => {
-  longInvoice = null;
+  longInvoice = longText = null;
 });
 
 /** The invoice holds `count` lines of goods (`?fake-page-message=<n>`): the frame budget's message to scroll (#2853). */
@@ -82,10 +83,11 @@ export function lengthenInvoices(count: number): void {
   const lines = Math.max(0, Math.trunc(count));
   const own = MESSAGES.find((message) => message.name === "invoiceOut");
   longInvoice = lines === 0 || own === undefined ? null : lengthened(decoded(own), lines);
+  longText = longInvoice === null ? null : new TextDecoder().decode(longInvoice);
 }
 
 /** The long invoice as text, for the repository that holds the same file (`repos.ts`); `null` where none was asked for. */
-export const longInvoiceText = (): string | null => (longInvoice === null ? null : new TextDecoder().decode(longInvoice));
+export const longInvoiceText = (): string | null => longText;
 
 /** The invoice's XML with `count` lines of goods after its attachment, before its end tag. */
 function lengthened(bytes: Uint8Array, count: number): Uint8Array {
