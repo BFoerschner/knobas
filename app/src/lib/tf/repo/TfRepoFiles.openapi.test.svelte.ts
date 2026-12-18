@@ -4,12 +4,13 @@
  * commit through the byte read; an address names an operation inside a spec (`at/<place>/<path>`).
  */
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vitest";
 
 import type { SourceView } from "../../ipc/entity";
 import TfRepoFiles from "./TfRepoFiles.svelte";
 import { plainPort } from "../../render/port";
 import { createRendererDefaults } from "../../render/defaults.svelte";
+import { waitFor } from "../../shell/test-wait";
 
 const REPO = "gitea:tidewater/payout-service";
 
@@ -75,13 +76,7 @@ async function settle() {
 
 /** Until the view's chunk has loaded (the first import compiles it under Vitest) and the spec is read. */
 async function specDrawn() {
-  await vi.waitFor(
-    () => {
-      flushSync();
-      expect(target.querySelector(".tf-oas, .tf-oas-bad")).not.toBeNull();
-    },
-    { timeout: 10_000, interval: 20 },
-  );
+  await waitFor(() => expect(target.querySelector(".tf-oas, .tf-oas-bad")).not.toBeNull());
   await settle();
 }
 
@@ -99,13 +94,7 @@ test("a spec whose version key is past the sniff's head opens as a spec (ux31)",
 
 test("a large file whose openapi key is nested is offered, parsed, and drawn as Source with no error (ux31)", async () => {
   draw("package.json", JSON.stringify({ name: "pkg", config: { tools: { openapi: "3.0.0" } }, blob: "y".repeat(300 * 1024) }));
-  await vi.waitFor(
-    () => {
-      flushSync();
-      expect(face()).toBe("Render as Source");
-    },
-    { timeout: 10_000, interval: 20 },
-  );
+  await waitFor(() => expect(face()).toBe("Render as Source"));
   await settle();
   expect(target.querySelector(".tf-oas-bad")).toBeNull();
   expect(target.querySelector(".tf-fileview .tf-code")).not.toBeNull();
