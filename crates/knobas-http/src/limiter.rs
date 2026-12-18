@@ -476,7 +476,9 @@ pub enum Lane {
 /// The longest an origin's background requests yield to interactive ones
 /// without one let through: past it, the next takes the next request the
 /// quota lets through like any other, so the sync goes on, about a request a
-/// second, even while a person's fill the quota.
+/// second, even while a person's fill the quota. At a quota of one a second,
+/// that is every other request: a person's leaves the sync one turn at a time
+/// (#2926), or it would never go.
 pub const BACKGROUND_FLOOR: Duration = Duration::from_secs(1);
 
 /// The longest a background request's wait on the quota goes past its own
@@ -489,7 +491,7 @@ pub const STAND_ASIDE_CEILING: Duration = Duration::from_secs(300);
 /// The most [`Lane::Background`] requests one origin has in flight at once
 /// while a person reads it (the ux13 Windows pass, 2026-11-15): from before a
 /// request's wait on the quota until its answer is in ([`Sending`]). Two: a
-/// person's reads, past the first after a quiet, reach a server busy with at
+/// person's reads, once those a quiet left out are answered, reach a server busy with at
 /// most two of the sync's, where they met up to eight (a Gitea run's
 /// repositories at once). Two in flight keep a sync at a quota of ten a second
 /// against a server that answers in 200 ms; a slower one gets the sync's
@@ -2318,8 +2320,8 @@ mod tests {
         }
 
         /// A turn left to a sync request that nothing polls is left once
-        /// (#2926): the read goes a refill later, where it waited until the
-        /// sync was polled again, two seconds on.
+        /// (#2926): the read goes a refill later, where it waited for as long
+        /// as nothing polled the sync.
         #[tokio::test(start_paused = true)]
         async fn a_person_leaves_a_sync_that_takes_no_turn_one_and_no_more() {
             let url = url::Url::parse("http://unpolled.invalid:2926").expect("url");
@@ -2383,8 +2385,8 @@ mod tests {
 
         /// A page's reads behind what it drew, and those asked ahead, have
         /// two places among them however quiet the server is (#2926), so the
-        /// next press meets two of them and not eight. They take none from a
-        /// sync beside them, which has the other six, and a sync whose twelve
+        /// next press meets two of them and not eight. They leave a sync
+        /// beside them the other six, and a sync whose twelve
         /// walks fill every place it is given does not keep them from theirs.
         #[tokio::test(start_paused = true)]
         async fn a_pages_reads_share_two_places_on_a_quiet_server() {
