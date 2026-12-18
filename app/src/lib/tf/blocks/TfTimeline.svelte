@@ -20,6 +20,9 @@
   A long list draws the window first: its first entries, more than the window holds, in the frame it lands or a filter
   answers, and more under them on each frame after, so nothing in view moves. 500 entries with what each changed are 8,000
   elements, 200 ms of a press at once. A return to a place in the list draws it whole, so the reader stands there at once.
+  An address that leads to an entry further down draws the window there first, with a few entries above it (#2868): all
+  of them down to the middle of 500 took 518 ms of a press at CPU 6x. The ones above join on the frames after, then the
+  ones below, and what is drawn stays where the reader sees it.
 
   `focus` (#2810) is the entry the address leads to, as a press on a step names it: drawn marked (`aria-current`, an ink
   outline, as a selection is) and brought to the top of the page where it is not wholly in view, before the frame paints.
@@ -40,7 +43,7 @@
   import { scrollRestoring } from "../return-place";
   import { cut } from "./TfHeldValue.svelte";
   import TfValueDialog from "./TfValueDialog.svelte";
-  import { changeWrite, entryClock, holdInView, shownEntries, shownLine, SHOWS, timelineValues, valueLine, wholeInView, wholeValue, type TimelineShow } from "./timeline";
+  import { changeWrite, entryClock, firstPart, holdInView, shownEntries, shownLine, SHOWS, timelineValues, valueLine, wholeInView, wholeValue, type Part, type TimelineShow } from "./timeline";
   import type { DialogAsk } from "./value-dialog";
   import { nameAsk, rowPressed } from "./values-views";
 
@@ -88,22 +91,44 @@
   /** How many entries the first frame draws, more than the window holds (an entry is 28 px high or more), and how many join on each frame after. */
   const FIRST_ENTRIES = Math.max(60, Math.ceil(window.innerHeight / 20));
   const FILL_ENTRIES = 60;
+  /** How many entries fill the window. */
+  const VIEW = Math.ceil(window.innerHeight / 28) + 1;
+  const WHOLE: Part = { from: 0, to: Infinity };
+  /** The place in the whole of the entry the address last led to, so a read that leaves it the same moves nothing. Not reactive. */
+  let aimed: number | undefined;
   // A return is known as the address moves: an answer kept in memory draws in that frame (#3058), before the shell
   // begins to put the place back.
-  let fill = $state(scrollRestoring() || arrivalAt(location.hash)?.returning === true ? Infinity : FIRST_ENTRIES);
-  /** What is drawn now: to the entry the address leads to and a window past it at least, or it could not be scrolled to. */
-  const drawn = $derived.by(() => {
-    const least = focus === undefined ? 0 : shown.indexOf(focus) + 1 + FIRST_ENTRIES;
-    return fill >= shown.length ? shown : shown.slice(0, Math.max(fill, least));
+  let part = $state.raw<Part>(scrollRestoring() || arrivalAt(location.hash)?.returning === true ? WHOLE : { from: 0, to: FIRST_ENTRIES });
+  const drawn = $derived(shown.slice(part.from, part.to));
+  // The entry an address leads to is in the part drawn, from the frame that draws it: the part around it where it is in
+  // neither the first frame's nor what has joined since, and *Everything* where the filter hides it.
+  $effect.pre(() => {
+    const at = focus;
+    const place = at === undefined ? undefined : (start ?? 0) + at;
+    if (place === aimed) return;
+    aimed = place;
+    if (at === undefined) return;
+    untrack(() => {
+      if (!shown.includes(at)) show = "all";
+      const n = shown.indexOf(at);
+      if (part !== WHOLE && (n < part.from || n + VIEW > part.to)) part = firstPart(n, shown.length, FIRST_ENTRIES, VIEW);
+    });
   });
+  /** Draws `to` in place of the part drawn now: entries that join above leave the others where the reader sees them. */
+  function grow(to: Part) {
+    const putBack = part.from > 0 && list !== undefined && !scrollRestoring() ? holdInView(list, true) : null;
+    flushSync(() => (part = to));
+    putBack?.();
+  }
   $effect(() => {
-    if (fill === Infinity) return;
+    const now = part;
+    if (now === WHOLE) return;
     // Every entry is drawn, or a return began once the list had landed: one the watch brings from here on draws as it lands.
     const all = drawn.length === shown.length;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const frame = requestAnimationFrame(() => {
-      if (all || scrollRestoring()) fill = Infinity;
-      else timer = setTimeout(() => (fill += FILL_ENTRIES));
+      if (all || scrollRestoring()) grow(WHOLE);
+      else timer = setTimeout(() => grow(now.from > 0 ? { from: Math.max(0, now.from - FILL_ENTRIES), to: now.to } : { from: 0, to: now.to + FILL_ENTRIES }));
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -113,11 +138,12 @@
   function pick(mode: TimelineShow) {
     if (mode === show) return;
     show = mode;
-    fill = FIRST_ENTRIES;
+    // Down to the entry the address leads to at least, where the reader may stand.
+    part = { from: 0, to: (focus === undefined ? 0 : shown.indexOf(focus) + 1) + FIRST_ENTRIES };
   }
   /** Brings the last entry the filter keeps into view (#2903), the list drawn whole, so nothing is missing on the way back up. */
   function toLast() {
-    flushSync(() => (fill = Infinity));
+    flushSync(() => (part = WHOLE));
     const last = list?.lastElementChild;
     if (last && !wholeInView(last)) last.scrollIntoView?.({ block: "end" });
   }
@@ -135,7 +161,12 @@
   $effect.pre(() => {
     const [was, now] = [drawnFrom, first];
     drawnFrom = now;
-    if (was !== undefined && now !== was) putBack = untrack(() => (list === undefined ? null : holdInView(list)));
+    if (was === undefined || now === was) return;
+    untrack(() => {
+      putBack = list === undefined ? null : holdInView(list, part.from > 0);
+      // The part drawn stands by places that just moved.
+      if (part.from > 0) part = WHOLE;
+    });
   });
   $effect(() => {
     void first;
@@ -150,15 +181,13 @@
     if (place === landed) return;
     landed = place;
     if (at === undefined) return;
-    untrack(() => {
-      if (!shownEntries(entries, show).includes(at)) show = "all";
-    });
-    // After this flush draws the mark (and the entries *Everything* brings back), before the frame paints.
+    // After this flush draws the mark, before the frame paints.
     void tick().then(() => {
       if (place !== landed) return;
       flushSync();
       const entry = list?.querySelector('li[aria-current="true"]');
-      if (entry && !wholeInView(entry)) entry.scrollIntoView?.({ block: "start" });
+      // With entries still to join above it, it stands higher than its place.
+      if (entry && (part.from > 0 || !wholeInView(entry))) entry.scrollIntoView?.({ block: "start" });
     });
   });
 </script>

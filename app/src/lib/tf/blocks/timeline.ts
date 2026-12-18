@@ -45,6 +45,26 @@ export function shownEntries(entries: readonly TimelineEntry[], show: TimelineSh
   return kept;
 }
 
+/** The part of a timeline's kept entries that is drawn: from place `from` to before place `to`. */
+export interface Part {
+  from: number;
+  to: number;
+}
+
+/** How many entries above the one an address leads to are drawn with it, for a reader who scrolls back at once. */
+const ABOVE = 10;
+
+/**
+ * What the first frame draws of `many` entries for an address that leads to the one at `at` (#2868): from the top where
+ * that is among the `first` ones, as a list that leads nowhere draws, else the entry with a few above it. `view` entries
+ * fill the window, so the entry can stand at its top; near the end, where fewer follow it, as many more stand above it.
+ */
+export function firstPart(at: number, many: number, first: number, view: number): Part {
+  if (at < first) return { from: 0, to: Math.max(first, at + view) };
+  const to = Math.min(many, at + view);
+  return { from: Math.min(at - ABOVE, to - first), to };
+}
+
 /**
  * Whether `el` stands wholly inside the window and every box that scrolls it up and down, as drawn now (#2810): the
  * page's scroller, and a side panel's where it stands in one. An entry the address leads to that does is left where it
@@ -69,12 +89,13 @@ const owed = new WeakMap<Element, number>();
  * Holds what a reader sees of `list` where it stands while entries leave or join above it (#2861, ADR-0067: nothing moves once
  * drawn): a running trace's window slides as it grows, and no browser the app runs in holds the place itself. Called
  * before the list is drawn anew, it answers what to call after. A reader who has not scrolled into the list watches it
- * slide: there is nothing above them to leave.
+ * slide: there is nothing above them to leave. With `more`, what is drawn of the list begins below its own top (#2868), so
+ * that reader is held too.
  */
-export function holdInView(list: Element): () => void {
+export function holdInView(list: Element, more = false): () => void {
   const scroller = scrollerOf(list);
   const port = scroller?.getBoundingClientRect();
-  if (scroller === null || port === undefined || list.getBoundingClientRect().top >= port.top) return () => {};
+  if (scroller === null || port === undefined || (!more && list.getBoundingClientRect().top >= port.top)) return () => {};
   const seen = [...list.children].flatMap((el): [Element, number][] => {
     const { top, bottom } = el.getBoundingClientRect();
     return bottom > port.top && top < port.bottom ? [[el, top]] : [];
