@@ -75,6 +75,7 @@ const SOURCE: Lists<'static> = Lists {
         "page_draw",
         "rail_draw",
         "rail_draw_with_counts",
+        "page_draw_with_counts",
         "page_older",
         "page_rows",
         "page_branch",

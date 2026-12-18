@@ -2283,6 +2283,18 @@ impl Adapter for Fixture {
         family::pages::page_draw(self, address, records)
     }
 
+    /// The yard's list drawn from the mirror's transfers, its pills counted
+    /// from the mirror's counts (#3060), from the 1.20.0 build on.
+    #[cfg(since_1_20)]
+    fn page_draw_with_counts(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+        records: &[knobas_adapter_sdk::spi::page::PageRecord],
+        counts: &[knobas_adapter_sdk::spi::page::RecordCount],
+    ) -> Option<view::SourceView> {
+        family::pages::page_draw_counted(self, address, records, counts)
+    }
+
     /// The yard's rail drawn from the mirror's transfers (#2739).
     #[cfg(since_1_9)]
     fn rail_draw(

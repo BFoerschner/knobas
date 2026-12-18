@@ -89,7 +89,8 @@
 //! each targets the address it is pressed on, and the head's fact *gate*
 //! shows what the last one that landed set.
 
-use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, PageRecord, ViewState};
+use knobas_adapter_sdk::spi::Tone;
+use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, PageRecord, RecordCount, ViewState};
 use knobas_adapter_sdk::spi::table::TableRow;
 use knobas_adapter_sdk::spi::view::{SourceView, TIMELINE_ENTRIES};
 use knobas_adapter_sdk::{SourceDescriptor, SourceError, SyncItem, WriteReceipt, memory};
@@ -463,6 +464,30 @@ pub(crate) fn page_draw(
     address: &PageAddress,
     records: &[PageRecord],
 ) -> Option<SourceView> {
+    drawn(fixture, address, records, None)
+}
+
+/// The yard's list drawn from the mirror handed its `counts` (#3060), from
+/// the 1.20.0 build on: [`page_draw`], its state pills counted from the
+/// counts where they say what a pill counts ([`counted_pills`]). With
+/// `"draw_handed": true`, the section `handed` lists the counts too.
+#[cfg(since_1_20)]
+pub(crate) fn page_draw_counted(
+    fixture: &Fixture,
+    address: &PageAddress,
+    records: &[PageRecord],
+    counts: &[RecordCount],
+) -> Option<SourceView> {
+    drawn(fixture, address, records, Some(counts))
+}
+
+/// [`page_draw`], handed the mirror's `counts` where knobas hands them.
+fn drawn(
+    fixture: &Fixture,
+    address: &PageAddress,
+    records: &[PageRecord],
+    counts: Option<&[RecordCount]>,
+) -> Option<SourceView> {
     if address.page != ROLE {
         return None;
     }
@@ -531,16 +556,64 @@ pub(crate) fn page_draw(
         _ => return None,
     };
     let mut view = view;
+    if let Some(counts) = counts {
+        counted_pills(&mut view, &fixture.id, address, counts);
+    }
     if fixture.draw_handed {
         let ids: Vec<&str> = records.iter().map(|record| record.id.as_str()).collect();
+        let mut blocks = vec![json!({ "type": "text", "text": ids.join("\n"), "markdown": false })];
+        // The counts it was handed (#3060), one a line: none where it was
+        // handed none.
+        if let Some(counts) = counts {
+            let lines: Vec<String> = counts.iter().map(|count| json!(count).to_string()).collect();
+            blocks.push(json!({ "type": "text", "text": lines.join("\n"), "markdown": false }));
+        }
         if let Some(sections) = view["sections"].as_array_mut() {
             sections.push(json!({
                 "id": HANDED, "title": "Handed", "count": null, "deferred": false,
-                "blocks": [{ "type": "text", "text": ids.join("\n"), "markdown": false }],
+                "blocks": blocks,
             }));
         }
     }
     Some(decoded(view))
+}
+
+/// The yard's state pills counted from the mirror's `counts` (#3060): on
+/// its list (an address with no path), where the view state narrows to no
+/// more than a lane, each pill whose state draws a tone no other state
+/// draws counts the transfers of that tone, in the lane scoped (their
+/// parent, `<source>:lane-<key>`) or the whole yard. Every transfer the
+/// mirror holds, however many records the draw is handed. *Paused* shares
+/// `muted` with a transfer let go or aborted, and a search or a range
+/// narrows past what a count says: those pills keep the records' count.
+fn counted_pills(view: &mut Value, source: &str, address: &PageAddress, counts: &[RecordCount]) {
+    let narrow = Narrow::of(&address.state);
+    if !address.path.is_empty() || narrow.search.is_some() || narrow.range.0.is_some() {
+        return;
+    }
+    let parent = narrow.scope.map(|lane| format!("{source}:lane-{lane}"));
+    let of = |tone: Tone| -> u64 {
+        counts
+            .iter()
+            .filter(|count| count.kind == lanes::TRANSFER && count.tone == Some(tone))
+            .filter(|count| parent.is_none() || count.parent == parent)
+            .map(|count| count.count)
+            .sum()
+    };
+    let sections = view["sections"].as_array_mut().into_iter().flatten();
+    let blocks = sections.flat_map(|section| section["blocks"].as_array_mut().into_iter().flatten());
+    for block in blocks.filter(|block| block["type"] == "filters") {
+        for pill in block["pills"].as_array_mut().into_iter().flatten() {
+            let tone = match pill["value"].as_str() {
+                Some("running") => Tone::Info,
+                Some("waiting") => Tone::Warn,
+                Some("failed") => Tone::Err,
+                Some("done") => Tone::Ok,
+                _ => continue,
+            };
+            pill["count"] = json!(of(tone));
+        }
+    }
 }
 
 /// The section a page drawn from the mirror says what it was handed in,

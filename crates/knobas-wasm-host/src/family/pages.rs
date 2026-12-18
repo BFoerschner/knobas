@@ -8,7 +8,9 @@
 //! (#2726) first, then the rail of a source's page (#2735), and the rows a
 //! filter left out, read by their keys (#2766). The rail drawn handed the
 //! mirror's counts beside its records (`rail-counts`, 1.12.0, #2826) is
-//! asked in place of `rail-draw` where the component exports it. A source
+//! asked in place of `rail-draw` where the component exports it, and a
+//! list address's draw handed them (`page-counts`, 1.20.0, #3060) in place
+//! of `page-draw`. A source
 //! action sent directly (`direct-actions`, 1.15.0, #2874) is called as a
 //! password write is ([`direct_action`]).
 
@@ -33,6 +35,10 @@ const PAGE_DRAWS_EXPORT: &str = "knobas:adapter/page-draws";
 /// The interface the rail drawn handed the mirror's counts is exported in
 /// (1.12.0, #2826).
 const RAIL_COUNTS_EXPORT: &str = "knobas:adapter/rail-counts";
+
+/// The interface a list drawn handed the mirror's counts is exported in
+/// (1.20.0, #3060).
+const PAGE_COUNTS_EXPORT: &str = "knobas:adapter/page-counts";
 
 /// The interface a call tree's branch read is exported in (1.17.0, #2982).
 const PAGE_BRANCHES_EXPORT: &str = "knobas:adapter/page-branches";
@@ -215,6 +221,8 @@ pub(crate) struct Exports {
     rail_draw: Option<ComponentExportIndex>,
     /// `rail-counts.rail-draw-with-counts` (1.12.0, #2826).
     rail_draw_with_counts: Option<ComponentExportIndex>,
+    /// `page-counts.page-draw-with-counts` (1.20.0, #3060).
+    page_draw_with_counts: Option<ComponentExportIndex>,
     /// `direct-actions.direct-action` (1.15.0, #2874).
     direct_action: Option<ComponentExportIndex>,
     /// `page-branches.page-branch` (1.17.0, #2982).
@@ -236,6 +244,11 @@ impl Exports {
                 RAIL_COUNTS_EXPORT,
                 "rail-draw-with-counts",
             )?,
+            page_draw_with_counts: crate::optional_export(
+                component,
+                PAGE_COUNTS_EXPORT,
+                "page-draw-with-counts",
+            )?,
             direct_action: crate::optional_export(
                 component,
                 DIRECT_ACTIONS_EXPORT,
@@ -249,6 +262,12 @@ impl Exports {
     /// (`rail-counts`, 1.12.0, #2826).
     pub(crate) fn draws_rail_with_counts(&self) -> bool {
         self.rail_draw_with_counts.is_some()
+    }
+
+    /// Whether the component draws a page's list handed the mirror's
+    /// counts (`page-counts`, 1.20.0, #3060).
+    pub(crate) fn draws_lists_with_counts(&self) -> bool {
+        self.page_draw_with_counts.is_some()
     }
 }
 
@@ -885,7 +904,7 @@ pub(crate) fn page_draw(
         convert::to_json(address),
         records.iter().map(convert::to_json).collect::<Vec<_>>(),
     );
-    let mut view: SourceView = super::code_reads::pure(
+    let view: SourceView = super::code_reads::pure(
         source,
         Some(index),
         "page-draw",
@@ -893,6 +912,46 @@ pub(crate) fn page_draw(
         &format!("drawing page address {:?} from the mirror", address.path),
         "the page waits for the source",
     )?;
+    drawn(source, address, view)
+}
+
+/// `page-counts.page-draw-with-counts` of `address` from `records` and the
+/// mirror's `counts` (1.20.0, #3060), a pure drawing call as [`page_draw`]
+/// is; [`page_draw`] from the records alone where the component exports
+/// none, as one built against 1.19.0 or earlier.
+pub(crate) fn page_draw_with_counts(
+    source: &WasmSource,
+    address: &PageAddress,
+    records: &[PageRecord],
+    counts: &[RecordCount],
+) -> Option<SourceView> {
+    let Some(index) = source.adapter().inner.families.pages.page_draw_with_counts else {
+        return page_draw(source, address, records);
+    };
+    let params = (
+        source.instance().clone(),
+        convert::to_json(address),
+        records.iter().map(convert::to_json).collect::<Vec<_>>(),
+        counts.iter().map(convert::to_json).collect::<Vec<_>>(),
+    );
+    let view: SourceView = super::code_reads::pure(
+        source,
+        Some(index),
+        "page-draw-with-counts",
+        params,
+        &format!(
+            "drawing page address {:?} from the mirror's counts",
+            address.path
+        ),
+        "the page waits for the source",
+    )?;
+    drawn(source, address, view)
+}
+
+/// A view a draw from the mirror answered, trimmed to what the component's
+/// version could draw: `None` where its tables do not check, and the page
+/// waits for the source.
+fn drawn(source: &WasmSource, address: &PageAddress, mut view: SourceView) -> Option<SourceView> {
     trim_view(source.adapter().version(), &mut view);
     if let Err(error) = view.check_tables() {
         tracing::warn!(

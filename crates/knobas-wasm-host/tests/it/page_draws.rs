@@ -262,6 +262,105 @@ async fn the_rail_drawn_with_the_mirror_s_counts_counts_from_them() {
     );
 }
 
+/// The yard's state pills, `(state, count)` in the head's order.
+fn pills(view: &SourceView) -> Vec<(String, Option<u64>)> {
+    view.sections
+        .iter()
+        .flat_map(|section| &section.blocks)
+        .find_map(|block| match block {
+            Block::Filters { pills, .. } => Some(
+                pills
+                    .iter()
+                    .map(|pill| (pill.value.clone(), pill.count))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .expect("the yard's list has its filters")
+}
+
+/// A list drawn handed the mirror's counts (#3060,
+/// `page-counts.page-draw-with-counts`): handed the counts of the records,
+/// a component built against 1.20.0 draws what `page-draw` draws, its pills
+/// those the source's read draws; handed counts of more than the records
+/// hold, its pills count from the counts, in the lane scoped too. A
+/// component built against 1.19.0 exports none, and the host asks it
+/// `page-draw` with the records alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_drawn_with_the_mirror_s_counts_counts_its_pills_from_them() {
+    use knobas_source::Tone;
+    use knobas_source::page::RecordCount;
+    let adapter = knobas_wasm_host::load_fixture();
+    assert!(adapter.draws_lists_with_counts());
+    let source = yard(&adapter);
+    let records = records(source.as_ref(), "transfer").await;
+    let d = source.descriptor();
+    let kinds = vec!["transfer".to_owned()];
+    let counts = RecordCount::of("yard", &kinds, &records, &d.payload_paths);
+    let list = at("", &[]);
+    let drawn = source.page_draw(&list, &records).expect("drawn");
+    assert_eq!(
+        source.page_draw_with_counts(&list, &records, &counts),
+        Some(drawn.clone())
+    );
+    let read = source
+        .page_view(&list)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has a page");
+    let running_waiting_failed = |view: &SourceView| pills(view)[..3].to_vec();
+    assert_eq!(
+        running_waiting_failed(&drawn),
+        running_waiting_failed(&read),
+        "the full sync keeps every transfer running or asking for a person"
+    );
+
+    // 1,200 more failed transfers in the reefer lane than the records hold.
+    let mut more = counts.clone();
+    RecordCount::add(
+        &mut more,
+        "transfer",
+        Some("yard:lane-reefer".to_owned()),
+        Some(Tone::Err),
+        1200,
+    );
+    let failed = |view: &SourceView| pills(view)[2].1.unwrap();
+    let busy = source
+        .page_draw_with_counts(&list, &records, &more)
+        .expect("drawn");
+    assert_eq!(failed(&busy), failed(&drawn) + 1200);
+    assert_eq!(pills(&busy)[..2], pills(&drawn)[..2], "the rest as drawn");
+    for lane in ["reefer", "feeder"] {
+        let scoped = at("", &[("scope", &[lane])]);
+        let was = source.page_draw(&scoped, &records).expect("drawn");
+        let now = source
+            .page_draw_with_counts(&scoped, &records, &more)
+            .expect("drawn");
+        let more = if lane == "reefer" { 1200 } else { 0 };
+        assert_eq!(failed(&now), failed(&was) + more, "{lane}");
+    }
+    // A search narrows past what a count says: the records count it.
+    let searched = at("", &[("q", &["reefer"]), ("ask", &["reefer"])]);
+    assert_eq!(
+        source.page_draw_with_counts(&searched, &records, &more),
+        source.page_draw(&searched, &records),
+    );
+
+    let older = yard(&knobas_wasm_host::load_fixture_at(
+        &knobas_wasm_host::fixture_component_v1_19(),
+    ));
+    assert_eq!(
+        older.page_draw_with_counts(&list, &records, &more),
+        older.page_draw(&list, &records),
+        "the 1.19.0 build draws from the records alone"
+    );
+    assert_eq!(
+        older.page_draw(&list, &records).map(|view| pills(&view)),
+        Some(pills(&drawn)),
+        "which count what they hold"
+    );
+}
+
 // -- Rows past what the mirror keeps (#2747): `page-views.page-older`.
 
 /// The started instant a transfer row's key names, in unix seconds: the

@@ -626,6 +626,15 @@ impl WasmAdapter {
         self.inner.families.pages.draws_rail_with_counts()
     }
 
+    /// Whether the component draws a page's list handed the mirror's
+    /// counts (`page-counts.page-draw-with-counts`, 1.20.0, #3060). A
+    /// source of one that does not is asked `page-draws.page-draw` with the
+    /// records alone.
+    #[must_use]
+    pub fn draws_lists_with_counts(&self) -> bool {
+        self.inner.families.pages.draws_lists_with_counts()
+    }
+
     /// Whether the component reads loose files (`loose-files.loose-bytes`,
     /// 1.13.0, #2842). A source of one that does not reads none, and its
     /// views name none.

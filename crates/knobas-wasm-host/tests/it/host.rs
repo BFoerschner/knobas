@@ -263,7 +263,8 @@ fn a_component_built_against_a_newer_minor_version_is_refused_at_load() {
 /// frozen by #2871, and the 1.15.0 build by #2937, whose 1.16.0 build on
 /// exports the page view handed the shown item's children (`payload-items`),
 /// the 1.16.0 build by #2935, the 1.17.0 build by #3019, the 1.18.0
-/// build by #3039, and the 1.19.0 build by #3050.
+/// build by #3039, and the 1.19.0 build by #3050. The 1.20.0 build
+/// exports `page-counts` (#3060).
 #[test]
 fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
     for (path, version) in [
@@ -315,6 +316,11 @@ fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
             ]
             .contains(&version),
             "{version} exports rail-counts"
+        );
+        assert_eq!(
+            adapter.draws_lists_with_counts(),
+            version == "1.20.0",
+            "{version} exports page-counts"
         );
         assert_eq!(
             adapter.reads_loose_files(),
