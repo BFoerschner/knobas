@@ -290,7 +290,7 @@ impl Fixture {
     }
 
     async fn live(&self, kind: &str) -> i64 {
-        live(&mut *self.pool.acquire().await.unwrap(), "library", kind).await
+        live(&mut self.pool.acquire().await.unwrap(), "library", kind).await
     }
 }
 
@@ -513,13 +513,28 @@ async fn while_a_run_goes_the_committed_mirror_is_the_one_it_found() {
 /// **What cannot be held does not read the source's items** (#3112). Held to
 /// the rows read of `sync.item` and `knobas.entity`, not to a clock: a run or
 /// a walk that hands fewer than ten tombstones reads a few rows for each item
-/// it hands, of 3,000. At ten the count is made, which shows that the rows
+/// it hands, of 20,000. (Of 3,000 Postgres finds nine entities by reading the
+/// table through once, which is cheaper there than nine looks and says nothing
+/// of a large mirror.) At ten the count is made, which shows that the rows
 /// read would tell.
 #[tokio::test]
 async fn under_the_floor_no_item_is_read_that_was_not_handed() {
-    const HELD: usize = 3_000;
+    const HELD: usize = 20_000;
     let half = i64::try_from(HELD / 2).unwrap();
-    let library = Fixture::holding("hold_floor_reads", some("book", "b", HELD, false)).await;
+    let library = Fixture::holding("hold_floor_reads", some("book", "first", 1, false)).await;
+    for grown in [
+        "insert into knobas.entity (id, kind, title)
+         select 'library:b-' || n, 'book', 'b-' || n || ' title' from generate_series(1, $1) n",
+        "insert into sync.item (entity_id, source_id, kind, title, body_text, payload)
+         select 'library:b-' || n, 'library', 'book', 'b-' || n || ' title', '', '{}'
+           from generate_series(1, $1) n",
+    ] {
+        sqlx::query(grown)
+            .bind(i32::try_from(HELD).unwrap())
+            .execute(&library.pool)
+            .await
+            .unwrap();
+    }
     for table in ["sync.item", "knobas.entity"] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "alter table {table} set (autovacuum_enabled = false)"
@@ -583,4 +598,106 @@ async fn under_the_floor_no_item_is_read_that_was_not_handed() {
         .await
         .expect("ten tombstones have the live items counted");
     }
+}
+
+/// Keeps the statements sqlx sends on this thread.
+#[derive(Clone, Default)]
+struct Sent(Arc<Mutex<Vec<String>>>);
+
+impl Sent {
+    /// How many of them counted the source's items, since this was last asked.
+    fn counts_of_items(&self) -> usize {
+        std::mem::take(&mut *self.0.lock().unwrap())
+            .iter()
+            .filter(|sql| sql.contains("count(*)") && sql.contains("sync.item i"))
+            .count()
+    }
+}
+
+#[derive(Default)]
+struct Statement(String);
+
+impl tracing::field::Visit for Statement {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        // The whole text where it is long, else the summary is all of it.
+        if matches!(field.name(), "summary" | "db.statement") {
+            self.0.push_str(value);
+        }
+    }
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+}
+
+impl tracing::Subscriber for Sent {
+    fn enabled(&self, of: &tracing::Metadata<'_>) -> bool {
+        of.target() == "sqlx::query"
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut statement = Statement::default();
+        event.record(&mut statement);
+        self.0.lock().unwrap().push(statement.0);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// **Below the floor the hold asks nothing at all** (#3112), neither what was
+/// live nor what was tombstoned: told by the statements sent, whatever plan
+/// Postgres has for them. At ten it asks both, and an accepted run neither.
+#[tokio::test]
+async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
+    let sent = Sent::default();
+    let _here = tracing::subscriber::set_default(sent.clone());
+    let library = Fixture::holding("hold_floor_sent", some("book", "b", 100, false)).await;
+    assert!(
+        !sent.0.lock().unwrap().is_empty(),
+        "the statements are heard"
+    );
+    sent.counts_of_items();
+    for (what, walk, items, asked) in [
+        ("a run that hands nothing", false, Vec::new(), 0),
+        ("a run with one item", false, some("book", "b", 1, false), 0),
+        ("a run with nine", false, some("book", "b", 9, true), 0),
+        (
+            "a run with ten",
+            false,
+            some("book", "b", 19, true).split_off(9),
+            2,
+        ),
+        (
+            "a walk with nine",
+            true,
+            some("book", "b", 28, true).split_off(19),
+            0,
+        ),
+        (
+            "a walk with ten",
+            true,
+            some("book", "b", 38, true).split_off(28),
+            2,
+        ),
+    ] {
+        library.hands(items);
+        if walk {
+            library.walk().await.map(|_| ()).expect(what);
+        } else {
+            library.run().await.map(|_| ()).expect(what);
+        }
+        assert_eq!(sent.counts_of_items(), asked, "{what}");
+    }
+
+    // 62 are left: 32 more is past half, held, accepted, and then not judged.
+    library.hands(some("book", "b", 70, true).split_off(38));
+    assert_eq!(held(library.run().await), ("book".to_owned(), 32, 62));
+    config::accept_tombstones(&library.pool, "library")
+        .await
+        .unwrap()
+        .expect("a hold to accept");
+    sent.counts_of_items();
+    library.run().await.expect("accepted");
+    assert_eq!(sent.counts_of_items(), 0, "an accepted run");
 }
