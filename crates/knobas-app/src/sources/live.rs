@@ -189,6 +189,9 @@ struct Inner {
     /// What a catch-up's refreshes left in the mirror (#2770): not a change
     /// that overtakes the read it followed.
     caught: Mutex<super::catch_up::Caught>,
+    /// The reads of the mirror's counts under way (#3060): the rail and a
+    /// list drawn at the same moment read them once.
+    counts: super::page_draw::CountsUnderWay,
 }
 
 /// How old an answer a page was given from what knobas held must be for the
@@ -341,7 +344,14 @@ impl LiveSources {
             recipes: Mutex::new(HashMap::new()),
             tried: Mutex::new(super::catch_up::Tried::default()),
             caught: Mutex::new(super::catch_up::Caught::default()),
+            counts: super::page_draw::CountsUnderWay::default(),
         }))
+    }
+
+    /// The reads of the mirror's counts under way (#3060,
+    /// [`super::page_draw::CountsUnderWay`]).
+    pub(crate) fn counts_under_way(&self) -> &super::page_draw::CountsUnderWay {
+        &self.0.counts
     }
 
     /// What a watch's catch-up tried and the mirror still does not hold as

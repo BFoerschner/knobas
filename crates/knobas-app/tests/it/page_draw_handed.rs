@@ -564,3 +564,269 @@ async fn a_kept_trace_is_never_found_and_still_opens_and_is_drawn() {
         std::slice::from_ref(&trace)
     );
 }
+
+// -- A list's draw handed the mirror's counts (#3060) ----------------------
+
+impl Yard {
+    /// The counts `view` was drawn with, as the fixture lists them in its
+    /// section `handed`: `None` where it was handed none.
+    fn handed_counts(view: &SourceView) -> Option<Vec<knobas_source::page::RecordCount>> {
+        let block = view
+            .sections
+            .iter()
+            .find(|section| section.id == "handed")
+            .expect("a view drawn from the mirror says what it was handed")
+            .blocks
+            .get(1)?;
+        let knobas_source::view::Block::Text { text, .. } = block else {
+            panic!("the counts are a text block: {block:?}");
+        };
+        Some(
+            text.lines()
+                .map(|line| serde_json::from_str(line).expect("a count"))
+                .collect(),
+        )
+    }
+
+    /// The rail drawn from the mirror.
+    async fn rail(&self) -> knobas_source::page::PageRail {
+        knobas_app::sources::crud::page_rail_drawn(
+            &self.pool,
+            &Self::secrets(),
+            &self.registry,
+            &self.live,
+            "yard",
+            PAGE,
+        )
+        .await
+        .expect("the rail's draw runs")
+        .expect("the fixture draws its rail")
+    }
+
+    /// The live transfers the mirror holds in `state`, in lane `lane` (its
+    /// key) or every lane.
+    async fn live_in(&self, state: &str, lane: Option<&str>) -> u64 {
+        let n: i64 = sqlx::query_scalar(
+            "select count(*) from sync.item i join knobas.entity e on e.id = i.entity_id
+              where i.source_id = 'yard' and i.kind = 'transfer' and e.deleted_at is null
+                and i.payload->>'state' = $1
+                and ($2::text is null or i.payload->'lane'->>'key' = 'lane-' || $2)",
+        )
+        .bind(state)
+        .bind(lane)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        u64::try_from(n).unwrap()
+    }
+
+    /// 1,200 transfers of the crowd ([`Yard::crowd`]), a third each
+    /// running, waiting and failed, counted as a run would count them.
+    /// The lane they are in, by its key.
+    async fn crowd_counted(&self) -> String {
+        let crowd = self.crowd().await;
+        sqlx::query(
+            "update sync.item set payload = payload || jsonb_build_object('state',
+                    (array['running', 'waiting', 'failed'])[1 + (split_part(entity_id, '-', 2)::int % 3)])
+              where entity_id = any($1)",
+        )
+        .bind(&crowd)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        knobas_sync::kind_count::recount(&self.pool, "yard")
+            .await
+            .expect("the counts are kept again");
+        sqlx::query_scalar(
+            "select substr(payload->'lane'->>'key', 6) from sync.item where entity_id = $1",
+        )
+        .bind(&crowd[0])
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// A connection of its own, outside the pool the draws share.
+    async fn own_connection(&self) -> sqlx::PgConnection {
+        use sqlx::Connection as _;
+        sqlx::PgConnection::connect_with(&self.pool.connect_options())
+            .await
+            .unwrap()
+    }
+
+    /// Take every counts table from the readers, in a transaction on a
+    /// connection of its own, held until the answer is dropped.
+    async fn counts_taken(&self) -> sqlx::PgConnection {
+        let mut taken = self.own_connection().await;
+        for statement in [
+            "begin",
+            "lock table sync.kind_count_paths, sync.kind_count in access exclusive mode",
+        ] {
+            sqlx::query(statement).execute(&mut taken).await.unwrap();
+        }
+        taken
+    }
+
+    /// How many sessions wait for the counts tables, asked on `on`.
+    async fn waiting_for_counts(on: &mut sqlx::PgConnection) -> i64 {
+        sqlx::query_scalar(
+            "select count(distinct pid) from pg_locks
+              where not granted
+                and relation in ('sync.kind_count_paths'::regclass, 'sync.kind_count'::regclass)",
+        )
+        .fetch_one(on)
+        .await
+        .unwrap()
+    }
+}
+
+/// The yard's state pills, `(state, count)` in the head's order.
+fn pills(view: &SourceView) -> Vec<(String, u64)> {
+    view.sections
+        .iter()
+        .flat_map(|section| &section.blocks)
+        .find_map(|block| match block {
+            knobas_source::view::Block::Filters { pills, .. } => Some(
+                pills
+                    .iter()
+                    .map(|pill| (pill.value.clone(), pill.count.unwrap_or_default()))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .expect("the yard's list has its filters")
+}
+
+/// The rail row's running, waiting and failed counts.
+fn rail_counts(counts: &[knobas_source::page::RailCount]) -> Vec<u64> {
+    counts.iter().map(|count| count.count).collect()
+}
+
+/// A list address of a source with more than 1,000 transfers is handed the
+/// mirror's counts (#3060): the rail's, every live transfer, and the
+/// fixture's pills drawn from them count every one the mirror holds, as
+/// the rail's lanes do, in the whole yard and in the lane scoped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_address_is_handed_the_mirror_s_counts_and_its_pills_count_every_item() {
+    let yard = Yard::synced("handed-counts").await;
+    let lane = yard.crowd_counted().await;
+    let transfers = yard.live_of("transfer").await.len();
+    assert!(transfers > 1200, "{transfers}");
+
+    let shown = yard.first(&PageAddress::new(PAGE, "")).await;
+    assert!(shown.drawn, "the mirror's draw");
+    let counts = Yard::handed_counts(&shown.view).expect("a list is handed counts");
+    let counted: u64 = counts
+        .iter()
+        .filter(|count| count.kind == "transfer")
+        .map(|count| count.count)
+        .sum();
+    assert_eq!(counted, u64::try_from(transfers).unwrap(), "every transfer");
+    assert_eq!(
+        of_kind(&yard.handed(&shown.view).await, "transfer").len(),
+        1000,
+        "the records are still the newest 1,000"
+    );
+
+    let rail = yard.rail().await;
+    let states = ["running", "waiting", "failed"];
+    let mut live = Vec::new();
+    for state in states {
+        live.push(yard.live_in(state, None).await);
+    }
+    let drawn: Vec<u64> = pills(&shown.view)[..3].iter().map(|(_, n)| *n).collect();
+    assert_eq!(drawn, live, "the pills count every transfer the mirror holds");
+    assert_eq!(drawn, rail_counts(&rail.rows[0].counts), "as the rail counts the yard");
+
+    let mut scoped = PageAddress::new(PAGE, "");
+    scoped.state.insert("scope".to_owned(), vec![lane.clone()]);
+    let shown = yard.first(&scoped).await;
+    let row = rail.rows[0]
+        .rows
+        .iter()
+        .find(|row| row.key == lane)
+        .expect("the crowd's lane has its row");
+    let mut live = Vec::new();
+    for state in states {
+        live.push(yard.live_in(state, Some(&lane)).await);
+    }
+    let drawn: Vec<u64> = pills(&shown.view)[..3].iter().map(|(_, n)| *n).collect();
+    assert_eq!(drawn, live, "in lane {lane}");
+    assert_eq!(drawn, rail_counts(&row.counts), "as the rail counts lane {lane}");
+}
+
+/// The pills a list draws from the mirror's counts are those the source's
+/// read draws (#3060), for each state a sync keeps whole: running, waiting,
+/// failed and paused. (A full sync keeps only the newest few done.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_s_pills_drawn_from_the_counts_are_the_read_s() {
+    let yard = Yard::synced("handed-counts-read").await;
+    let list = PageAddress::new(PAGE, "");
+    let shown = yard.first(&list).await;
+    assert!(shown.drawn, "the mirror's draw");
+    assert!(Yard::handed_counts(&shown.view).is_some(), "handed counts");
+    let read = yard.read(&list).await;
+    assert_eq!(pills(&shown.view)[..4], pills(&read)[..4]);
+}
+
+/// An address that names an item is handed no counts (#3060), and its draw
+/// reads none: with the counts tables taken from every reader, it is still
+/// drawn, while a list waits for them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_naming_an_item_is_handed_no_counts_and_reads_none() {
+    let yard = Yard::synced("handed-counts-item").await;
+    let key = yard.ended().await;
+    let mut taken = yard.counts_taken().await;
+    let shown = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        yard.first(&transfer(&key)),
+    )
+    .await
+    .expect("an item's draw waits for no count");
+    assert!(shown.drawn, "the mirror's draw");
+    assert_eq!(Yard::handed_counts(&shown.view), None, "handed no counts");
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            yard.first(&PageAddress::new(PAGE, ""))
+        )
+        .await
+        .is_err(),
+        "a list's draw reads the counts"
+    );
+    sqlx::query("rollback").execute(&mut taken).await.unwrap();
+}
+
+/// The rail and a list drawn at the same moment read the counts once
+/// (#3060): while the counts tables are taken, one session waits for them,
+/// not two, and both draws land once they are free, each counted alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rail_and_a_list_drawn_at_once_read_the_counts_once() {
+    let yard = Arc::new(Yard::synced("handed-counts-once").await);
+    let mut taken = yard.counts_taken().await;
+    let rail = tokio::spawn({
+        let yard = Arc::clone(&yard);
+        async move { yard.rail().await }
+    });
+    let list = tokio::spawn({
+        let yard = Arc::clone(&yard);
+        async move { yard.first(&PageAddress::new(PAGE, "")).await }
+    });
+    let mut watch = yard.own_connection().await;
+    let started = std::time::Instant::now();
+    while Yard::waiting_for_counts(&mut watch).await == 0 {
+        assert!(started.elapsed().as_secs() < 20, "nothing reads the counts");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // Both draws have had their time to ask.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        Yard::waiting_for_counts(&mut watch).await,
+        1,
+        "one read of the counts"
+    );
+    sqlx::query("rollback").execute(&mut taken).await.unwrap();
+    let (rail, list) = (rail.await.unwrap(), list.await.unwrap());
+    let drawn: Vec<u64> = pills(&list.view)[..3].iter().map(|(_, n)| *n).collect();
+    assert_eq!(drawn, rail_counts(&rail.rows[0].counts));
+}

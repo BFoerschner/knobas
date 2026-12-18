@@ -6,7 +6,10 @@
 //! ([`RolePage::draws`](knobas_source::role::RolePage::draws)); an address
 //! is drawn from the live records of those kinds of its source, newest
 //! first, at most [`PAGE_DRAW_RECORDS`] of each kind (#2823). The rail is
-//! handed the mirror's [`counts`] of those kinds beside them (#2826).
+//! handed the mirror's [`counts`] of those kinds beside them (#2826), and
+//! so is an address that names no item, a list (#3060): one read of the
+//! counts serves every draw that asks for them at the same moment
+//! ([`CountsUnderWay`]).
 //! An address that shows an item (#3055) is handed that item, its
 //! [`parent`] and its [`children`] (the kinds its kind names to hand with
 //! it, [`OpensAt::with`](knobas_source::page::OpensAt::with), #2937) first,
@@ -518,6 +521,71 @@ pub(crate) async fn counts(
     Some(counts)
 }
 
+/// The mirror's counts of a source's kinds, as one read of them answers
+/// every draw that asks.
+type CountsRead = futures_util::future::Shared<
+    futures_util::future::BoxFuture<'static, Option<Arc<Vec<RecordCount>>>>,
+>;
+
+/// The reads of the mirror's [`counts`] under way, by source and kinds
+/// (#3060): a draw that asks while one is under way waits for its answer
+/// rather than reading again, so the rail and the list drawn at the same
+/// moment (a page's first paint asks both) read the counts once. Nothing
+/// is kept past the read: a draw after it reads them anew.
+#[derive(Default)]
+pub(crate) struct CountsUnderWay(
+    std::sync::Mutex<std::collections::HashMap<(String, Vec<String>), CountsRead>>,
+);
+
+impl CountsUnderWay {
+    /// [`counts`] of `kinds` of source `source_id`, from the read under way
+    /// for them where there is one.
+    pub(crate) async fn counts(
+        &self,
+        pool: &PgPool,
+        source_id: &str,
+        kinds: &[String],
+        paths: &[knobas_source::KindPaths],
+    ) -> Option<Arc<Vec<RecordCount>>> {
+        use futures_util::FutureExt as _;
+        let key = (source_id.to_owned(), kinds.to_vec());
+        let read = self
+            .under_way()
+            .entry(key.clone())
+            .or_insert_with(|| {
+                let (pool, source_id, kinds, paths) = (
+                    pool.clone(),
+                    source_id.to_owned(),
+                    kinds.to_vec(),
+                    paths.to_vec(),
+                );
+                async move {
+                    counts(&pool, &source_id, &kinds, &paths)
+                        .await
+                        .map(Arc::new)
+                }
+                .boxed()
+                .shared()
+            })
+            .clone();
+        let answer = read.clone().await;
+        let mut under_way = self.under_way();
+        if under_way.get(&key).is_some_and(|under| under.ptr_eq(&read)) {
+            under_way.remove(&key);
+        }
+        answer
+    }
+
+    fn under_way(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<(String, Vec<String>), CountsRead>>
+    {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// The rail of page `role` of source `source_id` drawn from the mirror's
 /// records of the page's kinds and their [`counts`] (#2739, #2826): `None`
 /// where the page draws from no kind, the source never synced and the
@@ -527,6 +595,7 @@ pub(crate) async fn counts(
 /// 1.11.0 or earlier draws it. Off the async workers, as [`draw`].
 pub(crate) async fn rail(
     pool: &PgPool,
+    under_way: &CountsUnderWay,
     source: &Arc<dyn Source>,
     source_id: &str,
     role: &str,
@@ -539,7 +608,7 @@ pub(crate) async fn rail(
     let (records, synced, counts) = tokio::join!(
         records(pool, source_id, &kinds),
         synced_at(pool, source_id),
-        counts(pool, source_id, &kinds, &paths)
+        under_way.counts(pool, source_id, &kinds, &paths)
     );
     if records.is_empty() && synced.is_none() {
         return None;
@@ -564,8 +633,15 @@ pub(crate) async fn rail(
 /// of its records, or the adapter draws nothing. The draw runs off the
 /// async workers: it blocks on its own instance until it answers or its
 /// deadline passes.
+///
+/// An address that shows no item, a list, is drawn handed the mirror's
+/// [`counts`] of the page's kinds beside its records (#3060,
+/// [`Source::page_draw_with_counts`]), read beside them, as the rail's are,
+/// and from the records alone where they cannot be read. One that shows an
+/// item draws no pills and reads no counts.
 pub(crate) async fn draw(
     pool: &PgPool,
+    under_way: &CountsUnderWay,
     source: &Arc<dyn Source>,
     source_id: &str,
     address: &PageAddress,
@@ -576,10 +652,11 @@ pub(crate) async fn draw(
     if kinds.is_empty() {
         return None;
     }
+    let paths = source.descriptor().payload_paths;
+    let list = shown.is_none();
     let first: Vec<PageRecord> = match shown {
         Some(shown) => {
             kinds.retain(|kind| *kind != shown.record.kind);
-            let paths = source.descriptor().payload_paths;
             let parent = parent(pool, source_id, &paths, &shown).await;
             std::iter::once(shown.record)
                 .chain(parent)
@@ -588,8 +665,18 @@ pub(crate) async fn draw(
         }
         None => Vec::new(),
     };
-    let (newest, synced) =
-        tokio::join!(records(pool, source_id, &kinds), synced_at(pool, source_id));
+    let counted = async {
+        if list {
+            under_way.counts(pool, source_id, &kinds, &paths).await
+        } else {
+            None
+        }
+    };
+    let (newest, synced, counts) = tokio::join!(
+        records(pool, source_id, &kinds),
+        synced_at(pool, source_id),
+        counted
+    );
     let mut handed: std::collections::HashSet<String> = std::collections::HashSet::new();
     let records: Vec<PageRecord> = first
         .into_iter()
@@ -598,9 +685,12 @@ pub(crate) async fn draw(
         .collect();
     let at = synced.or(if records.is_empty() { None } else { changed })?;
     let (source, address) = (Arc::clone(source), address.clone());
-    let view = tokio::task::spawn_blocking(move || source.page_draw(&address, &records))
-        .await
-        .ok()??;
+    let view = tokio::task::spawn_blocking(move || match counts {
+        Some(counts) => source.page_draw_with_counts(&address, &records, &counts),
+        None => source.page_draw(&address, &records),
+    })
+    .await
+    .ok()??;
     Some((view, at))
 }
 
