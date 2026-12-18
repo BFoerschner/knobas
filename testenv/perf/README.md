@@ -77,6 +77,14 @@ during the scroll. `adapter-picked` is `adapter-table` with three rows' boxes ti
 header (#2799, #2800): a table that draws boxes keeps its header sticky, and new rows wait while anything is picked.
 Both hold `adapter-table`'s lines and are the fixture's only: the fixture's own traces hold a handful of entries.
 
+**A long transfer's *Variables*** (`adapter-values-*`, spec #2857, #2868) opens the yard's transfer of 527 trace entries
+over 130 passes of a loop (`LONG`, `rail-89806245`), whose block holds the newest 500, so 125 pass columns.
+`adapter-values-grid` scrolls the grid sideways (`sideways` in `run.mjs`, from script alone), `adapter-values-at-step` the
+side of *At a step*, `adapter-values-changes` the page under *Changes* with every step open, and `adapter-values-steps`
+the page under *Step by step*. The fixture fixes *Step by step* (#2942), so the first three load the app with
+`?fake-page-views` (a case's `params`), which takes the block's fixed view off its answers, the fixture's and the real
+backend's alike. Their lines are `adapter-table`'s.
+
 **A transfer's message** (`adapter-messages`, spec #2838, #2853) opens the yard's first transfer on its *Messages* tab
 with its invoice picked, and scrolls what the viewer draws: the XML view's source lines, its own box beside the list
 of messages. At scale the invoice holds 2,000 lines of goods after its attachment (`?fake-page-message=2000`, which
@@ -146,6 +154,7 @@ an SSH tunnel.
 | `docs-blocks.mjs` | a Docs page's XML, JSON and schema blocks (D1) over the dev fake's *EDI message formats*: the page's opens, *Schema*, *XML view* and *JSON view* (first in a session too), a declaration in place, keys and a caret inside a block, and the file viewer opening PAY-228's `junit.xml` and folding, at 1x and 6x, over the probes' build |
 | `monitors.mjs`, `budget-monitors.json`, `monitors-budget.sh` | Monitors' moments against a 239 Hz frame, and the lines (*Monitors at 239 Hz*, below) |
 | `keys.mjs`, `budget-keys.json`, `keys-budget.sh` | how long a key that keeps most of a page takes to draw the rows it asks for, the lines, and what `just keys-budget` runs (below) |
+| `long-transfer.mjs` | the key of the yard's transfer of 527 trace entries on a real backend, and the pick of a view of its *Variables* (*Opening a page*, above) |
 | `card-drag.mjs` | a pickup, a drop and the carry's keys on the ticket board, with real mouse and key input, to the frame that shows them (ADR-0054), on boards of 20, about 40, 87, about 90 to 180 and about 220 cards (`--cases`, the probe's header); `--attach <port>` drives a page already open (knobas's own WebView2 window, its size kept unless `--size` is given), `--hz <n>` glides at a display's rate (a move every 1000/n ms) instead of eight moves 16 ms apart, `--trace <prefix>` traces the first two rounds of each case; its lines are `budget-keys.json`'s `drag` |
 | `soak.mjs`, `soak.sh`, `soak-repo.sh` | a repository's Code page browsed for a long while, then every other page, with what grows counted; what `just soak` runs and the repository it browses (*The soak*, below) |
 | `git-starts.mjs`, `git-shim/git`, `git-starts.sh` | how many `git` processes a press at a cloned repository starts, the counting `git` the backend runs under, and what `just git-starts` runs (*Starts of git*, below) |
@@ -344,6 +353,13 @@ and the return meets them kept (#2844). `adapter-messages` misses its line in so
 front from before spec #2838 misses on `adapter-trace` too, and its presses take as long. No more is installed for these
 than for the yard: `fixture-page.mjs` stages the fixture's current build, which is the one that names messages (1.13.0
 and on), so every transfer of `perf-yard` has its *Messages* tab on the saved database's copy. Their lines are the yard's.
+
+**A long transfer** (`adapter-long-trace`, `adapter-long-tick`, `adapter-values-*`, spec #2857, #2868) starts on the
+*Overview* of the newest transfer of `perf-yard` with 527 trace entries over 130 passes that has come to rest
+(`long-transfer.mjs` reckons its key from the clock, as the fixture does), and presses its *Trace* tab, a tick in the
+middle of its steps bar (`?entry=272`, useful once that entry is drawn and marked), or its *Variables* tab in one of the
+four views. `adapter-values-steps` opens the view the fixture fixes; the other three load the app with `?fake-page-views`
+and pick their view on the backend first (`view`, kept for the page as a reader's pick is). Their lines are the yard's.
 
 **Why an open took what it took** (#2775). `--trace <dir>` on `open-budget.sh` or `open.mjs` records the heap and
 `localStorage` before every press (`heap` in the results, and on each line), and runs the rounds of the places
@@ -891,6 +907,10 @@ running one's *Steps* is its *Everything*. The filter reads nothing. Whichever o
 were drawn before `page_held` answered in some presses, which timed to its answer then drew nothing. The pill's and the
 pick's table counts a row pushed down by rows joining above it as no move, as `open-probe.js` does (#2767). Their lines
 are Björn's key targets, 100, 200 and 200 ms.
+
+**`↑` and `↓` in *At a step*** (`adapter-values-at-step`, spec #2857, #2868) step from a column of the long transfer's
+125 to the one beside it, from both ends and between, ready once the side marks another column and the table names it.
+The keys read nothing. Their lines are the yard's keys'.
 
 **A transfer's messages' keys** (spec #2838, #2853): `adapter-message-next` and `adapter-message-walk-j` stand
 on a transfer's *Messages* tab with a message open: `]` opens the next message, ready once the list's current row moved

@@ -96,11 +96,12 @@ window.__s = {
 
 /** The fixture's transfer of 527 trace entries, 130 passes of a loop, as `LONG` in `fake/views/adapter-page.ts`. */
 const LONG_TRANSFER = "#/wasm-fixture.survey-desk/yard/transfer/rail-89806245";
-/** Its *Variables* in the view `view` (`null`: the one the fixture fixes), once `drawn` is there; answers the box `scrolls`. */
-const variables = (view, scrolls, drawn) => `
+/** Its *Variables* in the view `view` (`null`: the one the fixture fixes), once `drawn` is there, with the switch `on` pressed; answers the box `scrolls`. */
+const variables = (view, scrolls, drawn, on = null) => `
   await __s.go("${LONG_TRANSFER}?tab=variables", 2500);
   ${view === null ? "" : `if (!(await __s.until(() => __s.vis(".tf-vbs-bar .tf-seg button").length === 3, 20000))) throw new Error("no switch of views"); await __s.click(/^${view}$/, ".tf-vbs-bar .tf-seg button");`}
   if (!(await __s.until(() => __s.vis(".tf-kept:not([hidden]) ${drawn}").length > 0, 20000))) throw new Error("the values never drew");
+  ${on === null ? "" : `if (!(await __s.click(/^${on}$/, ".tf-vbs button"))) throw new Error("no switch ${on}");`}
   await __fr.sleep(1500);
   return ".tf-kept:not([hidden]) ${scrolls}";`;
 
@@ -123,10 +124,10 @@ const SCROLL = [
   { name: "adapter-messages", fixture: true, setup: `await __s.go("#/wasm-fixture.survey-desk/yard", 2500); await __s.until(() => __s.vis(".tf-vt-body [role=row]").length > 0, 20000); const key = __s.vis(".tf-vt-body [role=row]")[0].dataset.key; await __s.go("#/wasm-fixture.survey-desk/yard/transfer/" + key + "?message=" + key + "-m3&tab=messages", 2500); if (!(await __s.until(() => __s.vis(".tf-loose[data-shows=xml] .tf-lscroll").length > 0 && __fr.pick(".tf-kept:not([hidden]) .tf-loose .tf-lscroll").scrollHeight > 20000, 20000))) throw new Error("the long invoice never drew"); await __fr.sleep(1500); return ".tf-kept:not([hidden]) .tf-loose .tf-lscroll";` },
   // The *Variables* of the yard's transfer of 527 entries over 130 passes (spec #2857, #2868), a *values by step* block at
   // its 500 entries: the grid scrolled sideways over its 125 pass columns, the side of *At a step*, and the page under
-  // *Changes* and *Step by step*. The fixture fixes *Step by step*, so the other three load the app with `?fake-page-views`.
+  // *Changes*, every step open since it opens folded, and *Step by step*. The fixture fixes *Step by step*, so the other three load the app with `?fake-page-views`.
   { name: "adapter-values-grid", fixture: true, sideways: true, params: "fake-page-views", setup: variables("Grid", ".tf-vbs-wrap", ".tf-vbs-grid") },
   { name: "adapter-values-at-step", fixture: true, params: "fake-page-views", setup: variables("At a step", ".tf-vbs-side", ".tf-vbs-tbl") },
-  { name: "adapter-values-changes", fixture: true, params: "fake-page-views", setup: variables("Changes", ".tf-pv .tf-bmain", ".tf-chg-row") },
+  { name: "adapter-values-changes", fixture: true, params: "fake-page-views", setup: variables("Changes", ".tf-pv .tf-bmain", ".tf-chg-row", "Every step open") },
   { name: "adapter-values-steps", fixture: true, setup: variables(null, ".tf-pv .tf-bmain", ".tf-sbs-row") },
   // The yard's table with three rows picked and the bulk bar over its header (#2799, #2800), scrolled as `adapter-table`
   // with its reads every 2 s: a picking table keeps its header sticky, and new rows wait while anything is picked. Each box
