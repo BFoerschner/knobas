@@ -4,7 +4,7 @@
  * Artifacts panels, and the Changes and Parameters tabs.
  */
 import { createRawSnippet, flushSync, mount, unmount, type Snippet } from "svelte";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vitest";
 
 import type { DownloadTarget, PipelineRow, Project, PipelineSettings, RunLog, RunRow, SourceView } from "../../ipc/entity";
 import type { QueuedWrite, WriteOpPayload } from "../../ipc/sources";
@@ -16,6 +16,7 @@ import type { RunPorts } from "./pipeline-ports";
 import TfRun from "./TfRun.svelte";
 import { runsRead } from "./runs-read.svelte";
 import { detailOf } from "../refresh.fixture";
+import { waitFor } from "../../shell/test-wait";
 
 let target: HTMLElement;
 let page: ReturnType<typeof mount> | null = null;
@@ -457,9 +458,7 @@ test("a run in flight is refreshed at the source once the page has drawn", async
   const asked: string[] = [];
   draw("teamcity:build:1188", undefined, { follow: (id) => (asked.push(id), Promise.resolve({ outcome: "refreshed" })) });
   await settle();
-  await vi.waitFor(() => expect(asked, "the run in flight refreshed at its source").toEqual(["teamcity:build:1188"]), {
-    timeout: 10_000,
-  });
+  await waitFor(() => expect(asked, "the run in flight refreshed at its source").toEqual(["teamcity:build:1188"]));
 });
 
 // -- A reload before the ticket's sync (#1953) ---------------------------------
