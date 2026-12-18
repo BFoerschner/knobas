@@ -943,6 +943,50 @@ async fn the_saved_lists_are_read_and_not_counted() {
     );
 }
 
+/// A word with an author reads what the word in one source reads (#3110).
+///
+/// Both are answered from the search copy alone. Until migration `0122` the
+/// copy had no author, so each row that held the word cost its row of
+/// `sync.item` and of `knobas.entity` before the author was asked: 48,374
+/// buffers for `@me payout` against 11,182 for `in:jira payout`, and 235,201
+/// for `@me ledger`. An author's search also asks which sources know an author
+/// at all (`knobas_search::coverage`), which is what the half is for.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe a match to show"]
+async fn a_word_with_an_author_reads_what_a_word_in_a_source_reads() {
+    let pool = pool().await;
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    let mut over = Vec::new();
+    for word in ["ledger", "payout", "settlement", "tombstone"] {
+        let mut read = Vec::new();
+        for filter in ["in:jira", "@me", "by:jonas.becker"] {
+            let raw = format!("{filter} {word}");
+            searcher.search(q(&raw)).await.unwrap();
+            let before = touched(&one).await;
+            let found = searcher.search(q(&raw)).await.unwrap();
+            let buffers = touched(&one).await - before;
+            assert!(found.total > 0, "{raw} found nothing: the fixture moved");
+            println!("{raw:<28} {buffers:>7} buffers, {} rows", found.total);
+            read.push(buffers);
+        }
+        for (filter, buffers) in ["@me", "by:jonas.becker"].iter().zip(&read[1..]) {
+            if *buffers * 2 > read[0] * 3 {
+                over.push(format!("{filter} {word}: {buffers} against {}", read[0]));
+            }
+        }
+        if word == "ledger" && read[1] >= 12_000 {
+            over.push(format!("@me ledger: {} buffers, 12,000 allowed", read[1]));
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "an author costs more than half again what a source does: {over:#?}"
+    );
+}
+
 /// How many repositories [`under_is_under_the_same_budget_beside_a_hundred_thousand_items`]
 /// spreads the Gitea pull requests across.
 ///
