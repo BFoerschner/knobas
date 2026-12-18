@@ -2218,6 +2218,11 @@ impl Adapter for Fixture {
         if messages::is_kept_item(key) {
             return Ok(RefreshAnswer::NotOffered);
         }
+        // A transfer's slip, as its transfer stands now (#2855).
+        #[cfg(since_1_21)]
+        if let Some(found) = self.lanes.and_then(|now| slips::read(&self.id, key, now)) {
+            return Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item));
+        }
         // A lane or a transfer of the yard, as it stands now (#2724), the
         // landed row actions folded in (#2790).
         #[cfg(since_1_8)]
