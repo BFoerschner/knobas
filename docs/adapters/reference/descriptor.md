@@ -521,7 +521,7 @@ An item whose chip draws such a tone, the reader's own colour for the word inclu
 
 The nav's count of such a tone counts the unread items. The tones you leave out count as before. A count of your rail follows the marks where it says so ([pages.md](../pages.md#a-count-the-reader-can-clear)).
 
-`contract::check_unread` holds it at install (the *unread* rule) and in the battery, clause 59: a declared kind, each tone one its own state map draws, none twice. A component built against 1.20.0 or earlier has `unread` dropped.
+`contract::check_unread` holds it at install (the *unread* rule) and in the battery, clause 58: a declared kind, each tone one its own state map draws, none twice. A component built against 1.20.0 or earlier has `unread` dropped.
 
 ### Mentions
 

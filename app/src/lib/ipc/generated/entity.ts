@@ -5627,7 +5627,19 @@ drawn?: boolean, sections: Array<ViewSection>,
  * A [`Block::Actions`] is for an action that belongs to one section; an
  * action is in one place or the other, never both.
  */
-actions: Array<ViewAction>, };
+actions: Array<ViewAction>, 
+/**
+ * The zone this view's instants are said in (#3002,
+ * `knobas:adapter@1.21.0` and later): `UTC` or a place of the IANA
+ * database, `Europe/Berlin`, such as the zone the source's server
+ * writes into its logs. The shell then says every clock time and day
+ * it words from an instant of the view in it, and the reader's own
+ * clock in the time's title. No offset and no abbreviation: neither
+ * knows summer time (battery clause 57, [`SourceView::check_zone`]). A
+ * name the web view can't resolve reads as none. `None`, the default,
+ * says the reader's clock. Left out when `None`.
+ */
+zone?: string, };
 
 /**
  * One signal on one ticket: what the card and the list row draw.
@@ -5724,7 +5736,19 @@ export type SourceView = { sections: Array<ViewSection>,
  * A [`Block::Actions`] is for an action that belongs to one section; an
  * action is in one place or the other, never both.
  */
-actions: Array<ViewAction>, };
+actions: Array<ViewAction>, 
+/**
+ * The zone this view's instants are said in (#3002,
+ * `knobas:adapter@1.21.0` and later): `UTC` or a place of the IANA
+ * database, `Europe/Berlin`, such as the zone the source's server
+ * writes into its logs. The shell then says every clock time and day
+ * it words from an instant of the view in it, and the reader's own
+ * clock in the time's title. No offset and no abbreviation: neither
+ * knows summer time (battery clause 57, [`SourceView::check_zone`]). A
+ * name the web view can't resolve reads as none. `None`, the default,
+ * says the reader's clock. Left out when `None`.
+ */
+zone?: string, };
 
 /**
  * One part of a [`ViewValue::Span`] (spec #2939, #2941): a loop's pass,
@@ -6034,7 +6058,17 @@ searched?: boolean,
  * 48). `None`, the default, says each on the clock. Left out when
  * `None`.
  */
-since?: string, };
+since?: string, 
+/**
+ * Where the column's header and cells stand (#3014,
+ * `knobas:adapter@1.21.0` and later): [`ALIGN_END`] sets them at its
+ * right edge, as a log says each entry's step at the row's end. A text
+ * too long is still cut at its end. Only on a `text` or a `mono`
+ * column, and only that word (battery clause 48); a column of figures
+ * stands at the right by itself. `None`, the default, sets them at the
+ * left. Left out when `None`.
+ */
+align?: string, };
 
 /**
  * That a [`Block::Table`](crate::view::Block::Table) reads its rows past

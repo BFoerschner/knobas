@@ -250,7 +250,7 @@
           {/if}
           {#if (row.quiet ?? []).length > 0}
             <span class="tf-pi-when tf-ctree-quiet">
-              {#each (row.quiet ?? []).slice(0, 2) as value, q (q)}{#if isPlain(value)}{#if q > 0}{" "}{/if}<span>{@render plainValue(value, null)}</span>{/if}{/each}
+              {#each (row.quiet ?? []).slice(0, 2) as value, q (q)}{#if isPlain(value)}{#if q > 0}{" "}{/if}<span>{@render plainValue(value, null, null, host.zone?.() ?? null)}</span>{/if}{/each}
             </span>
           {/if}
         {/if}

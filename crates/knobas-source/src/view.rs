@@ -128,6 +128,18 @@ pub struct SourceView {
     /// action is in one place or the other, never both.
     #[serde(default)]
     pub actions: Vec<ViewAction>,
+    /// The zone this view's instants are said in (#3002,
+    /// `knobas:adapter@1.21.0` and later): `UTC` or a place of the IANA
+    /// database, `Europe/Berlin`, such as the zone the source's server
+    /// writes into its logs. The shell then says every clock time and day
+    /// it words from an instant of the view in it, and the reader's own
+    /// clock in the time's title. No offset and no abbreviation: neither
+    /// knows summer time (battery clause 57, [`SourceView::check_zone`]). A
+    /// name the web view can't resolve reads as none. `None`, the default,
+    /// says the reader's clock. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub zone: Option<String>,
 }
 
 impl SourceView {
@@ -138,7 +150,38 @@ impl SourceView {
         Self {
             sections,
             actions: Vec::new(),
+            zone: None,
         }
+    }
+
+    /// Whether the view's `zone` is one the shell can say its times in
+    /// (#3002, battery clause 57): `UTC`, or a place of the IANA database by
+    /// its name (`Europe/Berlin`, `Singapore`). The database also lists
+    /// abbreviations (`CET`, `EST`), all in capitals, and fixed offsets
+    /// (`Etc/GMT+2`): both are refused, since neither names a place whose
+    /// summer time a reader could expect to be kept.
+    ///
+    /// # Errors
+    ///
+    /// The rule it breaks, in words.
+    pub fn check_zone(&self) -> Result<(), String> {
+        let Some(zone) = &self.zone else {
+            return Ok(());
+        };
+        if zone.trim().is_empty() {
+            return Err(
+                "the view's `zone` is blank: leave it out to say the reader's clock".to_owned(),
+            );
+        }
+        let place = zone.chars().any(|c| c.is_ascii_lowercase()) && !zone.starts_with("Etc/GMT");
+        if zone == "UTC" || (place && zone.parse::<chrono_tz::Tz>().is_ok()) {
+            return Ok(());
+        }
+        Err(format!(
+            "the view's `zone` is {zone:?}, no zone knobas knows: name `UTC` or a place of the IANA \
+             database, such as \"Europe/Berlin\", never an offset or an abbreviation, which know no \
+             summer time"
+        ))
     }
 
     /// Draw every write `refused` answers a reason for as one the reader
@@ -763,7 +806,9 @@ impl SourceView {
     /// a search. From 1.17.0 (#2972): a chips cell of one to
     /// [`CHIPS_MOST`](crate::table::CHIPS_MOST) chips, each as a chip; a
     /// running length's `since` and a column's `since` in RFC 3339, the
-    /// column's on an `instant` column with no `grain`. Battery clause 48.
+    /// column's on an `instant` column with no `grain`. From 1.21.0 (#3014)
+    /// a column's `align` is `end`, on a `text` or a `mono` column. Battery
+    /// clause 48.
     ///
     /// [`Chip::check`]: crate::table::Chip::check
     ///
@@ -795,6 +840,7 @@ impl SourceView {
                 crate::table::check_grain(column)?;
                 check_searched(column, id, searchable)?;
                 crate::table::check_since(column)?;
+                crate::table::check_align(column)?;
             }
             if let Some(total) = total.filter(|total| *total < rows.len() as u64) {
                 return Err(format!(
@@ -5463,6 +5509,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Transfer".into(),
@@ -5474,6 +5521,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Lane".into(),
@@ -5482,6 +5530,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Container".into(),
@@ -5490,6 +5539,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Step".into(),
@@ -5501,6 +5551,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Moves".into(),
@@ -5509,6 +5560,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Started".into(),
@@ -5517,6 +5569,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Took".into(),
@@ -5525,6 +5578,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Manifest".into(),
@@ -5533,6 +5587,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Called".into(),
@@ -5541,6 +5596,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Ran".into(),
@@ -5549,6 +5605,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                 ],
                 rows: vec![TableRow {
@@ -6862,6 +6919,99 @@ mod tests {
             .check_problem_links(&[])
             .unwrap_err();
         assert!(error.contains(r#"sets key "tab""#), "{error}");
+    }
+
+    /// A view names the zone its times are said in (#3002, clause 57): `UTC`
+    /// or a place of the IANA database, left out on the wire when none.
+    #[test]
+    fn a_view_names_the_zone_its_times_are_said_in() {
+        let zoned = |zone: &str| SourceView {
+            zone: Some(zone.to_owned()),
+            ..SourceView::new(Vec::new())
+        };
+        for zone in [
+            "UTC",
+            "Europe/Berlin",
+            "Pacific/Auckland",
+            "Asia/Kolkata",
+            "America/Argentina/Ushuaia",
+            "Singapore",
+            "Etc/UTC",
+        ] {
+            assert_eq!(zoned(zone).check_zone(), Ok(()), "{zone}");
+        }
+        let error = zoned(" ").check_zone().unwrap_err();
+        assert!(error.contains("`zone` is blank"), "{error}");
+        for zone in [
+            "Europe/Berln",
+            "+02:00",
+            "UTC+2",
+            "CET",
+            "EST",
+            "Etc/GMT+2",
+            "utc",
+            "europe/berlin",
+            "Berlin",
+        ] {
+            let error = zoned(zone).check_zone().expect_err(zone);
+            assert!(
+                error.contains(&format!("the view's `zone` is {zone:?}, no zone")),
+                "{error}"
+            );
+        }
+        let plain = SourceView::new(Vec::new());
+        assert_eq!(plain.check_zone(), Ok(()));
+        let wire = serde_json::to_value(&plain).unwrap();
+        assert_eq!(wire, serde_json::json!({ "sections": [], "actions": [] }));
+        assert_eq!(serde_json::from_value::<SourceView>(wire).unwrap(), plain);
+        let wire = serde_json::to_value(zoned("UTC")).unwrap();
+        assert_eq!(wire["zone"], "UTC");
+        assert_eq!(
+            serde_json::from_value::<SourceView>(wire).unwrap(),
+            zoned("UTC")
+        );
+    }
+
+    /// A text column may stand at the right (#3014, clause 48): `end` on a
+    /// `text` or a `mono` column, left out on the wire when none.
+    #[test]
+    fn a_text_column_may_stand_at_the_right() {
+        let aligned = |kind: &str, align: &str| {
+            let block: Block = serde_json::from_value(serde_json::json!({
+                "type": "table", "empty": "None.", "no_match": null, "rows": [],
+                "columns": [{ "label": "Step", "kind": kind, "width": null, "align": align }],
+            }))
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(&block).unwrap()["columns"][0]["align"],
+                align
+            );
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![block],
+            }])
+            .check_table_cells(&[])
+        };
+        assert_eq!(aligned("text", "end"), Ok(()));
+        assert_eq!(aligned("mono", "end"), Ok(()));
+        let error = aligned("number", "end").unwrap_err();
+        assert!(
+            error.contains(r#"column "Step" has an `align` and is no `text` or `mono` column"#),
+            "{error}"
+        );
+        let error = aligned("text", "start").unwrap_err();
+        assert!(
+            error.contains(r#"column "Step" has align "start": the one align there is is "end""#),
+            "{error}"
+        );
+        let plain: TableColumn = serde_json::from_value(
+            serde_json::json!({ "label": "Step", "kind": "text", "width": null }),
+        )
+        .unwrap();
+        assert!(serde_json::to_value(&plain).unwrap().get("align").is_none());
     }
 
     /// A table's chip and span cells keep their shape (spec #2939, #2941,
@@ -8225,6 +8375,7 @@ mod tests {
     #[test]
     fn every_block_round_trips() {
         let view = SourceView {
+            zone: None,
             actions: every_action(),
             sections: vec![
                 ViewSection {
@@ -8855,6 +9006,7 @@ mod tests {
     #[test]
     fn a_refused_write_is_disabled_wherever_the_view_offers_it() {
         let mut view = SourceView {
+            zone: None,
             actions: every_action(),
             sections: vec![ViewSection {
                 id: "overview".into(),
@@ -9335,6 +9487,7 @@ mod tests {
         assert!(view.actions.is_empty());
         assert_eq!(
             serde_json::to_value(SourceView {
+                zone: None,
                 sections: vec![],
                 actions: vec![action],
             })

@@ -106,6 +106,7 @@ impl Source for Drawing {
                 ..row(None, title)
             };
             return Ok(Some(SourceView {
+                zone: None,
                 actions: vec![],
                 sections: vec![ViewSection {
                     id: "changes".into(),
@@ -142,6 +143,7 @@ impl Source for Drawing {
                 ..row(None, title)
             };
             return Ok(Some(SourceView {
+                zone: None,
                 actions: vec![],
                 sections: vec![ViewSection {
                     id: "changes".into(),
@@ -171,6 +173,7 @@ impl Source for Drawing {
             "plain" => Ok(None),
             "down" => Err(SourceError::Unreachable("connection refused".to_owned())),
             _ => Ok(Some(SourceView {
+                zone: None,
                 actions: vec![],
                 sections: vec![ViewSection {
                     id: "overview".into(),

@@ -41,6 +41,7 @@
 -->
 <script lang="ts">
   import type { PageLink } from "../../ipc/entity";
+  import type { ViewZone } from "../../time/zone";
   import type { StepsHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfStepGroups from "./TfStepGroups.svelte";
   import TfStepPanel from "./TfStepPanel.svelte";
@@ -85,6 +86,7 @@
     hrefOf,
     switches,
     onvalue = null,
+    zone = null,
   }: {
     block: ValuesBlock;
     /** The address's view state, which the block's `pick` names the open step in; `null` on a detail. */
@@ -97,6 +99,8 @@
     switches: PageSwitches;
     /** Opens the value dialog on a value of a step's groups, its panel or a loop's box (#2973); `null` where none is drawn. */
     onvalue?: OpenValue | null;
+    /** The zone the view says its times in (#3002), which *Clock times* follows; `null` for the reader's clock. */
+    zone?: ViewZone;
   } = $props();
 
   /** The switches' states (#2944), each by its name on the page: `<view>.<switch>`. */
@@ -197,7 +201,7 @@
   {@const pieces = loop ? (row.column.passes ?? []).map(stepTimes) : [times]}
   <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
   <tr class={["tf-sbs-row", `tf-sbs-${rowTone(row.column)}`, { "tf-sbs-on": on, "tf-sbs-pass": row.pass !== null, "tf-sbs-loop": loop }]} onclick={(event) => pressed(event, row)}>
-    {@render stepHead(row, unfolded, block.window, run === null ? null : whenWords(row.column.began, clock, run), now)}
+    {@render stepHead(row, unfolded, block.window, run === null ? null : whenWords(row.column.began, clock, run, zone), now)}
     <td class="tf-sbs-run">
       {#if run !== null && times.began !== null}
         <span class="tf-sbs-span">

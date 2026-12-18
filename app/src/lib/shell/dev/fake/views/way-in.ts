@@ -115,6 +115,8 @@ export interface LaneTransfer {
   tone: Tone;
   /** When it started, in milliseconds. */
   started: number;
+  /** The step it stands at, said at the row's end (#3014). */
+  step: string;
 }
 
 /** The other transfers of the lane the yard holds (`id` `lane`), one line each: as the fixture's `same_lane`. */
@@ -131,6 +133,7 @@ function sameLane(lane: string, others: readonly LaneTransfer[]): ViewBlock {
         { label: "", kind: "instant", grain: "second", width: { type: "pixels", px: 72 } },
         { label: "", kind: "state", width: { type: "pixels", px: 26 } },
         { label: "", kind: "chip", width: null },
+        { label: "", kind: "text", align: "end", width: { type: "pixels", px: 72 } },
       ],
       rows: others.map((other) => ({
         key: other.key,
@@ -141,6 +144,7 @@ function sameLane(lane: string, others: readonly LaneTransfer[]): ViewBlock {
           { type: "state", word: other.state, tone: other.tone },
           // No address of its own: a press is the row's, so `J` and `K` walk the lane.
           { type: "chip", context: other.flow, name: other.key, count: null, path: null },
+          { type: "text", text: other.step },
         ],
       })),
       empty: "No other transfer of the lane is in the yard.",
