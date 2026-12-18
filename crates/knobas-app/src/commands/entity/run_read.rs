@@ -454,21 +454,22 @@ pub async fn mark_item_opened(
         .map_err(IpcError::internal)
 }
 
-/// Which of `items` of source `source_id` are unread (#3020): the dots of a
-/// list on its page.
+/// Which of `items` of source `source_id` are unread, and which the reader
+/// has read (#3020): the dots of a list on its page, and which way a row's
+/// menu marks it.
 ///
 /// # Errors
 ///
 /// [`NotReady`](crate::IpcErrorCode::NotReady) while the database is coming
 /// up, [`Internal`](crate::IpcErrorCode::Internal) for a query failure.
 #[tauri::command]
-pub async fn unread_items(
+pub async fn items_stand(
     lifecycle: State<'_, Lifecycle>,
     source_id: String,
     items: Vec<String>,
-) -> Result<Vec<String>, IpcError> {
+) -> Result<item_read::ItemsStand, IpcError> {
     let pool = lifecycle.pool()?;
-    item_read::unread_of(&pool, lifecycle.registry(), &source_id, &items)
+    item_read::stand(&pool, lifecycle.registry(), &source_id, &items)
         .await
         .map_err(IpcError::internal)
 }

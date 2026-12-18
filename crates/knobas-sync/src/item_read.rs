@@ -638,6 +638,25 @@ pub async fn unread_ids(pool: &PgPool, ask: &Ask<'_>) -> Result<Vec<String>, sql
     bind_ready!(query, ask, ready).fetch_all(pool).await
 }
 
+/// Which of `ids` of `source_id` carry a mark.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn marked(
+    pool: &PgPool,
+    source_id: &str,
+    ids: &[String],
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "select entity_id from knobas.item_read where source_id = $1 and entity_id = any($2)",
+    )
+    .bind(source_id)
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+}
+
 /// One record of [`newest_unread`]: its entity id, its payload and the
 /// instant it is ordered by.
 pub type UnreadRecord = (String, serde_json::Value, DateTime<Utc>);

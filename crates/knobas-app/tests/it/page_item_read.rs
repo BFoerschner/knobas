@@ -314,11 +314,14 @@ async fn opening_an_item_reads_it() {
     assert_eq!(yard.on_nav().await, count(&all) - 1);
 
     let registry = yard.registry.as_ref();
-    let unread = item_read::unread_of(&yard.pool, registry, "yard", &all)
+    let mut asked = all.clone();
+    asked.push("yard:lane-reefer".to_owned());
+    let stand = item_read::stand(&yard.pool, registry, "yard", &asked)
         .await
         .unwrap();
-    assert_eq!(unread.len(), all.len() - 1);
-    assert!(!unread.contains(&one));
+    assert_eq!(stand.unread.len(), all.len() - 1);
+    assert!(!stand.unread.contains(&one));
+    assert_eq!(stand.read, [one], "a lane cannot be read and is in neither");
     let activity: i64 = sqlx::query_scalar(
         "select count(*) from knobas.activity where verb in ('marked read', 'opened')",
     )

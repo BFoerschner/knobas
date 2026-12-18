@@ -763,6 +763,8 @@ async fn the_installed_pages_are_read_with_the_enabled_sources_that_fill_them() 
         item_paths: [("transfer".to_owned(), "transfer/{key}".to_owned())].into(),
         // What it declares direct only (#2882): a transfer's recovery.
         direct_only: vec!["recover_with_changes".to_owned()],
+        // Its failed transfers can be read (#3020).
+        readable: true,
     };
     assert_eq!(read().await.unwrap(), [page(Vec::new())]);
 

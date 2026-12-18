@@ -1684,6 +1684,7 @@ pub async fn installed_pages(
         String,
         ItemPaths,
         Vec<String>,
+        bool,
     );
     let declared: Vec<Declared> = registry
         .descriptors()
@@ -1697,6 +1698,12 @@ pub async fn installed_pages(
                 .filter(|decl| decl.only)
                 .map(|decl| decl.id.clone())
                 .collect();
+            let readable: Vec<String> = template
+                .payload_paths
+                .iter()
+                .filter(|paths| !paths.unread.is_empty())
+                .map(|paths| paths.kind.clone())
+                .collect();
             let opening: Vec<(String, knobas_source::page::OpensAt)> = template
                 .payload_paths
                 .into_iter()
@@ -1708,12 +1715,15 @@ pub async fn installed_pages(
                     .filter(|(_, opens)| opens.page == claim.role)
                     .map(|(kind, opens)| (kind.clone(), opens.path.clone()))
                     .collect();
+                let page = claim.page?;
+                let reads = page.draws.iter().any(|kind| readable.contains(kind));
                 Some((
                     claim.role,
-                    claim.page?,
+                    page,
                     kind.clone(),
                     item_paths,
                     direct_only.clone(),
+                    reads,
                 ))
             })
         })
@@ -1732,22 +1742,25 @@ pub async fn installed_pages(
         .iter()
         .zip(scopes)
         .map(
-            |((role, page, adapter_kind, item_paths, direct_only), scope)| super::InstalledPage {
-                role: role.clone(),
-                name: page.name.clone(),
-                adapter_kind: adapter_kind.clone(),
-                pace: page.pace.unwrap_or(knobas_source::page::Pace::FALLBACK),
-                sources: rows
-                    .iter()
-                    .filter(|row| row.enabled && scope.sources.contains(&row.id))
-                    .map(|row| super::PageSource {
-                        id: row.id.clone(),
-                        display_name: row.display_name.clone(),
-                    })
-                    .collect(),
-                direct_only: direct_only.clone(),
-                item_paths: item_paths.clone(),
-                hidden: hidden.contains(role),
+            |((role, page, adapter_kind, item_paths, direct_only, readable), scope)| {
+                super::InstalledPage {
+                    role: role.clone(),
+                    name: page.name.clone(),
+                    adapter_kind: adapter_kind.clone(),
+                    pace: page.pace.unwrap_or(knobas_source::page::Pace::FALLBACK),
+                    sources: rows
+                        .iter()
+                        .filter(|row| row.enabled && scope.sources.contains(&row.id))
+                        .map(|row| super::PageSource {
+                            id: row.id.clone(),
+                            display_name: row.display_name.clone(),
+                        })
+                        .collect(),
+                    direct_only: direct_only.clone(),
+                    item_paths: item_paths.clone(),
+                    readable: *readable,
+                    hidden: hidden.contains(role),
+                }
             },
         )
         .collect();

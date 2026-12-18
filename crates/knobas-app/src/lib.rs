@@ -1263,7 +1263,7 @@ pub fn invoke_handler<R: tauri::Runtime>()
         commands::entity::mark_items_read,
         commands::entity::mark_items_unread,
         commands::entity::mark_item_opened,
-        commands::entity::unread_items,
+        commands::entity::items_stand,
         commands::entity::page_unread,
     ]
 }

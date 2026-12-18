@@ -168,6 +168,7 @@ fn export_roots(cfg: &Config) -> Result<(), ExportError> {
     crate::sources::item_read::ItemMarkScope::export_all(cfg)?;
     crate::sources::item_read::ItemMarks::export_all(cfg)?;
     crate::sources::item_read::UnreadList::export_all(cfg)?;
+    crate::sources::item_read::ItemsStand::export_all(cfg)?;
     crate::commands::entity::PipelineReason::export_all(cfg)?;
     crate::commands::entity::JobPipeline::export_all(cfg)?;
     crate::commands::entity::CodeFacts::export_all(cfg)?;

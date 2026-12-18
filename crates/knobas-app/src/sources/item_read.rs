@@ -54,6 +54,15 @@ pub struct ItemMarks {
     pub at: DateTime<Utc>,
 }
 
+/// What some items stand at: what a list draws its dots by, and which way
+/// each row's menu marks it. An item that cannot be read is in neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct ItemsStand {
+    pub unread: Vec<String>,
+    pub read: Vec<String>,
+}
+
 /// A list narrowed to its unread items (the *New* pill): which ones.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
@@ -194,21 +203,21 @@ pub async fn opened(
     Ok(mark(pool, registry, &scope).await?.items.pop())
 }
 
-/// Which of `items` of source `source_id` are unread: what a list draws its
-/// dots by.
+/// Which of `items` of source `source_id` are unread, and which the reader
+/// has read.
 ///
 /// # Errors
 ///
 /// The database's.
-pub async fn unread_of(
+pub async fn stand(
     pool: &PgPool,
     registry: &dyn AdapterRegistry,
     source_id: &str,
     items: &[String],
-) -> Result<Vec<String>, sqlx::Error> {
-    let mut unread = Vec::new();
+) -> Result<ItemsStand, sqlx::Error> {
+    let mut stand = ItemsStand::default();
     if items.is_empty() {
-        return Ok(unread);
+        return Ok(stand);
     }
     for paths in readable_of(pool, registry, source_id).await? {
         let ask = Ask {
@@ -217,9 +226,12 @@ pub async fn unread_of(
             tones: &paths.unread,
             of: Of::Items(items),
         };
-        unread.append(&mut knobas_sync::item_read::unread_ids(pool, &ask).await?);
+        let mut unread = knobas_sync::item_read::unread_ids(pool, &ask).await?;
+        stand.unread.append(&mut unread);
     }
-    Ok(unread)
+    stand.read = knobas_sync::item_read::marked(pool, source_id, items).await?;
+    stand.read.retain(|item| !stand.unread.contains(item));
+    Ok(stand)
 }
 
 /// The unread items of the kinds `draws` names, of source `source_id`, by
