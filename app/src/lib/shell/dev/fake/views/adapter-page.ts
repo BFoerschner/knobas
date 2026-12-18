@@ -243,6 +243,20 @@ export function walkOn(steps: number): void {
   walked += steps;
 }
 
+/** Whether a waiting transfer's row carries four actions (`?fake-page-actions`, #3015). */
+let fourActions = false;
+onFakeReset(() => {
+  fourActions = false;
+});
+
+/**
+ * A waiting transfer's row carries *Skip the step…*, *Recover*, *Abort…* and *Delete…* (`?fake-page-actions`, #3015), as
+ * the Orchestra adapter's list sends a process that waits for recovery: the fixture's own rows carry one action at most.
+ */
+export function carryFourActions(on: boolean): void {
+  fourActions = on;
+}
+
 /** How many new transfers join the top of the yard's table at each read (`?fake-page-joins=<n>`, #2773), and so far. */
 let joinsPerRead = 0;
 let joined = 0;
@@ -516,9 +530,16 @@ export function fakeYardAction(payload: unknown): YardAnswer | null {
   return { apply: () => HOLDS.set(key, to) };
 }
 
+/** The four actions of `one`, a waiting transfer, on its row ({@link carryFourActions}): its toolbar's, *Skip the step…* first. */
+function waitingActions(one: Transfer): ViewAction[] {
+  const taken = toolbar({ ...one, row: { ...one.row, actions: [] } }, true);
+  return [...taken.filter(({ values }) => values["id"] === "skip_step"), ...taken.filter(({ values }) => values["id"] !== "skip_step")];
+}
+
 /** The yard's transfers at `now`, newest first. */
 function transfers(now: number, sourceId: string): Transfer[] {
-  return logged(now, sourceId).slice(0, yardHeld);
+  const held = logged(now, sourceId).slice(0, yardHeld);
+  return fourActions ? held.map((one) => (one.state === "waiting" ? { ...one, row: { ...one.row, actions: waitingActions(one) } } : one)) : held;
 }
 
 /**

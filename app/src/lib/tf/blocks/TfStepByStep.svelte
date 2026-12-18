@@ -51,6 +51,7 @@
   import { panelOf } from "./step-panel";
   import { chipHref as hrefOfChip } from "./chip-href";
   import TfChip from "./TfChip.svelte";
+  import TfSpanBar from "./TfSpanBar.svelte";
   import { problemRows, rowTone } from "./step-calls";
   import { untrack } from "svelte";
   import { joinStepKeys, keepInView, runNow, stepPick } from "./step-pick.svelte";
@@ -170,13 +171,6 @@
     (from, by) => walk(rows, from, by, block.window, every, isDrawn),
     (row) => closed.delete(row.key),
   );
-  /** Puts a step's bar at its place on the run's length, through the CSSOM: the CSP refuses an inline `style`. */
-  const spanAt =
-    ({ left, width }: { left: number; width: number }) =>
-    (node: HTMLElement) => {
-      node.style.left = `${left * 100}%`;
-      node.style.width = `max(3px, ${width * 100}%)`;
-    };
   function pressed(event: MouseEvent, row: StepRow) {
     // A press on a chip is the chip's (#2945): a link opens its address, a gone one leads nowhere.
     if (event.target instanceof Element && event.target.closest(".tf-cchip") !== null) return;
@@ -200,13 +194,14 @@
     {@render stepHead(row, unfolded, block.window, run === null ? null : whenWords(row.column.began, clock, run), now)}
     <td class="tf-sbs-run">
       {#if run !== null && times.began !== null}
-        <span class="tf-sbs-span">
-          <!-- A loop's bar is in a piece a pass (#2946); one that found nothing is its own. -->
-          {#each pieces.length > 0 ? pieces : [times] as piece, n (n)}
-            {@const bar = barOf(piece, run, now)}
-            {#if bar !== null}<i {@attach spanAt(bar)}></i>{/if}
-          {/each}
-        </span>
+        <!-- A loop's bar is in a piece a pass (#2946); one that found nothing is its own. -->
+        <TfSpanBar
+          pieces={(pieces.length > 0 ? pieces : [times]).flatMap((piece) => {
+            const bar = barOf(piece, run, now);
+            return bar === null ? [] : [{ left: bar.left * 100, width: bar.width * 100 }];
+          })}
+          tone={rowTone(row.column)}
+        />
       {/if}
     </td>
     <td class="tf-sbs-call">{#each row.column.called ?? [] as chip, n (n)}<TfChip {chip} href={chipHref(chip)} />{/each}</td>

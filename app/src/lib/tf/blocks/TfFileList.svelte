@@ -19,6 +19,7 @@
     files come from a part of a longer whole, such as a trace, says there which entries they come from (#2861).
   - **Its keys said** (#2892): the list with its viewer ends in `[` `]` *file* where it has two, and `J` `K` *row* where they step.
   - On an item's detail, which has no view state and no page to read from, the list is drawn without a viewer.
+  - With no viewer, short or on a detail, the list is one column as wide as the block it stands in (#3008).
 -->
 <script module lang="ts">
   import type { FileListEntry, LooseFile } from "../../ipc/entity";
@@ -143,7 +144,7 @@
   });
 </script>
 
-<div class={["tf-filelist", { "tf-filelist-panelled": panelled }]}>
+<div class={["tf-filelist", { "tf-filelist-panelled": panelled, "tf-filelist-alone": reads === null }]}>
   <nav class="tf-filelist-files" aria-label="Files">
     {#each files as entry (entry.file.key)}
       {@const current = opens === null && entry === shown}

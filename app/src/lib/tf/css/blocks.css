@@ -1,10 +1,14 @@
 /* ---------- the blocks of an adapter page (spec #2719) ---------- */
 /* The table (#2732): a grid whose tracks are the adapter's typed sizes (`--tf-tracks`, set by `blocks/size.ts`), the same
-   on the header and on every row, so a column stands under its header whatever its cells hold. */
+   on the header and on every row, so a column stands under its header whatever its cells hold. The adapter's columns are
+   one cell of the row's own grid (`--tf-row-tracks`, #2900), between the shell's: the pick boxes before them, the links and
+   the actions after them, which never give way. Where the columns' least widths don't fit, that cell cuts the last of
+   them, at the links' left edge. */
 /* Clipped, not hidden: a clip is no scroll container, so the header of a table that picks rows can hold at the top of
    the page's scroller (#2800). */
 .tf-vt { background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; overflow: clip; }
-.tf-vt-row { display: grid; grid-template-columns: var(--tf-tracks, auto); align-items: center; column-gap: 0; }
+.tf-vt-row { display: grid; grid-template-columns: var(--tf-row-tracks, minmax(0, 1fr)); align-items: center; column-gap: 0; }
+.tf-vt-cols { display: grid; grid-template-columns: var(--tf-tracks, auto); align-items: center; min-width: 0; overflow: clip; }
 .tf-vt-cell { min-width: 0; padding: 0 10px; overflow: hidden; white-space: nowrap; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-vt-head { border-bottom: 1px solid var(--rule); background: var(--sheet-2); }
 .tf-vt-head .tf-vt-cell { padding-block: 7px; font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; color: var(--ink-2); }
@@ -33,14 +37,29 @@
 @keyframes tf-vt-lit-0 { from { background-color: var(--info-bg); } to { background-color: transparent; } }
 @keyframes tf-vt-lit-1 { from { background-color: var(--info-bg); } to { background-color: transparent; } }
 @media (prefers-reduced-motion: reduce) { .tf-vt-body > .tf-vt-row:is(.tf-vt-lit-0, .tf-vt-lit-1) { animation: none; } }
-.tf-vt-body > .tf-vt-row.tf-vt-gone > .tf-vt-cell:not(.tf-vt-acts, .tf-vt-links), .tf-vt-gone .tf-vt-second { color: var(--muted); }
+.tf-vt-gone > .tf-vt-cols > .tf-vt-cell, .tf-vt-gone .tf-vt-second { color: var(--muted); }
 /* Figures read down a column by their last digit. */
 .tf-vt-right { text-align: right; font-variant-numeric: tabular-nums; }
+/* A column of figures that doesn't stand whole (#2900): a cut figure reads as another, so it keeps its room unpainted. Not
+   `visibility`, which would take it from a screen reader too. */
+.tf-vt-unpainted { opacity: 0; }
 /* Right-aligned instants keep their 10 px right edge under the header while giving 8 px of their left padding back to
    narrow fixed columns (84 px, 64 px; #2936), still leaving 12 px past the previous column's right padding. */
 .tf-vt-instant { padding-left: 2px; text-overflow: ellipsis; }
-/* A row's actions and the echo of a write pressed there (#2748): at the row's end, in the room of one row. */
+/* A row's actions and the echo of a write pressed there (#2748): at the row's end, in the room of one row. The column is
+   as wide as `blocks/row-end.ts` reckons, which holds this padding, gap and the buttons' own (`row-end.test.ts`). What
+   doesn't fit is behind a *…*, whose menu says why beside an action that can't be taken now (#3015). */
 .tf-vt-acts { display: flex; justify-content: flex-end; align-items: center; gap: var(--control-gap); }
+.tf-vt-acts > * { flex: none; }
+/* The mark of an echo has no words, so an unseen one gives it a worded chip's height; the margin takes the chip's gap back. */
+.tf-vt-echo::before { content: "\200b"; width: 0; margin-right: -5px; }
+.tf-menu.tf-vt-menu { font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vt-menu > button { display: flex; flex-direction: column; color: var(--ink); }
+.tf-vt-menu > .tf-menu-danger { color: var(--err); }
+.tf-vt-menu > button:focus-visible { background: var(--sheet-2); }
+.tf-vt-menu > button[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.tf-vt-menu > button[aria-disabled="true"]:hover { background: none; }
+.tf-vt-menu small { max-width: 260px; font-size: calc(var(--t-xs) * var(--fs)); }
 /* A row's links (#2869): before its actions, each a ghost link, its words (`.tf-cut`) cut to the column's fixed width. */
 .tf-vt-links { display: flex; align-items: center; gap: var(--control-gap); overflow: hidden; }
 .tf-vt-links > a { min-width: 0; }
@@ -55,6 +74,13 @@
 /* A table none of whose columns has a label (#2972): its header row is kept for the grid, out of sight. */
 .tf-vt-head.tf-vt-headless { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .tf-vt-head.tf-vt-picking { position: sticky; top: 0; z-index: 3; min-height: calc(var(--control-h-sm) + 6px); }
+/* Below 900 px the window's one scroller is the page's column, not the block's box, which would hold the header to itself.
+   A box that doesn't scroll keeps no bar's 8 px, so its clip has none to take back (builds.css); nor does the one that
+   holds a *values by step*. */
+@media (max-width: 900px) {
+  .tf-pv .tf-bmain:has(.tf-vt-picking) { overflow: clip visible; }
+  .tf-pv .tf-bmain:has(.tf-vt-picking, .tf-vbs) > .tf-sclip { margin-right: 0; }
+}
 .tf-vt-bulk { position: absolute; inset: 0 0 0 32px; display: flex; align-items: center; gap: var(--control-gap); padding: 0 10px; overflow: hidden; white-space: nowrap; background: var(--info-bg); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-vt-bulk b { margin-right: 8px; font-weight: 600; }
 .tf-vt-offer { display: inline-flex; align-items: center; gap: var(--control-gap); min-width: 0; }
@@ -92,28 +118,23 @@
 .tf-vt-prog-muted .tf-vt-prog-v { fill: var(--ink-2); opacity: 1; }
 .tf-vt-nth { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 @media (prefers-reduced-motion: reduce) { .tf-vt-pips .tf-vt-pip-info { animation: none; } }
-/* A span (spec #2939, #2941): a bar on its column's one scale over a faint track. One that ended is solid; one that runs
-   is an outline that fills faintly, so the two differ by shape, not by colour alone; a loop's passes are solid pieces
-   with a gap between, in the outline of the whole. */
-.tf-vt-span { display: block; width: 100%; height: 8px; }
-.tf-vt-span-t { fill: var(--rule); }
-.tf-vt-span-v { fill: var(--ink-2); }
-.tf-vt-span-v.tf-vt-span-run { fill: color-mix(in srgb, var(--info) 18%, transparent); stroke: var(--info); stroke-width: 1px; }
-.tf-vt-span-v.tf-vt-span-cut:not(.tf-vt-span-run) { fill: transparent; stroke: var(--ink-2); stroke-width: 1px; }
-.tf-vt-span-piece { fill: var(--ink-2); }
+/* A span (`TfSpanBar.svelte`, #3008): one drawing for a table's `span` cell and *Step by step*'s *Of the run*. A bar in
+   the row's tone on a 6 px track, a loop's in a piece a pass, each at least 3 px wide, also at the track's end. Clipped to the track, so a
+   column with no room for one draws none over its neighbour. */
+.tf-span { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--rule-2); overflow: clip; }
+.tf-span > i { position: absolute; top: 0; bottom: 0; left: min(var(--tf-span-left, 0%), 100% - 3px); width: max(3px, var(--tf-span-width, 0%)); border-radius: 3px; background: var(--ink-2); }
+.tf-span-err > i { background: var(--err); }
+.tf-span-warn > i { background: var(--warn); }
+.tf-span-info > i { background: var(--info); }
 /* A row's tone (#2972), as *Step by step* draws a step's row: `err` and `warn` a rule at its start, its first words and
    its span in the tone; `info` its span; `muted` its words quieter; `ok` nothing. */
 .tf-vt-body > .tf-vt-row.tf-vt-tone-err { box-shadow: inset 3px 0 0 var(--err); }
 .tf-vt-body > .tf-vt-row.tf-vt-tone-warn { box-shadow: inset 3px 0 0 var(--warn); }
-.tf-vt-tone-err > .tf-vt-lead { color: var(--err); }
-.tf-vt-tone-warn > .tf-vt-lead { color: var(--warn); }
-.tf-vt-tone-muted > .tf-vt-cell { color: var(--ink-2); }
+.tf-vt-tone-err > .tf-vt-cols > .tf-vt-lead { color: var(--err); }
+.tf-vt-tone-warn > .tf-vt-cols > .tf-vt-lead { color: var(--warn); }
+.tf-vt-tone-muted > .tf-vt-cols > .tf-vt-cell { color: var(--ink-2); }
 /* The names of a run's table (#2972): its first column of words, strong, as *Step by step* draws a step's name. */
 .tf-vt-strong { font-weight: 600; }
-.tf-vt-span-v.tf-vt-span-err, .tf-vt-span-v.tf-vt-span-err ~ .tf-vt-span-piece { fill: var(--err); stroke: var(--err); }
-.tf-vt-span-v.tf-vt-span-warn, .tf-vt-span-v.tf-vt-span-warn ~ .tf-vt-span-piece { fill: var(--warn); stroke: var(--warn); }
-.tf-vt-span-v.tf-vt-span-info, .tf-vt-span-v.tf-vt-span-info ~ .tf-vt-span-piece { fill: var(--info); stroke: var(--info); }
-.tf-vt-span-v.tf-vt-span-cut:is(.tf-vt-span-err, .tf-vt-span-warn, .tf-vt-span-info) { fill: transparent; }
 /* Several chips in a cell (#2972): side by side, clipped at the cell's edge, how many more after the third. */
 .tf-vt-chips { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
 .tf-vt-chips > .tf-cchip { flex: 0 1 auto; min-width: 0; }
@@ -206,8 +227,12 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 /* What stands in place of a row's children: quiet while read, the failure in err with its *Try again*. */
 .tf-ctree-quietline { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 .tf-ctree-err { color: var(--err); font-size: calc(var(--t-xs) * var(--fs)); min-width: 0; }
-/* The count columns (#2736): three of Builds' bubbles, each wide enough for *999+*, a zero holding its room unseen. */
-.tf-prl-ub { grid-template-columns: repeat(3, calc(26px * var(--fs))); }
+/* The count columns (#2736): three of Builds' bubbles, a zero holding its room unseen. Each bubble holds *999+* unseen in
+   its own face and size (#3008), so a column is as wide as that draws on this machine and at the reader's size, and the
+   same on every row. */
+.tf-prl-ub { grid-template-columns: repeat(3, max-content); }
+.tf-prl-ub .tf-ub { padding-inline: 2px; }
+.tf-prl-ub .tf-ub::after { content: "999+"; display: block; height: 0; visibility: hidden; }
 .tf-prl-ub a.tf-ub { text-decoration: none; }
 .tf-prl-ub a.tf-ub:hover { outline: 1px solid currentColor; outline-offset: -1px; }
 
@@ -294,6 +319,8 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
    page's viewer on the picked one; as the mockup's messages (`mockups/orchestra`, `.tf-or-mgrid`). The list stays in
    view while the file scrolls, and stands above it on a narrow window. */
 .tf-filelist { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 18px; align-items: start; margin: 12px 0; }
+/* With no viewer beside it, short or on a detail, the list is as wide as the block it stands in (#3008). */
+.tf-filelist.tf-filelist-alone { grid-template-columns: minmax(0, 1fr); }
 .tf-filelist-files { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 1px; padding: 4px 6px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
 .tf-filelist-file { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; text-decoration: none; color: inherit; min-width: 0; }
 .tf-filelist-file:hover { background: var(--sheet-2); }
@@ -435,10 +462,6 @@ button.tf-tl-name:hover { text-decoration: underline; text-underline-offset: 2px
 .tf-sbs-head > .tf-sbs-times { flex: none; }
 .tf-sbs-kind { flex: 0 1000 auto; min-width: 0; overflow: hidden; color: var(--ink-2); font-weight: var(--wt-ui, 400); text-overflow: ellipsis; white-space: nowrap; }
 .tf-sbs-row.tf-sbs-err .tf-sbs-name { color: var(--err); }
-.tf-sbs-span { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--rule-2); }
-.tf-sbs-span > i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--ink-2); }
-.tf-sbs-row.tf-sbs-err .tf-sbs-span > i { background: var(--err); }
-.tf-sbs-row.tf-sbs-info .tf-sbs-span > i { background: var(--info); }
 /* A loop (#2946): how often it ran beside its name, and its passes as rows under it, set in, on the open step's tint. */
 .tf-sbs-times { display: inline-block; padding: 0 5px; border: 1px solid var(--rule); border-radius: 8px; background: var(--sheet); font-size: calc(var(--t-2xs) * var(--fs)); font-weight: 600; line-height: 16px; vertical-align: 1px; }
 .tf-sbs-row.tf-sbs-pass > * { background: var(--sheet-2); border-bottom-color: transparent; }
@@ -545,7 +568,6 @@ button.tf-tl-name:hover { text-decoration: underline; text-underline-offset: 2px
 .tf-sbs-l-warn { color: var(--warn); }
 .tf-sbs-lines .tf-cchip { color: var(--ink); vertical-align: baseline; }
 .tf-sbs-row.tf-sbs-err > :first-child { box-shadow: inset 3px 0 0 var(--err); }
-.tf-sbs-row.tf-sbs-warn .tf-sbs-span > i { background: var(--warn); }
 /* *Step by step*'s switches and panel (#2944). The switches are the toolbar's pill toggles, left; the keys strip keeps the
    right end. The panel stands beside the table in a side panel's room, in view while the table scrolls, and below 900 px
    it stacks under the table, as every side panel does. */
