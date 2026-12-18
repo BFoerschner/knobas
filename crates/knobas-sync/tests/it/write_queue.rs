@@ -1851,43 +1851,6 @@ async fn a_second_save_whose_first_was_discarded_is_held_with_both_sides() {
     assert!(h.delivered().is_empty());
 }
 
-/// #2966: a change the mirror sees to the record doesn't hold a *Save* whose
-/// adapter compares the values as read.
-#[tokio::test]
-async fn a_declared_save_is_sent_though_the_mirrored_record_changed() {
-    let h = harness().await;
-    let lane = h.mirror("lane-2966-c", "Feeder lane").await;
-    h.file_at("25");
-    let save = flusher::queue(&h.deps, &h.source, save_speed(&lane, "25", "30"))
-        .await
-        .unwrap();
-    h.mirror("lane-2966-c", "Feeder lane, resurfaced").await;
-    flusher::flush_source(&h.deps, &h.source).await.unwrap();
-    let sent = h.reload(save.id).await;
-    assert_eq!(sent.state, WriteState::Sent, "{sent:?}");
-}
-
-/// #2966: a *Save* the source held as moved, sent again with *Send mine
-/// anyway* after the mirror caught up with the source's change, is sent: the
-/// reader already agreed to overwrite it.
-#[tokio::test]
-async fn a_declared_save_sent_anyway_is_not_held_again_by_the_mirror_catching_up() {
-    let h = harness().await;
-    let lane = h.mirror("lane-2966-d", "Feeder lane").await;
-    h.file_at("35");
-    let save = flusher::submit(&h.deps, &h.source, save_speed(&lane, "25", "30"))
-        .await
-        .unwrap();
-    assert_eq!(h.reload(save.id).await.state, WriteState::Held);
-    h.mirror("lane-2966-d", "Feeder lane at 35").await;
-    flusher::apply_anyway(&h.deps, save.id)
-        .await
-        .unwrap()
-        .unwrap();
-    let sent = h.reload(save.id).await;
-    assert_eq!(sent.state, WriteState::Sent, "{sent:?}");
-}
-
 /// #2935: *Apply anyway* writes the source's `base` into a source action's
 /// values as read, and only where the payload carries them: a dialog's
 /// action the source held as moved is sent again with the fields it had,

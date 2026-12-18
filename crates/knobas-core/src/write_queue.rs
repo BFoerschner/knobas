@@ -299,6 +299,69 @@ pub struct UnconfirmedSend<'a> {
     pub detail: Option<&'a str>,
 }
 
+/// The payload a write is queued with: `$4` as given, but for a form's *Save*
+/// queued behind the reader's own earlier one (#2966). There each changed
+/// field's value as read (`knobas:read`, `knobas_source::READ_FIELD`) becomes
+/// the value the newest earlier open *Save* of the same item and action is
+/// going to store for that field, where there is one: ADR-0054's `after`, in
+/// the one place the adapter makes this comparison. It read 25, the first
+/// stores 30, and the second then says it read 30, so the adapter doesn't
+/// answer the reader's own change as a move.
+///
+/// Read in the `insert` itself, so a bulk's earlier writes, rows of the same
+/// transaction, count as any other does. Open is pending or held: a refused
+/// *Save* sets nothing, as ADR-0054 leaves a refused move out. "The same
+/// action" is the same id on the same page address, where the write stands on
+/// one, its view state included.
+///
+/// It reads knobas' own `WriteOp` serde shape, so ADR-0007's requirements 2
+/// and 3 bind it: it is this one statement, and **a miss keeps the form's
+/// value as read**. The adapter then answers `Moved` and the write is held, a
+/// false hold and never a missed one. `a_payload_the_rewrite_does_not_know_keeps_the_form_s_value_as_read`
+/// (`tests/it/write_queue.rs`) pins that. An earlier *Save* that is then
+/// discarded leaves the later one made against a value the source never took,
+/// which holds it too.
+///
+/// `given` is materialized so the cast is never folded at plan time: text
+/// that is no `jsonb` has to stay behind the `case`.
+macro_rules! behind_own_saves {
+    () => {
+        "with given as materialized (
+           select $4::jsonb #> '{SourceAction,id}' as action,
+                  $4::jsonb #> '{SourceAction,fields,knobas:address}' as address,
+                  $4::jsonb #>> '{SourceAction,fields,knobas:read}' as as_read
+            where $3::text = 'source_action'
+              and jsonb_typeof($4::jsonb #> '{SourceAction,fields,knobas:read}') = 'string'
+         ), behind as (
+           select jsonb_object_agg(changed.field, coalesce(own.value, changed.value))::text
+                    as as_read
+             from given
+            cross join lateral jsonb_each(
+                    case when pg_input_is_valid(given.as_read, 'jsonb')
+                          and given.as_read is json object
+                         then given.as_read::jsonb end) as changed(field, value)
+             left join lateral (
+               select earlier.payload #> array['SourceAction','fields',changed.field] as value
+                 from knobas.write_queue earlier
+                where earlier.source_id = $1 and earlier.entity_id = $2
+                  and earlier.op = 'source_action'
+                  and earlier.state in ('pending','held')
+                  and earlier.payload #> '{SourceAction,id}' = given.action
+                  and earlier.payload #> '{SourceAction,fields,knobas:address}'
+                        is not distinct from given.address
+                  and earlier.payload #> '{SourceAction,fields}' ? 'knobas:read'
+                  and jsonb_typeof(
+                        earlier.payload #> array['SourceAction','fields',changed.field]
+                      ) = 'string'
+                order by earlier.id desc
+                limit 1
+             ) own on true
+           having bool_or(own.value is not null)
+              and bool_and(jsonb_typeof(changed.value) = 'string')
+         ) "
+    };
+}
+
 /// Queue one write, returning the row that was written.
 ///
 /// `target_snapshot` is [`project`]'s reading of the target **now**; it is
@@ -312,6 +375,10 @@ pub struct UnconfirmedSend<'a> {
 ///
 /// **On a pool or in a transaction** (#2797): a bulk queues its writes in one
 /// transaction, so they are all queued or none is.
+///
+/// A form's *Save* behind the reader's own earlier one is queued as made
+/// against what that one stores (#2966, [`behind_own_saves!`]), so the row's
+/// `payload` may differ from the one given in its `knobas:read` alone.
 ///
 /// # Errors
 ///
@@ -328,9 +395,13 @@ where
     E: sqlx::PgExecutor<'e>,
 {
     let row = sqlx::query_as::<_, QueuedWrite>(concat!(
+        behind_own_saves!(),
         "insert into knobas.write_queue
            (source_id, entity_id, op, payload, target_snapshot)
-         values ($1, $2, $3, $4, $5)
+         select $1, $2, $3,
+                coalesce(jsonb_set($4, '{SourceAction,fields,knobas:read}',
+                                   to_jsonb((select as_read from behind))), $4),
+                $5
          returning ",
         queue_columns!()
     ))

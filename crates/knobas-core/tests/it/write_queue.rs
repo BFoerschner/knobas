@@ -663,3 +663,159 @@ async fn what_is_on_its_way_is_the_open_moves_and_edits_the_source_may_take() {
     );
     assert_eq!(after.get("priority"), None, "a field no edit sets");
 }
+
+/// A form's *Save* queued on `entity`, its fields as given.
+async fn queue_save(
+    pool: &sqlx::PgPool,
+    entity: &EntityRef,
+    action: &str,
+    fields: serde_json::Value,
+) -> wq::QueuedWrite {
+    let payload = serde_json::json!({ "SourceAction": {
+        "entity": entity.to_string(), "id": action, "fields": fields,
+    } });
+    queue_op(pool, entity, "source_action", Projection::WHOLE, payload).await
+}
+
+/// The values as read a queued *Save* carries, by field.
+fn as_read(write: &wq::QueuedWrite) -> serde_json::Value {
+    let text = write.payload["SourceAction"]["fields"]["knobas:read"]
+        .as_str()
+        .expect("the values as read are text");
+    serde_json::from_str(text).expect("and JSON")
+}
+
+/// #2966: a *Save* queued behind the reader's own is made against what those
+/// are going to store, each field by the newest one that sets it. The rest of
+/// the payload is as given, and a discarded or refused one sets nothing.
+#[tokio::test]
+async fn a_save_is_made_against_what_the_earlier_open_ones_store() {
+    let (pool, lane) = seeded_pool().await;
+    let save = |fields| queue_save(&pool, &lane, "save_lane", fields);
+    let first = save(serde_json::json!({
+        "speed": "30", "name": "Feeder", "knobas:read": r#"{"name":"Lane","speed":"25"}"#
+    }))
+    .await;
+    assert_eq!(
+        as_read(&first),
+        serde_json::json!({ "name": "Lane", "speed": "25" }),
+        "nothing before it"
+    );
+    let mode = save(serde_json::json!({ "mode": "rush", "knobas:read": r#"{"mode":"steady"}"# }));
+    assert_eq!(
+        as_read(&mode.await),
+        serde_json::json!({ "mode": "steady" })
+    );
+
+    let third = save(serde_json::json!({
+        "speed": "35", "note": "ü", "knobas:read": r#"{"note":"","speed":"25"}"#,
+        "knobas:labels": r#"{"note":"Note","speed":"Speed limit"}"#
+    }))
+    .await;
+    assert_eq!(
+        as_read(&third),
+        serde_json::json!({ "note": "", "speed": "30" })
+    );
+    let fields = &third.payload["SourceAction"]["fields"];
+    assert_eq!(fields["speed"], "35");
+    assert_eq!(fields["note"], "ü");
+    assert_eq!(
+        fields["knobas:labels"],
+        r#"{"note":"Note","speed":"Speed limit"}"#
+    );
+
+    let speed =
+        |to: &str| save(serde_json::json!({ "speed": to, "knobas:read": r#"{"speed":"25"}"# }));
+    wq::hold(&pool, third.id, serde_json::json!({ "base": "{}" }))
+        .await
+        .unwrap()
+        .unwrap();
+    let fourth = speed("40").await;
+    assert_eq!(
+        as_read(&fourth),
+        serde_json::json!({ "speed": "35" }),
+        "held"
+    );
+    wq::refuse(&pool, fourth.id, "over the limit")
+        .await
+        .unwrap()
+        .unwrap();
+    wq::discard(&pool, third.id).await.unwrap().unwrap();
+    assert_eq!(
+        as_read(&speed("45").await),
+        serde_json::json!({ "speed": "30" }),
+        "the refused and the discarded one set nothing"
+    );
+}
+
+/// #2966, the rewrite's failure direction (ADR-0007, requirement 3): what it
+/// doesn't recognise keeps the form's value as read, byte for byte, so the
+/// adapter answers the save as moved rather than take it unseen. Behind each
+/// of these stands an open save that stores 30.
+#[tokio::test]
+async fn a_payload_the_rewrite_does_not_know_keeps_the_form_s_value_as_read() {
+    let (pool, lane) = seeded_pool().await;
+    let read = r#"{"speed":"25"}"#;
+    queue_save(
+        &pool,
+        &lane,
+        "save_lane",
+        serde_json::json!({ "speed": "30", "knobas:read": read }),
+    )
+    .await;
+    // Its own values as read in a shape of another version of knobas.
+    for unknown in [
+        serde_json::json!("speed"),
+        serde_json::json!(r#"["speed"]"#),
+        serde_json::json!(r#"{"speed":25}"#),
+        serde_json::json!(r#"{"speed":{"read":"25"}}"#),
+        serde_json::json!(r#"{"speed":"\u0000"}"#),
+        serde_json::json!({ "speed": "25" }),
+        serde_json::json!(null),
+    ] {
+        let fields = serde_json::json!({ "speed": "35", "knobas:read": unknown });
+        let queued = queue_save(&pool, &lane, "save_lane", fields.clone()).await;
+        assert_eq!(queued.payload["SourceAction"]["fields"], fields);
+        wq::discard(&pool, queued.id).await.unwrap().unwrap();
+    }
+    // None at all: a dialog's action is never handed the key.
+    let fields = serde_json::json!({ "speed": "35" });
+    let dialog = queue_save(&pool, &lane, "save_lane", fields.clone()).await;
+    assert_eq!(dialog.payload["SourceAction"]["fields"], fields);
+    wq::discard(&pool, dialog.id).await.unwrap().unwrap();
+
+    // Another action, another address and another item are no earlier save
+    // of this one.
+    let given = serde_json::json!({ "speed": "35", "knobas:read": read });
+    let other = queue_save(&pool, &lane, "save_berth", given.clone()).await;
+    assert_eq!(other.payload["SourceAction"]["fields"], given);
+    let mut addressed = given.clone();
+    addressed["knobas:address"] = serde_json::json!(r#"{"page":"yard","path":""}"#);
+    let other = queue_save(&pool, &lane, "save_lane", addressed.clone()).await;
+    assert_eq!(other.payload["SourceAction"]["fields"], addressed);
+    let berth = EntityRef::new(&lane.namespace, "WQ-2");
+    let other = queue_save(&pool, &berth, "save_lane", given.clone()).await;
+    assert_eq!(other.payload["SourceAction"]["fields"], given);
+}
+
+/// #2966: an earlier write that carries no values as read is no form's
+/// *Save*, and one whose value for the field isn't text stores nothing the
+/// rewrite knows.
+#[tokio::test]
+async fn an_earlier_write_the_rewrite_does_not_know_sets_nothing() {
+    let (pool, lane) = seeded_pool().await;
+    let read = r#"{"speed":"25"}"#;
+    for earlier in [
+        serde_json::json!({ "speed": "30" }),
+        serde_json::json!({ "speed": 30, "knobas:read": read }),
+        serde_json::json!("speed"),
+    ] {
+        let earlier = queue_save(&pool, &lane, "save_lane", earlier).await;
+        let given = serde_json::json!({ "speed": "35", "knobas:read": read });
+        let queued = queue_save(&pool, &lane, "save_lane", given.clone()).await;
+        assert_eq!(queued.payload["SourceAction"]["fields"], given);
+        for id in [earlier.id, queued.id] {
+            wq::discard(&pool, id).await.unwrap().unwrap();
+        }
+    }
+}
