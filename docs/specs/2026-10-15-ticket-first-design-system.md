@@ -460,13 +460,13 @@ A strip's or a row's trailing group of actions is `.tf-trail`: pushed to the end
 
 `app/src/lib/tf/controls/style-gate.test.ts` reads every stylesheet and component under `app/src/` (a component's `<style>` blocks count) and fails when:
 
-- **(a)** a rule outside `chrome.css` sets `height`, `min-height`, `padding`, `font-size` (or the `font` shorthand) or `border-radius` on a control, or a disabled control's `opacity` or `cursor` (the disabled look is one rule): a selector whose subject names `.tf-btn`, `.tf-sm`, `.tf-lg`, `.tf-iconbtn`, `.tf-chipbtn` or `.tf-refresh`, or is a `button` inside `.tf-seg` or `.tf-fchips`;
+- **(a)** a rule outside `chrome.css` sets `height`, `min-height`, `padding`, `font-size` (or the `font` shorthand) or `border-radius` on a control, or a disabled control's `opacity` or `cursor` (the disabled look is one rule): a selector whose subject names `.tf-btn`, `.tf-sm`, `.tf-lg`, `.tf-iconbtn`, `.tf-chipbtn`, `.tf-signbtn` or `.tf-refresh`, or is a `button` inside `.tf-seg` or `.tf-fchips`;
 - **(b)** the unported button classes `btn`, `tb-btn` or `x` appear in a stylesheet or in a component's `class`;
-- **(c)** a row of buttons has a `gap` other than `var(--control-gap)`: an actions container (`.tf-acts`, any local `…acts` row with or without the hyphen, the bare `.acts`, `.tf-trail`, a dialog's `footer`; a `…facts` name is not one), or a row of controls under another name (the filter bar `.tf-fbar`, the pill toggles `.tf-fchips`, the large decision `.tf-decide`, any `…-btns` row, a dialog's title-line cluster `.tf-dctl`, an item's ways in `.tf-blinks`);
+- **(c)** a row of buttons has a `gap` other than `var(--control-gap)`: an actions container (`.tf-acts`, any local `…acts` row with or without the hyphen, the bare `.acts`, `.tf-trail`, a dialog's `footer`; a `…facts` name is not one), or a row of controls under another name (the filter bar `.tf-fbar`, the pill toggles `.tf-fchips`, the large decision `.tf-decide`, any `…-btns` row, a dialog's title-line cluster `.tf-dctl`, a narrowed table's foot `.tf-vt-foot`, an item's ways in `.tf-blinks`);
 - **(f)** a field in a row of buttons (`.tf-fsearch`, or a `select` or `input` inside a row of buttons or a `.tf-fsel`) sets a literal `height` or `min-height`, or vertical padding: it takes `height: var(--control-h…)`;
 - **(g)** an actions container outside a page header (`.tf-fhead`, `.tf-stg-h`) is pushed to the end and laid out by hand (`margin-left: auto` with `display: flex`): a strip's or a row's trailing group is `.tf-trail`;
 - **(h)** a `font-size` or a `font` shorthand's size is not a `--t-*` token, apart from the reading face and code (a rule that sets `--serif` or `--mono`), the Docs title and the PDF's text layer;
-- **(i)** a pill toggle is drawn outside `.tf-fchips`: a class with a `border-radius` of 9 px or more that also answers `aria-pressed`;
+- **(i)** a pill toggle is drawn outside `.tf-fchips`: a class with a `border-radius` of 9 px or more in any unit, of 50 % or more, or one the stylesheet alone doesn't settle (`calc(…)`, a token, an `em`), that also answers `aria-pressed`;
 - **(j)** a grid's label column is a literal `132px`: it is `var(--tf-label)`;
 - **(k)** `*` is the subject of a rule that sets a `width`, `height`, `overflow` or `position`: a shared layout rule names what it lays out ([Layers](#layers));
 - **(l)** `role="menu"` appears outside `TfMenu.svelte`: a menu is `TfMenu` ([Layers](#layers));
@@ -482,7 +482,7 @@ A strip's or a row's trailing group of actions is `.tf-trail`: pushed to the end
 - **(d)** an allowlist entry has no reason;
 - **(e)** an allowlist entry matches nothing.
 
-The gate still reads an allowlist at `app/src/lib/tf/controls/style-gate-exceptions/`, one `<ticket>.txt` per ticket, which rules (d) and (e) check. It held the violations present when the gate landed; the #2238 cleanup tickets deleted every line, and the directory with them. New work doesn't bring it back: it follows this section.
+The gate still reads an allowlist at `app/src/lib/tf/controls/style-gate-exceptions/`, one `<ticket>.txt` per ticket, which rules (d) and (e) check. An entry may name any other rule but (q), whose three exceptions stand in its own test. It held the violations present when the gate landed; the #2238 cleanup tickets deleted every line, and the directory with them. New work doesn't bring it back: it follows this section.
 
 ### Adding a control
 

@@ -24,8 +24,8 @@
  * - (h) a `font-size` (or a `font` shorthand's size) is not a `--t-*` token (times its role's `--fs` since Settings ›
  *   Fonts, 2026-11-18), apart from the reading face and code, which keep their own sizes (a rule that sets `--serif` or
  *   `--mono`, the `.tf-rd-title`, and the PDF's text layer);
- * - (i) a pill toggle is drawn outside `.tf-fchips`: a class round enough to be a pill (`border-radius` of 9 px or more)
- *   that also answers `aria-pressed`;
+ * - (i) a pill toggle is drawn outside `.tf-fchips`: a class round enough to be a pill (a `border-radius` of 9 px or more
+ *   in any unit, of 50 % or more, or one the stylesheet alone doesn't settle) that also answers `aria-pressed`;
  * - (j) a grid's label column is a literal `132px`: it is `var(--tf-label)`;
  * - (k) `*` is the subject of a rule that sets a width, a height, `overflow` or `position`: a shared layout rule names
  *   what it lays out;
@@ -56,8 +56,8 @@
  *
  *     <rule> <file> <selector or class>  <reason>
  *
- * with `<file>` relative to `app/src/`, two spaces before the reason, and `#`
- * starting a comment, as in `test-layout-exceptions.txt`.
+ * with `<rule>` one of `RULES`, `<file>` relative to `app/src/`, two spaces
+ * before the reason, and `#` starting a comment, as in `test-layout-exceptions.txt`.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -416,7 +416,7 @@ function missingLine(file: string, markup: string, add: (v: Violation) => void):
   }
 }
 
-/** Every breach of rules (a), (b) and (c) under `root`, one per (rule, file, key). */
+/** Every breach of the `RULES` under `root`, one per (rule, file, key): all but (d) and (e), which `gate()` finds, and (q), which has a test of its own. */
 function scan(root: string): Violation[] {
   const found = new Map<string, Violation>();
   const add = (v: Violation) => {
