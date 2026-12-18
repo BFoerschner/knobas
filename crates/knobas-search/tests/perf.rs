@@ -1017,6 +1017,12 @@ async fn a_word_with_an_author_reads_what_a_word_in_a_source_reads() {
 /// * **An author of a hundred items** reads what the mirror's own rows take, and 8
 ///   buffers for the count. That reading is made here, with the authors' mark taken
 ///   away: no copy is then asked for an author, and nothing counted.
+/// * **And their items once more, on pages not known to be all visible.** The count
+///   reads the index alone only where a vacuum has marked an item's page, and a
+///   write takes the mark away. A vacuum does not always give it back: with dead
+///   rows on fewer than 2 % of a table's pages it leaves the indexes, and so those
+///   pages, for a later one. That is the first state here, as `prepare` leaves a
+///   hundred changed items. `index_cleanup on` makes the second.
 ///
 /// The Docs search is held to the same two. It makes no coverage read, so a name
 /// nobody has is the count and what every Docs search reads beside its words.
@@ -1045,6 +1051,11 @@ async fn a_rare_author_reads_their_own_items() {
     let one = one_connection(&pool).await;
     let searcher = Searcher::new(one.clone());
     let words = ["ledger", "payout", "settlement", "tombstone", "b"];
+    // The coverage read is planned anew for its first five executions on a
+    // connection, which the first word measured would pay for.
+    for _ in 0..6 {
+        searcher.search(q("by:nobody settlement")).await.unwrap();
+    }
     let read = async |author: &str, word: &str| {
         let raw = format!("by:{author} {word}");
         searcher.search(q(&raw)).await.unwrap();
@@ -1063,32 +1074,46 @@ async fn a_rare_author_reads_their_own_items() {
         assert_eq!(found.total, if author == "nobody" { 0 } else { 2 }, "{raw}");
         buffers
     };
-    let mut nobody = Vec::new();
-    let mut rare = Vec::new();
-    for word in words {
-        nobody.push(read("nobody", word).await);
-        rare.push(read("rare.person", word).await);
-    }
-    let (no_pages, her_pages) = (docs("nobody").await, docs("rare.person").await);
-    sqlx::query("delete from sync.item_search_author_whole")
-        .execute(&pool)
-        .await
-        .unwrap();
     let mut over = Vec::new();
-    let most = docs("rare.person").await + 8;
-    println!("docs: {her_pages} buffers of {most} for her, {no_pages} for nobody");
-    if her_pages > most || no_pages > 100 {
-        over.push(format!("docs: {her_pages} for her, {no_pages} for nobody"));
-    }
-    for (n, word) in words.into_iter().enumerate() {
-        let mirror = read("rare.person", word).await;
-        for (raw, buffers, most) in [
-            (format!("by:nobody {word}"), nobody[n], 2_215),
-            (format!("by:rare.person {word}"), rare[n], mirror + 8),
-        ] {
-            println!("{raw:<28} {buffers:>7} buffers of {most}");
+    for (state, count) in [("changed", 8 + 102), ("all visible", 8)] {
+        if state == "all visible" {
+            sqlx::query("vacuum (index_cleanup on) sync.item")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let mut nobody = Vec::new();
+        let mut rare = Vec::new();
+        for word in words {
+            nobody.push(read("nobody", word).await);
+            rare.push(read("rare.person", word).await);
+        }
+        let (no_pages, her_pages) = (docs("nobody").await, docs("rare.person").await);
+        sqlx::query("delete from sync.item_search_author_whole")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut held = vec![
+            ("docs by:nobody".to_owned(), no_pages, 100),
+            (
+                "docs by:rare.person".to_owned(),
+                her_pages,
+                docs("rare.person").await + count,
+            ),
+        ];
+        for (n, word) in words.into_iter().enumerate() {
+            let mirror = read("rare.person", word).await;
+            held.push((format!("by:nobody {word}"), nobody[n], 2_215));
+            held.push((format!("by:rare.person {word}"), rare[n], mirror + count));
+        }
+        sqlx::query("insert into sync.item_search_author_whole default values")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (raw, buffers, most) in held {
+            println!("{state:<12} {raw:<28} {buffers:>7} buffers of {most}");
             if buffers > most {
-                over.push(format!("{raw}: {buffers} buffers, {most} allowed"));
+                over.push(format!("{state}, {raw}: {buffers} buffers, {most} allowed"));
             }
         }
     }
