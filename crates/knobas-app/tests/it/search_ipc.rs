@@ -808,7 +808,7 @@ async fn rail_row(pool: &sqlx::PgPool, id: &str) -> knobas_search::SmartListSumm
 }
 
 /// **The whole of story 56, at the wire**: a saved query keeps its text, its
-/// chips and its prefix, and the number beside it counts what it matches.
+/// chips and its prefix.
 ///
 /// The corpus is built so that every clause of `#t <token> @mara` has something
 /// to exclude: a ticket by somebody else (the author chip), a PR by Mara (the
@@ -870,10 +870,8 @@ async fn a_saved_query_keeps_its_text_its_chips_and_its_prefix() {
     assert_eq!(wire["needs_attention"], false, "{wire}");
     // A saved list's blurb is the query it stands for.
     assert_eq!(wire["description"], raw, "{wire}");
-    assert_eq!(
-        wire["count"], 2,
-        "the two tickets Mara wrote carrying {t}: {wire}"
-    );
+    // No count (#3110): nothing draws one, and reading it was a search a list.
+    assert!(wire.get("count").is_none(), "{wire}");
 
     // And in `smart_lists`, alone: there are no built-ins beside it (#2423).
     let listed = rail(&pool).await;
@@ -885,7 +883,7 @@ async fn a_saved_query_keeps_its_text_its_chips_and_its_prefix() {
         [made.id.as_str()]
     );
 
-    // Applying it: the rows the count promised, and the saved query's own
+    // Applying it: the rows the text asks for, and the saved query's own
     // interpretation -- which is what draws the chip row above the results.
     let opened = apply(&pool, &made, 20)
         .await
@@ -925,108 +923,6 @@ async fn a_saved_query_keeps_its_text_its_chips_and_its_prefix() {
         ["ticket"],
         "the PR is out because of the prefix, not because it did not match: {v}"
     );
-}
-
-/// **The count on the rail and the rows behind it are one predicate.**
-///
-/// The worst failure available -- a number nobody can check against the rows
-/// -- and for a saved list the two come from *two generated statements*
-/// (`sql::saved_summary_sql` and `sql::search_sql`). Several query shapes, because the shapes
-/// are where a builder diverges: text alone, a chip alone, a prefix, a window,
-/// and the combination.
-#[tokio::test]
-async fn a_saved_lists_count_is_the_number_of_rows_it_answers_with() {
-    let pool = saved_pool("saved-count").await;
-    let t = token("count");
-    // **Two rows that do not carry the token**, and they are not decoration:
-    // without them every row in the corpus matches the text, and a summary
-    // statement that dropped the `@@` predicate altogether would agree with
-    // the page it is supposed to be checked against. That mutant survived this
-    // test until these two rows existed.
-    let other = token("other");
-    for (id, kind, author, days) in [
-        ("jira:1", "ticket", "mara", 1),
-        ("jira:2", "ticket", "mara", 40),
-        ("jira:3", "pr", "mara", 1),
-        ("jira:4", "ticket", "jonas", 1),
-        ("jira:5", "build", "jonas", 90),
-        ("jira:6", "ticket", "mara", 1),
-        ("jira:7", "ticket", "jonas", 1),
-    ] {
-        let t = if id == "jira:6" || id == "jira:7" {
-            other.clone()
-        } else {
-            t.clone()
-        };
-        sqlx::query(
-            "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
-             values ('jira', 'jira', 'Jira', 'http://x', 'Pat')
-             on conflict (id) do nothing",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query("insert into knobas.entity (id, kind, title) values ($1,$2,$3)")
-            .bind(id)
-            .bind(kind)
-            .bind(format!("{t} {id}"))
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query(
-            "insert into sync.item
-               (entity_id, source_id, kind, title, body_text, author, item_updated_at,
-                synced_at, payload)
-             values ($1,'jira',$2,$3,$3,$4, now() - make_interval(days => $5),
-                     now() - interval '4 minutes', '{}'::jsonb)",
-        )
-        .bind(id)
-        .bind(kind)
-        .bind(format!("{t} {id}"))
-        .bind(author)
-        .bind(days)
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-
-    for (name, raw) in [
-        ("text alone", t.clone()),
-        ("an author chip", format!("{t} @mara")),
-        ("a kind filter", format!("#t {t}")),
-        ("a window", format!("{t} updated:7d")),
-        ("all of them", format!("#t {t} @mara updated:7d")),
-        ("a query that matches nothing", format!("{t} @nobody")),
-    ] {
-        let made = create_smart_list_inner(&pool, &Registry::for_process(), name, &raw)
-            .await
-            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
-        let opened = apply(&pool, &made, 200)
-            .await
-            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
-        // The items it holds: applied, the box also finds the saved lists
-        // whose text holds the words (#2423), which a list does not count.
-        let lists = opened
-            .groups
-            .iter()
-            .filter(|group| group.kind == "list")
-            .map(|group| group.total)
-            .sum::<u32>();
-        assert_eq!(
-            u64::try_from(made.count).expect("a count is not negative"),
-            u64::from(opened.total - lists),
-            "{name} ({raw}): the rail says {} and the list answers with {}",
-            made.count,
-            opened.total
-        );
-        // A pair of zeroes agrees about nothing, so every shape but the last
-        // one has to have found something.
-        if name != "a query that matches nothing" {
-            assert!(made.count > 0, "{name} ({raw}) counted nothing");
-        } else {
-            assert_eq!(made.count, 0, "{name} ({raw})");
-        }
-    }
 }
 
 /// **Story 60**: a saved query today's grammar refuses is one line on the rail
@@ -1093,7 +989,6 @@ async fn a_saved_query_the_grammar_refuses_reads_needs_attention_and_the_board_s
             .find(|list| list.id == id)
             .unwrap_or_else(|| panic!("{id} is not on the rail at all"));
         assert!(row.needs_attention, "{id}: {row:?}");
-        assert_eq!(row.count, 0, "{id} was never asked: {row:?}");
         assert!(
             row.description
                 .starts_with(knobas_search::saved::NEEDS_ATTENTION),
@@ -1126,7 +1021,6 @@ async fn a_saved_query_the_grammar_refuses_reads_needs_attention_and_the_board_s
         .find(|list| list.id == healthy.id)
         .expect("the healthy saved list");
     assert!(!still.needs_attention);
-    assert_eq!(still.count, 1);
 
     // And `#l` draws all six, each broken one carrying its own sentence as
     // its state: the launcher refuses to apply it with that reason (#2423).
@@ -1180,7 +1074,6 @@ async fn a_saved_list_can_be_renamed_and_deleted() {
     assert_eq!(renamed.label, "SEPA", "the name is trimmed");
     assert_eq!(renamed.id, made.id, "the id does not move");
     assert_eq!(renamed.description, t, "the query is untouched");
-    assert_eq!(renamed.count, 1);
 
     // A blank name is refused rather than stored.
     assert_eq!(
