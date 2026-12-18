@@ -576,16 +576,15 @@ impl DrawReads {
     }
 }
 
+/// The reads of one kind under way, by source and kinds.
+type Reads<T> = std::collections::HashMap<
+    (String, Vec<String>),
+    futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>,
+>;
+
 /// One kind of read under way, by source and kinds: the first asker's read,
 /// which every later asker awaits until it lands.
-struct UnderWay<T: Clone>(
-    std::sync::Mutex<
-        std::collections::HashMap<
-            (String, Vec<String>),
-            futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>,
-        >,
-    >,
-);
+struct UnderWay<T: Clone>(std::sync::Mutex<Reads<T>>);
 
 impl<T: Clone> Default for UnderWay<T> {
     fn default() -> Self {
@@ -617,15 +616,7 @@ impl<T: Clone + Send + Sync + 'static> UnderWay<T> {
         answer
     }
 
-    fn reads(
-        &self,
-    ) -> std::sync::MutexGuard<
-        '_,
-        std::collections::HashMap<
-            (String, Vec<String>),
-            futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>,
-        >,
-    > {
+    fn reads(&self) -> std::sync::MutexGuard<'_, Reads<T>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
