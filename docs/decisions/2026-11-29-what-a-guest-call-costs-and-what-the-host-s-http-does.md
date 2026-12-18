@@ -93,7 +93,8 @@ host's `send` holds nothing across requests.
 - **In a sync's lane (`Lane::Background`), two at a time to the instance.** A guest's request holds a place among the
   origin's background requests as a built-in's does (`knobas_http::BACKGROUND_IN_FLIGHT`, 2): of three sent at once, two
   arrived together and the third only once one of them was answered. This is the built-ins' behaviour, not a defect, and
-  the pacing (five a second, a burst of ten) applies on top.
+  the pacing (five a second, a burst of ten) applies on top. *Amended 2026-12-18 (#2926): two while a person reads the
+  server and for 5 s after, eight while nobody does, for a guest's requests as for a built-in's.*
 
 So #2689 has nothing to change in the host. The SDK's client only has to send a set with `handle` and then wait on each
 response's pollable (or `wasi:io/poll.poll` over them all).

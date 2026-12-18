@@ -430,8 +430,8 @@ impl PullView<'_> {
     /// be spent for nothing. A page's read behind a drawn answer is in that
     /// lane too since the ux16 overs pass (2026-11-17), through the app's
     /// kept instance, and keeps as before ([`knobas_http::is_behind`]). The
-    /// read left behind waits in its caller's lane: a task spawned starts
-    /// outside it.
+    /// read left behind waits in its caller's lane, marked as its caller's is
+    /// ([`knobas_http::LaneMark`]): a task spawned starts outside both.
     fn keep_behind(&self, pull: &Pull, keeping: diffs::Keeping) {
         let lane = knobas_http::current_lane();
         if lane == knobas_http::Lane::Background && !knobas_http::is_behind() {
@@ -447,7 +447,7 @@ impl PullView<'_> {
         let client = std::sync::Arc::clone(&self.source.client);
         let kept = std::sync::Arc::clone(&self.source.pull_diffs);
         let (owner, repo, number) = (self.owner.to_owned(), self.repo.to_owned(), self.number);
-        tokio::spawn(knobas_http::on_lane(lane, async move {
+        tokio::spawn(knobas_http::LaneMark::current().on(async move {
             let _keeping = keeping;
             let Ok((commits, _, _)) = listed(&client, &owner, &repo, number).await else {
                 return;
