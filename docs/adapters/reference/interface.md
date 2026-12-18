@@ -1160,7 +1160,7 @@ The other kinds are `create_entry`, `edit_entry` (only the fields that changed; 
 {"item": {"entity": "vault:pw-gate", "kind": "password_entry", "title": "Harbour office gate", "body_text": "harbourmaster", "author": null, "updated_at": null, "payload": {"username": "harbourmaster", "address": null, "folder": "vault:pw-office", "notes": null, "fields": [], "otp": null, "expires": null, "changed_by": null, "can_read": true, "can_modify": true}, "web_url": null, "deleted": false}, "otp_key": null}
 ```
 
-`item` is the entry as a sync would emit it, which the app writes into the mirror under the source's run lock with no run after it. `otp_key` is a code key the write set, which the app keeps in the keychain at once.
+`item` is the entry as a sync would emit it, which the app writes into the mirror under the source's run lock with no run after it (a sync it stopped to go first is started again). `otp_key` is a code key the write set, which the app keeps in the keychain at once.
 
 The host calls it only for a write the descriptor's `passwords.writes` lists, from a source that fills the role under its permission. Any other is refused by name, with `source "<id>" does not perform the password write <Kind>, so nothing was sent`, and the component is not called. As for `read-secret`, the host drops the call's log lines, sends none of its requests twice, and redacts a malformed answer; it clears its own copy of the write once the call returns, and takes the new password and code key out of the error the component answers, which may quote a server that quoted them. Send the write once. A write that went out and got no answer is `unconfirmed`, so the app keeps nothing and says so; one the server refused is `protocol` with its status.
 

@@ -46,6 +46,8 @@ const PIPELINE: &str = "refreshing:CONF-1";
 const TRANSFER: &str = "refreshing:MOVE-1";
 /// A parent its source reads with what stands under it (ADR-0047).
 const REPO: &str = "refreshing:REPO-1";
+/// The source action the fake declares as a direct write (ADR-0056).
+const RETITLE: &str = "retitle";
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// How the fake answers a read of one item.
@@ -228,6 +230,15 @@ impl Source for Fake {
         }
     }
 
+    /// The direct write changes PAY-1 as a comment does.
+    async fn direct_action(
+        &self,
+        _action: knobas_source::direct::DirectAction,
+    ) -> Result<knobas_source::direct::DirectAnswer, SourceError> {
+        *self.0.title.lock().unwrap() = "after".to_owned();
+        Ok(knobas_source::direct::DirectAnswer::Done { line: None })
+    }
+
     async fn refresh(&self, entity: &str) -> Result<RefreshAnswer, SourceError> {
         self.0.refreshes.fetch_add(1, Ordering::SeqCst);
         self.0
@@ -355,7 +366,7 @@ fn descriptor(reads: Reads) -> SourceDescriptor {
         tree_shape: None,
         tree_sections: None,
         held_shape: None,
-        direct_actions: Vec::new(),
+        direct_actions: vec![knobas_source::direct::DirectDecl::new(RETITLE)],
         credential_spelling: None,
         undeclared_reasons: Default::default(),
         code_pages: None,
@@ -811,7 +822,9 @@ async fn a_landed_writes_read_back_stops_a_scheduled_run_in_its_way() {
     .unwrap();
     assert_eq!(
         aside,
-        Some(format!("{}{id}", knobas_sync::run_log::STOOD_ASIDE_PREFIX)),
+        Some(format!(
+            "stood aside: a landed write's read-back went first, write {id}"
+        )),
         "the stopped run's row says which write it stood aside for"
     );
     assert_eq!(
@@ -865,6 +878,238 @@ async fn a_landed_writes_read_back_waits_for_a_run_a_person_pressed() {
     assert_eq!(aside, 0, "the pressed run was not stopped");
     assert!(pressed >= 2, "the pressed runs finished: {pressed}");
     f.state.scheduler.shutdown().await;
+}
+
+/// Send PAY-1's direct write as a form's *Save* does, and wait for its answer.
+async fn retitled(f: &Fixture) -> knobas_app::sources::crud::DirectReply {
+    knobas_app::sources::crud::direct_action(
+        &f.state.pool,
+        &f.state.secrets,
+        &f.state.registry,
+        &f.state.live,
+        &f.state.scheduler,
+        knobas_source::direct::DirectAction {
+            id: RETITLE.to_owned(),
+            entity: TICKET.to_owned(),
+            address: None,
+            fields: Vec::new(),
+        },
+    )
+    .await
+    .expect("the source answers")
+}
+
+/// Every run of the source, oldest first: its trigger, and its error where
+/// it ended with one.
+async fn runs(pool: &sqlx::PgPool) -> Vec<(String, Option<String>)> {
+    sqlx::query_as("select trigger, error from knobas.sync_run where source_id = $1 order by id")
+        .bind(SOURCE)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// **A scheduled run stands aside for a direct write too** (#2908): the run
+/// holds the lock at the shut door, and the *Save* is answered all the same,
+/// its item read back. The stopped run's row says a direct write went first
+/// and names no queued write, since there is none. No run follows a direct
+/// write, so the stopped run itself is started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_write_stops_a_scheduled_run_in_its_way_which_then_starts_again() {
+    let f = fixture("direct_stands_aside").await;
+    mirrored(&f).await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+    a_run_of_its_own(&f, knobas_sync::SyncTrigger::Schedule).await;
+    until("the scheduled run holds the lock", || async {
+        f.remote.syncs_entered.load(Ordering::SeqCst) > entered
+    })
+    .await;
+
+    let reply = tokio::time::timeout(PATIENCE, retitled(&f))
+        .await
+        .expect("answered with the door still shut");
+    assert_eq!(
+        reply,
+        knobas_app::sources::crud::DirectReply::Done { line: None }
+    );
+    assert_eq!(
+        live_title(&f.state.pool, TICKET).await.as_deref(),
+        Some("after"),
+        "read back before the answer"
+    );
+    until("the stopped run is started again", || async {
+        f.remote.syncs_entered.load(Ordering::SeqCst) > entered + 1
+    })
+    .await;
+    let scheduled: Vec<Option<String>> = runs(&f.state.pool)
+        .await
+        .into_iter()
+        .filter(|(trigger, _)| trigger == "schedule")
+        .map(|(_, error)| error)
+        .collect();
+    assert_eq!(
+        scheduled,
+        [
+            None,
+            Some("stood aside: a direct write's item went into the mirror first".to_owned())
+        ],
+        "the fixture's own run, then the stopped one"
+    );
+    assert_eq!(
+        knobas_sync::run_log::failures_since_last_ok(&f.state.pool, SOURCE)
+            .await
+            .unwrap(),
+        0,
+        "standing aside is no failure of the source"
+    );
+
+    let before = finished_runs(&f.state.pool, SOURCE).await;
+    f.open_the_door();
+    until("the run started again finishes", || async {
+        finished_runs(&f.state.pool, SOURCE).await > before
+    })
+    .await;
+    f.state.scheduler.shutdown().await;
+}
+
+/// A run a person pressed is not stopped for a direct write either: the
+/// answer waits for it, and no run follows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_write_waits_for_a_run_a_person_pressed() {
+    let f = fixture("direct_waits_for_a_person").await;
+    mirrored(&f).await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+    a_run_of_its_own(&f, knobas_sync::SyncTrigger::Manual).await;
+    until("the pressed run holds the lock", || async {
+        f.remote.syncs_entered.load(Ordering::SeqCst) > entered
+    })
+    .await;
+    let before = runs(&f.state.pool).await;
+
+    let answer = retitled(&f);
+    tokio::pin!(answer);
+    tokio::select! {
+        reply = &mut answer => panic!("answered past the pressed run: {reply:?}"),
+        () = until("the read-back waits on the run's lock", || lock_awaited(&f.state.pool)) => {}
+    }
+    // A stop would come within milliseconds of the wait: give it room.
+    tokio::select! {
+        reply = &mut answer => panic!("answered past the pressed run: {reply:?}"),
+        () = tokio::time::sleep(Duration::from_millis(500)) => {}
+    }
+    f.open_the_door();
+    answer.await;
+    assert_eq!(
+        live_title(&f.state.pool, TICKET).await.as_deref(),
+        Some("after")
+    );
+    // A run started for the write would be a task here until it ended.
+    until("nothing is left running behind the answer", || async {
+        f.state.scheduler.background().running() == 0
+    })
+    .await;
+    assert_eq!(
+        runs(&f.state.pool).await,
+        before,
+        "the pressed run ended with no error, and no run followed"
+    );
+    f.state.scheduler.shutdown().await;
+}
+
+/// **Whoever waits for a queued write's follow-up waits for the run started
+/// again** (#2908). The comment's follow-up run is in flight when the direct
+/// write stops it: start-work, waiting to look for what its write made, is
+/// not let go on that run's ending, which brought nothing in, but on the
+/// ending of the run in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_waiting_for_a_follow_up_waits_for_the_run_started_again() {
+    use knobas_app::start_work::Steps as _;
+    let f = fixture("direct_stops_a_follow_up").await;
+    mirrored(&f).await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+    let id = write_queue::submit_in_background(&f.state, comment())
+        .await
+        .expect("queued")
+        .id;
+    assert_eq!(settled(&f.state, id).await, WriteState::Sent);
+    until("the follow-up run holds the lock", || async {
+        f.remote.syncs_entered.load(Ordering::SeqCst) > entered
+    })
+    .await;
+
+    let steps = knobas_app::start_work::queue::Queue { state: &f.state };
+    let waiting = steps.refresh(SOURCE);
+    tokio::pin!(waiting);
+    tokio::select! {
+        biased;
+        () = &mut waiting => panic!("let go with the follow-up run at the door"),
+        _ = retitled(&f) => {}
+    }
+    tokio::select! {
+        biased;
+        () = &mut waiting => panic!("let go on the stopped run's ending"),
+        () = async {
+            until("the stopped run is started again", || async {
+                f.remote.syncs_entered.load(Ordering::SeqCst) > entered + 1
+            })
+            .await;
+            // The comment's own follow-up is over by now, or within this.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        } => {}
+    }
+    f.open_the_door();
+    tokio::time::timeout(PATIENCE, waiting)
+        .await
+        .expect("let go once the run in its place ended");
+    f.state.scheduler.shutdown().await;
+}
+
+/// One write stops a run: of two that ask at once, one is told it did, and
+/// the run's row speaks of that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_writes_one_stops_the_run_and_its_row_speaks_of_that_one() {
+    use knobas_sync::run_log::{LandedWrite, RunResult};
+    let f = fixture("one_write_stops_a_run").await;
+    mirrored(&f).await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+    a_run_of_its_own(&f, knobas_sync::SyncTrigger::Schedule).await;
+    until("the scheduled run holds the lock", || async {
+        f.remote.syncs_entered.load(Ordering::SeqCst) > entered
+    })
+    .await;
+    let before = finished_runs(&f.state.pool, SOURCE).await;
+    let queued = LandedWrite::Queued(7);
+    let (direct_did, queued_did) = tokio::join!(
+        f.state.scheduler.stand_aside(SOURCE, LandedWrite::Direct),
+        f.state.scheduler.stand_aside(SOURCE, queued),
+    );
+    assert_ne!(direct_did, queued_did, "exactly one stopped it");
+    until("the stopped run's row ends", || async {
+        finished_runs(&f.state.pool, SOURCE).await > before
+    })
+    .await;
+    let stopper = if direct_did {
+        LandedWrite::Direct
+    } else {
+        queued
+    };
+    assert_eq!(
+        runs(&f.state.pool).await.pop().and_then(|(_, error)| error),
+        RunResult::stood_aside(stopper).error
+    );
+    f.state.scheduler.shutdown().await;
+}
+
+/// Whether anyone waits for an advisory lock of this database.
+pub(crate) async fn lock_awaited(pool: &sqlx::PgPool) -> bool {
+    sqlx::query_scalar(
+        "select exists (select 1 from pg_locks l join pg_database d on d.oid = l.database
+                         where l.locktype = 'advisory' and not l.granted
+                           and d.datname = current_database())",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 /// A refresh that fails is only a failed read: the write stays `sent`, the

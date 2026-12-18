@@ -27,6 +27,7 @@ pub mod progress;
 pub mod refresh;
 pub mod registry;
 pub mod remote;
+pub(crate) mod stand_aside;
 pub mod state_colours;
 pub(crate) mod stored_tree;
 pub mod values_view;
