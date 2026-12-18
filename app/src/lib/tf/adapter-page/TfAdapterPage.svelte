@@ -105,7 +105,7 @@
   import TfScroller from "../TfScroller.svelte";
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
-  import { carriedAt, carriedOn, currentWalk, settleWalk, startWalk, stayWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
+  import { carriedAt, carriedOn, currentWalk, settleTakenBack, settleWalk, startWalk, stayWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
   import { whenStayed } from "../leave-guard.svelte";
   import { heldInFlight, LONGEST_WAIT_MS, PACE_MS, PageWatch, silentSources, unanswered } from "./watch.svelte";
   import { pageHead } from "./head";
@@ -834,13 +834,26 @@
   }
   const shown = pageVisible();
   // Each arrival at an address of this page settles the walk: it follows its own steps and history's, and ends on any
-  // other (`settleWalk`). A page a keep-alive shows again has arrived too, at the address it kept. Untracked, as it
-  // writes the walk it reads.
+  // other (`settleWalk`). A press that changes only the view state arrives too (#2953), and so does a page a keep-alive
+  // shows again, at the address it kept. Untracked, as it writes the walk it reads.
   const shownSource = $derived(source?.id);
   const shownPath = $derived(place.path);
+  /** The window's address when the page last arrived at one. */
+  let settledAt = "";
   $effect(() => {
+    void arrivedAt;
     const [id, path] = [shownSource, shownPath];
-    if (id !== undefined && shown()) untrack(() => settleWalk(section, id, path, location.hash, place.state));
+    if (id === undefined || !shown()) return;
+    settledAt = location.hash;
+    untrack(() => settleWalk(section, id, path, location.hash, place.state));
+  });
+  // A step taken back before the page heard of it leaves the address as it was, so no arrival follows (#2953).
+  onMount(() => {
+    const onhash = () => {
+      if (shownSource !== undefined && shown() && location.hash === settledAt) settleTakenBack(section, shownSource, shownPath, location.hash, place.state);
+    };
+    window.addEventListener("hashchange", onhash);
+    return () => window.removeEventListener("hashchange", onhash);
   });
   parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
   // From a list, the addresses `J` and `K` lead to are drawn ahead into memory once this one is drawn (#3058): asked of
