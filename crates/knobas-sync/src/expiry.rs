@@ -389,20 +389,28 @@ struct Following {
 /// the item last changed, or was read by another declaration, into
 /// `sync.item_leaves_with` (migration `0120`). `$1` the declaration, `$2` the
 /// source, `$3` the kind. The only read of these items' payloads: each once,
-/// and again when it changes.
+/// and again when it changes. The items to read are picked by id first:
+/// picked together with their payloads, 300,000 of 400 bytes spilled the
+/// join to disk and took three times as long.
 const READ_PARENTS: &str = concat!(
-    "with by as materialized (select hashtextextended(($1::jsonb)::text, 0) as hash)
+    "with by as materialized (select hashtextextended(($1::jsonb)::text, 0) as hash),
+          stale as materialized (
+            select i.entity_id
+              from sync.item i
+             cross join by
+              join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
+              left join sync.item_leaves_with l on l.entity_id = i.entity_id
+             where i.source_id = $2 and i.kind = $3
+               and (l.entity_id is null or l.read_at <> i.changed_at
+                    or l.declared <> by.hash))
      insert into sync.item_leaves_with
             (entity_id, source_id, kind, parent_id, read_at, declared)
      select i.entity_id, i.source_id, i.kind, i.source_id || ':' || ",
     knobas_core::declared_parent_key!("$1"),
     ", i.changed_at, by.hash
-       from sync.item i
+       from stale s
+       join sync.item i on i.entity_id = s.entity_id
       cross join by
-       join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
-       left join sync.item_leaves_with l on l.entity_id = i.entity_id
-      where i.source_id = $2 and i.kind = $3
-        and (l.entity_id is null or l.read_at <> i.changed_at or l.declared <> by.hash)
      on conflict (entity_id) do update
         set source_id = excluded.source_id, kind = excluded.kind,
             parent_id = excluded.parent_id, read_at = excluded.read_at,
