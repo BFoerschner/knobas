@@ -454,8 +454,8 @@ const READ_PARENTS: &str = concat!(
 /// **The item is joined by its id alone** (#3082). Its source and kind are the
 /// stored row's, read at this very `changed_at`. Asked of the item as well,
 /// they have Postgres expect a row or two of a kind it has no statistics of
-/// yet, and read every item of the kind again for each one that leaves: at
-/// 100,000 of each, five billion rows and 281 s in [`UNDER_REFUSED`].
+/// yet, and read through the kind's items again for each one that leaves: at
+/// 100,000 of them, five billion rows and 281 s in [`UNDER_REFUSED`].
 const ORPHANED: &str = concat!(
     "with gone as materialized (
        select l.entity_id as id, l.parent_id, l.read_at
@@ -1096,9 +1096,9 @@ mod tests {
         .unwrap();
         sqlx::query(
             "insert into knobas.entity (id, kind, title, deleted_at)
-             select 's:slip' || g, 'slip', '', null from generate_series(1, $1) g
+             select 's:slip' || g, 'slip', '', null::timestamptz from generate_series(1, $1) g
              union all
-             select 's:run' || g, 'run', '', now() from generate_series(1, $1) g where $2",
+             select 's:run' || g, 'run', '', '2026-12-01T12:00:00Z' from generate_series(1, $1) g where $2",
         )
         .bind(ITEMS)
         .bind(with_runs)
@@ -1123,9 +1123,9 @@ mod tests {
         .unwrap();
     }
 
-    /// `plan`, of a statement that finds every slip, reads no table again for
-    /// each one: that would be nine million rows here.
-    fn reads_each_once(plan: &serde_json::Value) {
+    /// Hold `plan`, of a statement that finds every slip, to a few rows for
+    /// each: reading through the slips again for every one is millions here.
+    fn assert_reads_no_slip_per_slip(plan: &serde_json::Value) {
         let plan = &plan[0]["Plan"];
         assert_eq!(
             plan["Actual Rows"].as_f64(),
@@ -1161,7 +1161,7 @@ mod tests {
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-        reads_each_once(&plan);
+        assert_reads_no_slip_per_slip(&plan);
     }
 
     /// The same of the items whose parent is a tombstone, where Postgres has
@@ -1188,6 +1188,6 @@ mod tests {
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-        reads_each_once(&plan);
+        assert_reads_no_slip_per_slip(&plan);
     }
 }
