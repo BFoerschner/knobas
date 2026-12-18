@@ -1,7 +1,7 @@
 /**
  * A form block's searchable `choice` field (#3018): short lists stay a `<select>`, long lists open a narrowed list on
  * focus, narrow anywhere in the label as the reader types, move with arrows, take on `Enter` or click, put back on
- * `Esc`, ignore non-option text, mark `was → is` by the options' labels, and keep both typed text and the list's place
+ * `Esc`, ignore non-option text, mark *was X* by the options' labels, and keep both typed text and the list's place
  * when a watch read lands while the list is open.
  */
 import { flushSync, mount, untrack, unmount } from "svelte";
@@ -156,7 +156,7 @@ test("in a 60-option choice, focus opens all options, typing narrows anywhere in
   pressKey(input, "Enter");
   expect(input.getAttribute("aria-expanded")).toBe("false");
   expect(input.value).toBe("Credential 04 (SFTP prod)");
-  expect(clean(target.querySelector(".tf-bform-mark"))).toBe("was Credential 01 (SAP prod) → is Credential 04 (SFTP prod)");
+  expect(clean(target.querySelector(".tf-bform-mark"))).toBe("was Credential 01 (SAP prod)");
 
   // Save carries the option's underlying value, not its label.
   const saveBtn = [...target.querySelectorAll<HTMLButtonElement>("button")].find((b) => clean(b) === "Save")!;
@@ -186,14 +186,14 @@ test("arrow keys move through options, Enter takes the active one, Esc puts back
 
   pressKey(input, "Enter");
   expect(input.value).toBe("Credential 24 (SFTP prod)");
-  expect(clean(target.querySelector(".tf-bform-mark"))).toBe("was Credential 01 (SAP prod) → is Credential 24 (SFTP prod)");
+  expect(clean(target.querySelector(".tf-bform-mark"))).toBe("was Credential 01 (SAP prod)");
 
   // Type non-matching text and press Enter: value stays Credential 24.
   typeInto(input, "not-a-credential");
   expect(optionsOf(input)).toHaveLength(0);
   expect(clean(listboxOf(input))).toContain("No match for not-a-credential.");
   pressKey(input, "Enter");
-  expect(clean(target.querySelector(".tf-bform-mark"))).toBe("was Credential 01 (SAP prod) → is Credential 24 (SFTP prod)");
+  expect(clean(target.querySelector(".tf-bform-mark"))).toBe("was Credential 01 (SAP prod)");
 
   // Esc puts back what was picked and stops propagation / prevents default so the shell and dialogs stay put.
   let escaped = false;
@@ -212,14 +212,14 @@ test("arrow keys move through options, Enter takes the active one, Esc puts back
   flushSync();
   expect(input.getAttribute("aria-expanded")).toBe("false");
   expect(input.value).toBe("Credential 24 (SFTP prod)");
-  expect(clean(target.querySelector(".tf-bform-mark"))).toBe("was Credential 01 (SAP prod) → is Credential 24 (SFTP prod)");
+  expect(clean(target.querySelector(".tf-bform-mark"))).toBe("was Credential 01 (SAP prod)");
 
   // Exact unique label typed and blurred takes that option.
   typeInto(input, "Credential 07 (SAP prod)");
   input.blur();
   flushSync();
   expect(input.value).toBe("Credential 07 (SAP prod)");
-  expect(clean(target.querySelector(".tf-bform-mark"))).toBe("was Credential 01 (SAP prod) → is Credential 07 (SAP prod)");
+  expect(clean(target.querySelector(".tf-bform-mark"))).toBe("was Credential 01 (SAP prod)");
 
   // Clicking an option takes it and closes; picking back the original clears the mark.
   input.focus();
@@ -229,7 +229,7 @@ test("arrow keys move through options, Enter takes the active one, Esc puts back
   flushSync();
   expect(input.getAttribute("aria-expanded")).toBe("false");
   expect(input.value).toBe("Credential 05 (SAP prod)");
-  expect(clean(target.querySelector(".tf-bform-mark"))).toBe("was Credential 01 (SAP prod) → is Credential 05 (SAP prod)");
+  expect(clean(target.querySelector(".tf-bform-mark"))).toBe("was Credential 01 (SAP prod)");
 
   // Clicking the focused closed input reopens the list; picking the original clears the mark.
   input.click();
