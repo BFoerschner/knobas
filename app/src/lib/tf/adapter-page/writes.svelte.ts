@@ -33,7 +33,7 @@ import { toastQueued } from "../../shell/queued-toast";
 import { push } from "../../shell/toasts.svelte";
 import type { ActOn, BulkItem } from "../blocks/TfBlocks.svelte";
 import { bulkAsk, namedItems, namedWrites, sendBulk, type OpenBulkOf } from "../blocks/bulk";
-import { echoWords, echoWrite, sentOn, settleSent } from "../queued.svelte";
+import { echoIn, echoWrite, sentOn, settleSent, type EchoSaid } from "../queued.svelte";
 import { addressTarget, ON_ITEM, readShows, withAddress } from "./address";
 import { askSentence, asksFirst } from "./asks.svelte";
 
@@ -209,16 +209,16 @@ export class PageWrites {
   }
 
   /**
-   * The words of the echo standing at `on`: the newest of this page's on the item the place is, or its actions name, or,
+   * The echo standing at `on`: the newest of this page's on the item the place is, or its actions name, or,
    * for an action that names none, on the address in front where it was pressed.
    */
-  echoAt(actions: readonly ViewAction[], on: ActOn): string | null {
+  echoAt(actions: readonly ViewAction[], on: ActOn): EchoSaid | null {
     const places = new Map<string, { entity: string; kind: string }>();
     for (const action of actions.length === 0 ? [null] : actions) {
       const target = action === null ? (on.entity === null ? null : { id: on.entity, address: null }) : this.targetOf(action, on);
       if (target !== null) places.set(`${target.id}\u0000${echoKind(target, on)}`, { entity: target.id, kind: echoKind(target, on) });
     }
-    return echoWords(this.#host.surface(), places.values());
+    return echoIn(this.#host.surface(), places.values());
   }
 
   /**

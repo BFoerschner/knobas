@@ -193,13 +193,19 @@ export function settleSent(sent: ReadonlySet<number>): void {
   for (const entity of Object.keys(echoes)) drop(entity, (one) => one.write !== null && sent.has(one.write));
 }
 
-/** The words of the newest echo `surface` drew in any of `places`, the first place first: *Pause queued*; `null` for none. */
-export function echoWords(surface: string, places: Iterable<{ entity: string; kind: string }>): string | null {
+/** What an echo says where it draws: what its write is called, and where that write is. */
+export type EchoSaid = Pick<Echo, "text" | "state">;
+
+/** `echo` in words: *Pause queued*, then *Pause sent*; `null` for none. */
+export const echoSays = (echo: EchoSaid | null | undefined): string | null => (echo ? `${echo.text} ${echo.state}` : null);
+
+/** The newest echo `surface` drew in any of `places`, the first place first; `null` for none. */
+export function echoIn(surface: string, places: Iterable<{ entity: string; kind: string }>): EchoSaid | null {
   for (const place of places) {
     const mine = echoesOn(place.entity, place.kind)
       .filter((one) => one.surface === surface)
       .at(-1);
-    if (mine !== undefined) return `${mine.text} ${mine.state}`;
+    if (mine !== undefined) return mine;
   }
   return null;
 }

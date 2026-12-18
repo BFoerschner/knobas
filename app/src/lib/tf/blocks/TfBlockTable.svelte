@@ -28,6 +28,12 @@
   as last answered, where the source no longer knows it. Scrolled down, rows joining above leave the rows in view where they are (`Windowed`'s anchor). On an item's detail, which is
   not watched, rows land as answered.
 
+  **A row's end is the shell's** (#3015, #2900, `row-end.ts`): the links and the actions keep their place at the row's
+  end, in view at every width. The adapter's columns share what is left, and where their least widths don't fit, the last
+  of them are cut at the links' left edge, in the header as in the rows; a column of figures that would be cut is not
+  painted, since `1m 55s` cut reads `1m`. While an address stays drawn none of the shell's
+  columns goes or narrows, and while the reader is on the table none comes or widens either.
+
   A row's links (story 57, #2869) stand before its actions in a column of their own of a fixed width, drawn where any row
   has one: each opens an address on the page, and one on the row's own path opens it as the row does, with its view
   state, so `J` and `K` walk on from there (a transfer's *Messages* tab, one press from the yard). A press on a link is
@@ -39,10 +45,12 @@
   earliest start to the latest end among the table's rows, a running span reaching to now and moving on each second, a
   loop's passes drawn as pieces in it.
 
-  A row's actions (#2748) stand at its end, in a column of their own of a fixed width, so a row that gains or loses one
-  neither grows nor moves the columns. A write pressed there is drawn as its echo in the same place, *Pause queued* then
-  *Pause sent*, until a read shows the state itself (`host.echo`). A press or `Enter` on an action is the action's, never
-  the row's.
+  A row's actions (#2748) stand at its end, in a column as wide as the widest row's buttons or echo need, up to what the
+  other columns' least widths leave (#3015). What doesn't fit is behind a *…* (`TfRowActions.svelte`). A write pressed
+  there is drawn as its echo in the same place, *Pause queued* then *Pause sent*, until a read shows the state itself
+  (`host.echo`). An echo is never cut: in a column too narrow for its words it is a mark that says them on hover and to a
+  screen reader, a dashed ring while queued and a whole one once sent. A press or `Enter` on an action is the action's,
+  never the row's.
 
   A table one of whose rows carries a bulk-able action (spec #2784, #2799) draws a box at the start of every row and one
   in its header (`picks.svelte.ts`). A box picks its row, the header's picks every drawn row, a shift-click picks the
@@ -86,18 +94,6 @@
   /** The most chips of a chips cell drawn (#2972); the rest are said `+n`, and every chip is named in the cell's title. */
   export const CHIPS_DRAWN = 3;
 
-  /**
-   * The width of a table's column of row actions (#2748): fixed, so the column stands where it stood whatever a row's
-   * actions or echo are, and two small buttons or an echo's words fit.
-   */
-  export const ACTIONS_PX = 156;
-
-  /** The width of a table's column of row links (#2869): fixed, as the actions' is, room for one short ghost link such as *Messages*. */
-  export const LINKS_PX = 102;
-
-  /** The width of a table's column of pick boxes (#2799): a box and the room around it. */
-  export const PICK_PX = 32;
-
   /** What mark `i` (from 0) of a run of steps at `step` is: passed, the one it is at in its tone, or to come. */
   export function stepMark(i: number, step: number, tone: Tone): string {
     return i < step - 1 ? "ok" : i === step - 1 ? tone : "todo";
@@ -107,15 +103,20 @@
 <script lang="ts">
   import { flushSync, tick, untrack } from "svelte";
 
-  import type { Size, TableRow, ViewBlock, ViewValue } from "../../ipc/entity";
+  import type { TableRow, ViewBlock, ViewValue } from "../../ipc/entity";
   import { Windowed } from "../../shell/windowed.svelte";
   import { runClock } from "../builds/run-clock.svelte";
   import { thousands } from "../counted";
   import { clockLabel } from "../../time/format";
   import TfStateChip from "../TfStateChip.svelte";
-  import TfActionButtons from "./TfActionButtons.svelte";
+  import { stateWord } from "../state-word";
+  import TfRowActions from "./TfRowActions.svelte";
+  import TfSpanBar from "./TfSpanBar.svelte";
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
-  import { maxPx, tracks } from "./size";
+  import { maxPx, tableTracks } from "./size";
+  import { actionsMost, actionsNeed, CELL_PAD, cutColumn, echoPx, LINKS_PX, PICK_PX, settled, type Measure, type ShellColumns } from "./row-end";
+  import { rowEndMeasure } from "./row-end-measure";
+  import { echoSays } from "../queued.svelte";
   import { tableWindow } from "./table-window";
   import { nearEnd } from "../tickets/near-end";
   import { HeldOrder } from "../held-order.svelte";
@@ -282,21 +283,59 @@
     });
   });
 
-  /** Whether the table draws its rows' actions: a column of its own at the end, when any row held has one. */
-  const acting = $derived(held.some((row) => (row.actions ?? []).length > 0));
-  /** Whether the table draws its rows' links (#2869): a column of its own before the actions, when a row held has one on a page. */
-  const linking = $derived(host.openRow !== null && held.some((row) => (row.links ?? []).length > 0));
+  /** Whether a row held has a link the table can open, on a page (#2869). */
+  const linked = $derived(host.openRow !== null && held.some((row) => (row.links ?? []).length > 0));
+  /** Whether a row's action is bulk-able (#2799) and the table stands where a bulk can be taken (#2800). */
+  const bulkable = $derived(host.bulk !== undefined && picking(held));
+  /** How wide a label and an echo draw, at the reader's fonts. */
+  const measure = $derived(rowEndMeasure());
+  /** The width the actions ask for, reckoned over every row held, drawn or not (#3015). */
+  const actionsAsked = $derived(actionsNeed(held, measure));
   /**
-   * Whether the table draws its pick boxes (#2799): a column of its own at the start, when a row's action is bulk-able
-   * and the table stands where a bulk can be taken (#2800).
+   * The derived's memory of the shell's columns it last answered (`shell` below), plain as `drawnKeys` is: those that
+   * stood, the address and the fonts they stood under, and whether a row was held.
    */
-  const bulking = $derived(host.bulk !== undefined && picking(held));
-  const tracksOf = $derived<(Size | null)[]>([
-    ...(bulking ? [{ type: "pixels" as const, px: PICK_PX }] : []),
-    ...columns.map((column) => column.width ?? null),
-    ...(linking ? [{ type: "pixels" as const, px: LINKS_PX }] : []),
-    ...(acting ? [{ type: "pixels" as const, px: ACTIONS_PX }] : []),
-  ]);
+  let stood: { columns: ShellColumns; at: string; measure: Measure; rows: boolean } | null = null;
+  /** The shell's columns the table draws (`settled`): the first draw of an address, or of its first rows, reckons them anew. */
+  const shell = $derived.by(() => {
+    const at = basis ?? host.item ?? "";
+    const before = stood !== null && stood.rows && stood.at === at && stood.measure === measure ? stood.columns : null;
+    const columns = settled(before, { picks: bulkable, links: linked, actions: actionsAsked }, onList);
+    stood = { columns, at, measure, rows: held.length > 0 };
+    return columns;
+  });
+  /** Whether the table draws a column of its rows' links, before the actions. */
+  const linking = $derived(shell.links);
+  /** Whether the table keeps a column of pick boxes at its start. */
+  const boxed = $derived(shell.picks);
+  /** Whether that column holds boxes: while a row's action is bulk-able. */
+  const bulking = $derived(boxed && bulkable);
+  /** The table's width in pixels, 0 while nothing measured it; a page hidden keeps the last. */
+  let tableWidth = $state(0);
+  function measureTable(node: HTMLElement) {
+    // Read before the first paint, as the steps bar's is; the observer follows the window and the rail.
+    const read = () => {
+      if (node.clientWidth > 0) tableWidth = node.clientWidth;
+    };
+    read();
+    if (typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(read);
+    seen.observe(node);
+    return () => seen.disconnect();
+  }
+  /** The actions' column in pixels, 0 for none: what they need, up to what the other columns' least widths leave. */
+  const actionsPx = $derived(shell.actions === 0 || tableWidth === 0 ? shell.actions : Math.min(shell.actions, actionsMost(tableWidth, columns.map((column) => column.width), { picks: boxed, links: linking })));
+  /** The column of figures that doesn't stand whole, by its place, which is not painted; `-1` for none. */
+  const unpainted = $derived.by(() => {
+    if (tableWidth === 0) return -1;
+    const cut = cutColumn(
+      columns.map((column) => column.width),
+      tableWidth - (boxed ? PICK_PX : 0) - (linking ? LINKS_PX : 0) - actionsPx,
+    );
+    return cut !== null && alignsRight(columns[cut]!.kind) ? cut : -1;
+  });
+  /** The key of the row whose *…* menu stands, if one does. */
+  let menuOf = $state<string | null>(null);
   /** Where a row's action is pressed: its item, what it is called (its key), and its place, which its echo stands in. */
   const onRow = (row: TableRow): ActOn => ({ entity: row.entity ?? null, title: row.key, place: `row:${row.key}` });
 
@@ -370,8 +409,8 @@
   });
   /** The rows the reader picked to act on together (#2799), by key. */
   const picks = new Picks();
-  /** The reader is on the list: new rows wait. A row picked keeps them on it, wherever the pointer and the focus are. */
-  const onList = $derived(pointerOn || (picked !== null && focusIn) || picks.size > 0);
+  /** The reader is on the list: new rows wait. A row picked keeps them on it, wherever the pointer and the focus are, and so does a row's menu that stands. */
+  const onList = $derived(pointerOn || (picked !== null && focusIn) || picks.size > 0 || menuOf !== null);
   // Another address drawn, the reader's filter, clears the picks; a read of the same one keeps them.
   let pickedUnder: string | null | undefined;
   $effect(() => {
@@ -660,23 +699,7 @@
     {@const scale = spanScales.get(c) ?? null}
     {@const bar = scale === null ? null : spanBar(value, scale, value.to === null ? runClock.now : scale.to)}
     {#if bar !== null}
-      {@const words = spanWords(value)}
-      <svg class="tf-vt-span" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-label={words}
-        ><title>{words}</title><rect class="tf-vt-span-t" x="0" y="3" width="100" height="2" /><rect
-          class={["tf-vt-span-v", bar.running && "tf-vt-span-run", bar.pieces.length > 0 && "tf-vt-span-cut", row.tone !== undefined && `tf-vt-span-${row.tone}`]}
-          x={Math.min(bar.left, 99.5)}
-          y="1"
-          width={Math.max(0.5, bar.width)}
-          height="6"
-          vector-effect="non-scaling-stroke"
-        />{#each bar.pieces as piece, p (p)}<rect
-            class="tf-vt-span-piece"
-            x={piece.left + Math.min(0.4, piece.width / 4)}
-            y="1"
-            width={Math.max(0, piece.width - Math.min(0.8, piece.width / 2))}
-            height="6"
-          />{/each}</svg
-      >
+      <TfSpanBar pieces={bar.pieces.length > 0 ? bar.pieces : [bar]} tone={row.tone ?? null} words={spanWords(value)} />
     {/if}
   {:else if value.type === "steps"}
     {@const of = Math.max(0, Math.trunc(value.of))}
@@ -693,6 +716,13 @@
       >
     {/if}
   {/if}
+{/snippet}
+
+<!-- An echo where its words don't fit (#3015): the chip with a ring in their place, dashed while queued, whole once sent. -->
+{#snippet echoMark(words: string, sent: boolean)}
+  <span class="tf-chip tf-info tf-queued-mark tf-vt-echo" role="img" aria-label={words} title={words}
+    ><svg class="tf-rg" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle class={sent ? "tf-rg-line" : "tf-rg-dash"} cx="8" cy="8" r="5.6" stroke-width="1.6" stroke-dasharray={sent ? undefined : "2.4 2.2"} /></svg></span
+  >
 {/snippet}
 
 {#snippet line(row: TableRow, index: number, attach: ReturnType<typeof win.row>)}
@@ -719,18 +749,20 @@
     onanimationend={(event) => played(event, row.key)}
     {@attach attach}
   >
-    {#if bulking}
+    {#if boxed}
       <!-- A press on the box is the box's: it neither picks the row for the arrows nor opens it. -->
       <div class="tf-vt-cell tf-vt-pick" role="gridcell">
-        <input type="checkbox" tabindex={-1} checked={picks.has(row.key)} aria-label="Pick {row.key}" onclick={(event) => pickBox(event, row.key)} />
+        {#if bulking}<input type="checkbox" tabindex={-1} checked={picks.has(row.key)} aria-label="Pick {row.key}" onclick={(event) => pickBox(event, row.key)} />{/if}
       </div>
     {/if}
-    {#each columns as column, c (c)}
-      <!-- A row in the error's or the warning's tone says its word before its first words (#2972), as *Step by step*'s line does. -->
-      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} class:tf-vt-lead={c === leadColumn} class:tf-vt-strong={c === strongColumn} role="gridcell"
-        >{#if c === leadColumn && (row.tone === "err" || row.tone === "warn")}<span class="tf-sr">{row.tone === "err" ? "Error: " : "Warning: "}</span>{/if}{@render cell(row.cells[c], row, c, marked)}</div
-      >
-    {/each}
+    <div class="tf-vt-cols" role="presentation">
+      {#each columns as column, c (c)}
+        <!-- A row in the error's or the warning's tone says its word before its first words (#2972), as *Step by step*'s line does. -->
+        <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} class:tf-vt-lead={c === leadColumn} class:tf-vt-strong={c === strongColumn} class:tf-vt-unpainted={c === unpainted} role="gridcell"
+          >{#if c === leadColumn && (row.tone === "err" || row.tone === "warn")}<span class="tf-sr">{row.tone === "err" ? "Error: " : "Warning: "}</span>{/if}{@render cell(row.cells[c], row, c, marked)}</div
+        >
+      {/each}
+    </div>
     {#if linking}
       <!-- A press on a link is the link's: one on the row's own path opens it as the row does, so `J` and `K` walk on. -->
       <div class="tf-vt-cell tf-vt-links" role="gridcell">
@@ -753,12 +785,21 @@
         {/each}
       </div>
     {/if}
-    {#if acting}
+    {#if actionsPx > 0}
       {@const on = onRow(row)}
       {@const echo = host.echo?.(row.actions ?? [], on) ?? null}
+      {@const room = actionsPx - CELL_PAD}
       <!-- A press on an action is the action's: it neither picks nor opens the row. -->
       <div class="tf-vt-cell tf-vt-acts" role="gridcell">
-        {#if echo !== null}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />{:else}<TfActionButtons actions={row.actions ?? []} small onpress={(action) => host.act(action, on)} />{/if}
+        {#if echo !== null && echoPx(echo.text, measure) > room}{@render echoMark(stateWord(echoSays(echo) ?? ""), echo.state === "sent")}
+        {:else if echo !== null}<TfStateChip text={echoSays(echo)} tone="info" class="tf-queued-mark" />
+        {:else if (row.actions ?? []).length > 0}<TfRowActions
+            actions={row.actions ?? []}
+            {room}
+            {measure}
+            bind:open={() => menuOf === row.key, (open) => (menuOf = open ? row.key : menuOf === row.key ? null : menuOf)}
+            onpress={(action) => host.act(action, on)}
+          />{/if}
       </div>
     {/if}
   </div>
@@ -769,7 +810,8 @@
 <div
   class="tf-vt"
   class:tf-vt-two={twoLines}
-  {@attach tracks(tracksOf)}
+  {@attach tableTracks(columns.map((column) => column.width), boxed ? [PICK_PX] : [], [...(linking ? [LINKS_PX] : []), ...(actionsPx > 0 ? [actionsPx] : [])])}
+  {@attach measureTable}
   onpointerenter={() => (pointerOn = true)}
   onpointerleave={() => (pointerOn = false)}
   onfocusin={() => (focusIn = true)}
@@ -777,26 +819,30 @@
 >
   <div role="grid" aria-rowcount={rows.length + 1}>
     <!-- A table none of whose columns has a label draws no header row (#2972): it stays for the grid's count, out of sight. -->
-    <div class="tf-vt-row tf-vt-head" class:tf-vt-picking={bulking} class:tf-vt-headless={!bulking && columns.every((column) => column.label === "")} role="row" aria-rowindex={1}>
-      {#if bulking}
+    <div class="tf-vt-row tf-vt-head" class:tf-vt-picking={boxed} class:tf-vt-headless={!boxed && columns.every((column) => column.label === "")} role="row" aria-rowindex={1}>
+      {#if boxed}
         <div class="tf-vt-cell tf-vt-pick" role="columnheader">
-          <input
-            type="checkbox"
-            tabindex={-1}
-            checked={standing.all}
-            aria-label="Pick every row"
-            {@attach (box) => {
-              box.indeterminate = standing.some;
-            }}
-            onclick={pickEvery}
-          />
+          {#if bulking}
+            <input
+              type="checkbox"
+              tabindex={-1}
+              checked={standing.all}
+              aria-label="Pick every row"
+              {@attach (box) => {
+                box.indeterminate = standing.some;
+              }}
+              onclick={pickEvery}
+            />
+          {/if}
         </div>
       {/if}
-      {#each columns as column, c (c)}
-        <div class="tf-vt-cell" class:tf-vt-right={alignsRight(column.kind)} role="columnheader">{column.label}</div>
-      {/each}
+      <div class="tf-vt-cols" role="presentation">
+        {#each columns as column, c (c)}
+          <div class="tf-vt-cell" class:tf-vt-right={alignsRight(column.kind)} class:tf-vt-unpainted={c === unpainted} role="columnheader">{column.label}</div>
+        {/each}
+      </div>
       {#if linking}<div class="tf-vt-cell" role="columnheader"><span class="tf-sr">Links</span></div>{/if}
-      {#if acting}<div class="tf-vt-cell" role="columnheader"><span class="tf-sr">Actions</span></div>{/if}
+      {#if actionsPx > 0}<div class="tf-vt-cell" role="columnheader"><span class="tf-sr">Actions</span></div>{/if}
       {#if pickedRows.length > 0}
         <!-- Over the header's labels, from the pick column on: drawn, it moves nothing. -->
         <div class="tf-vt-bulk" role="toolbar" aria-label="Picked rows">
