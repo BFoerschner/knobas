@@ -1848,11 +1848,13 @@ pub const NO_ANSWER: &str = "No answer from the source: it may have been stored"
 /// rests: no queue row, no activity line, no log line with a value, no read
 /// cache. Nothing is read after a check, which changes nothing. A **direct
 /// write** (a declaration that is no check, #2875) that answers done has its
-/// target item refreshed before the answer, waiting behind a run in flight,
-/// as `passwords_write` writes its answer into the mirror, with no run after
-/// it, and where it has not come to rest, followed until it does, as after a
-/// queued write's read-back (#2882); the shell then reads its view again. A
-/// form that targets its page
+/// target item refreshed before the answer, as `passwords_write` writes its
+/// answer into the mirror: ahead of a run in flight that may stand aside,
+/// behind one that may not (`stand_aside::ahead_of_a_run`, #2908). No run
+/// follows but the one it stopped, started again. Where the item has not
+/// come to rest, it is followed until it does, as after a queued write's
+/// read-back (#2882); the shell then reads its view again. A form that
+/// targets its page
 /// address names no item, so nothing is refreshed for it. A refresh that
 /// fails leaves the answer done: the write landed. It runs in the
 /// interactive lane, the default, as a person's.
@@ -1881,11 +1883,17 @@ pub async fn direct_action(
     match answer {
         Ok(DirectAnswer::Done { line }) => {
             if let Some(entity) = read_back {
-                let read = super::refresh::refresh(
+                let source = super::effects::source_of(&entity);
+                let read = super::stand_aside::ahead_of_a_run(
                     scheduler,
-                    &entity,
-                    None,
-                    knobas_sync::refresh::Lock::Wait,
+                    source,
+                    knobas_sync::run_log::LandedWrite::Direct,
+                    super::refresh::refresh(
+                        scheduler,
+                        &entity,
+                        None,
+                        knobas_sync::refresh::Lock::Wait,
+                    ),
                 )
                 .await;
                 if let Err(error) = read {
@@ -1894,7 +1902,6 @@ pub async fn direct_action(
                 // An item that has not come to rest is followed until it
                 // does, as after a queued write's read-back (#2882): a
                 // recovered transfer walks on by the clock.
-                let source = super::effects::source_of(&entity);
                 super::follow_run::follow_if_unrested(scheduler, source, &entity).await;
             }
             Ok(DirectReply::Done { line })

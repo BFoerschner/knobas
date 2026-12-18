@@ -276,12 +276,32 @@ pub struct RunResult {
 /// how the diagnostics view names the run. It stays an `error` there.
 pub const CANCELLED_MESSAGE: &str = "cancelled: knobas is shutting down";
 
-/// What a run that stood aside for a landed write's read-back is logged with,
-/// ahead of the write's id (ADR-0031 as amended 2026-11-24, the pr-state
-/// fix): knobas stopped it so the write's item is read back at once, and the
-/// run after the write starts again from the same position. Like
-/// [`CANCELLED_MESSAGE`], it says nothing about the source.
-pub const STOOD_ASIDE_PREFIX: &str = "stood aside: a landed write's read-back went first, write ";
+/// How the row of every run that stood aside for a landed write begins
+/// (ADR-0031 as amended 2026-11-24 and 2026-12-18), and what tells it from a
+/// failure: knobas stopped it so the write's item is in the mirror at once,
+/// and a run starts again from the same position. Like
+/// [`CANCELLED_MESSAGE`], it says nothing about the source. No failure of an
+/// adapter's begins so: the engine puts `source: ` ahead of its words.
+pub const STOOD_ASIDE_PREFIX: &str = "stood aside: ";
+
+/// The write a run stood aside for, which its row names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandedWrite {
+    /// A queued write, by its row's id.
+    Queued(i64),
+    /// A **direct write** (`CONTEXT.md`), which has no row to name (#2908).
+    Direct,
+}
+
+/// What the write did first, as the stopped run's row says it.
+impl std::fmt::Display for LandedWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Queued(id) => write!(f, "a landed write's read-back went first, write {id}"),
+            Self::Direct => f.write_str("a direct write's item went into the mirror first"),
+        }
+    }
+}
 
 /// What a run knobas' own rate limit stopped is logged with, ahead of the
 /// failure's own message, and the one thing that tells its row from a
@@ -311,14 +331,14 @@ impl RunResult {
         }
     }
 
-    /// The verdict for a run that stood aside for write `write_id`'s
-    /// read-back ([`STOOD_ASIDE_PREFIX`]).
+    /// The verdict for a run that stood aside for `write`
+    /// ([`STOOD_ASIDE_PREFIX`]).
     #[must_use]
-    pub fn stood_aside(write_id: i64) -> RunResult {
+    pub fn stood_aside(write: LandedWrite) -> RunResult {
         RunResult {
             outcome: SyncOutcome::Error,
             counts: RunCounts::default(),
-            error: Some(format!("{STOOD_ASIDE_PREFIX}{write_id}")),
+            error: Some(format!("{STOOD_ASIDE_PREFIX}{write}")),
             left_out: None,
             spent_hold: false,
         }
@@ -768,6 +788,38 @@ mod tests {
                 reason: "contains ':'",
             }),
             SyncOutcome::Error
+        );
+    }
+
+    /// A run stopped for a landed write says which: a queued one by its
+    /// row's id, as rows written before #2908 hold it, and a direct one by no
+    /// id, since it has no row. Both are knobas' own stop; a source's failure
+    /// that uses the words is not, since the engine names the source first.
+    #[test]
+    fn a_run_that_stood_aside_names_its_write_and_is_no_failure() {
+        for (write, error) in [
+            (
+                LandedWrite::Queued(41),
+                "stood aside: a landed write's read-back went first, write 41",
+            ),
+            (
+                LandedWrite::Direct,
+                "stood aside: a direct write's item went into the mirror first",
+            ),
+        ] {
+            let result = RunResult::stood_aside(write);
+            assert_eq!(result.error.as_deref(), Some(error));
+            assert!(result.was_cancelled(), "{error}");
+        }
+        let failed = SyncError::Source(knobas_source::SourceError::Sink(
+            "stood aside: the server".to_owned(),
+        ));
+        assert!(
+            !RunResult {
+                error: Some(failed.to_string()),
+                ..RunResult::stood_aside(LandedWrite::Direct)
+            }
+            .was_cancelled()
         );
     }
 

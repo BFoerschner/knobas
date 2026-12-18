@@ -41,7 +41,7 @@ use tokio_util::sync::CancellationToken;
 use crate::background::Background;
 use crate::config::{self, AuthState, CredentialHealth};
 use crate::progress::{Attach, Observed, ProgressSink, SyncPhase, SyncProgress, Watchers};
-use crate::run_log::{self, RunResult, SyncOutcome, SyncTrigger};
+use crate::run_log::{self, LandedWrite, RunResult, SyncOutcome, SyncTrigger};
 use crate::{SyncError, run_backfill, run_from_stored_cursor};
 
 pub use crate::run_log::SourceSyncStatus;
@@ -1995,21 +1995,21 @@ impl WeakScheduler {
 struct RunEntry {
     watchers: Arc<Watchers>,
     first_run_claimed: bool,
-    /// How the run may be stopped so a landed write's read-back goes first
+    /// How the run may be stopped so a landed write's item goes first
     /// ([`Scheduler::stand_aside`]); `None` for a run a person pressed or
     /// joined, a first sync or a backfill, which never stand aside.
     aside: Option<StandAside>,
 }
 
-/// A run's stop for a landed write's read-back (ADR-0031 as amended
-/// 2026-11-24, the pr-state fix): cancelled by [`Scheduler::stand_aside`],
+/// A run's stop for a landed write (ADR-0031 as amended 2026-11-24, the
+/// pr-state fix, and 2026-12-18): cancelled by [`Scheduler::stand_aside`],
 /// selected beside the quit's around the locked run only, so dropping the
 /// run rolls its transaction back and the waiting refresh gets the lock.
 #[derive(Clone, Default)]
 struct StandAside {
     token: CancellationToken,
     /// The write it stood aside for, which its row names.
-    write: Arc<std::sync::Mutex<Option<i64>>>,
+    write: Arc<std::sync::Mutex<Option<LandedWrite>>>,
 }
 
 /// Everything this scheduler remembers about a source *id*, under one lock.
@@ -2256,9 +2256,10 @@ impl Scheduler {
     ///
     /// [`trigger`](Self::trigger) starts or joins a run and answers straight
     /// away, and a run it joins may have begun before the write. So every
-    /// landed write is followed by this rather than by a trigger (#2094):
+    /// landed queued write is followed by this rather than by a trigger (#2094):
     /// `knobas-app`'s `sources::write_queue::after_landing` asks for it, on a
-    /// task nobody waits on.
+    /// task nobody waits on. No run follows a direct write; one that stopped a
+    /// run asks for this to start it again (`sources::stand_aside`, #2908).
     ///
     /// A caller that is about to *look for what its write created* waits for
     /// it too, and the reason is `start_work::queue::Queue::refresh`'s
@@ -2351,19 +2352,22 @@ impl Scheduler {
         crate::refresh::of_entity(self.deps(), entity_id, lock).await
     }
 
-    /// **Stop the run of `source_id` in flight so write `write_id`'s
-    /// read-back goes first** (ADR-0031 as amended 2026-11-24, the pr-state
+    /// **Stop the run of `source_id` in flight so `write`'s item goes into
+    /// the mirror first** (ADR-0031 as amended 2026-11-24, the pr-state
     /// fix; Fable's ruling 1). A run holds the source's lock for its whole
     /// walk of the forge, and every landed write starts one, so a second
     /// write's read-back waited out the first's whole run (3.5 s at seed
-    /// size, minutes at Björn's). Answers whether a run was stopped.
+    /// size, minutes at Björn's). Answers whether this call stopped a run: one
+    /// another write already stopped is that write's, and its row names that
+    /// write.
     ///
     /// The stopped run ends as a quit-cancelled one does: its transaction
     /// rolled back, its row closed with [`RunResult::stood_aside`]'s
     /// verdict, its watchers told once, no verdict on the credential and the
     /// backoff untouched. The run after the write
     /// ([`sync_after_write`](Self::sync_after_write)) starts again from the
-    /// same stored position.
+    /// same stored position. No run follows a direct write, so its caller
+    /// starts the stopped one again (#2908).
     ///
     /// **Not stopped**, and the read-back waits as before: a run a person
     /// pressed or joined, a first sync or a backfill (no leave, see
@@ -2371,20 +2375,7 @@ impl Scheduler {
     /// a full sync and its sweep; and a source with no run that ended `ok`
     /// within max(10 min, twice its interval), which a stream of writes
     /// would otherwise never let sync.
-    pub async fn stand_aside(&self, source_id: &str, write_id: i64) -> bool {
-        let aside = {
-            let claims = self.inner.claims.lock().await;
-            // The entry outlives its run (ADR-0005): only a run still going is
-            // stopped. `attach(None)` asks without enrolling anyone.
-            claims
-                .runs
-                .get(source_id)
-                .filter(|entry| entry.watchers.attach(None) == Attach::Joined)
-                .and_then(|entry| entry.aside.clone())
-        };
-        let Some(aside) = aside else {
-            return false;
-        };
+    pub async fn stand_aside(&self, source_id: &str, write: LandedWrite) -> bool {
         let may: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
             "select c.cursor is not null
                     and coalesce(max(r.finished_at) > now() - make_interval(
@@ -2402,10 +2393,28 @@ impl Scheduler {
         if !matches!(may, Ok(Some(true))) {
             return false;
         }
-        *aside
+        // Looked up and stopped under one hold of the claims: a person who
+        // joins the run takes its leave away under the same lock, so a run
+        // they joined is never stopped (#2908).
+        let claims = self.inner.claims.lock().await;
+        // The entry outlives its run (ADR-0005): only a run still going is
+        // stopped. `attach(None)` asks without enrolling anyone.
+        let Some(aside) = claims
+            .runs
+            .get(source_id)
+            .filter(|entry| entry.watchers.attach(None) == Attach::Joined)
+            .and_then(|entry| entry.aside.as_ref())
+        else {
+            return false;
+        };
+        let mut stopped_for = aside
             .write
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(write_id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if stopped_for.is_some() {
+            return false;
+        }
+        *stopped_for = Some(write);
         aside.token.cancel();
         true
     }
@@ -2430,7 +2439,7 @@ impl Scheduler {
             done: std::sync::Mutex::new(Some(done)),
         });
         // The run after a write may stand aside for the next write's
-        // read-back, as a scheduled one may: create-then-merge would
+        // item, as a scheduled one may: create-then-merge would
         // otherwise wait out the create's whole run (the pr-state fix).
         let triggered = self
             .inner
@@ -2898,8 +2907,8 @@ impl Inner {
     }
 
     /// Start or join a run of `source_id`. `may_stand_aside`: the run may be
-    /// stopped for a landed write's read-back (the ticker's, and the run
-    /// after a write); a caller that may not, joining a run that may, takes
+    /// stopped for a landed write's item (the ticker's, and the run after a
+    /// write); a caller that may not, joining a run that may, takes
     /// that leave away. A first sync and a backfill never stand aside.
     async fn trigger_as(
         self: &Arc<Self>,
@@ -3100,12 +3109,13 @@ impl Inner {
                     biased;
                     () = self.cancel.cancelled() => (RunResult::cancelled(), None),
                     () = aside.token.cancelled() => {
+                        // Set before the cancel, always.
                         let write = aside
                             .write
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .unwrap_or_default();
-                        tracing::info!(source_id, run_id, write, "the run stood aside for a landed write's read-back");
+                            .unwrap_or(LandedWrite::Direct);
+                        tracing::info!(source_id, run_id, %write, "the run stood aside");
                         (RunResult::stood_aside(write), None)
                     }
                     ran = run_keeping_the_adapter(

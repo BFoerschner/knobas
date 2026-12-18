@@ -548,9 +548,9 @@ fn did(write: &passwords::Write) -> &'static str {
 
 /// Send a **direct write** to a password source (ADR-0056): at once, never
 /// queued, answered when the source has. The entry the source answers goes
-/// into the mirror under the source's run lock, as a refresh's does; a code
-/// key it set goes to the keychain. Nothing of it is kept if the source does
-/// not answer.
+/// into the mirror under the source's run lock, as a refresh's does, ahead of
+/// a run in flight that may stand aside (#2908); a code key it set goes to
+/// the keychain. Nothing of it is kept if the source does not answer.
 ///
 /// # Errors
 /// [`IpcError`] for the source's refusal, or when the engine is not up.
@@ -616,8 +616,7 @@ pub async fn passwords_write<R: tauri::Runtime>(
             item.payload = serde_json::to_value(&record).unwrap_or(item.payload);
         }
         path_unread = record.path.is_empty() && record.folder.is_some();
-        let deps = sources.scheduler.deps();
-        crate::passwords::mirror_written(deps.connections.as_ref(), lent.source.as_ref(), item)
+        crate::passwords::mirror_written(&sources.scheduler, lent.source.as_ref(), item)
             .await
             .map_err(|e| {
                 IpcError::internal(format!(

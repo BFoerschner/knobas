@@ -61,6 +61,15 @@ Spec #2719, #2746, [ADR-0067](0067-a-shown-page-is-watched-and-a-watch-may-write
 - **The ends and the cap stay.** It ends when the item rests or is gone, after 2 h, after 5 failed reads in a row, when the source is turned off or removed, or at the quit. A source follows at most 5 items at once, runs and other items together, and a newer follow still stops the oldest: after a bulk *Recover* of 50, the last five whose writes landed are followed, and the rest catch up through the watch while the page is shown and through the sync otherwise.
 - **A run is followed as before.** The run rule is tried first, so a run kind that also declares resting states is followed once.
 
+## Amended 2026-12-18: a run stands aside for a direct write too
+
+#2908. The note of 2026-11-24 covered a queued write's read-back. A [direct write](../../CONTEXT.md#direct-write) (ADR-0056) also puts its item into the mirror under the source's lock before it answers, so *Saving…* lasted as long as the run in flight: a form's *Save*, whose item is read back, and a password write, whose answered entry is written as it came.
+
+- **As for a queued write**: the write's item asks for the lock first, and once it waits, the run in its way is stopped. The runs that are never stopped are the ones listed on 2026-11-24, unchanged, and the direct write waits for those.
+- **The row says a direct write went first and gives no number**, since a direct write has no queue row: `stood aside: a direct write's item went into the mirror first`. The queued write's sentence is as it was. Every row that begins `stood aside: ` counts as no failure.
+- **The stopped run is started again** (Fable's ruling), in the background once the write's item is in the mirror or could not be written, as the run after a queued write is started. No run follows a direct write (ADR-0056), and the stopped run's row ends now, so without this the source's next run would be a whole interval away, and what a stopped run after a queued write was to bring in would wait as long. Whoever waits for the follow-up of a queued write waits for the run started again too. A direct write that stopped nothing is still followed by no run, and a source synced by hand gets none.
+- **One write stops a run.** A second write that finds the run already stopped stops nothing, so the row speaks of the write that did, and one direct write starts it again. A run a person joins a moment before the stop is theirs and is not stopped.
+
 ## Rejected
 
 - Keep the run after a write and fix the paths that skip it. A run of a whole Jira is not instant, and *Refresh* on a detail has no run-shaped answer. The run stays as the follow-up.
