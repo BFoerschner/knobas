@@ -1544,7 +1544,11 @@ const SNAPSHOT_SQL: &str = "select pg_current_snapshot()::text";
 /// change's), and its row now, none where it is gone or of a kind its
 /// source keeps out of search (#3050), which the picker holds no name of. A
 /// change is read when its transaction committed after `$1` was taken,
-/// whatever its number.
+/// whatever its number. Each changed item is probed by its key (a lateral
+/// read, `limit 1` so it is not joined back in): planned as a join, the
+/// kept-out kinds' anti-join was estimated at one row and every changed item
+/// was matched to every item by a filter, past fifteen minutes after a flip
+/// on 300,000 Orchestra items (issue-3063).
 pub const CHANGED_SQL: &str = changed_sql!();
 
 macro_rules! changed_sql {
@@ -1555,9 +1559,12 @@ select f.entity_id, f.was, f.was_updated_at, i.kind, i.source_id, i.title, i.ite
           from sync.name_change c
          where not pg_visible_in_snapshot(c.xid, $1::pg_snapshot)
          order by c.entity_id, c.seq) f
-  left join sync.item i on i.entity_id = f.entity_id
-                       and not exists (select from kept_out u
-                                        where u.source_id = i.source_id and u.kind = i.kind)"
+  left join lateral (select x.kind, x.source_id, x.title, x.item_updated_at
+                       from sync.item x
+                      where x.entity_id = f.entity_id
+                        and not exists (select from kept_out u
+                                         where u.source_id = x.source_id and u.kind = x.kind)
+                      limit 1) i on true"
     };
 }
 use changed_sql;
