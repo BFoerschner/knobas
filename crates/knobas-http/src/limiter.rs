@@ -112,7 +112,7 @@
 //! before, also let the sync's waiting requests through in the moment
 //! between them, so each round met a server freshly loaded. So an origin's
 //! background requests have at most [`BACKGROUND_IN_FLIGHT`] in flight at
-//! once (a request's place held from before its wait on the quota until its
+//! once while a person reads it (a request's place held from before its wait on the quota until its
 //! answer is in, [`Sending`]), and they stand aside for
 //! [`INTERACTIVE_LINGER`] past a person's last answer (of a request held
 //! over its answer: one that only waited on the quota has no next round to
@@ -122,6 +122,27 @@
 //! [`BACKGROUND_FLOOR`] like any standing aside. Waiting for a place in
 //! flight is not the sync's own wait either: it is the server's time on the
 //! sync's earlier requests, which each request's own timeout bounds.
+//!
+//! **While nobody reads the server the sync keeps more on it** (#2926). Two
+//! at a time only slowed a sync nobody was beside: one whose requests take
+//! 200 ms each got ten a second however high its quota. So an origin has two
+//! caps, and which applies is the [`Lane::Interactive`] requests' doing:
+//!
+//! * [`BACKGROUND_IN_FLIGHT`] (two) while one waits or is out, and for
+//!   [`QUIET_PERIOD`] after the last ended;
+//! * [`BACKGROUND_IN_FLIGHT_QUIET`] (eight) otherwise.
+//!
+//! A person who comes while more than two are out finds those and no others:
+//! nothing recalls a request already sent, but the sync's next leaves only
+//! once fewer than two are out, past [`BACKGROUND_FLOOR`] too, and one that
+//! had its place and still waited on the quota gives the place back. Nor does
+//! a person's request wait for the sync's turn at the floor while the sync
+//! has none it may send. So the first read waits at worst for eight answers,
+//! on a server that gives them one at a time, where it waited for two; a
+//! server that answers nine at once holds it for none. Neither cap changes
+//! the quota: a quiet server gets no more a second, and no bigger burst, than
+//! the reader allowed. At either, at most two of the sync's wait on the
+//! quota, so a low one has no more of them racing for it than before.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -225,8 +246,9 @@ impl InstanceLimiter {
     /// dropped: held over the request until its answer is in, it keeps the
     /// origin's background requests standing aside for the whole of what a
     /// person waits for, not only its wait on the quota (the priority lane,
-    /// 2026-11-13). A background request's holds its place among the
-    /// origin's [`BACKGROUND_IN_FLIGHT`] until it is dropped.
+    /// 2026-11-13). A background request's holds its place in flight, one of
+    /// the origin's [`BACKGROUND_IN_FLIGHT`] or, while nobody reads it,
+    /// [`BACKGROUND_IN_FLIGHT_QUIET`], until it is dropped.
     ///
     /// # Errors
     ///
@@ -477,10 +499,23 @@ pub const BACKGROUND_IN_FLIGHT: usize = 2;
 /// The most [`Lane::Background`] requests one origin has in flight at once
 /// while nobody reads it (#2926): no [`Lane::Interactive`] request of its is
 /// waiting or out, and none ended within [`QUIET_PERIOD`].
+///
+/// Eight fills a quota of 35 a second against a server that takes 200 ms an
+/// answer: 35 of the sync's requests a second, where four places gave it 20
+/// and two 10. Twelve gave no more, and each place adds its answer to what a
+/// person's first read waits on a server that answers one at a time (at
+/// 100 ms an answer, its own included: 0.3 s at worst on two places, 0.9 s on
+/// eight, 1.3 s on twelve).
 pub const BACKGROUND_IN_FLIGHT_QUIET: usize = 8;
 
 /// How long after a person's last request on an origin ended its background
-/// requests are still held to [`BACKGROUND_IN_FLIGHT`] (#2926).
+/// requests are still held to [`BACKGROUND_IN_FLIGHT`] (#2926). A page's next
+/// read follows at the person's pace, so this is far longer than
+/// [`INTERACTIVE_LINGER`], which waits for the next round of one read. At five
+/// seconds a person who reads every one to four finds two of the sync's
+/// requests each time; at three, one who reads every three or four already
+/// found eight. Longer holds the sync back after every read for a person who
+/// has stopped.
 pub const QUIET_PERIOD: Duration = Duration::from_secs(5);
 
 /// How long past the answer to a person's last request on an origin its
@@ -671,7 +706,7 @@ impl Busy {
 /// however the request ends: answered, out of time, or cancelled. While an
 /// interactive request's is held, the origin's background requests stand
 /// aside; a background request's is one of the origin's
-/// [`BACKGROUND_IN_FLIGHT`].
+/// places in flight.
 #[must_use = "dropping it ends the request's place at once"]
 pub struct Sending(Option<Place>);
 

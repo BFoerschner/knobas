@@ -5,6 +5,11 @@ made took 2.6 to 9.2 s at 4x while a Gitea sync ran every 45 s, against 100 to 2
 ux12 pass held (no "local rate limit" stop), but the read still waited. And a repository page left open sent the forge 17
 requests a minute. Find where each comes from and cut it; measure on the Mac against a stand-in forge with a sync running.
 
+*Amended 2026-12-18 (#2926; Björn, 2026-12-12): the cap of two below holds while a person reads the server and for 5 s after
+their last request ended (`QUIET_PERIOD`). While nobody does, the sync keeps up to eight in flight
+(`BACKGROUND_IN_FLIGHT_QUIET`). A person's first read then waits behind at most those eight, and no new one leaves until
+fewer than two are out. `limiter.rs` says how the two were measured.*
+
 ## Where the wait came from
 
 The priority lane (2026-11-13) holds back the sync's **next** requests while a person's request waits or is in flight. It

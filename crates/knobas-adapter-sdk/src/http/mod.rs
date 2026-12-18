@@ -32,8 +32,8 @@
 //!   the error ([`SourceError::status`]), so a `404` is told apart there.
 //! * **Several requests at once**: [`Client::send_all`] hands every request
 //!   to the host before it waits on any. The host drives them together
-//!   under the source's quota, two at a time to the instance in a sync, as a
-//!   built-in's are.
+//!   under the source's quota; in a sync up to eight at a time to the
+//!   instance, two while a person reads that server, as a built-in's are.
 //! * **Page walks**: [`walk`], the built-ins' walk over page numbers, offsets
 //!   and continuation links.
 //!

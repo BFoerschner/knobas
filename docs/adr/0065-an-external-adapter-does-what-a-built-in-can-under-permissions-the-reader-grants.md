@@ -72,7 +72,7 @@ A `Source` method that reads nothing from the network crosses in one of three wa
 
 - **The deadline counts the time the component itself runs.** A request in flight, a pacing wait and a wait on the sink do not count; its own code, its start and a timer it waits on do. A request is left out only while the component waits on it: its own code counts while a request is in flight or a read of a body has found nothing yet, and such a read stops being left out at its stall timeout (#2694). A timer the component waits on while a request is in flight is left out with the request: that request's own bounds end it, so only a component that keeps sending requests keeps it up, as a large sync does. An adapter that hangs or loops is still stopped, its run ends failed, and the health line says why.
 - **Each request keeps the per-request timeout of the built-ins' client.** The docs projection keeps its 5 s.
-- **The host paces a component's requests at the source's configured rate.** The descriptor gives the default, and the reader's setting overrides it, as for a built-in. The per-origin limiter and its lanes stay as they are.
+- **The host paces a component's requests at the source's configured rate.** The descriptor gives the default, and the reader's setting overrides it, as for a built-in. The per-origin limiter and its lanes stay as they are. *Amended 2026-12-18 (#2926): a component's requests share the limiter's two caps on a sync's requests in flight to one server, as a built-in's do: two while a person reads that server and for five seconds after, eight while nobody does.*
 - **The memory cap stays as the manifest declares it.**
 
 ### No disk, no other channel

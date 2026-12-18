@@ -149,7 +149,7 @@ let comments: Vec<Comment> = comments?.json()?;
 let tags: Vec<Tag> = tags?.json()?;
 ```
 
-One request's failure is its own: the others' answers are kept, so a page whose tags 404 still gets its comments. The host drives the set together under the same rules as a built-in's requests: the source's rate (each request still waits on the instance's quota), and in a sync at most two to the instance in flight at once, so a person's read reaches a server busy with at most two of the sync's. A third waits for a place. A request to another declared host is not paced. The time a request waits does not count against the call's deadline ([http.md](http.md#pacing-and-time)).
+One request's failure is its own: the others' answers are kept, so a page whose tags 404 still gets its comments. The host drives the set together under the same rules as a built-in's requests: the source's rate (each request still waits on the instance's quota), and in a sync at most eight to the instance in flight at once, or two while a person reads that server and for five seconds after, so a person's reads reach a server busy with at most two of the sync's. One more waits for a place. A request to another declared host is not paced. The time a request waits does not count against the call's deadline ([http.md](http.md#pacing-and-time)).
 
 Send a set where the requests do not depend on each other: the records of one listing page, the parts of one record. A request whose URL comes from another's answer waits for it.
 
