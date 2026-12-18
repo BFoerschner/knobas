@@ -112,7 +112,7 @@ test("the run's table: a step's length to the millisecond from the run's start, 
   // The clock time to the millisecond stands in its title.
   expect(cells(rows[1]!)[2]!.querySelector("time")!.getAttribute("title")).toMatch(/^\d\d:\d\d:\d\d\.\d{3}$/);
   const took = rows.map((row) => text(cells(row)[3]));
-  expect(took.every((said) => /^\d+(\.\d)? (ms|s)$|^\d+ min( \d+ s)?$/.test(said)), took.join(", ")).toBe(true);
+  expect(took.every((said) => /^\d+ ms$|^\d+\.\d\d s$|^\d+ min( \d+ s)?$/.test(said)), took.join(", ")).toBe(true);
 
   const failed = rows.filter((row) => row.classList.contains("tf-vt-tone-err"));
   expect(failed).toHaveLength(1);

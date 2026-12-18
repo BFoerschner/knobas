@@ -87,6 +87,7 @@
   import TfStateChip from "../TfStateChip.svelte";
   import { echoWords, echoWrite, sentOn, settleSent, watchEchoes } from "../queued.svelte";
   import { ON_ITEM, readShows } from "../adapter-page/address";
+  import { viewZone, type ViewZone } from "../../time/zone";
 
   let {
     id,
@@ -111,7 +112,7 @@
   let heldFailed = $state<string | null>(null);
   let viewFailed = $state<string | null>(null);
   /** A deferred section's read, once the reader opened it. */
-  type Opened = { section: ViewSection } | { failed: string };
+  type Opened = { section: ViewSection; zone: ViewZone } | { failed: string };
   /** Deferred sections read so far, by id. */
   let opened = $state<Record<string, Opened>>({});
   /** The header's *Refresh* or *Sync now* (#2107). */
@@ -255,7 +256,7 @@
       (answer) => {
         if (entity !== id) return;
         const found = answer?.sections.find((one) => one.id === section.id);
-        opened[section.id] = found ? { section: found } : { failed: "the source drew nothing for it" };
+        opened[section.id] = found ? { section: found, zone: viewZone(answer?.zone) } : { failed: "the source drew nothing for it" };
       },
       (error: unknown) => {
         if (entity === id) opened[section.id] = { failed: ipcErrorMessage(error) };
@@ -347,6 +348,8 @@
   /** What the view's blocks may ask of the page: an entity row opens the item's address (#2723). */
   const blockHost: BlockHost = {
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
+    // The zone the view says its times in (#3002): no control here says it, so the titles of its times do.
+    zone: () => viewZone(view?.zone),
     // A detail stands on no adapter page: a page head's places draw unlinked, under the detail's own breadcrumb.
     hrefOfPath: () => null,
     place: null,
@@ -360,6 +363,14 @@
     openRow: null,
     leftRow: () => null,
   };
+  /** The host of a section read by itself, whose answer names its own zone. */
+  const sectionHost = (zone: ViewZone): BlockHost => ({
+    ...blockHost,
+    get item() {
+      return id;
+    },
+    zone: () => zone,
+  });
 </script>
 
 <div class="tf-full">
@@ -410,7 +421,7 @@
             {:else if opened[section.id] !== undefined}
               {@const read = opened[section.id]!}
               {#if "section" in read}
-                <TfBlocks blocks={read.section.blocks} host={blockHost} />
+                <TfBlocks blocks={read.section.blocks} host={sectionHost(read.zone)} />
               {:else}
                 <p class="tf-cfail">Could not read {section.title}: {read.failed}</p>
               {/if}

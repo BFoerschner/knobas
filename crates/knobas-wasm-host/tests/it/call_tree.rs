@@ -1,6 +1,7 @@
 //! A transfer's call tree over the fixture component (#2982, 1.17.0): what
 //! started it, what it started, and a branch read when a row is opened.
 
+use knobas_source::Source;
 use knobas_source::call_tree::CallRow;
 use knobas_source::page::PageAddress;
 use knobas_source::view::{Block, SourceView};
@@ -230,4 +231,43 @@ async fn a_row_that_ended_well_over_a_failed_descendant_carries_below_from_1_19(
             .all(|row| row.below.is_none()),
         "a 1.18.0 component carries no `below`"
     );
+}
+
+/// From 1.21.0 (#3014) a row says how long it took to the millisecond: a
+/// transfer's beside its start, a running one's counting on from it, and a
+/// box's in a branch read. A 1.20.0 build's says whole seconds, and no box
+/// says one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_says_its_length_to_the_millisecond_from_1_21() {
+    use knobas_source::view::ViewValue;
+    let address = PageAddress::new(PAGE, format!("transfer/{REEFER}"));
+    let quiet = async |source: &dyn Source| {
+        let view = source.page_view(&address).await.expect("the read");
+        let view = view.expect("a view");
+        assert_eq!(view.check_call_trees(&["tab".to_owned()]), Ok(()));
+        let reefer = the_tree(&view)[0].rows[0].rows[0].clone();
+        assert!(reefer.here);
+        let boxes = source
+            .page_branch(&address, &format!("{REEFER}/boxes"))
+            .await
+            .expect("the read")
+            .expect("the fixture reads branches");
+        (reefer.quiet, boxes[9].quiet.clone())
+    };
+    let (took, weighed) = quiet(&*yard(&knobas_wasm_host::load_fixture(), at_noon())).await;
+    assert!(
+        matches!(took[1], ViewValue::Length { ms, .. } if ms > 0 && ms % 1_000 == 0),
+        "{took:?}"
+    );
+    assert_eq!(
+        weighed[1],
+        ViewValue::Length {
+            ms: 842,
+            since: None
+        }
+    );
+    let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_20());
+    let (took, weighed) = quiet(&*yard(&older, at_noon())).await;
+    assert!(matches!(took[1], ViewValue::Duration { .. }), "{took:?}");
+    assert_eq!(weighed.len(), 1, "{weighed:?}");
 }

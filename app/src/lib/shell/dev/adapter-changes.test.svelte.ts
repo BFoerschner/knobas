@@ -29,11 +29,11 @@ test("Changes draws a folded row per step that wrote something, with the names i
   await openChanges(LOAD);
   expect(changes().map(([number, name, began, , sum]) => [number, name, began, sum])).toEqual([
     ["1", "Pick Yard pick", "+0 ms", "status, statusIn → 1 = 2"],
-    ["2", "Lift Crane move", "+10 s", "status, bay, ordersOut, crane → 1 ← 1 = 4"],
+    ["2", "Lift Crane move", "+10.00 s", "status, bay, ordersOut, crane → 1 ← 1 = 4"],
     // A local name *Lift* set is let go here: counted, and not named as set.
-    ["3", "Lash ×1 Lashing, once for each lashing gang", "+20 s", "status, invoiceOut, rods → 1 ← 1 = 4"],
-    ["4", "Seal ×0 Customs seal, once for each customs hold", "+30 s", "status, desadvOut = 3"],
-    ["5", "Sail Departure", "+40 s", "status, statusIn → 1 ← 1 = 3"],
+    ["3", "Lash ×1 Lashing, once for each lashing gang", "+20.00 s", "status, invoiceOut, rods → 1 ← 1 = 4"],
+    ["4", "Seal ×0 Customs seal, once for each customs hold", "+30.00 s", "status, desadvOut = 3"],
+    ["5", "Sail Departure", "+40.00 s", "status, statusIn → 1 ← 1 = 3"],
   ]);
   expect(changes.open()).toEqual([]);
   expect(changes.writes()).toEqual([]);
@@ -62,7 +62,7 @@ test("an open row lists its writes in order, and a loop folds once more by pass"
   // ruling of 2026-12-14): its list, its entry and its counter are the loop's, not the item's.
   expect(rows[1]![4]).toMatch(/ → 24 ← 24 = 64$/);
   expect(rows[1]![4]).not.toMatch(/bays|\bbay\b|index/);
-  expect(rows[4]).toEqual(["", "pass 3 of 12 B03", "+1 min 10 s", "30 s", "counted, reader, expected → 2 ← 2 = 5"]);
+  expect(rows[4]).toEqual(["", "pass 3 of 12 B03", "+1 min 10 s", "30.00 s", "counted, reader, expected → 2 ← 2 = 5"]);
   // A loop lists its passes, and opens none; its own writes stand before them and after them, its list entry by entry,
   // each by its full name (#2947).
   const own = changes.writes().map(([, what, name, value]) => `${what} ${name} ${value}`);

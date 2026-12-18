@@ -2007,6 +2007,7 @@ fn as_before_1_16(view: &mut SourceView) {
                             grain: None,
                             searched: false,
                             since: None,
+                            align: None,
                         },
                         (_, ColumnKind::Span) => TableColumn {
                             label: "Started".into(),
@@ -2015,6 +2016,7 @@ fn as_before_1_16(view: &mut SourceView) {
                             grain: None,
                             searched: false,
                             since: None,
+                            align: None,
                         },
                         ("Transfer", _) => TableColumn {
                             width: Some(Size::Between {
@@ -4778,10 +4780,21 @@ async fn a_transfer_s_overview_is_its_way_in() {
         "{calls:?}"
     );
     let lane = view.every_block().into_iter().find_map(|b| match b {
-        Block::Table { id, rows, .. } if id == "lane" => Some(rows.clone()),
+        Block::Table {
+            id, rows, columns, ..
+        } if id == "lane" => Some((rows.clone(), columns.clone())),
         _ => None,
     });
-    let lane = lane.expect("the lane's table");
+    let (lane, columns) = lane.expect("the lane's table");
+    // The step each stands at, at the row's end (#3014, 1.21.0).
+    let step = columns.last().expect("its columns");
+    assert_eq!(
+        (step.kind, step.align.as_deref()),
+        (knobas_source::table::ColumnKind::Text, Some("end"))
+    );
+    let page = source.descriptor().roles[0].page.clone();
+    let keys = page.expect("the fixture has the page").state_keys;
+    assert_eq!(view.check_table_cells(&keys), Ok(()));
     assert!(!lane.is_empty(), "other transfers of the lane");
     for row in &lane {
         assert_ne!(

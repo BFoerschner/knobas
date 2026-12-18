@@ -162,7 +162,8 @@
 //!   which a read and a draw of the transfer's address are handed.
 //!   From the 1.21.0 build, **`"slips": true`** hands each ended transfer's
 //!   slip, an item under it that leaves the mirror with it ([`slips`],
-//!   #2855).
+//!   #2855), and **`"zone"`** (`"UTC"`) names the zone every view of the
+//!   page says its times in, read or drawn from the mirror (#3002).
 //!   **`"draw_handed": true`** adds a section `handed` to every page drawn
 //!   from the mirror, a text of the ids of the records the draw was handed,
 //!   one a line, in their order (#3054): what a test reads the draw's
@@ -501,6 +502,11 @@ pub struct Fixture {
     /// (`"draw_handed"`, #3054).
     #[cfg_attr(not(since_1_9), allow(dead_code))]
     draw_handed: bool,
+    /// The zone every view of the page says its times in (`"zone"`, #3002),
+    /// read and drawn from the mirror alike, from the 1.21.0 build on;
+    /// `None` names none.
+    #[cfg_attr(not(since_1_21), allow(dead_code))]
+    zone: Option<String>,
     /// Whether the transfer opens at its address handed nothing beside its
     /// payload: no `with`, no `beside` (`"opens_bare"`, 1.20.0 build).
     #[cfg_attr(not(since_1_20), allow(dead_code))]
@@ -655,6 +661,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "form_message_lines",
                 "breaks_view",
                 "draw_handed",
+                "zone",
                 "opens_bare",
                 "now",
                 "harbours",
@@ -1146,6 +1153,10 @@ impl Adapter for Fixture {
                 .get("draw_handed")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            zone: config
+                .get("zone")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             opens_bare: config
                 .get("opens_bare")
                 .and_then(serde_json::Value::as_bool)
@@ -2265,7 +2276,7 @@ impl Adapter for Fixture {
     ) -> Result<Option<view::SourceView>, SourceError> {
         self.count(family::pages::PAGE_ASKS)?;
         family::pages::fetched_first(self)?;
-        family::pages::page_view(self, address)
+        Ok(family::pages::page_view(self, address)?.map(|view| family::pages::zoned(self, view)))
     }
 
     /// The page's view of an address handed the record knobas keeps of the
@@ -2284,7 +2295,7 @@ impl Adapter for Fixture {
         // on, with `"draw_handed": true`.
         #[cfg(since_1_20)]
         let view = view.map(|view| family::pages::read_handed(self, view, None));
-        Ok(view)
+        Ok(view.map(|view| family::pages::zoned(self, view)))
     }
 
     /// The view of a transfer's address handed its record and its kept
@@ -2303,7 +2314,7 @@ impl Adapter for Fixture {
         // 1.20.0 build on, with `"draw_handed": true`.
         #[cfg(since_1_20)]
         let view = view.map(|view| family::pages::read_handed(self, view, Some(children)));
-        Ok(view)
+        Ok(view.map(|view| family::pages::zoned(self, view)))
     }
 
     /// The rail of the yard's page (#2735).
@@ -2357,6 +2368,7 @@ impl Adapter for Fixture {
         records: &[knobas_adapter_sdk::spi::page::PageRecord],
     ) -> Option<view::SourceView> {
         family::pages::page_draw(self, address, records)
+            .map(|view| family::pages::zoned(self, view))
     }
 
     /// The yard's list drawn from the mirror's transfers, its pills counted
@@ -2369,6 +2381,7 @@ impl Adapter for Fixture {
         counts: &[knobas_adapter_sdk::spi::page::RecordCount],
     ) -> Option<view::SourceView> {
         family::pages::page_draw_counted(self, address, records, counts)
+            .map(|view| family::pages::zoned(self, view))
     }
 
     /// The yard's rail drawn from the mirror's transfers (#2739).
