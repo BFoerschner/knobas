@@ -125,9 +125,9 @@ const viewed = (path: string, id: string, text: string) => {
 test("an XML file is as tall as its bars and its lines, and a fold changes no height (#3005)", async () => {
   viewed("orders/ten.xml", "xml", `<order>\n${"  <line>1</line>\n".repeat(8)}</order>\n`);
   // The way down's bar 32, the query's 42, ten rows of 22, the padding round them 18 and the bar under them 8.
-  await until(() => tall() === "320px", "ten lines were not ten rows high", { timeout: 10_000 });
+  await until(() => tall() === "320px", "ten lines were not ten rows high");
   const fold = () => target.querySelector<HTMLButtonElement>("button[data-xv-caret]");
-  await until(() => fold() !== null, "the outline never landed", { timeout: 10_000 });
+  await until(() => fold() !== null, "the outline never landed");
   fold()!.click();
   await until(() => target.querySelectorAll(".tf-xv .tf-l[data-n]").length === 1, "the order never folded");
   expect(tall()).toBe("320px");
@@ -135,7 +135,7 @@ test("an XML file is as tall as its bars and its lines, and a fold changes no he
 
 test("a JSON file that asks no query has no query's bar in its height", async () => {
   viewed("two.json", "json", '{\n  "a": 1\n}');
-  await until(() => tall() === "124px", "three lines were not three rows high", { timeout: 10_000 });
+  await until(() => tall() === "124px", "three lines were not three rows high");
 });
 
 test("a Markdown file with no repository draws its relative links as text", async () => {

@@ -64,7 +64,7 @@ test("inline, where no card is drawn, a mark says its tip on hover, as a link an
     context: pageContext(() => true),
   });
   flushSync();
-  await vi.waitFor(() => expect(document.querySelector("img")).not.toBeNull());
+  await waitFor(() => expect(document.querySelector("img")).not.toBeNull());
   expect([...document.querySelectorAll(".tf-picture-mark")].map((mark) => [mark.tagName, mark.getAttribute("title"), mark.getAttribute("aria-label")])).toEqual([
     ["A", "Open, step 1 of 2", "Open, step 1 of 2"],
     ["SPAN", "Close, step 2 of 2", "Close, step 2 of 2"],

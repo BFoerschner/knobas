@@ -98,7 +98,7 @@ test("a poll an event overtook does not take the count back", async () => {
 
   const life = createLifecycle({ pollMs: 500 });
   const started = life.start();
-  await waitFor(() => expect(appStatus).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  await waitFor(() => expect(appStatus).toHaveBeenCalledTimes(1));
   say(migrating(6));
   say({ state: "starting", detail: "closing any timer left running" });
   answer(status(migrating(3)));
