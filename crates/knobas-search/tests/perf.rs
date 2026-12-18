@@ -1211,29 +1211,30 @@ async fn the_plan_does_not_decay_after_the_fifth_execution() {
     );
 }
 
-/// The most buffers any node of an `explain (buffers)` output touched, found in
-/// the cache or read from disk.
+/// The most shared buffers any node of an `explain (buffers)` output touched,
+/// found in the cache or read from disk.
 ///
 /// A node's count already includes its children's, so the largest is the whole
-/// statement's. The read ones count too: a page evicted before the plan
-/// ran was still touched.
+/// statement's. The read ones count too: a page evicted before the plan ran was
+/// still touched. The `temp` ones, a sort's or a hash's own files, do not.
 ///
 /// # Panics
 ///
 /// If the plan carries no buffer count: a zero would satisfy every bound above
 /// on a run that measured nothing.
 fn total_buffers(plan: &str) -> i64 {
-    let counted = |line: &str, word: &str| {
-        line.split(word)
-            .nth(1)
-            .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+    let counted = |shared: &str, word: &str| {
+        shared
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix(word))
             .and_then(|n| n.parse::<i64>().ok())
             .unwrap_or(0)
     };
     let most = plan
         .lines()
-        .filter(|line| line.contains("Buffers: shared"))
-        .map(|line| counted(line, " hit=") + counted(line, " read="))
+        .filter_map(|line| line.split("Buffers: shared ").nth(1))
+        .filter_map(|rest| rest.split(',').next())
+        .map(|shared| counted(shared, "hit=") + counted(shared, "read="))
         .max()
         .unwrap_or(0);
     assert!(
@@ -1241,6 +1242,18 @@ fn total_buffers(plan: &str) -> i64 {
         "no buffer counts in the plan, so this test measured nothing:\n{plan}"
     );
     most
+}
+
+/// Lines of the plans read for #3062. Adding the second's `temp read` made its
+/// 412,688 buffers 424,584.
+#[test]
+fn a_plans_buffers_are_the_shared_ones_hit_or_read() {
+    let before = "  Buffers: shared hit=13408 read=8344, temp read=1411 written=1413\n\
+                  \x20   Buffers: shared hit=13195 read=8344";
+    let base = "  Buffers: shared hit=412688, temp read=11896 written=6264\n\
+                \x20   Buffers: temp read=1411 written=710";
+    assert_eq!(total_buffers(before), 21_752);
+    assert_eq!(total_buffers(base), 412_688);
 }
 
 /// The launcher's estate queries, over an estate beside the 100 k mirror
