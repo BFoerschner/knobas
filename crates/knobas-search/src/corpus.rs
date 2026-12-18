@@ -471,7 +471,10 @@ macro_rules! walked_has {
 /// set is the stored value's test: the set pairs each stored row with the
 /// source and kind whose candidates it was stored under. Where the pair is
 /// not in `fsu`, nothing is stored and the row walks its payload, as
-/// [`stored_field_of!`] did.
+/// [`stored_field_of!`] did, **where the declarations name a path to walk**
+/// (`fp`). A row whose kind declares none is a miss without being read (#3110):
+/// `status:` over the search copy read each page's and build's row of
+/// `sync.item` to find no path there.
 ///
 /// **Asked of the pair, not of the row's paths** (the broad-filters pass,
 /// 2026-11-13): the test was `(i.kind, <paths>) in (...)` and then
@@ -490,7 +493,10 @@ macro_rules! stored_field_in {
             $field,
             "' and su.paths = f.paths where f.field = '",
             $field,
-            "' and lower(f.value) = any(fd.v)) else lower(",
+            "' and lower(f.value) = any(fd.v)) \
+              when (i.source_id, i.kind) in (select fp.source_id, fp.kind from fp where fp.field = '",
+            $field,
+            "') then lower(",
             walked!($crate::corpus::field_of!($field)),
             ") = any(fd.v) end)"
         )
@@ -500,8 +506,9 @@ macro_rules! stored_field_in {
 /// Whether a ticket's `$column` of its stored card is one of the values
 /// (`fd.v`), asked as a set of the cards [`FIELD_PATHS`]' `fcards` holds, and
 /// `$walk`, the payload read the key made before, for a row with no card
-/// under the bound declarations: not a ticket, not filled yet, or a source
-/// whose declarations the database did not store.
+/// under the bound declarations: not filled yet, or a source whose declarations
+/// the database did not store. `$column` is the declared field's name too, and a
+/// row whose kind declares no path for it is a miss without being read.
 ///
 /// A card's column is the payload macro's answer under those declarations
 /// (`knobas-app`'s `tests/it/item_card.rs`), so the two halves agree. The
@@ -513,7 +520,10 @@ macro_rules! card_text_in {
             "(case when i.entity_id in (select fc.entity_id from fcards fc) \
               then i.entity_id in (select fc.entity_id from fcards fc where lower(fc.",
             $column,
-            ") = any(fd.v)) else lower(",
+            ") = any(fd.v)) \
+              when (i.source_id, i.kind) in (select fp.source_id, fp.kind from fp where fp.field = '",
+            $column,
+            "') then lower(",
             walked!($($walk)+),
             ") = any(fd.v) end)"
         )
@@ -537,7 +547,10 @@ macro_rules! card_list_has {
             $column,
             ") as l(value) where ",
             $test,
-            ")) else ",
+            ")) \
+              when (i.source_id, i.kind) in (select lp.source_id, lp.kind from lp where lp.field = '",
+            $column,
+            "') then ",
             walked_has!($test, $($walk)+),
             " end)"
         )
@@ -633,7 +646,8 @@ pub(crate) const LIVE_ITEM_FIELDS: &[(crate::query::FieldKey, &str)] = {
             concat!(
                 "(case when i.entity_id in (select fc.entity_id from fcards fc) \
                   then i.entity_id in (select fc.entity_id from fcards fc where fc.sprint_active) \
-                  else ",
+                  when (i.source_id, i.kind) in (select lp.source_id, lp.kind from lp \
+                                                  where lp.field = 'sprint_state') then ",
                 walked_has!("lower(l.value) = 'active'", list_of!("sprint_state")),
                 " end)"
             ),
@@ -757,7 +771,8 @@ pub(crate) const LIVE_ITEM_FIELDS_CARDED: &[(crate::query::FieldKey, &str)] = {
                 "(case when crd.entity_id is not null then crd.sprint_active else \
                   (case when i.entity_id in (select fc.entity_id from fcards fc) \
                   then i.entity_id in (select fc.entity_id from fcards fc where fc.sprint_active) \
-                  else ",
+                  when (i.source_id, i.kind) in (select lp.source_id, lp.kind from lp \
+                                                  where lp.field = 'sprint_state') then ",
                 walked_has!("lower(l.value) = 'active'", list_of!("sprint_state")),
                 " end) end)"
             ),
