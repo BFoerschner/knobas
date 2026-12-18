@@ -1996,7 +1996,8 @@ pub(crate) async fn read_loose(
 /// The rail of source `source_id`'s page `page` (spec #2719, #2735,
 /// [`knobas_source::Source::page_rail`]): one source's rows, read live and
 /// kept nowhere. The shell stacks every source's answer into one tree; the
-/// adapter is asked for its own source alone. `None` is no rail.
+/// adapter is asked for its own source alone. `None` is no rail. The unread
+/// items its counts mean stand beside it, from the mirror ([`super::item_read`]).
 ///
 /// # Errors
 ///
@@ -2013,7 +2014,13 @@ pub async fn page_rail(
     let lent = live
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
-    Ok(lent.source.page_rail(page).await?)
+    let Some(rail) = lent.source.page_rail(page).await? else {
+        return Ok(None);
+    };
+    let source = lent.source.as_ref();
+    Ok(Some(
+        super::item_read::on_rail(pool, source, source_id, page, rail).await,
+    ))
 }
 
 /// The rows of `address`'s table `table` (its `id`, empty for the table
@@ -2146,7 +2153,99 @@ pub async fn page_rail_drawn(
     let lent = live
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
-    Ok(super::page_draw::rail(pool, live.draw_reads(), &lent.source, source_id, page).await)
+    let Some(rail) =
+        super::page_draw::rail(pool, live.draw_reads(), &lent.source, source_id, page).await
+    else {
+        return Ok(None);
+    };
+    let source = lent.source.as_ref();
+    Ok(Some(
+        super::item_read::on_rail(pool, source, source_id, page, rail).await,
+    ))
+}
+
+/// [`page_held`] of a list narrowed to its unread items (the *New* pill,
+/// #3020): drawn from the mirror alone, its kind's records the unread ones
+/// `list` means and every other kind's as ever. `None` where the adapter
+/// draws nothing from the mirror, and the page waits for the source.
+///
+/// # Errors
+///
+/// As [`page_held`].
+pub async fn page_held_unread(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+    list: &super::item_read::UnreadList,
+) -> Result<Option<super::live::ShownView>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    let drawn = super::page_draw::draw_unread(
+        pool,
+        live.draw_reads(),
+        &lent.source,
+        source_id,
+        &address,
+        list,
+    )
+    .await?;
+    let Some((view, at)) = drawn else {
+        return Ok(None);
+    };
+    let view =
+        super::item_read::narrow(pool, lent.source.as_ref(), source_id, list, view, None).await?;
+    let (view, unsynced) = finish(pool, registry, view).await?;
+    Ok(Some(super::live::ShownView {
+        view,
+        held_at: Some(at),
+        unsynced,
+        tree_unkept: None,
+        drawn: true,
+    }))
+}
+
+/// [`page_view`] of a list narrowed to its unread items (#3020): the source
+/// asked as ever, and what it answers held to the unread items `list` means
+/// with the mirror's own draw of them ([`super::item_read::narrow`]). The
+/// answer is held for the address whole, as [`page_view`]'s.
+///
+/// # Errors
+///
+/// As [`page_view`].
+pub async fn page_view_unread(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+    list: &super::item_read::UnreadList,
+) -> Result<Option<knobas_source::view::SourceView>, SourcesError> {
+    let Some(answer) = page_view(pool, secrets, registry, live, source_id, address).await? else {
+        return Ok(None);
+    };
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    let drawn = super::page_draw::draw_unread(
+        pool,
+        live.draw_reads(),
+        &lent.source,
+        source_id,
+        &address,
+        list,
+    )
+    .await?
+    .map(|(view, _)| view);
+    let view = super::item_read::narrow(pool, lent.source.as_ref(), source_id, list, answer, drawn)
+        .await?;
+    Ok(Some(view))
 }
 
 /// What the page draws of `address` on source `source_id` before the

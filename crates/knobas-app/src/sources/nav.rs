@@ -215,7 +215,8 @@ pub struct ToneCount {
 /// adapter that declares tones that count on the nav, its live items in
 /// the mirror counted by the tone their state chip draws, the reader's
 /// tone for a word included, over the page's enabled sources whose switch
-/// is on. Read from the counts the mirror keeps ([`knobas_sync::kind_count`],
+/// is on; of a tone the kind declares can be read, the unread ones (#3020).
+/// Read from the counts the mirror keeps ([`knobas_sync::kind_count`],
 /// #2828), a few rows a kind: no source is asked, and no payload is read.
 ///
 /// # Errors
@@ -264,7 +265,7 @@ pub async fn page_counts(
             for (tone, n) in kind_tones(pool, paths, &sources).await? {
                 if let Some(count) = counts
                     .iter_mut()
-                    .find(|c| Some(c.tone) == tone && paths.nav_counts.contains(&c.tone))
+                    .find(|c| c.tone == tone && paths.nav_counts.contains(&c.tone))
                 {
                     count.count = count.count.saturating_add(n);
                 }
@@ -278,22 +279,32 @@ pub async fn page_counts(
     Ok(answer)
 }
 
-/// `kind`'s live items of `sources` by the tone their state chip draws, from
-/// the mirror's kept counts ([`knobas_sync::kind_count`], #2828), each row
-/// resolved as the rail resolves it
-/// ([`Counted::resolve`](knobas_sync::kind_count::Counted::resolve), #2830).
+/// `paths`' kind's live items of `sources` by the tone their state chip
+/// draws, those in a tone the kind declares can be read counted while unread
+/// (#3020). From the mirror's kept counts ([`knobas_sync::kind_count`],
+/// #2828), each row resolved as the rail resolves it
+/// ([`Counted::resolve`](knobas_sync::kind_count::Counted::resolve), #2830),
+/// and the marks ([`knobas_sync::item_read::unread_counts`]).
 async fn kind_tones(
     pool: &PgPool,
     paths: &knobas_source::KindPaths,
     sources: &[&str],
-) -> Result<Vec<(Option<knobas_source::Tone>, u32)>, sqlx::Error> {
-    let by = knobas_sync::kind_count::paths_of(Some(paths));
-    let rows = knobas_sync::kind_count::read(pool, sources, &paths.kind, &by).await?;
-    Ok(rows
-        .iter()
-        .map(|row| {
-            let tone = row.resolve(Some(paths)).tone;
-            (tone, u32::try_from(row.items).unwrap_or(u32::MAX))
-        })
-        .collect())
+) -> Result<Vec<(knobas_source::Tone, u32)>, sqlx::Error> {
+    let number = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+    let unread = |tone: &knobas_source::Tone| paths.unread.contains(tone);
+    let mut tones = Vec::new();
+    if !paths.nav_counts.iter().all(unread) {
+        let by = knobas_sync::kind_count::paths_of(Some(paths));
+        let rows = knobas_sync::kind_count::read(pool, sources, &paths.kind, &by).await?;
+        tones.extend(rows.iter().filter_map(|row| {
+            let tone = row.resolve(Some(paths)).tone.filter(|tone| !unread(tone))?;
+            Some((tone, number(row.items)))
+        }));
+    }
+    let rows = knobas_sync::item_read::unread_counts(pool, sources, paths).await?;
+    tones.extend(
+        rows.into_iter()
+            .filter_map(|row| Some((row.of.tone?, number(row.unread)))),
+    );
+    Ok(tones)
 }

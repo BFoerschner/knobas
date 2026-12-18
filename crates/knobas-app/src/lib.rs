@@ -1258,6 +1258,13 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // A call tree's branch, read when the reader opens it (#2982),
         // appended at the foot (§10.8).
         commands::sources::page_branch,
+        // The marks on an adapter page's items (#3020), appended at the foot
+        // (§10.8).
+        commands::entity::mark_items_read,
+        commands::entity::mark_items_unread,
+        commands::entity::mark_item_opened,
+        commands::entity::unread_items,
+        commands::entity::page_unread,
     ]
 }
 

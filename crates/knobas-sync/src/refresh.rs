@@ -28,8 +28,11 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 use crate::scheduler::SchedulerDeps;
 use crate::{
-    Declared, PerItem, PgSink, SyncError, check_source_id, hold_accepted, keep_hold,
-    kind_count::Shares, live_per_kind, per_item_work, role_check, would_hold,
+    Declared, PerItem, PgSink, SyncError, check_source_id, hold_accepted,
+    item_read::{self, Wrote},
+    keep_hold,
+    kind_count::Shares,
+    live_per_kind, per_item_work, role_check, would_hold,
 };
 
 /// What a refresh did.
@@ -318,6 +321,7 @@ async fn refresh_locked(
         Some(payload) => source.refresh_with_payload(entity, payload).await?,
         None => source.refresh(entity).await?,
     };
+    let walked = matches!(answer, RefreshAnswer::NotOffered);
     let outcome = match answer {
         RefreshAnswer::NotOffered => {
             // The read of the item with what stands under it (ADR-0047),
@@ -456,6 +460,14 @@ async fn refresh_locked(
         Some(entity),
     )
     .await?;
+    // The marks last (#3020): of this one item, or of all a walk may have
+    // written.
+    let wrote = if walked {
+        Wrote::Run { full: false }
+    } else {
+        Wrote::Item(entity)
+    };
+    item_read::settle(tx, source_id, wrote).await?;
     Ok(outcome)
 }
 
@@ -520,6 +532,7 @@ pub async fn write_direct(
             Some(&entity),
         )
         .await?;
+        item_read::settle(&mut tx, &source_id, Wrote::Item(&entity)).await?;
         Ok::<(), SyncError>(())
     }
     .await;

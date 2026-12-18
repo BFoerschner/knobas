@@ -4716,6 +4716,7 @@ mod tests {
                         },
                     ),
                 }],
+                ..crate::page::PageRail::default()
             })
         }
     }
@@ -6741,6 +6742,7 @@ mod tests {
                             tone: crate::Tone::Err,
                         }),
                     }],
+                    ..crate::page::PageRail::default()
                 }));
             }
             let scoped = self.behavior == Behavior::DrawsAFormNamedAlikeOnARailRowsTab;

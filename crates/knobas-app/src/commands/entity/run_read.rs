@@ -317,3 +317,179 @@ pub fn leave_builds_at_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         Err(_) => tracing::warn!("the quit gave up leaving Builds after a second"),
     }
 }
+
+// -- The items of an adapter's page (#3020, ADR-0073) ---------------------------
+
+use crate::sources::item_read::{self, ItemMarkScope, ItemMarks};
+
+/// The activity line a mark on an adapter's items writes: one a press.
+async fn record_item_mark(
+    pool: &PgPool,
+    verb: &str,
+    items: &[String],
+) -> Result<knobas_core::activity::ActivityRow, IpcError> {
+    let entity = match items {
+        [one] => EntityRef::parse(one).ok(),
+        _ => None,
+    };
+    knobas_core::activity::record(
+        pool,
+        "user",
+        verb,
+        entity.as_ref(),
+        serde_json::json!({ "items": items.len() }),
+    )
+    .await
+    .map_err(IpcError::internal)
+}
+
+/// [`mark_items_read`] without the app handle: the write and its line.
+///
+/// # Errors
+///
+/// As [`mark_items_read`].
+pub async fn mark_items_read_inner(
+    pool: &PgPool,
+    registry: &dyn knobas_sync::scheduler::AdapterRegistry,
+    scope: &ItemMarkScope,
+) -> Result<(ItemMarks, Option<knobas_core::activity::ActivityRow>), IpcError> {
+    let written = item_read::mark(pool, registry, scope)
+        .await
+        .map_err(IpcError::internal)?;
+    let line = if written.items.is_empty() {
+        None
+    } else {
+        Some(record_item_mark(pool, "marked read", &written.items).await?)
+    };
+    Ok((written, line))
+}
+
+/// Mark the unread items of an adapter's page that `scope` covers as read
+/// (#3020, ADR-0073): items by id, those under some parents, a source's, or
+/// every source's of a page. Nothing is sent to a source. Answers the marks
+/// it wrote and their instant, which is what *Undo* hands back to
+/// [`mark_items_unread`].
+///
+/// # Errors
+///
+/// [`NotReady`](crate::IpcErrorCode::NotReady) while the database is coming
+/// up, [`Internal`](crate::IpcErrorCode::Internal) for a query failure.
+#[tauri::command]
+pub async fn mark_items_read<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    lifecycle: State<'_, Lifecycle>,
+    scope: ItemMarkScope,
+) -> Result<ItemMarks, IpcError> {
+    let pool = lifecycle.pool()?;
+    let (written, line) = mark_items_read_inner(&pool, lifecycle.registry(), &scope).await?;
+    if let Some(line) = line {
+        crate::events::emit(&app, None, crate::events::ACTIVITY_NEW, &line);
+    }
+    Ok(written)
+}
+
+/// [`mark_items_unread`] without the app handle.
+///
+/// # Errors
+///
+/// As [`mark_items_unread`].
+pub async fn mark_items_unread_inner(
+    pool: &PgPool,
+    items: &[String],
+    at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<(Vec<String>, Option<knobas_core::activity::ActivityRow>), IpcError> {
+    let gone = knobas_sync::item_read::unmark(pool, items, at)
+        .await
+        .map_err(IpcError::internal)?;
+    let line = if gone.is_empty() {
+        None
+    } else {
+        Some(record_item_mark(pool, "marked unread", &gone).await?)
+    };
+    Ok((gone, line))
+}
+
+/// Mark items of an adapter's page unread: their marks go. With `at`, the
+/// instant [`mark_items_read`] answered, it is that press's *Undo*: a mark
+/// that went since, because its item failed anew, stays gone, and one the
+/// reader wrote since stays. Answers the ids that had a mark.
+///
+/// # Errors
+///
+/// [`NotReady`](crate::IpcErrorCode::NotReady) while the database is coming
+/// up, [`Internal`](crate::IpcErrorCode::Internal) for a query failure.
+#[tauri::command]
+pub async fn mark_items_unread<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    lifecycle: State<'_, Lifecycle>,
+    items: Vec<String>,
+    at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<Vec<String>, IpcError> {
+    let pool = lifecycle.pool()?;
+    let (gone, line) = mark_items_unread_inner(&pool, &items, at).await?;
+    if let Some(line) = line {
+        crate::events::emit(&app, None, crate::events::ACTIVITY_NEW, &line);
+    }
+    Ok(gone)
+}
+
+/// The reader opened `address` on source `source_id`'s page: the item it
+/// shows is read, if it was unread. Answers its id where a mark was written,
+/// and then the window reads its counts again. It writes no activity line, as
+/// [`mark_run_opened`].
+///
+/// # Errors
+///
+/// [`NotReady`](crate::IpcErrorCode::NotReady) while the database is coming
+/// up, [`Internal`](crate::IpcErrorCode::Internal) for a query failure.
+#[tauri::command]
+pub async fn mark_item_opened(
+    lifecycle: State<'_, Lifecycle>,
+    source_id: String,
+    address: knobas_source::page::PageAddress,
+) -> Result<Option<String>, IpcError> {
+    let pool = lifecycle.pool()?;
+    item_read::opened(&pool, lifecycle.registry(), &source_id, &address)
+        .await
+        .map_err(IpcError::internal)
+}
+
+/// Which of `items` of source `source_id` are unread (#3020): the dots of a
+/// list on its page.
+///
+/// # Errors
+///
+/// [`NotReady`](crate::IpcErrorCode::NotReady) while the database is coming
+/// up, [`Internal`](crate::IpcErrorCode::Internal) for a query failure.
+#[tauri::command]
+pub async fn unread_items(
+    lifecycle: State<'_, Lifecycle>,
+    source_id: String,
+    items: Vec<String>,
+) -> Result<Vec<String>, IpcError> {
+    let pool = lifecycle.pool()?;
+    item_read::unread_of(&pool, lifecycle.registry(), &source_id, &items)
+        .await
+        .map_err(IpcError::internal)
+}
+
+/// The unread items of page `page` on source `source_id`, by kind, tone and
+/// parent (#3020): what stands beside its rail
+/// ([`PageRail::unread`](knobas_source::page::PageRail::unread)), read again
+/// after a mark without drawing the rail again.
+///
+/// # Errors
+///
+/// [`NotReady`](crate::IpcErrorCode::NotReady) while the database is coming
+/// up, [`Internal`](crate::IpcErrorCode::Internal) for a query failure.
+#[tauri::command]
+pub async fn page_unread(
+    lifecycle: State<'_, Lifecycle>,
+    source_id: String,
+    page: String,
+) -> Result<Vec<knobas_source::page::UnreadCount>, IpcError> {
+    let pool = lifecycle.pool()?;
+    item_read::page_unread(&pool, lifecycle.registry(), &source_id, &page)
+        .await
+        .map_err(IpcError::internal)
+}

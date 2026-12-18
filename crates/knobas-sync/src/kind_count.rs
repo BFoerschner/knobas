@@ -205,8 +205,27 @@ async fn count(
     Ok(counted)
 }
 
+/// The stored form of a row's values ([`stored`]) read by a statement whose
+/// item is `i` and whose paths are bound from `$3` on, `candidates` of them.
+pub(crate) fn held(candidates: usize) -> String {
+    let each = (0..candidates)
+        .map(|n| {
+            let at = format!("i.payload #> ${}::text[]", n + 3);
+            format!("case when {at} is null then null else jsonb_build_array({at}) end")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("jsonb_build_array({each})")
+}
+
+/// The hash that stands for a row's stored values `vals` (an SQL
+/// expression): equal values hash alike, however a number in them is written.
+pub(crate) fn hash_of(vals: &str) -> String {
+    format!("jsonb_hash_extended({vals}, 0::bigint)")
+}
+
 /// A row's values as stored: `null` for none, `[value]` for a value.
-fn stored(vals: &[Option<serde_json::Value>]) -> serde_json::Value {
+pub(crate) fn stored(vals: &[Option<serde_json::Value>]) -> serde_json::Value {
     serde_json::Value::Array(
         vals.iter()
             .map(|val| match val {
@@ -236,7 +255,7 @@ fn unstored(vals: serde_json::Value) -> Option<Vec<Option<serde_json::Value>>> {
 /// form, in a space of its own, never the run's lock. A run holds this one
 /// from its first batch to its commit, so a read only tries it
 /// ([`try_lock`], [`read`]).
-async fn lock(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
+pub(crate) async fn lock(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
     sqlx::query("select pg_advisory_xact_lock(hashtext('sync.kind_count'), hashtext($1))")
         .bind(source_id)
         .execute(conn)
@@ -245,7 +264,10 @@ async fn lock(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Erro
 }
 
 /// [`lock`] if no one holds it, and whether it was taken.
-async fn try_lock(conn: &mut PgConnection, source_id: &str) -> Result<bool, sqlx::Error> {
+pub(crate) async fn try_lock(
+    conn: &mut PgConnection,
+    source_id: &str,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "select pg_try_advisory_xact_lock(hashtext('sync.kind_count'), hashtext($1))",
     )
@@ -334,8 +356,21 @@ pub async fn count_ahead(
     if missing(&marks(&mut *conn, source_id).await?).is_empty() {
         return Ok(());
     }
-    // The run's own lock (`run_locked`), so no other run, refresh or expiry
-    // of the source moves the counts while they are made.
+    hold_for_run(&mut *conn, source_id).await?;
+    for (kind, paths) in missing(&marks(&mut *conn, source_id).await?) {
+        store(&mut *conn, source_id, &kind, &paths).await?;
+    }
+    Ok(())
+}
+
+/// The locks a run counts ahead under, until the transaction ends: the run's
+/// own (`run_locked`), so no other run, refresh or expiry of the source moves
+/// the counts while they are made; the one a read waits on ([`wait_ahead`]);
+/// and the counts' ([`lock`]).
+pub(crate) async fn hold_for_run(
+    conn: &mut PgConnection,
+    source_id: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query("select pg_advisory_xact_lock(hashtext($1::text))")
         .bind(source_id)
         .execute(&mut *conn)
@@ -344,11 +379,7 @@ pub async fn count_ahead(
         .bind(source_id)
         .execute(&mut *conn)
         .await?;
-    lock(&mut *conn, source_id).await?;
-    for (kind, paths) in missing(&marks(&mut *conn, source_id).await?) {
-        store(&mut *conn, source_id, &kind, &paths).await?;
-    }
-    Ok(())
+    lock(conn, source_id).await
 }
 
 /// Count `kind` of `source_id` by `paths` and store it in place of its last
@@ -435,6 +466,23 @@ pub async fn read(
     kind: &str,
     paths: &[Vec<String>],
 ) -> Result<Vec<Counted>, sqlx::Error> {
+    let rows = read_marked(pool, sources, kind, paths).await?;
+    Ok(rows.into_iter().map(|(row, _)| row).collect())
+}
+
+/// [`read`], each row with how many of its items carry a mark that reads
+/// them (`knobas.item_read`, #3020), in one statement, so a run's commit in
+/// between never sets the two apart. A row counted past a run says none.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn read_marked(
+    pool: &PgPool,
+    sources: &[&str],
+    kind: &str,
+    paths: &[Vec<String>],
+) -> Result<Vec<(Counted, u64)>, sqlx::Error> {
     if sources.is_empty() {
         return Ok(Vec::new());
     }
@@ -481,7 +529,8 @@ pub async fn read(
                 count(&mut tx, source_id, kind, paths, None)
                     .await?
                     .into_iter()
-                    .filter(|row| row.items > 0),
+                    .filter(|row| row.items > 0)
+                    .map(|row| (row, 0)),
             );
             tx.commit().await?;
             continue;
@@ -497,12 +546,18 @@ pub async fn read(
     }
     // Only rows stored under these paths: a reader of other paths may have
     // counted the kind again since the check above.
-    let rows: Vec<(serde_json::Value, i64)> = sqlx::query_as(
-        "select c.vals, c.items
+    let rows: Vec<(serde_json::Value, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "select c.vals, c.items, coalesce(m.items, 0)
            from sync.kind_count c
            join sync.kind_count_paths p on p.source_id = c.source_id and p.kind = c.kind
+           left join (select r.source_id, r.vals, count(*) as items
+                        from knobas.item_read r
+                       where r.kind = $1 and r.source_id = any($2)
+                       group by r.source_id, r.vals) m
+             on m.source_id = c.source_id and m.vals = {}
           where c.kind = $1 and c.source_id = any($2) and p.paths = $3",
-    )
+        hash_of("c.vals")
+    )))
     .bind(kind)
     .bind(&stored_for)
     .bind(&want)
@@ -510,12 +565,13 @@ pub async fn read(
     .await?;
     answer.extend(
         rows.into_iter()
-            .filter(|(_, items)| *items > 0)
-            .filter_map(|(vals, items)| {
-                Some(Counted {
+            .filter(|(_, items, _)| *items > 0)
+            .filter_map(|(vals, items, marked)| {
+                let row = Counted {
                     vals: unstored(vals)?,
                     items: u64::try_from(items).ok()?,
-                })
+                };
+                Some((row, u64::try_from(marked).ok()?))
             }),
     );
     Ok(answer)
@@ -537,7 +593,8 @@ pub async fn recount_in(conn: &mut PgConnection, source_id: &str) -> Result<(), 
     Ok(())
 }
 
-/// [`recount_in`] in a transaction of its own.
+/// [`recount_in`] in a transaction of its own, with the items that can be
+/// read ([`crate::item_read`]) read again too.
 ///
 /// # Errors
 ///
@@ -545,6 +602,7 @@ pub async fn recount_in(conn: &mut PgConnection, source_id: &str) -> Result<(), 
 pub async fn recount(pool: &PgPool, source_id: &str) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     recount_in(&mut tx, source_id).await?;
+    crate::item_read::refill(&mut tx, source_id).await?;
     tx.commit().await
 }
 
@@ -579,6 +637,9 @@ impl Shares {
         source_id: &str,
         ids: &[String],
     ) -> Result<(), sqlx::Error> {
+        // What can be read of them moves too, whether or not a count does: a
+        // run that failed again holds the same values and another finish.
+        crate::item_read::moved(&mut *conn, source_id, ids).await?;
         let mut moved = tally(&mut *conn, source_id, &self.marks, ids).await?;
         for (key, n) in self.before {
             *moved.entry(key).or_default() -= n;

@@ -269,6 +269,9 @@ pub async fn installed_pages<R: tauri::Runtime>(
 /// the guest call ends and sends no further request, and the read answers
 /// [`Conflict`](crate::IpcErrorCode::Conflict). Without a name it runs in
 /// place, as before.
+///
+/// `unread` (optional, additive; #3020): the list narrowed to its unread
+/// items, the *New* pill ([`crud::page_view_unread`]).
 #[tauri::command]
 pub async fn page_view<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -276,10 +279,19 @@ pub async fn page_view<R: tauri::Runtime>(
     address: knobas_source::page::PageAddress,
     behind: Option<bool>,
     read: Option<String>,
+    unread: Option<crate::sources::item_read::UnreadList>,
 ) -> Result<Option<knobas_source::view::SourceView>, IpcError> {
     page_read(&app, source_id, behind, read, |on, source_id| async move {
         let (pool, secrets, registry, live) = on;
-        crud::page_view(&pool, &secrets, &registry, &live, &source_id, &address).await
+        match unread {
+            Some(list) => {
+                crud::page_view_unread(
+                    &pool, &secrets, &registry, &live, &source_id, &address, &list,
+                )
+                .await
+            }
+            None => crud::page_view(&pool, &secrets, &registry, &live, &source_id, &address).await,
+        }
     })
     .await
 }
@@ -970,6 +982,10 @@ pub async fn page_rail_drawn<R: tauri::Runtime>(
 /// read; `None` where none is held. Asks the source nothing: the page draws
 /// it at once and reads [`page_view`] behind it.
 ///
+/// `unread` (optional, additive; #3020): the list narrowed to its unread
+/// items, the *New* pill, which is drawn from the mirror and never from a held
+/// answer ([`crud::page_held_unread`]).
+///
 /// # Errors
 ///
 /// `not_found` for a source id no source is configured under; the build's
@@ -980,17 +996,17 @@ pub async fn page_held<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
     address: knobas_source::page::PageAddress,
+    unread: Option<crate::sources::item_read::UnreadList>,
 ) -> Result<Option<crate::sources::live::ShownView>, IpcError> {
     let state = crate::sources::state(&app)?;
-    crud::page_held(
-        &state.pool,
-        &state.secrets,
-        &state.registry,
-        &state.live,
-        &source_id,
-        &address,
-    )
-    .await
+    let (pool, secrets) = (&state.pool, &state.secrets);
+    let (registry, live) = (&state.registry, &state.live);
+    match &unread {
+        Some(list) => {
+            crud::page_held_unread(pool, secrets, registry, live, &source_id, &address, list).await
+        }
+        None => crud::page_held(pool, secrets, registry, live, &source_id, &address).await,
+    }
     .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 

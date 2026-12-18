@@ -15,6 +15,7 @@ pub mod follow_run;
 pub mod held;
 pub mod install;
 pub mod installed;
+pub mod item_read;
 pub mod keeps;
 pub mod live;
 pub mod look_again;
