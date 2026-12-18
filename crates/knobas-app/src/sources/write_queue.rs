@@ -1188,7 +1188,8 @@ pub(crate) struct FollowLandings {
 /// How many landed writes of each source are still being followed: counted up
 /// by [`FollowLandings::write_landed`] **inside the flush that sent the
 /// write**, before the flush returns, and down when that write's
-/// [`after_landing`] ends (or never starts, once the quit has begun). So a
+/// [`after_landing`] ends (or never starts, once the quit has begun). A run a
+/// direct write stopped counts too, until it has run again ([`followed`]). So a
 /// caller whose send has just returned finds its own write counted, with no
 /// moment between the two in which it is not.
 #[derive(Clone, Default)]
@@ -1240,8 +1241,16 @@ impl Following {
     }
 }
 
+/// Count the run of `source` a direct write stopped as a follow-up until the
+/// answer drops (#2908): it may be the run after a queued write, whose caller
+/// waits for what that run brings in and must not read the mirror before it
+/// has run again.
+pub(super) fn followed(scheduler: &Scheduler, source: &str) -> Option<Followed> {
+    Following::of(scheduler).map(|following| following.count(source))
+}
+
 /// One landed write being followed; counted down when dropped.
-struct Followed {
+pub(super) struct Followed {
     following: Following,
     source: String,
 }

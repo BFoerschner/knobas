@@ -37,17 +37,26 @@ pub(crate) async fn ahead_of_a_run<W: Future>(
         done = &mut work => return done,
         stopped = stop_once_waiting(scheduler, source_id, write) => stopped,
     };
+    let again = stopped && write == LandedWrite::Direct;
+    // Counted before the stopped run's ending can reach whoever waits on it.
+    let followed = again
+        .then(|| super::write_queue::followed(scheduler, source_id))
+        .flatten();
     let done = work.await;
-    if stopped && write == LandedWrite::Direct {
-        start_again(scheduler, source_id);
+    if again {
+        start_again(scheduler, source_id, followed);
     }
     done
 }
 
 /// Start the run of `source_id` a direct write stopped again, which nobody
 /// waits for: as the run after a queued write, so it may stand aside in turn
-/// and a source synced by hand gets none.
-fn start_again(scheduler: &Scheduler, source_id: &str) {
+/// and a source synced by hand gets none. `followed` is let go once it ended.
+fn start_again(
+    scheduler: &Scheduler,
+    source_id: &str,
+    followed: Option<super::write_queue::Followed>,
+) {
     let (again, source) = (scheduler.clone(), source_id.to_owned());
     scheduler.background().spawn(async move {
         if let Err(error) = again.sync_after_write(&source).await {
@@ -57,6 +66,7 @@ fn start_again(scheduler: &Scheduler, source_id: &str) {
                 "the run a direct write stopped could not be started again"
             );
         }
+        drop(followed);
     });
 }
 

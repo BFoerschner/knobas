@@ -297,14 +297,12 @@ pub(crate) async fn read(
                         answer: EffectAnswer::LeftOut,
                     };
                 }
-                let source = entity
-                    .split_once(':')
-                    .map_or_else(String::new, |(source, _)| source.to_owned());
+                let source = source_of(&entity);
                 // As the item's read-back: once this read waits on a run that may
                 // stand aside, that run is stopped (ADR-0031 as amended 2026-11-24).
                 let outcome = super::stand_aside::ahead_of_a_run(
                     scheduler,
-                    &source,
+                    source,
                     LandedWrite::Queued(write.id),
                     super::refresh::refresh(
                         scheduler,

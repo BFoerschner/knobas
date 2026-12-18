@@ -2256,9 +2256,10 @@ impl Scheduler {
     ///
     /// [`trigger`](Self::trigger) starts or joins a run and answers straight
     /// away, and a run it joins may have begun before the write. So every
-    /// landed write is followed by this rather than by a trigger (#2094):
+    /// landed queued write is followed by this rather than by a trigger (#2094):
     /// `knobas-app`'s `sources::write_queue::after_landing` asks for it, on a
-    /// task nobody waits on.
+    /// task nobody waits on. No run follows a direct write; one that stopped a
+    /// run asks for this to start it again (`sources::stand_aside`, #2908).
     ///
     /// A caller that is about to *look for what its write created* waits for
     /// it too, and the reason is `start_work::queue::Queue::refresh`'s
@@ -2375,19 +2376,6 @@ impl Scheduler {
     /// within max(10 min, twice its interval), which a stream of writes
     /// would otherwise never let sync.
     pub async fn stand_aside(&self, source_id: &str, write: LandedWrite) -> bool {
-        let aside = {
-            let claims = self.inner.claims.lock().await;
-            // The entry outlives its run (ADR-0005): only a run still going is
-            // stopped. `attach(None)` asks without enrolling anyone.
-            claims
-                .runs
-                .get(source_id)
-                .filter(|entry| entry.watchers.attach(None) == Attach::Joined)
-                .and_then(|entry| entry.aside.clone())
-        };
-        let Some(aside) = aside else {
-            return false;
-        };
         let may: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
             "select c.cursor is not null
                     and coalesce(max(r.finished_at) > now() - make_interval(
@@ -2405,6 +2393,20 @@ impl Scheduler {
         if !matches!(may, Ok(Some(true))) {
             return false;
         }
+        // Looked up and stopped under one hold of the claims: a person who
+        // joins the run takes its leave away under the same lock, so a run
+        // they joined is never stopped (#2908).
+        let claims = self.inner.claims.lock().await;
+        // The entry outlives its run (ADR-0005): only a run still going is
+        // stopped. `attach(None)` asks without enrolling anyone.
+        let Some(aside) = claims
+            .runs
+            .get(source_id)
+            .filter(|entry| entry.watchers.attach(None) == Attach::Joined)
+            .and_then(|entry| entry.aside.as_ref())
+        else {
+            return false;
+        };
         let mut stopped_for = aside
             .write
             .lock()
@@ -2437,7 +2439,7 @@ impl Scheduler {
             done: std::sync::Mutex::new(Some(done)),
         });
         // The run after a write may stand aside for the next write's
-        // read-back, as a scheduled one may: create-then-merge would
+        // item, as a scheduled one may: create-then-merge would
         // otherwise wait out the create's whole run (the pr-state fix).
         let triggered = self
             .inner
@@ -2905,8 +2907,8 @@ impl Inner {
     }
 
     /// Start or join a run of `source_id`. `may_stand_aside`: the run may be
-    /// stopped for a landed write's read-back (the ticker's, and the run
-    /// after a write); a caller that may not, joining a run that may, takes
+    /// stopped for a landed write's item (the ticker's, and the run after a
+    /// write); a caller that may not, joining a run that may, takes
     /// that leave away. A first sync and a backfill never stand aside.
     async fn trigger_as(
         self: &Arc<Self>,

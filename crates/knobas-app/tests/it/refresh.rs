@@ -1016,6 +1016,90 @@ async fn a_direct_write_waits_for_a_run_a_person_pressed() {
     f.state.scheduler.shutdown().await;
 }
 
+/// **Whoever waits for a queued write's follow-up waits for the run started
+/// again** (#2908). The comment's follow-up run is in flight when the direct
+/// write stops it: start-work, waiting to look for what its write made, is
+/// not let go on that run's ending, which brought nothing in, but on the
+/// ending of the run in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_waiting_for_a_follow_up_waits_for_the_run_started_again() {
+    use knobas_app::start_work::Steps as _;
+    let f = fixture("direct_stops_a_follow_up").await;
+    mirrored(&f).await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+    let id = write_queue::submit_in_background(&f.state, comment())
+        .await
+        .expect("queued")
+        .id;
+    assert_eq!(settled(&f.state, id).await, WriteState::Sent);
+    until("the follow-up run holds the lock", || async {
+        f.remote.syncs_entered.load(Ordering::SeqCst) > entered
+    })
+    .await;
+
+    let steps = knobas_app::start_work::queue::Queue { state: &f.state };
+    let waiting = steps.refresh(SOURCE);
+    tokio::pin!(waiting);
+    tokio::select! {
+        biased;
+        () = &mut waiting => panic!("let go with the follow-up run at the door"),
+        _ = retitled(&f) => {}
+    }
+    tokio::select! {
+        biased;
+        () = &mut waiting => panic!("let go on the stopped run's ending"),
+        () = async {
+            until("the stopped run is started again", || async {
+                f.remote.syncs_entered.load(Ordering::SeqCst) > entered + 1
+            })
+            .await;
+            // The comment's own follow-up is over by now, or within this.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        } => {}
+    }
+    f.open_the_door();
+    tokio::time::timeout(PATIENCE, waiting)
+        .await
+        .expect("let go once the run in its place ended");
+    f.state.scheduler.shutdown().await;
+}
+
+/// One write stops a run: of two that ask at once, one is told it did, and
+/// the run's row speaks of that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_writes_one_stops_the_run_and_its_row_speaks_of_that_one() {
+    use knobas_sync::run_log::{LandedWrite, RunResult};
+    let f = fixture("one_write_stops_a_run").await;
+    mirrored(&f).await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+    a_run_of_its_own(&f, knobas_sync::SyncTrigger::Schedule).await;
+    until("the scheduled run holds the lock", || async {
+        f.remote.syncs_entered.load(Ordering::SeqCst) > entered
+    })
+    .await;
+    let before = finished_runs(&f.state.pool, SOURCE).await;
+    let queued = LandedWrite::Queued(7);
+    let (direct_did, queued_did) = tokio::join!(
+        f.state.scheduler.stand_aside(SOURCE, LandedWrite::Direct),
+        f.state.scheduler.stand_aside(SOURCE, queued),
+    );
+    assert_ne!(direct_did, queued_did, "exactly one stopped it");
+    until("the stopped run's row ends", || async {
+        finished_runs(&f.state.pool, SOURCE).await > before
+    })
+    .await;
+    let stopper = if direct_did {
+        LandedWrite::Direct
+    } else {
+        queued
+    };
+    assert_eq!(
+        runs(&f.state.pool).await.pop().and_then(|(_, error)| error),
+        RunResult::stood_aside(stopper).error
+    );
+    f.state.scheduler.shutdown().await;
+}
+
 /// Whether anyone waits for an advisory lock of this database.
 pub(crate) async fn lock_awaited(pool: &sqlx::PgPool) -> bool {
     sqlx::query_scalar(
