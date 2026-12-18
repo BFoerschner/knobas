@@ -405,8 +405,9 @@ function missingLine(file: string, markup: string, add: (v: Violation) => void):
     }
   }
   const outside = blocks.reduce((rest, block) => rest.replace(block, ""), markup);
-  for (const [tag] of outside.matchAll(/<[a-z]+\b[^>]*\btf-dwhy\b[^>]*>/g)) {
-    if (tag !== '<p class="tf-dwhy" role="status">') add({ rule: "m", file, key: tag, detail: 'the missing line has one markup, `<p class="tf-dwhy" role="status">`' });
+  for (const open of outside.matchAll(/<[a-z]+\b/g)) {
+    const tag = outside.slice(open.index, tagEnd(outside, open.index) + 1);
+    if (/\btf-dwhy\b/.test(tag) && tag !== '<p class="tf-dwhy" role="status">') add({ rule: "m", file, key: tag, detail: 'the missing line has one markup, `<p class="tf-dwhy" role="status">`' });
   }
 }
 
@@ -705,6 +706,7 @@ test("(m) a hand-drawn missing line in a dialog, a second markup and *(needed)* 
   };
   m(dialog('<p class="tf-dwhy" role="status">Name it first.</p><button class="tf-btn tf-primary">Add</button>'));
   m('<span class="tf-dwhy">Name it first.</span>');
+  m('<p onclick={() => go()} class="tf-dwhy">Name it first.</p>');
   m("<label>Name (needed)</label>");
   expect(rulesFor("lib/x/Y.svelte", '<p class="tf-dwhy" role="status">Name it first.</p>')).toEqual([]);
   expect(rulesFor("lib/tf/settings/TfDialog.svelte", dialog('<p class="tf-dwhy" role="status">{why}</p>'))).toEqual([]);
