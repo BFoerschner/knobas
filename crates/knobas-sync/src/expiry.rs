@@ -469,6 +469,11 @@ const ORPHANED: &str = concat!(
 /// The live items of kind `$2` at source `$1` whose parent is among `$3`, the
 /// parents the run refused, and not live in the mirror, and which are not
 /// exempt themselves: [`ORPHANED`], for a parent that left no tombstone.
+///
+/// The item is joined by its id alone. Its source and kind are the stored
+/// row's, read at this very `changed_at`. Asked of the item as well, they had
+/// Postgres expect one row of a kind it has no statistics of yet, and read
+/// the whole of `gone` again for each item there was: 100,000 times 100,000.
 const UNDER_REFUSED: &str = concat!(
     "with gone as materialized (
        select l.entity_id as id, l.read_at
@@ -480,8 +485,7 @@ const UNDER_REFUSED: &str = concat!(
                            where p.id = l.parent_id and p.deleted_at is null))
      select gone.id
        from gone
-       join sync.item i on i.entity_id = gone.id and i.source_id = $1 and i.kind = $2
-                       and i.changed_at = gone.read_at
+       join sync.item i on i.entity_id = gone.id and i.changed_at = gone.read_at
       where not ",
     exempt!("gone.id")
 );
