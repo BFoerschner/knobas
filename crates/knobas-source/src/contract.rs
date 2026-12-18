@@ -1087,6 +1087,12 @@ where
     //     `rail_draw` draws from the records alone. The counts add only what
     //     the records cannot say: every item past the newest 1,000 of a kind.
     check_rail_counts(&*s, &d, &sink.0);
+    // 55. A list drawn handed the mirror's counts (#3060, interface 1.20.0):
+    //     for each page that `draws` kinds, its list address (the page's
+    //     own, no path, no view state), handed the same records and counts
+    //     as clause 42, `page_draw_with_counts` draws what `page_draw` draws
+    //     from the records alone.
+    check_page_counts(&*s, &d, &sink.0);
 }
 
 /// What a walk of a source's pages read ([`walk_page_views`]): every address
@@ -1499,6 +1505,38 @@ fn check_rail_counts(
             s.rail_draw(&claim.role, &records),
             "clause 42: rail_draw_with_counts of page {:?}, handed the counts of the records it \
              is handed, must draw what rail_draw draws from those records",
+            claim.role
+        );
+    }
+}
+
+/// Clause 55: handed the counts of the records it is handed, a page's list
+/// drawn with counts is the list drawn from the records alone.
+fn check_page_counts(
+    s: &dyn crate::Source,
+    d: &crate::SourceDescriptor,
+    items: &[crate::SyncItem],
+) {
+    for claim in &d.roles {
+        let Some(page) = claim.page.as_ref().filter(|page| !page.draws.is_empty()) else {
+            continue;
+        };
+        let records: Vec<crate::page::PageRecord> = items
+            .iter()
+            .filter(|item| !item.deleted && page.draws.contains(&item.kind))
+            .map(|item| crate::page::PageRecord {
+                id: item.entity.to_string(),
+                kind: item.kind.clone(),
+                payload: item.payload.clone(),
+            })
+            .collect();
+        let counts = crate::page::RecordCount::of(&d.id, &page.draws, &records, &d.payload_paths);
+        let address = crate::page::PageAddress::new(&claim.role, "");
+        assert_eq!(
+            s.page_draw_with_counts(&address, &records, &counts),
+            s.page_draw(&address, &records),
+            "clause 55: page_draw_with_counts of page {:?}'s list, handed the counts of the \
+             records it is handed, must draw what page_draw draws from those records",
             claim.role
         );
     }
@@ -4513,6 +4551,10 @@ mod tests {
         /// The same, but its rail drawn with counts counts one more ticket
         /// than the counts of the records it is handed say (#2826).
         DrawsItsRailWithCountsUnlikeItsRecords,
+        /// The same as `DrawsItsRailWithCounts`, but its list drawn with
+        /// counts counts one more ticket than the counts of the records it
+        /// is handed say (#3060).
+        DrawsItsListWithCountsUnlikeItsRecords,
         /// Reads nothing by id and walks its item with what stands under it
         /// (ADR-0047), finding nothing on a source nothing changed: the
         /// conforming case of the walk.
@@ -4542,15 +4584,47 @@ mod tests {
             }
         }
 
+        /// Whether this adapter's page draws its tickets from the mirror
+        /// (#2826, #3060).
+        fn draws_tickets(&self) -> bool {
+            matches!(
+                self.behavior,
+                Behavior::DrawsItsRailWithCounts
+                    | Behavior::DrawsItsRailWithCountsUnlikeItsRecords
+                    | Behavior::DrawsItsListWithCountsUnlikeItsRecords
+            )
+        }
+
+        /// The list of page `page` of the adapters that draw theirs (#3060):
+        /// one line saying `n` tickets; `None` for every other adapter or
+        /// page, and for an address with a path.
+        fn ticket_list(
+            &self,
+            address: &crate::page::PageAddress,
+            n: u64,
+        ) -> Option<crate::view::SourceView> {
+            use crate::view::{Block, SourceView, ViewSection};
+            (self.draws_tickets() && address.page == "test:thing" && address.path.is_empty()).then(
+                || {
+                    SourceView::new(vec![ViewSection {
+                        id: "list".into(),
+                        title: "Tickets".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![Block::Text {
+                            text: format!("{n} tickets"),
+                            markdown: false,
+                        }],
+                    }])
+                },
+            )
+        }
+
         /// The rail of page `page` of the adapters that draw theirs
         /// (#2826): one top count of `n` tickets; `None` for every other
         /// adapter or page.
         fn ticket_rail(&self, page: &str, n: u64) -> Option<crate::page::PageRail> {
-            let draws = matches!(
-                self.behavior,
-                Behavior::DrawsItsRailWithCounts | Behavior::DrawsItsRailWithCountsUnlikeItsRecords
-            );
-            (draws && page == "test:thing").then(|| crate::page::PageRail {
+            (self.draws_tickets() && page == "test:thing").then(|| crate::page::PageRail {
                 rows: Vec::new(),
                 counts: vec![crate::page::RailCount {
                     tone: crate::Tone::Info,
@@ -4693,7 +4767,8 @@ mod tests {
                             vec![RoleClaim::new("test:thing", []).with_page("Things")]
                         }
                         Behavior::DrawsItsRailWithCounts
-                        | Behavior::DrawsItsRailWithCountsUnlikeItsRecords => {
+                        | Behavior::DrawsItsRailWithCountsUnlikeItsRecords
+                        | Behavior::DrawsItsListWithCountsUnlikeItsRecords => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page("Things")
@@ -6621,6 +6696,35 @@ mod tests {
                 .sum();
             let more = u64::from(self.behavior == Behavior::DrawsItsRailWithCountsUnlikeItsRecords);
             self.ticket_rail(page, n + more)
+        }
+
+        /// The list drawn from the mirror (#3060) of the adapters that draw
+        /// their rail: a line of every ticket it is handed.
+        fn page_draw(
+            &self,
+            address: &crate::page::PageAddress,
+            records: &[crate::page::PageRecord],
+        ) -> Option<crate::view::SourceView> {
+            let n = records.iter().filter(|r| r.kind == "ticket").count();
+            self.ticket_list(address, u64::try_from(n).unwrap_or(u64::MAX))
+        }
+
+        /// Handed the counts (#3060), the same list counted from them; the
+        /// adapter that counts its list unlike its records counts one more.
+        fn page_draw_with_counts(
+            &self,
+            address: &crate::page::PageAddress,
+            records: &[crate::page::PageRecord],
+            counts: &[crate::page::RecordCount],
+        ) -> Option<crate::view::SourceView> {
+            let _ = records;
+            let n: u64 = counts
+                .iter()
+                .filter(|c| c.kind == "ticket")
+                .map(|c| c.count)
+                .sum();
+            let more = u64::from(self.behavior == Behavior::DrawsItsListWithCountsUnlikeItsRecords);
+            self.ticket_list(address, n + more)
         }
 
         /// Handed the payload, the adapter that draws a live item as dropped
@@ -9435,6 +9539,18 @@ mod tests {
         rejects(
             Behavior::DrawsItsRailWithCountsUnlikeItsRecords,
             "clause 42: rail_draw_with_counts of page \"test:thing\"",
+        )
+        .await;
+    }
+
+    /// A page's list drawn from the mirror handed its counts (#3060, clause
+    /// 55) draws what the records alone draw where the counts are theirs:
+    /// `DrawsItsRailWithCounts` draws its list from both, alike.
+    #[tokio::test]
+    async fn rejects_a_list_drawn_with_counts_unlike_its_records() {
+        rejects(
+            Behavior::DrawsItsListWithCountsUnlikeItsRecords,
+            "clause 55: page_draw_with_counts of page \"test:thing\"'s list",
         )
         .await;
     }

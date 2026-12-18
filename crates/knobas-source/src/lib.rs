@@ -3700,6 +3700,34 @@ pub trait Source: Send + Sync {
         let _ = counts;
         self.rail_draw(page, records)
     }
+
+    /// [`page_draw`](Source::page_draw) of a list address handed the
+    /// mirror's counts beside its records (#3060, interface 1.20.0): what
+    /// knobas asks for an address that names no item of the page, so its
+    /// pills can be counted past the newest [`page::PAGE_DRAW_RECORDS`] of
+    /// a kind. `counts` are those
+    /// [`rail_draw_with_counts`](Source::rail_draw_with_counts) is handed:
+    /// the live items of each kind the page
+    /// [`draws`](role::RolePage::draws), every one the mirror holds, by
+    /// parent and by the tone of their state chip, the reader's tones
+    /// included. They say nothing of what the view state narrows to beyond
+    /// a parent and a tone (a search, a range): count from them only what
+    /// they say, and the rest from the records. An address that names an
+    /// item is asked `page_draw`, with no counts.
+    ///
+    /// The default draws from the records alone, as `page_draw` does, and
+    /// so does a component built against 1.19.0 or earlier. Battery clause
+    /// 55 holds that handed the counts of the records it is handed, a
+    /// page's list draws what `page_draw` draws from them. Pure.
+    fn page_draw_with_counts(
+        &self,
+        address: &page::PageAddress,
+        records: &[page::PageRecord],
+        counts: &[page::RecordCount],
+    ) -> Option<view::SourceView> {
+        let _ = counts;
+        self.page_draw(address, records)
+    }
 }
 
 /// Where a syncing adapter hands its items. Implemented by the sync engine;
