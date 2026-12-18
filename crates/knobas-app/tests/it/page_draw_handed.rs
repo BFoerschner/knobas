@@ -735,8 +735,15 @@ async fn a_list_address_is_handed_the_mirror_s_counts_and_its_pills_count_every_
         live.push(yard.live_in(state, None).await);
     }
     let drawn: Vec<u64> = pills(&shown.view)[..3].iter().map(|(_, n)| *n).collect();
-    assert_eq!(drawn, live, "the pills count every transfer the mirror holds");
-    assert_eq!(drawn, rail_counts(&rail.rows[0].counts), "as the rail counts the yard");
+    assert_eq!(
+        drawn, live,
+        "the pills count every transfer the mirror holds"
+    );
+    assert_eq!(
+        drawn,
+        rail_counts(&rail.rows[0].counts),
+        "as the rail counts the yard"
+    );
 
     let mut scoped = PageAddress::new(PAGE, "");
     scoped.state.insert("scope".to_owned(), vec![lane.clone()]);
@@ -752,7 +759,11 @@ async fn a_list_address_is_handed_the_mirror_s_counts_and_its_pills_count_every_
     }
     let drawn: Vec<u64> = pills(&shown.view)[..3].iter().map(|(_, n)| *n).collect();
     assert_eq!(drawn, live, "in lane {lane}");
-    assert_eq!(drawn, rail_counts(&row.counts), "as the rail counts lane {lane}");
+    assert_eq!(
+        drawn,
+        rail_counts(&row.counts),
+        "as the rail counts lane {lane}"
+    );
 }
 
 /// The pills a list draws from the mirror's counts are those the source's
@@ -837,10 +848,7 @@ impl Yard {
     async fn table_taken(&self, lock: &'static str) -> sqlx::PgConnection {
         let mut taken = self.own_connection().await;
         sqlx::query("begin").execute(&mut taken).await.unwrap();
-        sqlx::query(lock)
-            .execute(&mut taken)
-            .await
-            .unwrap();
+        sqlx::query(lock).execute(&mut taken).await.unwrap();
         taken
     }
 

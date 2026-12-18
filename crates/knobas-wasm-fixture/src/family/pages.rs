@@ -565,7 +565,10 @@ fn drawn(
         // The counts it was handed (#3060), one a line: none where it was
         // handed none.
         if let Some(counts) = counts {
-            let lines: Vec<String> = counts.iter().map(|count| json!(count).to_string()).collect();
+            let lines: Vec<String> = counts
+                .iter()
+                .map(|count| json!(count).to_string())
+                .collect();
             blocks.push(json!({ "type": "text", "text": lines.join("\n"), "markdown": false }));
         }
         if let Some(sections) = view["sections"].as_array_mut() {
@@ -601,7 +604,8 @@ fn counted_pills(view: &mut Value, source: &str, address: &PageAddress, counts: 
             .sum()
     };
     let sections = view["sections"].as_array_mut().into_iter().flatten();
-    let blocks = sections.flat_map(|section| section["blocks"].as_array_mut().into_iter().flatten());
+    let blocks =
+        sections.flat_map(|section| section["blocks"].as_array_mut().into_iter().flatten());
     for block in blocks.filter(|block| block["type"] == "filters") {
         for pill in block["pills"].as_array_mut().into_iter().flatten() {
             let tone = match pill["value"].as_str() {
