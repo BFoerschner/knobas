@@ -175,24 +175,25 @@ export function queuedValues(fields: readonly FormField[], edits: Edits): Record
 }
 
 /**
- * Field `field`'s mark, *was 25 → is 30*, while the reader changed it, and a secret's *changed*, with neither value;
- * `null` while it holds its value as read.
+ * Field `field`'s mark in full, *was 25 → is 30*, while the reader changed it, and a secret's *changed*, with neither
+ * value; `null` while it holds its value as read. The form draws the old side alone (#3032, `TfFieldSaid.svelte`), and
+ * this is its title.
  */
 export function markOf(field: FormField, edits: Edits): string | null {
   if (!edited(field, edits)) return null;
   const sides = markSides(field, edits);
-  return sides === null ? "changed" : `${sides.was} → ${sides.is}`;
+  return sides === null ? "changed" : `was ${sides.was} → is ${sides.is}`;
 }
 
 /**
- * {@link markOf}'s two sides, *was 25* and *is 30*, which the form draws apart, the old one dimmed (#2907); `null` while
- * the field holds its value as read, and for a secret, whose mark names neither value.
+ * {@link markOf}'s two values, *25* and *30*, in the words the reader knows them by; `null` while the field holds its
+ * value as read, and for a secret, whose mark names neither.
  */
 export function markSides(field: FormField, edits: Edits): { was: string; is: string } | null {
   const edit = edits.get(field.id);
   const read = readValue(field.kind);
   if (edit === undefined || edit === read || holdsNoValue(field.kind)) return null;
-  return { was: `was ${sayValue(field.kind, read)}`, is: `is ${sayValue(field.kind, edit)}` };
+  return { was: sayValue(field.kind, read), is: sayValue(field.kind, edit) };
 }
 
 /**
@@ -257,13 +258,22 @@ export function saveBlocked(block: FormBlock, edits: Edits, loose: string | null
  * what the edit began from.
  */
 export function sourceChange(field: FormField, edits: Edits, began: Edits): string | null {
-  const from = began.get(field.id);
-  const read = readState(field.kind);
-  if (!edits.has(field.id) || from === undefined || from === read) return null;
-  if (field.kind.type === "secret") return "Changed on the source";
+  if (!movedUnder(field, edits, began)) return null;
   // A loose file's key moved under the edit (#2883): the source wrote the file again.
   if (field.kind.type === "loose_file") return "Written again on the source";
-  return `Now ${sayValue(field.kind, read)} on the source`;
+  const value = sourceValue(field, edits, began);
+  return value === null ? "Changed on the source" : `Now ${value} on the source`;
+}
+
+/** The value {@link sourceChange} names, which the form cuts where its room is short (#3032); `null` where it names none. */
+export function sourceValue(field: FormField, edits: Edits, began: Edits): string | null {
+  return movedUnder(field, edits, began) && !holdsNoValue(field.kind) ? sayValue(field.kind, readValue(field.kind)) : null;
+}
+
+/** Whether the source holds something else now than when the reader's edit of `field` began. */
+function movedUnder(field: FormField, edits: Edits, began: Edits): boolean {
+  const from = began.get(field.id);
+  return edits.has(field.id) && from !== undefined && from !== readState(field.kind);
 }
 
 /**

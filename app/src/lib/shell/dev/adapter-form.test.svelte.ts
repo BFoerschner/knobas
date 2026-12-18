@@ -1,7 +1,7 @@
 /**
  * A form on the adapter page over the fake (spec #2870, #2872): a lane's *Settings* tab draws its settings as a form
  * block, each kind as it asks, a read-only field that can't be edited and a hint beside its field; a changed field is
- * marked *was → is* until it is edited back or *Reset*; a number that doesn't parse holds *Save* off with the reason;
+ * marked *was X* until it is edited back or *Reset*; a number that doesn't parse holds *Save* off with the reason;
  * *Save* queues one write of the changed values and their values as read, echoed *queued* then *sent*, and once it lands the marks are gone; and
  * over a draw from the mirror the fields are read-only and *Save* is off. Under the watch (#2873) a read lands field by
  * field, keeping an edit and naming the source's change beside it, and leaving with unsaved input asks first.
@@ -38,7 +38,7 @@ function field<T extends HTMLElement = HTMLInputElement>(label: string): T {
 /** What stands beside field `label`: its control's box, with its hint. */
 const beside = (label: string): string => text(field(label).parentElement);
 
-/** The marks drawn, each *was → is*, in the form's order, without what changed on the source that heads one. */
+/** The marks drawn, each *was X*, in the form's order, without what changed on the source that heads one. */
 const marks = (): string[] => [...(form()?.querySelectorAll(".tf-bform-mark") ?? [])].map((mark) => text(mark).replace(/^Now .* on the source · /, ""));
 
 /** What the form says is wrong with a field, under it. */
@@ -100,7 +100,7 @@ test("each kind draws as the source holds it, a read-only field can't be edited,
   expect(marks(), "a read-only field takes no edit").toEqual([]);
 });
 
-test("a changed field is marked was → is, one edited back loses its mark, and Reset puts every field back", async () => {
+test("a changed field is marked with what it was, one edited back loses its mark, and Reset puts every field back", async () => {
   await openSettings();
   expect(formButton("Save").getAttribute("aria-disabled"), "nothing changed yet").toBe("true");
   expect(why()).toBe("Change a field to save.");
@@ -109,12 +109,12 @@ test("a changed field is marked was → is, one edited back loses its mark, and 
   pick("Mode", "rush");
   press(field("Night shifts"));
   type("Note", "Mind the reefer plugs.");
-  expect(marks()).toEqual(["was nothing → is Mind the reefer plugs.", "was 25 → is 30", "was Steady → is Rush hours", "was off → is on"]);
+  expect(marks()).toEqual(["was nothing", "was 25", "was Steady", "was off"]);
   expect(formButton("Save").getAttribute("aria-disabled")).toBeNull();
   expect(why()).toBe("");
 
   type("Speed limit", "25");
-  expect(marks(), "edited back, the speed limit loses its mark").toEqual(["was nothing → is Mind the reefer plugs.", "was Steady → is Rush hours", "was off → is on"]);
+  expect(marks(), "edited back, the speed limit loses its mark").toEqual(["was nothing", "was Steady", "was off"]);
 
   press(formButton("Reset"));
   expect(marks()).toEqual([]);
@@ -133,8 +133,8 @@ test("each mark stands on its field's own row, so marking moves nothing, and the
   type("Speed limit", "35");
   pick("Mode", "rush");
   expect(lines(), "no mark takes a line of its own").toBe(drawn);
-  expect(text(field("Speed limit").parentElement), "the mark stands beside the field, after its unit").toBe("km/h was 25 → is 35");
-  expect(text(field("Mode").parentElement?.querySelector(".tf-bform-mark"))).toBe("was Steady → is Rush hours");
+  expect(text(field("Speed limit").parentElement), "the mark stands beside the field, after its unit").toBe("km/h was 25");
+  expect(text(field("Mode").parentElement?.querySelector(".tf-bform-mark"))).toBe("was Steady");
   expect(count()).toBe("2 values changed. Nothing is sent until you save.");
 
   type("Speed limit", "25");
@@ -223,14 +223,14 @@ test("under the watch an edited field keeps its input and names the source's cha
   expect(document.activeElement, "and the reader stays in it").toBe(field("Note"));
   expect(sourceChanges()).toEqual(["Now Under inspection on the source"]);
   expect(lines(), "it stands in the mark's own line: nothing moves").toBe(drawn);
-  expect(marks(), "its was is the source's new value").toEqual(["was Under inspection → is Mind the reefer plugs."]);
+  expect(marks(), "its was is the source's new value").toEqual(["was Under inspection"]);
   expect(field("Night shifts").checked, "the untouched field takes the new value").toBe(true);
 
   // The inspection ends: the source holds again what the edit began from, and the field no longer says it changed.
   await advanceWatch(6 * 60_000);
   expect(field("Note").value).toBe("Mind the reefer plugs.");
   expect(sourceChanges()).toEqual([]);
-  expect(marks()).toEqual(["was nothing → is Mind the reefer plugs."]);
+  expect(marks()).toEqual(["was nothing"]);
   expect(field("Night shifts").checked).toBe(false);
 });
 
@@ -245,7 +245,7 @@ test("a read lands under a choice that holds the focus: the pick stays and an un
   await advanceWatch(60_000);
   expect(field<HTMLSelectElement>("Mode").value, "the pick stays").toBe("rush");
   expect(document.activeElement, "and the reader stays on it").toBe(field("Mode"));
-  expect(marks()).toEqual(["was Steady → is Rush hours"]);
+  expect(marks()).toEqual(["was Steady"]);
   expect(field("Night shifts").checked, "the untouched field takes the new value").toBe(true);
   expect(field("Note").value).toBe("Under inspection");
 });
@@ -302,7 +302,7 @@ test("Back asks to discard a form's unsaved input: Stay keeps the form as it was
   expect(asked()).toBeNull();
   expect(location.hash).toBe(SETTINGS);
   expect(field("Speed limit").value, "the input as it was").toBe("30");
-  expect(marks()).toEqual(["was 25 → is 30"]);
+  expect(marks()).toEqual(["was 25"]);
 
   key("[", { metaKey: true });
   await until(() => asked() !== null, "Back asked nothing the second time");

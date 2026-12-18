@@ -274,7 +274,7 @@ test("Discard while Saving… frees the form on the page kept for the way back, 
   expect(said(), "nothing said of a save that was discarded").toBeNull();
   expect(gate().readOnly, "the form is held as if the save were still out").toBe(false);
   type(field("Speed limit"), "30");
-  expect(marks()).toEqual(["was 40 → is 30"]);
+  expect(marks()).toEqual(["was 40"]);
   expect(button("Save").getAttribute("aria-disabled")).toBeNull();
 
   land!();
@@ -292,7 +292,7 @@ test("a refused save keeps the input and says the fixture's reason; one with no 
   await until(() => said() !== null && said()?.text !== "Saving…", "the save never answered");
   expect(said()).toEqual({ text: "Not saved: a lane's name can't be blank", tone: "err" });
   expect([field("Name").value, gate().value], "the input kept").toEqual([" ", "Quay-Lantern"]);
-  expect(marks()).toEqual(["was Reefer lane → is", "changed"]);
+  expect(marks()).toEqual(["was Reefer lane", "changed"]);
   await until(() => reads.length > opened, "the view was not read again after the refusal");
 
   answer = () => ({ kind: "unanswered", message: "No answer from the source: it may have been stored" }) satisfies DirectReply;
