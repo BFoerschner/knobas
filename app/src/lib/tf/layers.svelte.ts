@@ -14,8 +14,8 @@ export interface Layer {
   kind: "dialog" | "drawer" | "panel";
   close: () => void;
   /**
-   * A dialog history may step under (#2981): the model's dialog, a viewer that asks nothing and belongs to its entry of
-   * history. ⌘[, ⌘] and the mouse's buttons step while it is open; every other key the shell refuses under a dialog
+   * A dialog history may step under (#2981): the model's dialog and a panel's large view (#3017), viewers that ask
+   * nothing and belong to their entry of history. ⌘[, ⌘] and the mouse's buttons step while it is open; every other key the shell refuses under a dialog
    * stays refused, and so does a step while any dialog without it is open.
    */
   travels?: boolean;

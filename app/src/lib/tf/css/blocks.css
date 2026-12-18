@@ -208,7 +208,9 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 /* ---------- a call tree block (#2982) ---------- */
 /* The rail's tree (`.tf-pl`, builds.css) in a box of its own that scrolls inside the page, the row `here` its pill. */
 .tf-pv section > .tf-blk > .tf-ctree { margin-block: 12px; }
-.tf-ctree { max-height: min(60vh, 560px); overflow: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); padding: 4px; overscroll-behavior: contain; }
+/* A block held at a height, which scrolls inside it: its panel offers *Larger* while it is cut (#3017, `blocks/panel.ts`). */
+.tf-held { max-height: min(60vh, 560px); overflow: auto; overscroll-behavior: contain; }
+.tf-ctree { border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); padding: 4px; }
 .tf-ctree:focus-visible { outline: none; }
 .tf-ctree .tf-tr { cursor: default; }
 .tf-ctree .tf-ctree-row[aria-expanded] { cursor: pointer; }
@@ -660,8 +662,8 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
    dialog sizes and moves (`model-view.ts`); a mark is a button there, and a press goes to its step. The ring stands on the
    step the address is on, a white gap and the ink round the mark, so it reads on any tone; the picked mark is filled
    deeper. The card stands over the room beside its mark, at most 320 px wide, and the zoom's three buttons in its corner. */
-.tf-dialog.tf-viewer.tf-model { width: min(1920px, calc(100vw - 32px)); height: var(--tf-dialog-max); }
-.tf-dialog.tf-viewer.tf-model > .tf-body { flex: 1; min-height: 0; overflow: hidden; }
+.tf-dialog.tf-viewer:is(.tf-model, .tf-large) { width: min(1920px, calc(100vw - 32px)); height: var(--tf-dialog-max); }
+.tf-dialog.tf-viewer:is(.tf-model, .tf-large) > .tf-body { flex: 1; min-height: 0; overflow: hidden; }
 /* It takes the height the legend leaves, over the dialogs' rule that keeps a body's parts at their own (`dialogs.css`). */
 .tf-model-view { position: relative; min-height: 0; overflow: hidden; background: #FFFFFF; touch-action: none; cursor: grab; }
 .tf-dialog.tf-model > .tf-body > .tf-model-view { flex: 1 1 0; }
@@ -904,6 +906,13 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 .tf-filelist-panelled .tf-filelist-name { flex-direction: row; align-items: baseline; gap: 10px; }
 .tf-filelist-panelled .tf-filelist-name .tf-dim { font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-filelist-chip { flex: none; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A panel's block over the whole window (#3017): the model's dialog's size, and the block that is held at a height in the
+   page takes the room there is, scrolling in it. What stands over it in a stack keeps its own height. */
+.tf-dialog.tf-viewer.tf-large > .tf-body { background: var(--sheet); }
+.tf-large .tf-bpanel-part { flex: none; }
+.tf-large > .tf-body > .tf-bpanel-box, .tf-large .tf-bpanel-part:has(> .tf-held) { flex: 1 1 0; display: flex; flex-direction: column; min-height: 0; }
+.tf-large .tf-held { flex: 1 1 0; min-height: 0; max-height: none; }
+.tf-large .tf-ctree { padding: 8px 12px; }
 /* The model's inline copy on the picture's plate, at its own size, and its legend as the box's foot band. */
 .tf-bpanel-box > .tf-picture { max-width: none; margin: 0; border: 0; border-radius: 0; }
 .tf-bpanel-box > .tf-picture > .tf-picture-room { max-width: var(--tf-picture-w); margin-inline: auto; }
