@@ -252,7 +252,7 @@ Without it, a loop of 130 passes over two steps is 260 segments. With it, knobas
 ### Problem
 
 ```json
-{"type": "problem", "heading": "Step 3, Lash, failed after 10.00 s:", "detail": "The spreader did not lock onto the container.",
+{"type": "problem", "heading": "Step 3, Lash, failed after 10.48 s:", "detail": "The spreader did not lock onto the container.",
  "context": "2 other transfers of the Feeder lane wait at Lash."}
 ```
 
