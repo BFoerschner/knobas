@@ -1685,6 +1685,9 @@ const PAIRED_AT_NOON: &str = "rail-19956957";
 /// (#2974, [`without_narrowing`]);
 /// `the_yard_s_list_narrows_as_the_reader_types_from_1_17` holds that the
 /// 1.16.0 build hands none of it.
+/// Nor is what a rail count says can be read (#3020), from the 1.21.0 build
+/// on; `page_draws::the_failed_counts_name_what_can_be_read_and_an_older_component_s_do_not`
+/// holds that an older build's is dropped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
@@ -1692,7 +1695,13 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
         &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_14()),
         at_noon(),
     );
-    let rail = async |source: &dyn Source| source.page_rail(PAGE).await.expect("the read crosses");
+    let rail = async |source: &dyn Source| {
+        let mut rail = source.page_rail(PAGE).await.expect("the read crosses");
+        for count in rail.iter_mut().flat_map(|rail| rail.every_count_mut()) {
+            count.unread = None;
+        }
+        rail
+    };
     assert_eq!(rail(older.as_ref()).await, rail(current.as_ref()).await);
     let mut now = the_yard_s_own_tabs(current.as_ref()).await;
     let mut then = the_yard_s_own_tabs(older.as_ref()).await;

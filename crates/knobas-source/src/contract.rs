@@ -461,23 +461,68 @@ pub fn check_nav_counts(d: &crate::SourceDescriptor) -> Result<(), String> {
             ));
         }
         for (n, tone) in paths.nav_counts.iter().enumerate() {
-            let word = serde_json::to_value(tone)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default();
+            let word = tone_word(*tone);
             if paths.nav_counts[..n].contains(tone) {
                 return Err(format!(
                     "kind {kind:?} counts the tone {word:?} on the nav twice"
                 ));
             }
-            let drawn = paths
-                .state
-                .iter()
-                .flat_map(|candidate| &candidate.values)
-                .any(|value| value.tone == Some(*tone));
-            if !drawn {
+            if !draws_tone(paths, *tone) {
                 return Err(format!(
                     "kind {kind:?} counts the tone {word:?} on the nav, which its state map does not draw"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `tone` as a declaration spells it.
+pub(crate) fn tone_word(tone: crate::Tone) -> String {
+    serde_json::to_value(tone)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Whether a value of `paths`' state map draws `tone`.
+fn draws_tone(paths: &crate::KindPaths, tone: crate::Tone) -> bool {
+    paths
+        .state
+        .iter()
+        .flat_map(|candidate| &candidate.values)
+        .any(|value| value.tone == Some(tone))
+}
+
+/// Clause 58's half on the descriptor (#3020, ADR-0073): the tones whose
+/// items of a kind can be read are tones its state map draws, each named
+/// once, on a kind the descriptor declares. Static: install holds it as its
+/// *unread* rule. A rail's half is
+/// [`PageRail::check_unread`](crate::page::PageRail::check_unread).
+///
+/// # Errors
+///
+/// A sentence naming the kind and the tone.
+pub fn check_unread(d: &crate::SourceDescriptor) -> Result<(), String> {
+    for paths in d.payload_paths.iter().filter(|p| !p.unread.is_empty()) {
+        let kind = paths.kind.as_str();
+        if !d.entity_kinds.iter().any(|k| k.id == kind) {
+            return Err(format!(
+                "kind {kind:?} has items that can be read, and the descriptor declares no such \
+                 kind"
+            ));
+        }
+        for (n, tone) in paths.unread.iter().enumerate() {
+            let word = tone_word(*tone);
+            if paths.unread[..n].contains(tone) {
+                return Err(format!(
+                    "kind {kind:?} says twice that its items in the tone {word:?} can be read"
+                ));
+            }
+            if !draws_tone(paths, *tone) {
+                return Err(format!(
+                    "kind {kind:?} says its items in the tone {word:?} can be read, which its \
+                     state map does not draw"
                 ));
             }
         }
@@ -1061,6 +1106,17 @@ where
     if let Err(error) = crate::expiry::check_leaves_with_parent(&d) {
         panic!("descriptor.payload_paths: {error}");
     }
+    // 58. What the reader can read (#3020, ADR-0073, interface 1.21.0): the
+    //     tones a kind says its items can be read in are drawn by its state
+    //     map, each named once -- see `check_unread` -- and each count of a
+    //     page's rail that names what can be read names a kind the page
+    //     draws and a tone that kind declares so -- see
+    //     `PageRail::check_unread`. Held on the rail drawn from the mirror
+    //     here, and on the one the source answers in `walk_page_views`.
+    if let Err(error) = check_unread(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
+    check_drawn_unread(&*s, &d, &sink.0);
 }
 
 /// What a walk of a source's pages read ([`walk_page_views`]): every address
@@ -1074,10 +1130,11 @@ pub struct ViewWalk {
 }
 
 /// Walk `s`'s pages as the battery reads them and hold each view to the
-/// view clauses (33, 35 to 39, 41, 43 to 46, 48 to 53 and 57): the first address of each
-/// page `d` declares, the address each row of its rail opens, every tab a
-/// page head of those names, and, for each kind that opens at an address,
-/// that address for the first of `items` of it (clause 31). The battery
+/// view clauses (33, 35 to 39, 41, 43 to 46, 48 to 53 and 57), and each
+/// page's rail to clause 58: the first address of each page `d` declares, the
+/// address each row of its rail opens, every tab a page head of those names,
+/// and, for each kind that opens at an address, that address for the first of
+/// `items` of it (clause 31). The battery
 /// hands its full sync's items and fails on the first fault; the local
 /// check (`knobas-adapter-check --views`) runs no sync, hands none, and
 /// names every fault (spec #2870, Björn's ruling of 2026-12-12).
@@ -1121,6 +1178,14 @@ pub async fn walk_page_views(
         let Ok(Some(rail)) = s.page_rail(&claim.role).await else {
             continue;
         };
+        // 58. A count of the rail that can be read names what the page can
+        //     count unread (#3020).
+        if let Err(error) = rail.check_unread(drawn_kinds(d, &claim.role), &d.payload_paths) {
+            faults.push(format!(
+                "page_rail of page {:?}: clause 58: {error}",
+                claim.role
+            ));
+        }
         let mut rows: Vec<&crate::page::RailRow> = rail.rows.iter().collect();
         while let Some(row) = rows.pop() {
             let mut address = crate::page::PageAddress::new(claim.role.clone(), row.path.clone());
@@ -1474,10 +1539,37 @@ fn check_rail_counts(
     }
 }
 
+/// Clause 58 on the rail each page draws from the mirror.
+fn check_drawn_unread(
+    s: &dyn crate::Source,
+    d: &crate::SourceDescriptor,
+    items: &[crate::SyncItem],
+) {
+    for (role, records, counts) in drawn_pages(d, items) {
+        let Some(rail) = s.rail_draw_with_counts(role, &records, &counts) else {
+            continue;
+        };
+        if let Err(error) = rail.check_unread(drawn_kinds(d, role), &d.payload_paths) {
+            panic!("rail_draw_with_counts of page {role:?}: clause 58: {error}");
+        }
+    }
+}
+
+/// The kinds the page `role` of `d` draws from.
+fn drawn_kinds<'d>(d: &'d crate::SourceDescriptor, role: &str) -> &'d [String] {
+    d.roles
+        .iter()
+        .find(|claim| claim.role == role)
+        .and_then(|claim| claim.page.as_ref())
+        .map(|page| page.draws.as_slice())
+        .unwrap_or_default()
+}
+
 /// Each page of `d` drawn from the mirror, by its role: the live items of
 /// the kinds it draws, as records, and their counts
 /// ([`RecordCount::of`](crate::page::RecordCount::of)). What clauses 42
-/// and 55 hand a draw with counts and one without.
+/// and 55 hand a draw with counts and one without, and what clause 58 draws a
+/// rail from.
 fn drawn_pages<'d>(
     d: &'d crate::SourceDescriptor,
     items: &[crate::SyncItem],
@@ -4199,6 +4291,15 @@ mod tests {
         /// Says its tickets leave with their parent, and declares none
         /// (clause 56, #2855).
         LeavesWithAParentItDoesNotDeclare,
+        /// Says its tickets in `warn` can be read, which its state map does
+        /// not draw (clause 58, #3020).
+        ReadsAToneItDoesNotDraw,
+        /// Its rail counts its unread tickets in a tone it declares no
+        /// ticket can be read in (clause 58, #3020).
+        CountsUnreadInAToneItDoesNotDeclare,
+        /// The rail its source answers counts the unread items of a kind its
+        /// page does not draw (clause 58, #3020).
+        AnswersARailThatCountsUnreadOfAKindItDoesNotDraw,
         /// Opens its tickets on its page, whose view it never answers.
         OpensItsTicketsWhereItAnswersNoPage,
         /// Claims `test:thing` with a page whose first address answers two
@@ -4589,6 +4690,7 @@ mod tests {
                 Behavior::DrawsItsRailWithCounts
                     | Behavior::DrawsItsRailWithCountsUnlikeItsRecords
                     | Behavior::DrawsItsListWithCountsUnlikeItsRecords
+                    | Behavior::CountsUnreadInAToneItDoesNotDeclare
             )
         }
 
@@ -4629,6 +4731,12 @@ mod tests {
                     title: format!("{n} tickets"),
                     path: String::new(),
                     state: crate::page::ViewState::new(),
+                    unread: (self.behavior == Behavior::CountsUnreadInAToneItDoesNotDeclare).then(
+                        || crate::page::UnreadOf {
+                            kind: "ticket".into(),
+                            tone: crate::Tone::Err,
+                        },
+                    ),
                 }],
             })
         }
@@ -4760,12 +4868,14 @@ mod tests {
                         | Behavior::DrawsARowActionNamingItsItems
                         | Behavior::OpensItsTicketsOnItsPage
                         | Behavior::OpensItsTicketsWhereItAnswersNoPage
-                        | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
+                        | Behavior::OpensItsTicketsAtAPathWithoutTheKey
+                        | Behavior::AnswersARailThatCountsUnreadOfAKindItDoesNotDraw => {
                             vec![RoleClaim::new("test:thing", []).with_page("Things")]
                         }
                         Behavior::DrawsItsRailWithCounts
                         | Behavior::DrawsItsRailWithCountsUnlikeItsRecords
-                        | Behavior::DrawsItsListWithCountsUnlikeItsRecords => {
+                        | Behavior::DrawsItsListWithCountsUnlikeItsRecords
+                        | Behavior::CountsUnreadInAToneItDoesNotDeclare => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page("Things")
@@ -5152,6 +5262,10 @@ mod tests {
                         Behavior::LeavesWithAParentItDoesNotDeclare => vec![KindPaths {
                             leaves_with_parent: true,
                             parent: Vec::new(),
+                            ..good
+                        }],
+                        Behavior::ReadsAToneItDoesNotDraw => vec![KindPaths {
+                            unread: vec![crate::Tone::Warn],
                             ..good
                         }],
                         Behavior::OpensItsTicketsOnItsPage
@@ -6645,6 +6759,22 @@ mod tests {
             &self,
             page: &str,
         ) -> Result<Option<crate::page::PageRail>, SourceError> {
+            if self.behavior == Behavior::AnswersARailThatCountsUnreadOfAKindItDoesNotDraw {
+                return Ok((page == "test:thing").then(|| crate::page::PageRail {
+                    rows: Vec::new(),
+                    counts: vec![crate::page::RailCount {
+                        tone: crate::Tone::Err,
+                        count: 1,
+                        title: "1 failed gadget".into(),
+                        path: String::new(),
+                        state: crate::page::ViewState::new(),
+                        unread: Some(crate::page::UnreadOf {
+                            kind: "gadget".into(),
+                            tone: crate::Tone::Err,
+                        }),
+                    }],
+                }));
+            }
             let scoped = self.behavior == Behavior::DrawsAFormNamedAlikeOnARailRowsTab;
             if !(scoped || self.behavior == Behavior::DrawsAFormNamedAlikeWhereItsRailLeads)
                 || page != "test:thing"
@@ -7259,6 +7389,73 @@ mod tests {
             "clause 57: the view's `zone` is \"CET\", no zone knobas knows",
         )
         .await;
+    }
+
+    // -- clause 58: what the reader can read (#3020) ----------------------
+
+    #[tokio::test]
+    async fn rejects_a_kind_that_reads_a_tone_its_state_map_does_not_draw() {
+        rejects(
+            Behavior::ReadsAToneItDoesNotDraw,
+            r#"descriptor.payload_paths: kind "ticket" says its items in the tone "warn" can be read, which its state map does not draw"#,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_rail_that_counts_unread_items_of_a_tone_the_kind_does_not_declare() {
+        rejects(
+            Behavior::CountsUnreadInAToneItDoesNotDeclare,
+            r#"clause 58: the source's own row counts the unread items of kind "ticket" in the tone "err", which the kind does not declare in its `unread`"#,
+        )
+        .await;
+    }
+
+    /// The rail the source answers is held too: the battery and
+    /// `knobas-adapter-check --views` walk it ([`super::walk_page_views`]).
+    #[tokio::test]
+    async fn rejects_an_answered_rail_that_counts_unread_items_of_a_kind_it_does_not_draw() {
+        rejects(
+            Behavior::AnswersARailThatCountsUnreadOfAKindItDoesNotDraw,
+            r#"page_rail of page "test:thing": clause 58: the source's own row counts the unread items of kind "gadget", which the page does not draw"#,
+        )
+        .await;
+    }
+
+    #[test]
+    fn the_tones_a_kind_s_items_can_be_read_in_are_drawn_by_its_state_map() {
+        use crate::{KindPaths, PayloadPath, StatePath, StateValue};
+        use knobas_spi_types::tone::Tone;
+        let mut d = TestSource {
+            fault: Fault::None,
+            behavior: Behavior::Good,
+        }
+        .descriptor();
+        let kind = d.entity_kinds[0].id.clone();
+        d.payload_paths = vec![KindPaths {
+            kind: kind.clone(),
+            state: vec![StatePath {
+                at: PayloadPath::of(["state"]),
+                values: vec![StateValue::of("failed", Tone::Err)],
+                ..StatePath::default()
+            }],
+            unread: vec![Tone::Err],
+            ..KindPaths::default()
+        }];
+        assert_eq!(super::check_unread(&d), Ok(()));
+
+        d.payload_paths[0].unread = vec![Tone::Err, Tone::Err];
+        assert_eq!(
+            super::check_unread(&d).unwrap_err(),
+            format!("kind {kind:?} says twice that its items in the tone \"err\" can be read")
+        );
+
+        d.payload_paths[0].unread = vec![Tone::Err];
+        d.payload_paths[0].kind = "berth".into();
+        assert_eq!(
+            super::check_unread(&d).unwrap_err(),
+            "kind \"berth\" has items that can be read, and the descriptor declares no such kind"
+        );
     }
 
     // -- clause 31: where a kind's items open (#2740) ---------------------

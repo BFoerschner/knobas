@@ -10,8 +10,8 @@
 //! the same way). 1.8.0's descriptor constants (#2654: a kind's editor name
 //! and the source's search aliases) are dropped here too, and a kind's
 //! `searchable` from a component built before 1.20.0 (#3050), and a kind's
-//! `leaves_with_parent` from one built before 1.21.0 (#2855). A later
-//! declared path or descriptor key joins [`trim`].
+//! `leaves_with_parent` (#2855) and `unread` (#3020) from one built before
+//! 1.21.0. A later declared path or descriptor key joins [`trim`].
 
 use knobas_source::SourceDescriptor;
 
@@ -33,12 +33,27 @@ pub(crate) const LEAVES_WITH_PARENT_FROM: Version = Version {
     patch: 0,
 };
 
+/// The interface version a kind may say its items can be read from (#3020):
+/// an older component's items are never unread, whatever its JSON says. A
+/// count of its rail that names what can be read is dropped by
+/// `family::pages::trim_rail`, from the same version.
+pub(crate) const UNREAD_FROM: Version = Version {
+    major: 1,
+    minor: 21,
+    patch: 0,
+};
+
 /// Drop from `descriptor` each declared path a component built against
 /// `version` could not have declared.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
     if version.before(LEAVES_WITH_PARENT_FROM) {
         for paths in &mut descriptor.payload_paths {
             paths.leaves_with_parent = false;
+        }
+    }
+    if version.before(UNREAD_FROM) {
+        for paths in &mut descriptor.payload_paths {
+            paths.unread.clear();
         }
     }
     if version.before(SEARCHABLE_FROM) {
@@ -134,6 +149,26 @@ mod tests {
                 descriptor.payload_paths[0].leaves_with_parent, kept,
                 "1.{minor}.0"
             );
+        }
+    }
+
+    /// A 1.20.0 component's items are never unread, whatever its descriptor
+    /// says; a 1.21.0 component's are in the tones it says (#3020).
+    #[test]
+    fn a_component_before_1_21_declares_no_kind_whose_items_can_be_read() {
+        use knobas_source::Tone;
+        for (minor, kept) in [(20, vec![]), (21, vec![Tone::Err])] {
+            let mut descriptor = declaring();
+            descriptor.payload_paths[0].unread = vec![Tone::Err];
+            trim(
+                Version {
+                    major: 1,
+                    minor,
+                    patch: 0,
+                },
+                &mut descriptor,
+            );
+            assert_eq!(descriptor.payload_paths[0].unread, kept, "1.{minor}.0");
         }
     }
 

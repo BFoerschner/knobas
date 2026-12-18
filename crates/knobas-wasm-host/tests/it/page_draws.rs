@@ -192,6 +192,65 @@ async fn the_rail_drawn_from_the_mirror_is_the_rail_the_source_answers() {
     );
 }
 
+/// **The yard's failed counts name what can be read** (#3020, 1.21.0): on
+/// the source's row, the group's and each lane's, in the rail the source
+/// answers, the one drawn from the records and the one drawn with counts,
+/// and its `transfer` declares the tone. The 1.20.0 build sends both keys
+/// too: it is hosted, and neither reaches knobas, so its counts stay its
+/// own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_failed_counts_name_what_can_be_read_and_an_older_component_s_do_not() {
+    use knobas_source::Tone;
+    use knobas_source::page::{PageRail, RecordCount, UnreadOf};
+    let failed = UnreadOf {
+        kind: "transfer".to_owned(),
+        tone: Tone::Err,
+    };
+    for (component, named) in [
+        (knobas_wasm_host::load_fixture(), Some(failed)),
+        (
+            knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_20()),
+            None,
+        ),
+    ] {
+        let source = yard(&component);
+        let records = records(source.as_ref(), "transfer").await;
+        let d = source.descriptor();
+        let transfer = d
+            .payload_paths
+            .iter()
+            .find(|paths| paths.kind == "transfer")
+            .expect("declared");
+        let tones = if named.is_some() {
+            vec![Tone::Err]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(transfer.unread, tones);
+
+        let kinds = vec!["transfer".to_owned()];
+        let counts = RecordCount::of("yard", &kinds, &records, &d.payload_paths);
+        let read = source.page_rail(PAGE).await.expect("the read crosses");
+        for rail in [
+            read,
+            source.rail_draw(PAGE, &records),
+            source.rail_draw_with_counts(PAGE, &records, &counts),
+        ] {
+            let rail: PageRail = rail.expect("the fixture has a rail");
+            let per_tone = |tone: Tone| -> Vec<Option<UnreadOf>> {
+                rail.every_count()
+                    .filter(|(_, count)| count.tone == tone)
+                    .map(|(_, count)| count.unread.clone())
+                    .collect()
+            };
+            // The source's row, the group and its three lanes.
+            assert_eq!(per_tone(Tone::Err), vec![named.clone(); 5]);
+            assert_eq!(per_tone(Tone::Warn), vec![None; 5]);
+            assert_eq!(per_tone(Tone::Info), vec![None; 5]);
+        }
+    }
+}
+
 /// The rail drawn handed the mirror's counts (#2826,
 /// `rail-counts.rail-draw-with-counts`): handed the counts of the records,
 /// a component built against 1.12.0 or later draws the source's rail;
@@ -255,9 +314,15 @@ async fn the_rail_drawn_with_the_mirror_s_counts_counts_from_them() {
         older.rail_draw(PAGE, &records),
         "the 1.11.0 build draws from the records alone"
     );
+    // But for what a count says can be read (#3020), which the host drops from
+    // the older build.
+    let mut plain = read;
+    for count in plain.every_count_mut() {
+        count.unread = None;
+    }
     assert_eq!(
         older.rail_draw(PAGE, &records),
-        Some(read),
+        Some(plain),
         "which count what they hold"
     );
 }
