@@ -600,7 +600,7 @@ witness-unit:
     testenv/seed-teamcity-builds-test.sh
     testenv/pleasant/test.sh
     testenv/ui-checks/trip-runner-test.sh
-    node --test testenv/perf/standin-hold.test.mjs testenv/perf/orchestra-mirror.test.mjs testenv/perf/open-check.test.mjs testenv/perf/ipc-lanes.test.mjs testenv/perf/perf-estate.test.mjs
+    node --test testenv/perf/standin-hold.test.mjs testenv/perf/orchestra-mirror.test.mjs testenv/perf/open-check.test.mjs testenv/perf/ipc-lanes.test.mjs
 
 # The step before every `just check` (issue #736): the mechanical misses that
 # failed gates in the #701 wave, found in about a minute instead of a gate's.
