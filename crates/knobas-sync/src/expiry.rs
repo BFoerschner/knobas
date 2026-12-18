@@ -450,6 +450,12 @@ const READ_PARENTS: &str = concat!(
 /// takes nothing along. The items are joined, and the exemption asked, for
 /// the few whose parent is gone alone; one that another writer changed since
 /// its parent was read waits for the next run, which reads it again.
+///
+/// **The item is joined by its id alone** (#3082). Its source and kind are the
+/// stored row's, read at this very `changed_at`. Asked of the item as well,
+/// they have Postgres expect a row or two of a kind it has no statistics of
+/// yet, and read every item of the kind again for each one that leaves: at
+/// 100,000 of each, five billion rows and 281 s in [`UNDER_REFUSED`].
 const ORPHANED: &str = concat!(
     "with gone as materialized (
        select l.entity_id as id, l.parent_id, l.read_at
@@ -459,8 +465,7 @@ const ORPHANED: &str = concat!(
         where l.source_id = $1 and l.kind = $2)
      select gone.id
        from gone
-       join sync.item i on i.entity_id = gone.id and i.source_id = $1 and i.kind = $2
-                       and i.changed_at = gone.read_at
+       join sync.item i on i.entity_id = gone.id and i.changed_at = gone.read_at
        join sync.item parent on parent.entity_id = gone.parent_id
       where not ",
     exempt!("gone.id")
@@ -470,10 +475,7 @@ const ORPHANED: &str = concat!(
 /// parents the run refused, and not live in the mirror, and which are not
 /// exempt themselves: [`ORPHANED`], for a parent that left no tombstone.
 ///
-/// The item is joined by its id alone. Its source and kind are the stored
-/// row's, read at this very `changed_at`. Asked of the item as well, they had
-/// Postgres expect one row of a kind it has no statistics of yet, and read
-/// the whole of `gone` again for each item there was: 100,000 times 100,000.
+/// The item is joined by its id alone, as in [`ORPHANED`].
 const UNDER_REFUSED: &str = concat!(
     "with gone as materialized (
        select l.entity_id as id, l.read_at
@@ -1055,4 +1057,137 @@ pub async fn misses(pool: &PgPool) -> Result<HashMap<String, Vec<Miss>>, sqlx::E
             .push(Miss { kind, field, path });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The items under as many parents, and few enough to seed in a moment.
+    const ITEMS: i32 = 3_000;
+
+    /// The most rows one node of `plan` handles over all its loops: what it
+    /// hands on and what it reads and throws away.
+    fn most_handled(plan: &serde_json::Value) -> f64 {
+        let of = |name: &str| plan[name].as_f64().unwrap_or_default();
+        let here = of("Actual Loops")
+            * (of("Actual Rows")
+                + of("Rows Removed by Filter")
+                + of("Rows Removed by Join Filter"));
+        plan["Plans"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .map(most_handled)
+            .fold(here, f64::max)
+    }
+
+    /// As a run leaves them before it commits, so with no statistics of any
+    /// table: [`ITEMS`] live slips of source `s`, each under a run of its
+    /// own, whose parents are read. The runs are tombstones where
+    /// `with_runs`, and not held at all otherwise.
+    async fn slips(tx: &mut PgConnection, with_runs: bool) {
+        sqlx::query(
+            "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
+             values ('s', 'runs', 'Runs', '', 'Pat')",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "insert into knobas.entity (id, kind, title, deleted_at)
+             select 's:slip' || g, 'slip', '', null from generate_series(1, $1) g
+             union all
+             select 's:run' || g, 'run', '', now() from generate_series(1, $1) g where $2",
+        )
+        .bind(ITEMS)
+        .bind(with_runs)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "insert into sync.item (entity_id, source_id, kind, title, body_text, payload)
+             select id, 's', kind, '', '', '{}' from knobas.entity where starts_with(id, 's:')",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "insert into sync.item_leaves_with
+                    (entity_id, source_id, kind, parent_id, read_at, declared)
+             select entity_id, 's', kind, replace(entity_id, 'slip', 'run'), changed_at, 0
+               from sync.item where kind = 'slip'",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+
+    /// `plan`, of a statement that finds every slip, reads no table again for
+    /// each one: that would be nine million rows here.
+    fn reads_each_once(plan: &serde_json::Value) {
+        let plan = &plan[0]["Plan"];
+        assert_eq!(
+            plan["Actual Rows"].as_f64(),
+            Some(f64::from(ITEMS)),
+            "every slip is found: {plan}"
+        );
+        let handled = most_handled(plan);
+        assert!(
+            handled <= 10.0 * f64::from(ITEMS),
+            "a node handles {handled} rows for {ITEMS} slips: {plan}"
+        );
+    }
+
+    /// **The plan is the assertion** (#3082): the statement after a run that
+    /// refused parents reads each item once, though Postgres knows nothing
+    /// yet of the kind's size.
+    #[tokio::test]
+    async fn the_items_under_refused_parents_are_each_read_once() {
+        let pool = knobas_db::test_util::scratch_database("expiry_refused_plan")
+            .await
+            .pool(1)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        slips(&mut tx, false).await;
+        let refused: Vec<String> = (1..=ITEMS).map(|n| format!("s:run{n}")).collect();
+        let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "explain (analyze, format json) {UNDER_REFUSED}"
+        )))
+        .bind("s")
+        .bind("slip")
+        .bind(&refused)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        reads_each_once(&plan);
+    }
+
+    /// The same of the items whose parent is a tombstone, where Postgres has
+    /// learnt how many parents were read and not yet how many items the kind
+    /// has: the tables are analyzed one by one, each once it grew enough.
+    #[tokio::test]
+    async fn the_items_of_parents_that_are_gone_are_each_read_once() {
+        let pool = knobas_db::test_util::scratch_database("expiry_orphaned_plan")
+            .await
+            .pool(1)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        slips(&mut tx, true).await;
+        sqlx::query("analyze sync.item_leaves_with, knobas.entity")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "explain (analyze, format json) {ORPHANED}"
+        )))
+        .bind("s")
+        .bind("slip")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        reads_each_once(&plan);
+    }
 }
