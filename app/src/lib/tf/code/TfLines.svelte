@@ -33,7 +33,7 @@
   import { layers } from "../layers.svelte";
   import TfXIcon from "../TfXIcon.svelte";
   import { Windowed } from "../../shell/windowed.svelte";
-  import { codeRows, fonts } from "../fonts.svelte";
+  import { codeRows, fixedRow, fonts } from "../fonts.svelte";
   import type { HighlightJob, LineTokens, RenderPort } from "../../render/port";
   import { findCount, stepMatch } from "../builds/run-reads";
   import { fileHits, firstHitOn, lineOfHit, needles, segments } from "../repo/file-lines";
@@ -132,13 +132,8 @@
   const rowsOf = codeRows(13, 1.6);
   // svelte-ignore state_referenced_locally
   const fixed = rowHeight;
-  /** A fixed row now: its height at 100 % times code's size, on the screen's pixels, and never under code's own row. */
-  const fixedNow = (at: number) => {
-    const dpr = typeof devicePixelRatio === "number" && devicePixelRatio > 0 ? devicePixelRatio : 1;
-    return Math.max(Math.round(at * (fonts.size("code") / 100) * dpr) / dpr, fonts.codeRow(13, 1.6));
-  };
   /** The fixed row's height drawn: it changes with code's size, the list taking its rows by the ratio. */
-  let tall = $state(fixed === null ? null : fixedNow(fixed));
+  let tall = $state(fixed === null ? null : fixedRow(fixed));
   const win = new Windowed<number>({
     count,
     key: (i) => shownAt(i),
@@ -152,7 +147,7 @@
         : (heard) =>
             fonts.onCodeRows(() => {
               const was = tall ?? fixed;
-              const now = fixedNow(fixed);
+              const now = fixedRow(fixed);
               if (now === was) return;
               // The rows take it from `rowSize` below; the list measures them again once they have.
               tall = now;

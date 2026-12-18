@@ -68,7 +68,7 @@
       <div class="tf-oo-fbody">
         {#if kind !== null && held !== null}
           {#key file.path}
-            <TfRunResult {kind} bytes={() => Promise.resolve(held!)} name={file.path} bytesSize={file.size} room=".tf-oo-fbody" />
+            <TfRunResult {kind} bytes={() => Promise.resolve(held!)} name={file.path} bytesSize={file.size} />
           {/key}
         {/if}
       </div>

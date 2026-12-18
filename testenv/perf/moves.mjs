@@ -281,6 +281,9 @@ const PLACES = [
   { name: "json-export", fixture: true, fake: "fake-xml", late: "entity_file_bytes:300", start: "#/time", go: `#/repo/${REPO}/files/exports/orders-2026-11.json`, hash: `#/repo/${REPO}/files/exports/`, away: "#/time" },
   // jq in the JSON view (J2): its answer 400 ms after the key, its marks and rows landing in the room they hold.
   { name: "json-jq-late", fixture: true, fake: "fake-xml", late: "json_query:400", start: `#/repo/${REPO}/files/exports/orders-2026-11.json`, fill: { into: ".tf-xv-qfield input", text: ".orders[] | select(.total > 2000) | .i" }, type: { into: ".tf-xv-qfield input", key: "d" }, hash: null, ready: `${shown} .tf-xv-rrow`, away: "clear" },
+  // A file on one line, laid out after its first frame (#3005): its box holds the room until the lines are counted, so the
+  // rail's foot stands.
+  { name: "xml-laid-out", fixture: true, fake: "fake-xml&fake-xml-line", late: "entity_file_bytes:300", start: "#/time", go: `#/repo/${REPO}/files/orders/order-line.xml`, hash: `#/repo/${REPO}/files/orders/`, away: "#/time" },
   { name: "xml-plain", fixture: true, fake: "fake-xml", late: "entity_file_bytes:300", start: "#/time", go: `#/repo/${REPO}/files/build/pom.xml`, hash: `#/repo/${REPO}/files/build/`, away: "#/time" },
   { name: "xml-checked", fixture: true, fake: "fake-xml&fake-xsd", late: "entity_file_bytes:300", start: "#/time", go: `#/repo/${REPO}/files/orders/order-4711.xml`, hash: `#/repo/${REPO}/files/orders/`, away: "#/time" },
   // The viewer's offer (#2265, #2841): the line above a file that reads its bytes for it comes with the file's first

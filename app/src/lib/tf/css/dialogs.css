@@ -31,7 +31,9 @@
 .tf-vglyph { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .tf-vstage { display: flex; flex-direction: column; min-height: 220px; }
 .tf-vstage[data-shows="image"] { align-items: center; justify-content: center; padding: 24px; }
-.tf-vstage > img { display: block; max-width: 100%; max-height: 66vh; object-fit: contain; border-radius: 3px; box-shadow: var(--shadow); }
+/* An image is as tall as it is, up to the dialog's room (#3005): the stage gives way to it, and the image to the stage. */
+.tf-dialog.tf-viewer .tf-body > .tf-vstage[data-shows="image"] { flex: 0 1 auto; }
+.tf-vstage > img { display: block; max-width: 100%; flex: 0 1 auto; min-height: 0; object-fit: contain; border-radius: 3px; box-shadow: var(--shadow); }
 .tf-vstage > pre { background: var(--sheet); padding: 10px 0; flex: 1; }
 /* XML or JSON text in the viewer (D1): the XML view's inline form, as tall as the document up to the dialog's room, then
    it scrolls (#3005): a short file is a short box, a long one fills the dialog with no empty room under it. */

@@ -520,7 +520,7 @@
   {:else if drawn === null && chain !== null && failure === null && pipeRefused === null}
     <TfPipeState what="the file" running={chain} commands={stepCommands.list} pad />
   {:else if drawn !== null}
-    <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} {commands} {frame} room=".tf-loose" {from} />
+    <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} {commands} {frame} {from} />
   {/if}
 </article>
 {#if headOpened !== null}

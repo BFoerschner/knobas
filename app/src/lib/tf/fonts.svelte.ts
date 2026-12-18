@@ -896,3 +896,13 @@ export const fonts: Fonts = createFonts(
   whenIdle,
   screenWantsHinting,
 );
+
+/**
+ * A code row of one height whatever the line holds: `at` px at 100 %, times code's size, on the screen's pixels, and
+ * never under code's own row (13 px at 1.6, a file's). The XML view's lines take it (`TfLines`' `rowHeight`), and its
+ * box counts them by it.
+ */
+export function fixedRow(at: number): number {
+  const dpr = typeof devicePixelRatio === "number" && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  return Math.max(Math.round(at * (fonts.size("code") / 100) * dpr) / dpr, fonts.codeRow(13, 1.6));
+}

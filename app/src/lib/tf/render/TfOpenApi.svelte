@@ -3,8 +3,8 @@
   explored-sent-from-and-opened-in-a-client.md`), replacing ux18's single list. The file's renderer by default,
   *Source* one pick away in *Render as*.
 
-  **It fits the pane**, as a PDF does: a box as tall as the window leaves under the file's header, set once at mount
-  and on `resize` (never on scroll), with columns that each scroll on their own: the rail (`TfOasRail`) and the page
+  **It fits the pane**, as a PDF does: a box as tall as its room down to the pane's bottom edge, kept so as what stands
+  above it changes (`render/frame-room.ts`; never on scroll), with columns that each scroll on their own: the rail (`TfOasRail`) and the page
   (`TfOasPage`), and from 1,480 px of width the request beside them. So the list and the thing read are on screen
   together, and nothing moves when a column's content changes.
 
@@ -40,8 +40,8 @@
   import { FuzzyOrder } from "../filter/ranked.svelte";
   import { SpecSession, specEngine, type ReadFile, type SpecEngine } from "../../render/openapi-port";
   import { sniffSpec } from "../../render/openapi-sniff";
-  import { columnsSeen, paneHeight } from "./explorer/layout";
-  import { zen } from "../zen.svelte";
+  import { fitRoom } from "../../render/frame-room";
+  import { columns } from "./explorer/layout";
   import { clientsFound, specOpener, type SpecOpener } from "./oas-open.svelte";
   import TfOasBody from "./TfOasBody.svelte";
   import { statusTone, type BodyView } from "./oas-answer";
@@ -109,6 +109,7 @@
     const root = path;
     const session = new SpecSession(untrack(() => engine) ?? specEngine(), untrack(() => read));
     const state = new OasState(session, root);
+    state.paneTall = paneTall;
     state.fileHref = (file, place) => untrack(() => fileHref)(file, place);
     st = state;
     opened = null;
@@ -180,52 +181,17 @@
     return { ops, schemas };
   });
 
-  // ---- The pane: its height set once at mount and on resize, its columns by the file view's width ----
+  // ---- The pane: its height is its room (`fitRoom`), its columns by the file view's width ----
   let box = $state<HTMLElement | null>(null);
   let cols = $state<2 | 3 | 4>(2);
-  function pane(el: HTMLElement) {
-    const fit = () => {
-      const scroller = scrollerOf(el);
-      const status = document.querySelector<HTMLElement>(".tf-status")?.offsetHeight ?? 0;
-      // The box's top with the page's scroller at 0: where it stands now, plus what the page has scrolled.
-      const top = el.getBoundingClientRect().top + (scroller?.scrollTop ?? 0);
-      const tall = paneHeight(window.innerHeight, top, status);
-      el.style.setProperty("--oas-h", `${tall}px`);
-      const state = untrack(() => st);
-      if (state !== null) state.paneTall = tall;
-    };
-    fit();
-    window.addEventListener("resize", fit);
-    // Zen mode moves the pane's top: measured again once the page has laid out without the repository's header.
-    $effect(() => {
-      void zen.shown;
-      const frame = requestAnimationFrame(fit);
-      return () => cancelAnimationFrame(frame);
-    });
-    const view = el.closest<HTMLElement>(".tf-fileview") ?? el;
-    const first = columnsSeen(view.getBoundingClientRect().width);
-    if (first !== null && first !== cols) cols = first;
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver((entries) => {
-        const next = columnsSeen(entries[0]?.contentRect.width ?? 0);
-        if (next !== null && next !== cols) cols = next;
-      });
-      ro.observe(view);
-    }
-    return () => {
-      window.removeEventListener("resize", fit);
-      ro?.disconnect();
-    };
+  /** The pane's height, for a page that draws a screenful first (`OasState.paneTall`). */
+  let paneTall = 0;
+  function onroom(room: number) {
+    paneTall = room;
+    const state = untrack(() => st);
+    if (state !== null) state.paneTall = room;
   }
-
-  function scrollerOf(el: HTMLElement): HTMLElement | null {
-    for (let up = el.parentElement; up !== null; up = up.parentElement) {
-      const y = getComputedStyle(up).overflowY;
-      if (y === "auto" || y === "scroll") return up;
-    }
-    return null;
-  }
+  const pane = columns((now) => (cols = now));
 
   // ---- Pages: picks, followed links, the way back, and the place the address names ----
   let pageCol = $state<HTMLElement | null>(null);
@@ -464,7 +430,7 @@
 {:else if index !== null && st !== null}
   {@const state = st}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="tf-oas tf-oas-{cols}" data-cols={cols} bind:this={box} onkeydown={keys} {@attach pane} {@attach sideWidth("oas-rail")}>
+  <div class="tf-oas tf-oas-{cols}" data-cols={cols} bind:this={box} onkeydown={keys} {@attach fitRoom(onroom)} {@attach pane} {@attach sideWidth("oas-rail")}>
     <TfOasRail st={state} {ranked} onpick={pick} onpref={(ref) => void showPref(ref)} />
     <TfSideEdge side="oas-rail" />
     <TfOasPage
