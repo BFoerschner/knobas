@@ -999,9 +999,19 @@ async fn branch_total(pool: &sqlx::PgPool, branch: &corpus::Corpus, text: Option
 ///
 /// * **The launcher** counts the rows that hold the word, no further than
 ///   [`sql::RANKED_WHOLE`], and answers a broader word from its names and each
-///   kind's newest rows. It ranks no match set.
+///   kind's newest rows. Its buffers do not grow with the word: 6,513 here, for
+///   80,000 rows. With the withdrawn entities asked by key it was 18,517, six
+///   for each row it counted.
 /// * **The Docs search** ranks every match, off `sync.item_search` alone, its
-///   withdrawn entities read once as a set.
+///   withdrawn entities read once as a set: 8,082 buffers for 20,000 pages,
+///   most of them the table's own 7,139. By key it was 128,080, and joined to
+///   `sync.item` 177,699, six and nine a match.
+///
+/// **Buffers do not show the launcher ranking every match**: 10,702, since the
+/// table is small to read whole, and what that costs is time. Its answer shows
+/// it. A bounded one counts no kind past the ten rows it holds
+/// (`docs/decisions/2026-11-16-a-word-many-rows-hold.md`, ruling 7), and a
+/// ranked one counts all 20,000.
 ///
 /// A search that also asks for an author, a parent, a reach, a name glob or a
 /// ticket key, a Docs search within one space, and a saved list's count are
@@ -1056,7 +1066,6 @@ async fn the_match_set_is_not_joined_row_by_row() {
     let before = touched(&one).await;
     let found = searcher.search(q("ledger")).await.unwrap();
     let launcher = touched(&one).await - before;
-    assert!(!found.groups.is_empty(), "the launcher found no `ledger`");
 
     let before = touched(&one).await;
     let pages = searcher.page_search("ledger", None, 50).await.unwrap();
@@ -1064,11 +1073,19 @@ async fn the_match_set_is_not_joined_row_by_row() {
     let matches = i64::from(pages.expect("a query with a word").total);
     assert_eq!(matches, 20_000, "one seeded row in five is a page");
 
+    let most = found.groups.iter().map(|group| group.total).max();
     println!("buffers: the launcher {launcher}, the Docs search {docs}");
+    println!("the launcher counted {most:?} rows of a kind at most");
     assert!(
-        launcher < 20_000,
+        most.is_some_and(|total| (1..=10).contains(&total)),
+        "the launcher counted {most:?} rows of one kind: none is an empty \
+         answer, and more than the ten it draws is a word ranked over every row \
+         that holds it"
+    );
+    assert!(
+        launcher < 12_000,
         "the launcher touched {launcher} buffers for a word 80,000 of its rows \
-         hold: its answer is no longer bounded"
+         hold: it looks each row it counts up by its key again"
     );
     assert!(
         docs < matches,
