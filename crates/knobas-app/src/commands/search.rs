@@ -233,7 +233,7 @@ pub async fn launcher_home(lifecycle: State<'_, Lifecycle>) -> Result<LauncherHo
     launcher_home_inner(&lifecycle.pool()?, lifecycle.registry()).await
 }
 
-/// Every saved list, with its count or the reason it needs attention.
+/// Every saved list, with its text or the reason it needs attention.
 ///
 /// Settings reads it to know whether there is any list to share; the launcher
 /// finds lists through `search` (`#l`, #2423).
@@ -250,11 +250,10 @@ pub async fn smart_lists(
 
 /// Save the launcher's current query as a smart list (#506, story 56).
 ///
-/// `label` is what the rail shows; `query` is the **raw box text**, which is
+/// `label` is the list's name; `query` is the **raw box text**, which is
 /// the whole of §4's grammar -- the prefix, the chips and the terms are all in
-/// it, and the backend is what parses it (ruling P2). Answers with the row as
-/// the rail draws it, so the caller need not re-read the board to show what it
-/// just made.
+/// it, and the backend is what parses it (ruling P2). Answers with the list it
+/// made.
 ///
 /// # Errors
 ///

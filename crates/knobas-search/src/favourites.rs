@@ -133,7 +133,7 @@ pub async fn list(pool: &PgPool, vocab: &Vocabulary) -> Result<Vec<EntityRow>, S
         })
         .collect();
     rows.extend(lists.into_iter().map(|row| {
-        let state = crate::saved::plan(&row.query, vocab).err().map(|refusal| {
+        let state = crate::saved::check(&row.query, vocab).err().map(|refusal| {
             knobas_core::payload::StateChip {
                 text: refusal.description(),
                 tone: Some(knobas_core::tone::Tone::Warn),

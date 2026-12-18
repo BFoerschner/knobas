@@ -1157,8 +1157,8 @@ test:
 
 # The launcher's perf gate (#556). Beside `just check`, never inside it.
 #
-# WHAT IT RUNS. The five `#[ignore]`d tests in
-# `crates/knobas-search/tests/perf.rs` and the sixth of the same class in
+# WHAT IT RUNS. The `#[ignore]`d tests in
+# `crates/knobas-search/tests/perf.rs` and the one of the same class in
 # `tests/coverage.rs` (`the_author_probe_stays_inside_the_launchers_budget`,
 # which that file marks *"`#[ignore]`d for the same reason `tests/perf.rs`
 # is"*). One `cargo test` over both targets, which cargo runs one after the
@@ -1167,11 +1167,11 @@ test:
 # cargo line, and `just check` cannot run it: binaries there run without
 # `--ignored`.
 #
-# WHY NOT IN `check`. Every assertion in `perf.rs` is wall-clock against a
-# fixed budget, `just check` runs beside other gates and agents' builds,
-# and `browse, no text` was measured at 27 ms and at 429 ms on the same tree
-# within an hour on 2026-09-08. In the gate it would be a check that measures
-# the machine instead of the thing.
+# WHY NOT IN `check`. The budgets in `perf.rs` are wall-clock, `just check`
+# runs beside other gates and agents' builds, and `browse, no text` was
+# measured at 27 ms and at 429 ms on the same tree within an hour on
+# 2026-09-08. In the gate it would be a check that measures the machine
+# instead of the thing.
 #
 # IT PRINTS AND IT DOES NOT JUDGE. A recipe that refused above a load
 # threshold would go red on a correct tree whenever a browser was open -- a
@@ -1202,9 +1202,9 @@ search-perf:
     #!/usr/bin/env bash
     set -euo pipefail
     # How many tests the three targets are pinned to run under `--ignored`:
-    # six in `tests/perf.rs`, one in `tests/coverage.rs` and one in
+    # seven in `tests/perf.rs`, one in `tests/coverage.rs` and one in
     # `tests/orchestra_perf.rs`. Moving it is the price of adding a benchmark.
-    expected=8
+    expected=9
     log=
     # shellcheck source=scripts/gate-slot.sh disable=SC1091
     . ./scripts/gate-slot.sh

@@ -1679,7 +1679,7 @@ pub const SET: Corpus = Corpus {
 /// kind tells it from anything else's id. Its **path line is its own text**,
 /// the query Enter puts back into the box; `state` is filled after the
 /// statement, by `Searcher::search`, for a text today's grammar refuses
-/// (`saved::plan`).
+/// (`saved::check`).
 ///
 /// No migration and no index: `fts` is computed in the derived table, the
 /// name at weight A (what *Titles* reads) and the text at B, because the
