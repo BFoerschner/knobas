@@ -171,6 +171,16 @@ function compounds(selector: string): string[] {
   return splitTop(selector.replace(/\s*([>+~])\s*/g, " "), /\s/).filter((part) => part !== "");
 }
 
+/** Where the block opened by the `{` at `open` closes. */
+function closingBrace(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === "{") depth++;
+    else if (text[i] === "}" && --depth === 0) return i;
+  }
+  return text.length;
+}
+
 /** Every style rule in `css` as [selectors, declarations]; at-rule groups are entered, comments dropped. */
 function rules(css: string): { selectors: string[]; decls: [string, string][] }[] {
   const text = css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -184,7 +194,10 @@ function rules(css: string): { selectors: string[]; decls: [string, string][] }[
       start = i + 1;
       if (prelude.startsWith("@")) {
         // A group (`@media`, `@supports`) holds rules; `@keyframes` and `@font-face` hold no controls.
-        if (/^@(keyframes|font-face)/.test(prelude)) i = text.indexOf("}", text.indexOf("}", i) + 1) - 1;
+        if (/^@(?:-[a-z]+-)?(?:keyframes|font-face)(?![\w-])/.test(prelude)) {
+          i = closingBrace(text, i);
+          start = i + 1;
+        }
         continue;
       }
       const end = text.indexOf("}", i);
@@ -555,6 +568,24 @@ function planted(sources: Record<string, string>, lists: Record<string, string> 
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("the rule after a block that holds no controls is read, and no step of an animation is read as a rule", () => {
+  const selectors = (css: string) => rules(css).flatMap((rule) => rule.selectors);
+  expect(selectors('@font-face { font-family: "A"; src: local("A"); }\n.tf-x { color: red; }')).toEqual([".tf-x"]);
+  expect(selectors("@font-face { src: local(A); } @font-face { src: local(B); } .tf-x { color: red; } .tf-y { color: red; }")).toEqual([".tf-x", ".tf-y"]);
+  expect(selectors("@keyframes a { 0% { top: 0; } 50% { top: 1px; } 100% { top: 2px; } }\n.tf-x { color: red; }")).toEqual([".tf-x"]);
+  expect(selectors("@-webkit-keyframes a { from { top: 0; } 50% { top: 1px; } to { top: 2px; } } .tf-x { color: red; }")).toEqual([".tf-x"]);
+  expect(selectors("@keyframes a { to { top: 0; } } .tf-x { color: red; }")).toEqual([".tf-x"]);
+  expect(selectors("@keyframes a {} .tf-x { color: red; }")).toEqual([".tf-x"]);
+  expect(selectors("@media print { @keyframes a { from { top: 0; } 50% { top: 1px; } to { top: 2px; } } .tf-x { color: red; } } .tf-y { color: red; }")).toEqual([".tf-x", ".tf-y"]);
+  // Through the gate: a breach behind a face is found, and a step's size is no rule's.
+  expect(rulesFor("lib/tf/css/view.css", '@font-face { font-family: "A"; }\n.tf-x > * { overflow: hidden; }')).toEqual(["k"]);
+  expect(rulesFor("lib/tf/css/view.css", "@keyframes a { 0% { top: 0; } 50% { top: 1px; } 100% { font-size: 12px; } }")).toEqual([]);
+});
+
+test("the fonts' stylesheet, all faces but one rule, yields that rule", () => {
+  expect(rules(readFileSync(join(ROOT, "lib/tf/fonts/fonts.css"), "utf8")).map((rule) => rule.selectors)).toEqual([["*", "*::before", "*::after"]]);
+});
 
 test("(k) a rule that lays out `*` fails, and one that names its subject or sets something else passes", () => {
   for (const css of [
