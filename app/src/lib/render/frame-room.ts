@@ -14,7 +14,7 @@
  * wheel lands on the app and zooms it, as it does over the rest of the window.
  */
 
-/** The least room a frame takes, where the pane is short or the frame starts low: the pane scrolls then. */
+/** The least room a viewer has, where the pane is short or the box starts low: the pane scrolls then. */
 export const ROOM_FLOOR = 360;
 /** What is left between the box and the pane's bottom edge: the card's own edge and the page's margin under it. */
 export const ROOM_GAP = 14;
@@ -30,16 +30,16 @@ function paneOf(node: HTMLElement): HTMLElement | null {
 
 /**
  * The room from `node`'s top, with its pane scrolled to the top, to the pane's bottom edge less {@link ROOM_GAP}; at
- * least `floor`. Where the pane stands now does not count, so a return to a scrolled page gives the same. A pane as tall
+ * least {@link ROOM_FLOOR}. Where the pane stands now does not count, so a return to a scrolled page gives the same. A pane as tall
  * as what it holds up to a `max-height` (Settings' *Try it on*) gives the room up to that, or the box would be measured
  * by itself.
  */
-export function roomIn(node: HTMLElement, pane: HTMLElement | null, floor: number = ROOM_FLOOR): number {
+export function roomIn(node: HTMLElement, pane: HTMLElement | null): number {
   const top = node.getBoundingClientRect().top;
-  if (pane === null) return Math.max(floor, Math.floor(document.documentElement.clientHeight - (top + window.scrollY) - ROOM_GAP));
+  if (pane === null) return Math.max(ROOM_FLOOR, Math.floor(document.documentElement.clientHeight - (top + window.scrollY) - ROOM_GAP));
   const most = Number.parseFloat(getComputedStyle(pane).maxHeight);
   const tall = Number.isFinite(most) ? Math.max(pane.clientHeight, most) : pane.clientHeight;
-  return Math.max(floor, Math.floor(pane.getBoundingClientRect().top + tall - (top + pane.scrollTop) - ROOM_GAP));
+  return Math.max(ROOM_FLOOR, Math.floor(pane.getBoundingClientRect().top + tall - (top + pane.scrollTop) - ROOM_GAP));
 }
 
 /**
@@ -50,15 +50,17 @@ export function roomIn(node: HTMLElement, pane: HTMLElement | null, floor: numbe
  *
  * What is above the box is every block before it and before each of its parents, up to the pane. One drawn without a box
  * of its own (`display: contents`, an adapter page's blocks) has no size to watch, so what it holds is watched instead.
+ * `onroom` is told each room that differs from the last.
  */
-export function fitRoom({ floor = ROOM_FLOOR, onroom }: { floor?: number; onroom?: (room: number) => void } = {}) {
+export function fitRoom(onroom?: (room: number) => void) {
   return (node: HTMLElement) => {
     const pane = paneOf(node);
     let set: number | null = null;
     const fit = () => {
-      // A page kept hidden is not laid out: its box keeps the room it had, and is measured as the page comes back.
+      // A page kept hidden is not laid out: its box keeps the room it had, and is measured as what stands above it
+      // comes back.
       if (set !== null && node.getClientRects().length === 0) return;
-      const room = roomIn(node, pane, floor);
+      const room = roomIn(node, pane);
       if (room === set) return;
       set = room;
       node.style.setProperty("--tf-room", `${room}px`);

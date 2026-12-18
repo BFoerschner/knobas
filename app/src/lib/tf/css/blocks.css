@@ -673,11 +673,11 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
    name, which gives way first). */
 .tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main.tf-vd-split) { min-width: min(900px, calc(100vw - 32px)); }
 .tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-oas) { width: min(1400px, calc(100vw - 32px)); }
-.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose :is(.tf-oas:not(.tf-xv), .tf-rframe)) { height: var(--tf-dialog-max); }
+.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > :is(.tf-oas:not(.tf-xv), .tf-xsd-stage, .tf-rframe), > .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-rendered > .tf-rframe) { height: var(--tf-dialog-max); }
 .tf-dialog.tf-viewer.tf-vd > .tf-body { flex: 0 1 auto; min-height: 0; overflow: hidden; }
 .tf-dialog.tf-vd > .tf-body > .tf-vd-main { flex: 0 1 auto; min-height: 0; display: flex; }
-.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose :is(.tf-oas:not(.tf-xv), .tf-rframe)) > .tf-body,
-.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose :is(.tf-oas:not(.tf-xv), .tf-rframe)) > .tf-body > .tf-vd-main { flex: 1 1 0; }
+.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > :is(.tf-oas:not(.tf-xv), .tf-xsd-stage, .tf-rframe), > .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-rendered > .tf-rframe) > .tf-body,
+.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > :is(.tf-oas:not(.tf-xv), .tf-xsd-stage, .tf-rframe), > .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-rendered > .tf-rframe) > .tf-body > .tf-vd-main { flex: 1 1 0; }
 .tf-vd-list { flex: 0 0 clamp(220px, 24%, 320px); min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--sheet); border-right: 1px solid var(--rule); --focus-o: var(--focus-in); }
 .tf-vd-list > h3 { margin: 0; padding: 12px 14px 6px; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; }
 .tf-vd-list > ol { margin: 0; padding: 0 6px 8px; list-style: none; }
@@ -693,12 +693,13 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 /* What sizes itself to its room on a page takes the dialog's here, by the layout: the dialog's height follows what it
    holds, so a room measured in it (`--tf-room`) would be the box's own. The XML view gives its document's height and
    shrinks to the dialog's most; an explorer and a renderer's page fill it. */
-.tf-vd-viewer:has(> .tf-loose :is(.tf-oas, .tf-rframe)) { display: flex; flex-direction: column; }
-.tf-vd-viewer > .tf-loose:has(.tf-oas, .tf-rframe) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
-.tf-vd-viewer > .tf-loose:has(> .tf-xv) { flex: 0 1 auto; }
-.tf-vd-viewer > .tf-loose:has(.tf-oas, .tf-rframe) > * { flex: none; }
-.tf-vd-viewer > .tf-loose > .tf-oas, .tf-vd-viewer > .tf-loose .tf-rframe { flex: 1 1 0; height: auto; min-height: 0; }
-.tf-vd-viewer > .tf-loose > .tf-oas.tf-xv { flex: 0 1 var(--xv-tall, 100vh); }
+.tf-vd-viewer:has(> .tf-loose > :is(.tf-oas, .tf-xsd-stage, .tf-rframe), > .tf-loose > .tf-rendered > .tf-rframe) { display: flex; flex-direction: column; }
+.tf-vd-viewer > .tf-loose:has(> :is(.tf-oas, .tf-xsd-stage, .tf-rframe), > .tf-rendered > .tf-rframe) { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.tf-vd-viewer > .tf-loose:has(> :is(.tf-oas:not(.tf-xv), .tf-xsd-stage, .tf-rframe), > .tf-rendered > .tf-rframe) { flex: 1 1 0; }
+.tf-vd-viewer > .tf-loose:has(> :is(.tf-oas, .tf-xsd-stage, .tf-rframe), > .tf-rendered > .tf-rframe) > * { flex: none; }
+.tf-vd-viewer > .tf-loose > :is(.tf-oas:not(.tf-xv), .tf-xsd-stage, .tf-rframe), .tf-vd-viewer > .tf-loose > .tf-rendered > .tf-rframe { flex: 1 1 0; height: auto; min-height: 0; }
+.tf-vd-viewer > .tf-loose > .tf-xsd-stage > .tf-xsd { height: 100%; min-height: 0; }
+.tf-vd-viewer > .tf-loose > .tf-oas.tf-xv { flex: 0 1 var(--xv-tall, 100vh); height: auto; }
 .tf-vd-viewer > .tf-vnote { margin: 0 0 8px; padding: 0; border: 0; }
 .tf-vd-none { margin: 0; padding: 24px 6px; }
 .tf-vd-foot { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 0; padding: 10px 16px; background: var(--sheet); border-top: 1px solid var(--rule); font-size: calc(var(--t-sm) * var(--fs)); }

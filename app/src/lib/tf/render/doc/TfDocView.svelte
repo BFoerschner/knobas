@@ -26,7 +26,7 @@
   import { sideWidth } from "../../side-width.svelte";
   import { fitRoom } from "../../../render/frame-room";
   import { fixedRow } from "../../fonts.svelte";
-  import { columnsSeen } from "../explorer/layout";
+  import { columns } from "../explorer/layout";
   import TfDocRail from "./TfDocRail.svelte";
   import TfDocPicked from "./TfDocPicked.svelte";
   import TfDocQuery from "./TfDocQuery.svelte";
@@ -463,7 +463,8 @@
 
   /**
    * What the box holds above and under its rows: the way down's bar (32 px), the query's (42, where it is drawn), the
-   * lines' own padding (18) and the bar they scroll sideways by (8). Each is the height `css/xml.css` draws it at.
+   * lines' own padding (18), each the height `css/xml.css` draws it at, and the bar they scroll sideways by (8, `tokens.css`),
+   * held whether they do or not: a row is as wide as the longest line and 260 px more, so most documents scroll.
    */
   const around = $derived(32 + (asks ? 42 : 0) + 18 + 8);
   /**
@@ -481,19 +482,7 @@
 
   // ---- The pane: its columns by the file view's width ----
   let cols = $state<2 | 3 | 4>(2);
-  function pane(el: HTMLElement) {
-    const view = el.closest<HTMLElement>(".tf-fileview") ?? el;
-    // The columns from the first frame: an observer answers a frame late.
-    const first = columnsSeen(view.getBoundingClientRect().width);
-    if (first !== null && first !== cols) cols = first;
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver((entries) => {
-      const next = columnsSeen(entries[0]?.contentRect.width ?? 0);
-      if (next !== null && next !== cols) cols = next;
-    });
-    ro.observe(view);
-    return () => ro.disconnect();
-  }
+  const pane = columns((now) => (cols = now));
   function wide(el: HTMLElement) {
     $effect(() => {
       el.style.setProperty("--xv-longest", `${drawnAs.longest}ch`);
@@ -1102,7 +1091,7 @@
 {#snippet tail(n: number, len: number)}{#if len > 0}<button type="button" class="tf-xv-more" title="The line is {NUM.format(len)} characters long.">{NUM.format(len - CLIP.keep)} more</button>{/if}{#if st !== null && st.shut(n)}{@const said = countOf(st, n)}{@const f = st.folds.byLine[n]!}<button type="button" class="tf-xv-fold" data-xv-fold={n} title="{NUM.format(st.folds.end[f]! - n)} lines folded. Press to unfold.">{#if said !== null}<b class="tf-xv-occ">{said.count}</b>{" "}<span>{said.word}</span>{/if}{#if st.hitLines.length > 0}{@const inside = countInside(st.folds, f, st.hitLines)}{#if inside > 0}<span class="tf-xv-in tf-xv-inhit">{NUM.format(inside)} {inside === 1 ? "match" : "matches"}</span>{/if}{/if}</button><span class="tf-xv-shut">{st.folds.closers[st.folds.closer[f]!]}</span>{/if}{/snippet}
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class={bare ? `tf-xv tf-xv-inline${compact ? " tf-xv-compactview" : ""}` : `tf-oas tf-xv tf-oas-${cols >= 3 ? 3 : 2}`} data-cols={bare ? undefined : cols} data-head={bare ? undefined : kind !== "xml" ? "none" : expectsSchema ? "full" : "line"} onkeydown={keys} {@attach bare ? null : fitRoom({ floor: 0 })} {@attach bare ? null : sized} {@attach bare ? null : pane} {@attach bare ? null : sideWidth("doc-rail")}>
+<div class={bare ? `tf-xv tf-xv-inline${compact ? " tf-xv-compactview" : ""}` : `tf-oas tf-xv tf-oas-${cols >= 3 ? 3 : 2}`} data-cols={bare ? undefined : cols} data-head={bare ? undefined : kind !== "xml" ? "none" : expectsSchema ? "full" : "line"} onkeydown={keys} {@attach bare ? null : fitRoom()} {@attach bare ? null : sized} {@attach bare ? null : pane} {@attach bare ? null : sideWidth("doc-rail")}>
   {#if st !== null}
     {@const state = st}
     {#if !bare}

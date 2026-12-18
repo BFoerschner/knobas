@@ -1,6 +1,6 @@
 /**
  * The explorers' pane (ux31, section 4; shared by the API explorer, the XML view and the schema explorer): how many
- * columns the file view's width holds. Pure, so the thresholds have tests of their own. How tall the pane is, is its room
+ * columns the file view's width holds. How tall the pane is, is its room
  * (`render/frame-room.ts`).
  */
 
@@ -8,8 +8,6 @@
 export const THREE_FROM = 1480;
 /** From this width the answer has a column of its own. */
 export const FOUR_FROM = 2500;
-/** The API and schema explorers' pane is never shorter than this. */
-export const PANE_FLOOR = 380;
 
 /** The columns a file view `width` px wide holds: rail and page; then the request; then the answer. */
 export function columnsFor(width: number): 2 | 3 | 4 {
@@ -24,4 +22,21 @@ export function columnsFor(width: number): 2 | 3 | 4 {
  */
 export function columnsSeen(width: number): 2 | 3 | 4 | null {
   return width > 0 ? columnsFor(width) : null;
+}
+
+/** An attachment on the pane: says the columns its file view's width holds, before the first frame and as it changes. */
+export function columns(say: (cols: 2 | 3 | 4) => void) {
+  return (el: HTMLElement) => {
+    const view = el.closest<HTMLElement>(".tf-fileview") ?? el;
+    const read = (width: number) => {
+      const cols = columnsSeen(width);
+      if (cols !== null) say(cols);
+    };
+    // Read at once: an observer answers a frame late.
+    read(view.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver((entries) => read(entries[0]?.contentRect.width ?? 0));
+    seen.observe(view);
+    return () => seen.disconnect();
+  };
 }

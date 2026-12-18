@@ -2,8 +2,8 @@
   An XML Schema on the Code page: the schema explorer (`docs/decisions/2026-11-23-an-xml-schema-is-explored-across-
   its-files-and-an-example-is-made-from-it.md`). *Render as* says *Schema*; *Source* is one pick away.
 
-  **It is the API explorer's pane with other contents**: a box as tall as the window leaves under the file's header, set
-  at mount and on `resize`, with columns that scroll on their own, the rail (`TfXsdRail`) and the page (`TfXsdPage`).
+  **It is the API explorer's pane with other contents**: a box as tall as its room down to the pane's bottom edge
+  (`render/frame-room.ts`), with columns that scroll on their own, the rail (`TfXsdRail`) and the page (`TfXsdPage`).
 
   **A schema is read as a set**, in the schema worker (`render/xsd-port.ts`): the opened file at once, the files it
   reaches as their reads land. The shell draws from the first answer; each file's row holds its room and says
@@ -31,7 +31,7 @@
   import { sideWidth } from "../../side-width.svelte";
   import { FuzzyOrder } from "../../filter/ranked.svelte";
   import { fitRoom } from "../../../render/frame-room";
-  import { columnsSeen, PANE_FLOOR } from "../explorer/layout";
+  import { columns } from "../explorer/layout";
   import type { DeclRow, Opened } from "../../../render/xsd-answer";
   import type { Elsewhere, Pointed } from "../../../render/xsd-locate";
   import { heldIndex } from "../../../render/xsd-index";
@@ -324,18 +324,7 @@
 
   // ---- The pane: its height is its room (`fitRoom`), its columns by the file view's width ----
   let cols = $state<2 | 3 | 4>(2);
-  function pane(el: HTMLElement) {
-    const view = el.closest<HTMLElement>(".tf-fileview") ?? el;
-    const first = columnsSeen(view.getBoundingClientRect().width);
-    if (first !== null && first !== cols) cols = first;
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver((entries) => {
-      const next = columnsSeen(entries[0]?.contentRect.width ?? 0);
-      if (next !== null && next !== cols) cols = next;
-    });
-    ro.observe(view);
-    return () => ro.disconnect();
-  }
+  const pane = columns((now) => (cols = now));
 
   // ---- The example (sections 19 to 23) ----
   /** An example stands for a global element's page, where lines can be coloured. */
@@ -481,7 +470,7 @@
        do not change when the worker answers (`moves`, 2026-11-24: the header's buttons shifted 16 px). -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="tf-xsd-stage">
-  <div class="tf-oas tf-oas-{cols >= 3 && render !== null ? 3 : 2} tf-xsd" class:tf-xsd-under={snap !== null} inert={snap !== null} data-cols={cols} onkeydown={keys} {@attach fitRoom({ floor: PANE_FLOOR })} {@attach pane} {@attach sideWidth("xsd-rail")}>
+  <div class="tf-oas tf-oas-{cols >= 3 && render !== null ? 3 : 2} tf-xsd" class:tf-xsd-under={snap !== null} inert={snap !== null} data-cols={cols} onkeydown={keys} {@attach fitRoom()} {@attach pane} {@attach sideWidth("xsd-rail")}>
     {#if index === null || st === null}
       <div class="tf-oas-wait tf-xsd-wait">{#if slow}<p class="tf-oas-reading" role="status">Reading the schema…</p>{/if}</div>
     {:else}
@@ -510,7 +499,7 @@
   {#if snap !== null && st !== null && render !== null}
     {@const state = st}
     {@const doc = snap.example}
-    <!-- The example as the XML view, in the explorer's own box: the explorer stays drawn under it, so Back moves nothing. -->
+    <!-- The example as the XML view, at the top of the explorer's own box: the explorer stays drawn under it, so Back moves nothing. -->
     <div class="tf-xsd-opened">
       <TfDocView
         text={doc.xml}

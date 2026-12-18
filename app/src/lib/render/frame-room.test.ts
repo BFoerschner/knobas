@@ -193,18 +193,15 @@ test("a pane as tall as what it holds gives the room up to its most, not what th
   expect(room()).toBe("446px");
 });
 
-test("a box that starts low takes the floor: a frame's, or its own", () => {
+test("a box that starts low takes the least room, and the pane scrolls", () => {
   head.dataset["h"] = "700";
   stop = fitRoom()(box);
   expect(room()).toBe(`${ROOM_FLOOR}px`);
-  stop?.();
-  stop = fitRoom({ floor: 120 })(box);
-  expect(room()).toBe("120px");
 });
 
 test("the room is said to who asks, once for each that differs", async () => {
   const said: number[] = [];
-  stop = fitRoom({ onroom: (px) => said.push(px) })(box);
+  stop = fitRoom((px) => said.push(px))(box);
   head.dataset["h"] = "240";
   await frame();
   await frame();

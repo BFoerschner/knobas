@@ -3221,7 +3221,9 @@ testenv/ui-checks/with-built.sh "$TMPDIR/knobas-built" 5342 node testenv/ui-chec
 **Nested dialogs** (`nested-dialogs.mjs`, #3022): headless Chrome against knobas' own stylesheets, with the value
 dialog's and value viewer's markup cut down to their frames. It fails when a value viewer opened inside the value
 dialog (over its XML view, its plain value, or one level deeper) loses its body height, cuts its content, fails to
-scroll a long decoded value, runs past the window, or changes the outer value dialog's height. Needs no build or server:
+scroll a long decoded value, runs past the window, or changes the outer value dialog's height. It fails too when what
+the value dialog draws itself ends over 16 px above the dialog's foot or is cut, or when a short XML value stretches the
+dialog to its room and a long one, the schema explorer or a renderer's page doesn't (#3005). Needs no build or server:
 
 ```sh
 node testenv/ui-checks/nested-dialogs.mjs

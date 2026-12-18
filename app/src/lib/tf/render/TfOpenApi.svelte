@@ -3,8 +3,8 @@
   explored-sent-from-and-opened-in-a-client.md`), replacing ux18's single list. The file's renderer by default,
   *Source* one pick away in *Render as*.
 
-  **It fits the pane**, as a PDF does: a box as tall as the window leaves under the file's header, set once at mount
-  and on `resize` (never on scroll), with columns that each scroll on their own: the rail (`TfOasRail`) and the page
+  **It fits the pane**, as a PDF does: a box as tall as its room down to the pane's bottom edge, kept so as what stands
+  above it changes (`render/frame-room.ts`; never on scroll), with columns that each scroll on their own: the rail (`TfOasRail`) and the page
   (`TfOasPage`), and from 1,480 px of width the request beside them. So the list and the thing read are on screen
   together, and nothing moves when a column's content changes.
 
@@ -41,7 +41,7 @@
   import { SpecSession, specEngine, type ReadFile, type SpecEngine } from "../../render/openapi-port";
   import { sniffSpec } from "../../render/openapi-sniff";
   import { fitRoom } from "../../render/frame-room";
-  import { columnsSeen, PANE_FLOOR } from "./explorer/layout";
+  import { columns } from "./explorer/layout";
   import { clientsFound, specOpener, type SpecOpener } from "./oas-open.svelte";
   import TfOasBody from "./TfOasBody.svelte";
   import { statusTone, type BodyView } from "./oas-answer";
@@ -191,18 +191,7 @@
     const state = untrack(() => st);
     if (state !== null) state.paneTall = room;
   }
-  function pane(el: HTMLElement) {
-    const view = el.closest<HTMLElement>(".tf-fileview") ?? el;
-    const first = columnsSeen(view.getBoundingClientRect().width);
-    if (first !== null && first !== cols) cols = first;
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver((entries) => {
-      const next = columnsSeen(entries[0]?.contentRect.width ?? 0);
-      if (next !== null && next !== cols) cols = next;
-    });
-    ro.observe(view);
-    return () => ro.disconnect();
-  }
+  const pane = columns((now) => (cols = now));
 
   // ---- Pages: picks, followed links, the way back, and the place the address names ----
   let pageCol = $state<HTMLElement | null>(null);
@@ -441,7 +430,7 @@
 {:else if index !== null && st !== null}
   {@const state = st}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="tf-oas tf-oas-{cols}" data-cols={cols} bind:this={box} onkeydown={keys} {@attach fitRoom({ floor: PANE_FLOOR, onroom })} {@attach pane} {@attach sideWidth("oas-rail")}>
+  <div class="tf-oas tf-oas-{cols}" data-cols={cols} bind:this={box} onkeydown={keys} {@attach fitRoom(onroom)} {@attach pane} {@attach sideWidth("oas-rail")}>
     <TfOasRail st={state} {ranked} onpick={pick} onpref={(ref) => void showPref(ref)} />
     <TfSideEdge side="oas-rail" />
     <TfOasPage
