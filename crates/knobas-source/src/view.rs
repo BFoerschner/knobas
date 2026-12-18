@@ -156,9 +156,10 @@ impl SourceView {
 
     /// Whether the view's `zone` is one the shell can say its times in
     /// (#3002, battery clause 57): `UTC`, or a place of the IANA database by
-    /// its name, an area and a place (`Europe/Berlin`). An abbreviation the
-    /// database also lists (`CET`, `EST`) is refused: it reads as a fixed
-    /// clock and knows no summer time, as an offset does.
+    /// its name (`Europe/Berlin`, `Singapore`). The database also lists
+    /// abbreviations (`CET`, `EST`), all in capitals, and fixed offsets
+    /// (`Etc/GMT+2`): both are refused, since neither names a place whose
+    /// summer time a reader could expect to be kept.
     ///
     /// # Errors
     ///
@@ -172,7 +173,8 @@ impl SourceView {
                 "the view's `zone` is blank: leave it out to say the reader's clock".to_owned(),
             );
         }
-        if zone == "UTC" || (zone.contains('/') && zone.parse::<chrono_tz::Tz>().is_ok()) {
+        let place = zone.chars().any(|c| c.is_ascii_lowercase()) && !zone.starts_with("Etc/GMT");
+        if zone == "UTC" || (place && zone.parse::<chrono_tz::Tz>().is_ok()) {
             return Ok(());
         }
         Err(format!(
@@ -6922,6 +6924,8 @@ mod tests {
             "Pacific/Auckland",
             "Asia/Kolkata",
             "America/Argentina/Ushuaia",
+            "Singapore",
+            "Etc/UTC",
         ] {
             assert_eq!(zoned(zone).check_zone(), Ok(()), "{zone}");
         }
@@ -6933,6 +6937,7 @@ mod tests {
             "UTC+2",
             "CET",
             "EST",
+            "Etc/GMT+2",
             "utc",
             "europe/berlin",
             "Berlin",

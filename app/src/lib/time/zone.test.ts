@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import { entryClock, entryTitle } from "../tf/blocks/timeline";
 import { whenWords } from "../tf/blocks/step-by-step";
 import { clockLabel, instantLabel, secondLabel, stampLabel } from "./format";
-import { viewZone } from "./zone";
+import { sameZone, viewZone } from "./zone";
 
 describe("viewZone", () => {
   test("is the zone a view names, by its name, where it is another than the reader's", () => {
@@ -18,6 +18,12 @@ describe("viewZone", () => {
     expect(viewZone(undefined)).toBeNull();
     for (const name of ["", " ", "Europe/Berln", "+02:00", "-0500"]) expect(viewZone(name), name).toBeNull();
   });
+});
+
+test("UTC's own names are one zone, as WebKit gives each back as written, and no other two names are", () => {
+  for (const name of ["UTC", "Etc/UTC", "GMT", "Etc/GMT", "Etc/GMT0"]) expect(sameZone(name, "UTC"), name).toBe(true);
+  for (const name of ["Etc/GMT+2", "Europe/London", "Africa/Abidjan"]) expect(sameZone(name, "UTC"), name).toBe(false);
+  expect(sameZone("Europe/Berlin", "Europe/Paris")).toBe(false);
 });
 
 describe("a time said in a view's zone", () => {

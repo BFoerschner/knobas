@@ -56,8 +56,14 @@ function readerOf(zone: string): Intl.DateTimeFormat | null {
 export function viewZone(name: string | null | undefined): ViewZone {
   if (name === null || name === undefined) return null;
   const zone = readerOf(name)?.resolvedOptions().timeZone;
-  return zone === undefined || zone === new Intl.DateTimeFormat().resolvedOptions().timeZone ? null : name;
+  return zone === undefined || sameZone(zone, new Intl.DateTimeFormat().resolvedOptions().timeZone) ? null : name;
 }
+
+/** UTC's own names: WebKit gives each back as it was written (`Etc/UTC`, `GMT`), where Chromium says `UTC` for all. */
+const UTC_NAMES = /^(Etc\/)?(UTC|UCT|GMT|GMT[+-]?0|Greenwich|Universal|Zulu)$/i;
+
+/** Whether two names `Intl` gave back are one zone: the same name, or both a name of UTC. */
+export const sameZone = (a: string, b: string): boolean => a === b || (UTC_NAMES.test(a) && UTC_NAMES.test(b));
 
 /** What the clock says at `at` in `zone`, or on the reader's own clock for `null` and for a name nobody knows. */
 export function wallOf(at: Date, zone: ViewZone = null): Wall {

@@ -76,7 +76,7 @@ knobas says an instant in the reader's clock. Your server writes its logs in its
 {"zone": "UTC", "sections": [], "actions": []}
 ```
 
-- **What it holds**: `UTC`, or a place of the IANA database by its name, `Europe/Berlin`. No offset (`+02:00`) and no abbreviation (`CET`): neither knows summer time. Clause 57 fails any other name (`SourceView::check_zone()`), and a name the reader's web view can't resolve reads as none.
+- **What it holds**: `UTC`, or a place of the IANA database by its name, `Europe/Berlin`. No offset (`+02:00`, `Etc/GMT+2`) and no abbreviation (`CET`): neither names a place whose summer time is kept. Clause 57 fails any other name (`SourceView::check_zone()`), and a name the reader's web view can't resolve reads as none.
 - **What follows it**: each clock time and day knobas words from an instant of the view. That is a timeline's entries, a table's `instant` cells at either grain, the hover text of a cell said from a start and of a `span`, *Clock times* on *Step by step* and *Changes*, the value dialog's times and a call tree's quiet instants, and the rows a later read brings into the view. Days turn at that zone's midnight, *yesterday* too.
 - **What doesn't**: a length has no zone, and a fact's and a text's words are yours, so write them in the same zone.
 - **What the reader sees**: where the zone has another name than theirs, *Times in UTC* beside the *Live* control, on every tab, and both clocks on hover, `14:19:58.330 UTC · 15:19:58.330 here`. An item's detail has no such control, so there only the hover says it. Where the two are one, nothing is added.
