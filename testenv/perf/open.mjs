@@ -448,7 +448,9 @@ async function open(place) {
  */
 async function sentToStandin(r, maxMs) {
   if (r.pressAt === null) return { sentBeforeUseful: null, sentBeforeSettled: null };
-  const origin = await js("performance.timeOrigin");
+  // The page's clock against the machine's as it stands now, not at the page's load: `performance.now()` is monotonic
+  // and the wall clock is not, so `timeOrigin` drifts from `Date.now()` over a page's minutes.
+  const origin = await js("Date.now() - performance.now()");
   const { requests } = await fetch(`${standin}/__standin/requests`).then((res) => res.json());
   const press = origin + r.pressAt;
   const within = (ms) => requests.filter((q) => q.at >= press && q.at <= press + ms).length;
@@ -606,7 +608,8 @@ await downAll();
 
 let failed = 0;
 if (check) {
-  const judged = judge(results.places, JSON.parse(readFileSync(check, "utf8"))[lines] ?? {});
+  // The Orchestra set is judged whole: each of its places has a line at every throttle, so one without fails.
+  const judged = judge(results.places, JSON.parse(readFileSync(check, "utf8"))[lines] ?? {}, { lined: set === "orchestra" });
   for (const l of judged.lines) console.log(l);
   failed = judged.failed;
   const owed = judged.lines.filter((l) => l.startsWith("OWED ")).length;

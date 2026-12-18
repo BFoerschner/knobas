@@ -57,3 +57,13 @@ test("a place with no line is not judged", () => {
   const r = judge([{ name: "elsewhere", throttle: 1, first: open(null) }], { "orc-rail": LINES });
   assert.deepEqual(r, { failed: 0, lines: [] });
 });
+
+test("where every place is lined, a place with no line at its throttle fails, however it did", () => {
+  const r = judge([
+    { name: "orc-new", throttle: 1, first: open(20) },
+    { name: "orc-rail", throttle: 2, first: open(20) },
+    { name: "orc-rail", throttle: 1, first: open(20) },
+  ], { "orc-rail": LINES }, { lined: true });
+  assert.equal(r.failed, 2);
+  assert.deepEqual(r.lines, ["OVER 1x orc-new: no line at this throttle", "OVER 2x orc-rail: no line at this throttle"]);
+});

@@ -6,7 +6,7 @@
 //   node testenv/perf/standin-hold.mjs --port 3911 [--hold 30000] [--log <file.jsonl>]
 //
 // `GET /__standin/requests` answers its record, `{ requests: [{ at, method, path, released }], answered: 0 }`, where
-// `at` is when the request arrived (ms since the epoch, the machine's clock, as the page's `performance.timeOrigin` is),
+// `at` is when the request arrived (ms since the epoch, the machine's clock, as the page's `Date.now()` is),
 // so `open.mjs --standin` can count the requests a place made between its press and its useful frame. That path is the
 // stand-in's own, and is neither held nor recorded. `--log` appends each request to a file as a JSON line as it arrives.
 // Speaks plain HTTP: a source's `base_url` of `http://127.0.0.1:<port>` is a loopback literal, which a component's

@@ -733,10 +733,11 @@ just open-budget --orchestra --throttle 4 --only orc-j,orc-overview
   | `orc-j` | J on a process opened from the scenario's list; the return K, then J | the next process's facts |
 
   The rail of the pinned release draws no scenario on a mirror this size, so the scenario and the group are opened by
-  their addresses, as a rail row would set them. A tab place is useful only on rows that were not in the page when it
-  was pressed (`fresh: "nodes"`): the tab left stays drawn under the new one, and its running rows' *Took* counts on,
-  which once made *Timers* look drawn 5 to 7 s after the press. The J press counts only facts that name another process
-  (`fresh: "words"`).
+  their addresses, as a rail row would set them. A tab place and the J press count nothing until the address has
+  moved. A tab place is then useful only on rows that were not in the page when it was pressed, and whose words no row
+  there read (`fresh: "nodes"`): the tab left stays drawn under the new one, and its running rows' *Took* counts on,
+  which once made *Timers* look drawn 5 to 7 s after the press. The J press counts only facts whose words differ from
+  the process it left (`fresh: "words"`), since the next process is drawn into the same boxes.
 - **The lines** are `orchestra` in `budget-open.json`: 100, 200 and 300 ms at 1x, 4x and 6x, drawn by 300 at 6x, no row
   moved. A place that misses its line names its owner there, `"owed": "<issue>: <why>"` beside its throttles (or inside
   one throttle's line), with `"owedRounds": ["first"]` where only its first open misses, and is listed `OWED` with it;
