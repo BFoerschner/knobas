@@ -46,7 +46,7 @@
  * - (t) a rule outside `dialogs.css` sizes a dialog's way down (`.tf-dway`, its parts and steps: a height, padding, font
  *   size or radius): it is the sub line's, at the sub line's size (#2983);
  * - (u) a rule outside `chrome.css` shapes a long wait's bar (`.tf-prog` and its parts: a height, a radius or a
- *   background): every wait's bar is `TfProgress`, one look (#2980);
+ *   background), or a component draws a `<progress>`: every wait's bar is `TfProgress`, one look (#2980, #3004);
  * - (d) an allowlist entry has no reason;
  * - (e) an allowlist entry matches nothing.
  *
@@ -505,6 +505,9 @@ function scan(root: string): Violation[] {
       if (file !== MENU_COMPONENT && /\brole=["']menu["']/.test(markup)) {
         add({ rule: "l", file, key: 'role="menu"', detail: "draws a menu by hand; a menu is `TfMenu`, which draws in the float host" });
       }
+      if (/<progress(?![\w-])/.test(markup)) {
+        add({ rule: "u", file, key: "<progress", detail: "draws a wait with a `<progress>`, a tall block in WKWebView; a wait's bar is `TfProgress`" });
+      }
       for (const tag of tags(markup, /[A-Za-z][\w.:-]*/)) {
         if (!/\brole=["']switch["']/.test(tag)) continue;
         if (!/\bclass=(["'])(?:(?!\1).)*(?<![\w-])tf-stg-sw(?![\w-])/s.test(tag)) {
@@ -714,6 +717,8 @@ test("(u) a long wait's bar shaped outside chrome.css fails; its own stylesheet 
   expect(rulesFor("lib/tf/css/settings.css", ".tf-x .tf-prog-track { height: 8px; }")).toEqual(["u"]);
   expect(rulesFor("lib/x/Y.svelte", "<style>.tf-prog-fill { background: red; }</style>")).toEqual(["u"]);
   expect(rulesFor("lib/tf/css/settings.css", ".tf-prog-n { color: red; }")).toEqual([]);
+  expect(rulesFor("lib/x/Y.svelte", "<progress max={4} value={1}></progress>")).toEqual(["u"]);
+  expect(rulesFor("lib/x/Y.svelte", "<!-- never a <progress> --><TfProgress label=\"x\" />")).toEqual([]);
   expect(rulesFor(WAIT_BAR_SHEET, ".tf-prog-track { height: 4px; border-radius: 2px; background: var(--rule-2); }")).toEqual([]);
 });
 

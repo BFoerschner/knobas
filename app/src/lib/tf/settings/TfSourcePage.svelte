@@ -31,10 +31,9 @@
   - **Boards and filters** (#878), for an adapter whose schema declares the
     section: which Jira boards and favourite filters come in, and every Jira
     view with *Hide* / *Show* (`TfBoardsAndFilters.svelte`).
-  - **The run in flight** (#1384): while one goes, its walk and its count
-    under the header, read from the channel `watch_sync` attaches. The page
-    attaches when it opens on a running source and when `sync:state` says a
-    run started, and stops listening when it leaves.
+  - **The run in flight** (#1384, #3004): while one goes, its bar and its count
+    in the room of the header's line, from the window's one reader of the runs
+    under way (`sync-runs.svelte.ts`).
   - A value the address adds (*Sync WEB too*, #879) is scrolled into view,
     with *WEB added, not saved yet* beside *Save* until it is saved or the
     reader edits the field (#1404).
@@ -52,7 +51,7 @@
   adapter whose schema declares it. Nothing here names an adapter.
 -->
 <script lang="ts">
-  import { onDestroy, tick, untrack } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import { ipcErrorMessage } from "../../ipc";
   import type {
@@ -62,7 +61,6 @@
     SourcePatch,
     SourceSummary,
     SourceSyncStatus,
-    SyncProgress,
     SyncRunRow,
   } from "../../ipc/sources";
   import { connectionLine, connectionNote, failedReport } from "../../sources/connection";
@@ -99,7 +97,6 @@
     intervalOptions,
     intervalWords,
     credentialFix,
-    runProgressWords,
     runRow,
     secretWord,
     sourceLine,
@@ -109,7 +106,8 @@
     type ListAddition,
   } from "./settings";
   import { replaceAddress } from "../opener";
-  import { walkAfter, walkMax, type Walk } from "../../sources/walk";
+  import TfProgress from "../TfProgress.svelte";
+  import { runWords, syncRuns, walkOfAll, type SyncRuns } from "../sync-runs.svelte";
   import TfDialog from "./TfDialog.svelte";
   import TfLinkHandoffSection from "./TfLinkHandoffSection.svelte";
   import TfKeepsSection from "./TfKeepsSection.svelte";
@@ -135,6 +133,7 @@
     onremoved,
     add,
     reenter = false,
+    syncs = syncRuns,
   }: {
     source: SourceSummary;
     /** The adapter's descriptor, or `null` until `list_adapters` answers. */
@@ -155,10 +154,14 @@
     add?: ListAddition | undefined;
     /** Open the credential's prompt on arrival: a raw `…/reenter` address. A press on one opens over the page you are on (`secret-prompt.svelte.ts`). */
     reenter?: boolean;
+    /** The syncs under way, read once for the window. */
+    syncs?: Pick<SyncRuns, "of">;
   } = $props();
 
   const name = $derived(source.display_name || source.id);
   const reading = $derived(sourceState(source, health, status, now, unanswered.get(source.id) ?? null));
+  // What the last finished sync left out, said through the next run too: going, it would take the page up with it (#3004).
+  const said = $derived(sourceState(source, health, status === null ? null : { ...status, running: false }, now, unanswered.get(source.id) ?? null).said);
   const alert = $derived(credentialAlert(name, secretWord(source.auth_kind), health, status, now));
   // The roles its records did not fill (#1199): the surfaces that leave it out.
   const missLines = $derived(roleMissLines(source));
@@ -569,85 +572,13 @@
     }
   }
 
-  // ---- The run in flight (#1384) ----
-  /** The watched run's latest count, clock and walk, or `null` when none is drawn. */
-  let live = $state<{ items: number; elapsedMs: number; walk: Walk | null } | null>(null);
-  const walkOf = $derived(walkMax(live?.walk ?? null));
-  /** Moves when a watched run ends, so the runs are read again. */
-  let ended = $state(0);
-
-  /**
-   * The run being watched, if any: what `watch_sync` answered (`null` while it
-   * has not), and the signal that drops its channel. Not state: nothing draws it.
-   */
-  let watched: { run: number | null; stop: AbortController } | null = null;
-
-  function unwatch() {
-    watched?.stop.abort();
-    watched = null;
-  }
-
-  async function watch() {
-    unwatch();
-    /** The run the status named when this ask went out. */
-    const asked = runningId;
-    const mine = { run: null as number | null, stop: new AbortController() };
-    watched = mine;
-    const hear = (message: SyncProgress) => {
-      if (mine.stop.signal.aborted) return;
-      live = { items: message.items, elapsedMs: message.elapsed_ms, walk: walkAfter(live?.walk ?? null, message) };
-      if (message.phase === "finished" || message.phase === "failed") {
-        live = null;
-        ended += 1;
-        if (watched === mine) unwatch();
-      }
-    };
-    try {
-      mine.run = await ports.watchSync(source.id, hear, mine.stop.signal);
-    } catch {
-      // The page still has `sync:state` and the disabled *Sync now*; a run it
-      // cannot watch is a run it draws as before.
-      mine.run = null;
-    }
-    if (watched !== mine) return;
-    // The status named another run while the ask was out (a local *Sync now*
-    // asks before its trigger lands, and the event with the id can beat the
-    // empty answer): the effect skipped it, so ask again for that run. Only
-    // for a run this ask did not know, so a status that lags an ended run
-    // does not loop.
-    const now = runningId;
-    if (typeof now === "number" && now !== asked && now !== mine.run) {
-      void watch();
-      return;
-    }
-    // Nothing in flight: let the next `sync:state` attach afresh.
-    if (mine.run === null) unwatch();
-  }
-
-  /** The run `sync:state` says is going: its id, `null` before one is known, `undefined` when idle. */
-  const runningId = $derived(status?.running === true ? status.run_id : undefined);
-  $effect(() => {
-    const run = runningId;
-    untrack(() => {
-      if (run === undefined) {
-        // Idle again: whatever the channel still owes, the run is over.
-        unwatch();
-        live = null;
-        return;
-      }
-      // Already watching it, or already asking: the second status of one run
-      // (a local start, then its event) attaches once.
-      if (watched !== null && (run === null || watched.run === null || watched.run === run)) return;
-      void watch();
-    });
-  });
-  onDestroy(unwatch);
+  // ---- The run in flight (#1384, #3004): the window's one reader of it, which the status bar and the rails draw from too ----
+  const live = $derived(syncs.of(source.id));
 
   // ---- Sync runs ----
   let runs = $state<SyncRunRow[] | null>(null);
   $effect(() => {
     void finished;
-    void ended;
     let dead = false;
     ports
       .listSyncRuns(source.id, 8)
@@ -700,28 +631,18 @@
 <header class="tf-stg-h tf-stg-hline">
   <div>
     <h1><span class="tf-dot tf-{reading.tone}"></span> {name}</h1>
-    <p>{sourceLine(source, adapter?.name ?? source.adapter_kind, status, now)}</p>
+    <div class="tf-stg-subline">
+      <p>{sourceLine(source, adapter?.name ?? source.adapter_kind, status, now)}</p>
+      {#if live !== undefined}
+        <TfProgress {...walkOfAll([live])} label="Syncing {name}" reading={runWords(live)} long={live.first} since={live.since} />
+      {/if}
+    </div>
   </div>
   <div class="tf-acts">
     <!-- `aria-disabled`, as a view's *Sync now* and *Sync all* are: a press from the keyboard stays on the button while the run goes. -->
     <button class="tf-btn" aria-disabled={status?.running ? "true" : undefined} title={status?.running ? `${name} is syncing` : undefined} onclick={() => void syncNow()}>Sync now</button>
   </div>
 </header>
-
-{#if live !== null}
-  <div class="tf-stg-run" role="status">
-    <!--
-      Two elements rather than one with an `undefined` value: a `<progress>`
-      once given a value stays determinate.
-    -->
-    {#if walkOf === undefined}
-      <progress></progress>
-    {:else}
-      <progress max={walkOf} value={live.walk?.walked}></progress>
-    {/if}
-    <p>{runProgressWords(live.items, live.elapsedMs, live.walk)}</p>
-  </div>
-{/if}
 
 {#if alert !== null}
   <div class="tf-stg-alert" role="alert">
@@ -732,10 +653,10 @@
     {/if}
   </div>
 {/if}
-{#if reading.said !== undefined}
+{#if said !== undefined}
   <!-- What the last sync left out, whole (#2985): its row in Settings › Sources carries only the beginning. -->
   <div class="tf-stg-alert" role="status">
-    <span class="tf-dot tf-warn"></span><span class="tf-stg-said">{reading.said}</span>
+    <span class="tf-dot tf-warn"></span><span class="tf-stg-said">{said}</span>
   </div>
 {/if}
 {#each missLines as line (line)}

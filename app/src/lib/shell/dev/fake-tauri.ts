@@ -61,7 +61,7 @@ import { CORPUS } from "./fake/corpus";
 import { addFakeRuns, playLiveChange } from "./fake/builds";
 import { addInboxItem } from "./fake/inbox";
 import { downFakeMonitor } from "./fake/monitors";
-import { endRunsChanged } from "./fake/sources";
+import { endFakeSync, endRunsChanged, startFakeSync } from "./fake/sources";
 
 /** One fake command. Arguments arrive camelCased, exactly as Tauri sends them. */
 export type Handler = (args: Record<string, unknown>) => unknown;
@@ -309,7 +309,7 @@ export function installIfRequested(): void {
       }, step === 0 ? 2_500 : every);
     next(0);
   }
-  if (params.has("fake-hooks")) Object.assign(window, { __fake: { corpus: CORPUS, endRuns: endRunsChanged, inboxNew: () => addInboxItem(), runNew: () => addFakeRuns(), monitorDown: () => downFakeMonitor(), emit: (event: string, payload: unknown) => bridge.emit(event, payload) } });
+  if (params.has("fake-hooks")) Object.assign(window, { __fake: { corpus: CORPUS, endRuns: endRunsChanged, inboxNew: () => addInboxItem(), runNew: () => addFakeRuns(), monitorDown: () => downFakeMonitor(), startSync: startFakeSync, endSync: endFakeSync, emit: (event: string, payload: unknown) => bridge.emit(event, payload) } });
 }
 
 /**

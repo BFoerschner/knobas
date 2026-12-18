@@ -34,11 +34,17 @@
 .tf-stg-h h1 {
   font-size: calc(var(--t-3xl) * var(--fs)); line-height: var(--control-h); font-weight: 600; --fs: var(--size-head); letter-spacing: var(--ls-head); font-family: var(--head); --optical: auto; font-variation-settings: "wdth" 85; font-stretch: 85%; display: flex; align-items: center; gap: 10px;
 }
-.tf-stg-h p { margin-top: 4px; color: var(--ink-2); font-size: calc(var(--t-md) * var(--fs)); max-width: 70ch; }
+.tf-stg-h p:not(.tf-prog-n) { margin-top: 4px; color: var(--ink-2); font-size: calc(var(--t-md) * var(--fs)); max-width: 70ch; }
 /* A Settings page whose header carries actions: the title block on the left, `.tf-acts` on the right of its
    title line (#2284), laid out by the canonical header's rule in dialogs.css. */
 .tf-stg-hline { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
 .tf-stg-h .tf-acts { justify-content: flex-end; flex: none; }
+/* A source's line and its sync's bar share one cell (#3004), as tall as the taller: the bar takes the line's room while it
+   is drawn, so nothing under the header moves as a sync starts or ends. */
+.tf-stg-subline { display: grid; max-width: 70ch; margin-top: 4px; min-height: 28px; }
+.tf-stg-subline > p, .tf-stg-subline > .tf-prog { grid-area: 1 / 1; min-width: 0; }
+.tf-stg-h .tf-stg-subline > p { margin-top: 0; }
+.tf-stg-subline:has(> .tf-prog) > p { visibility: hidden; }
 .tf-stg-sec { margin-top: 34px; }
 .tf-stg-sec h2 { font-size: calc(var(--t-lg) * var(--fs)); font-weight: 600; --fs: var(--size-head); letter-spacing: var(--ls-head); font-family: var(--head); --optical: auto; font-variation-settings: "wdth" 88; font-stretch: 88%; margin: 0 0 10px; }
 .tf-stg-p { font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink-2); margin: 0 0 12px; max-width: 72ch; line-height: 1.5; }
@@ -123,12 +129,6 @@ select.tf-stg-in { padding-inline-start: 4px; }
 .tf-stg-said { min-width: 0; overflow-wrap: anywhere; }
 .tf-stg-alert:has(> .tf-stg-said) { align-items: flex-start; }
 .tf-stg-alert:has(> .tf-stg-said) > .tf-dot { flex: none; margin-top: .5em; }
-/* the run in flight on a source's page (#1384): its bar and reading */
-.tf-stg-run { display: grid; gap: 6px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: 4px; background: var(--sheet); }
-.tf-stg-run progress { width: 100%; height: 4px; appearance: none; border: 0; border-radius: 2px; background: var(--rule-2); }
-.tf-stg-run progress::-webkit-progress-bar { background: var(--rule-2); border-radius: 2px; }
-.tf-stg-run progress::-webkit-progress-value { background: var(--info); border-radius: 2px; }
-.tf-stg-run p { --fs: var(--size-code); font: 400 calc(var(--t-sm) * var(--fs))/1.5 var(--mono); font-variant-ligatures: var(--mono-ligatures); color: var(--ink-2); }
 /* Why a number typed here was not what got stored (F-613), on its own line under the field. */
 .tf-stg-why { flex-basis: 100%; font-size: calc(var(--t-xs) * var(--fs)); color: var(--err); }
 .tf-stg-c [aria-invalid="true"], .tf-formgrid #tf-add-id[aria-invalid="true"] { border-color: var(--err); }
@@ -512,11 +512,6 @@ button.tf-thm-sw { cursor: pointer; }
 /* The way (its states are `tf-upd-*`: the app's `.tf-go` and `.tf-full` are layout classes): empty when there is nowhere to go, an outline with an arrowhead when there is, filling while the download
    runs, whole when it is checked. */
 .tf-upd-way { display: flex; flex-direction: column; padding-top: 30px; min-width: 0; }
-.tf-upd-track { position: relative; height: 4px; border-radius: 2px; background: var(--rule-2); }
-.tf-upd-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 2px; background: var(--info); }
-.tf-upd-track.tf-upd-bad > .tf-upd-fill { background: var(--err); }
-.tf-upd-track.tf-upd-go::after { content: ""; position: absolute; right: -1px; top: -3px; border-left: 6px solid var(--rule); border-top: 5px solid transparent; border-bottom: 5px solid transparent; }
-.tf-upd-track.tf-upd-go.tf-upd-whole::after { border-left-color: var(--info); }
 .tf-upd-n { margin-top: 6px; text-align: center; font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink-2); line-height: 18px; height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tf .tf-upd-n.tf-ok { color: var(--ok); }
 .tf .tf-upd-n.tf-err { color: var(--err); }

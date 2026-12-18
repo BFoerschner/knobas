@@ -156,7 +156,6 @@ function ports(over: Partial<SettingsPorts> = {}): SettingsPorts {
       }),
     ),
     syncNow: vi.fn(() => Promise.resolve(42)),
-    watchSync: vi.fn(() => Promise.resolve(null)),
     syncAll: vi.fn(() => Promise.resolve([1, 2])),
     addSource: vi.fn(() => Promise.reject(new Error("not in this test"))),
     previewInstallAdapter: vi.fn(() => Promise.reject(new Error("not in this test"))),

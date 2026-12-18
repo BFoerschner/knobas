@@ -149,7 +149,7 @@
       {/if}
       {#if progress}
         <div class="boot-prog">
-          <TfProgress done={progress.done} total={progress.total} label={detail ?? "Starting"} />
+          <TfProgress done={progress.done} total={progress.total} label={detail ?? "Starting"} long />
         </div>
       {/if}
     {/if}

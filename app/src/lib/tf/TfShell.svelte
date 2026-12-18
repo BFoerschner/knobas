@@ -138,6 +138,7 @@
   import { flipZen, isZenKey, zen } from "./zen.svelte";
   import { roleSyncs as sharedRoleSyncs, type RoleSyncs } from "./role-sync.svelte";
   import TfStatusBar from "./TfStatusBar.svelte";
+  import { syncRuns } from "./sync-runs.svelte";
   import { silentSources } from "./adapter-page/watch.svelte";
   import TfRunHost from "./oneoff/TfRunHost.svelte";
   import { oneoffs } from "../render/oneoff.svelte";
@@ -801,7 +802,11 @@
       .syncStatus()
       .then((rows) => {
         // A row an event already brought is newer than the seed's.
-        if (!dead) sync = [...sync, ...rows.filter((row) => !sync.some((had) => had.source_id === row.source_id))];
+        if (dead) return;
+        const fresh = rows.filter((row) => !sync.some((had) => had.source_id === row.source_id));
+        sync = [...sync, ...fresh];
+        // A run already under way as the window opened (#3004).
+        for (const row of fresh) if (row.running) syncRuns.heard(row);
       })
       .catch(() => {});
     // The monitors alone: the builds' counts come with the runs store's first word to the backend, 600 ms on (the
@@ -814,6 +819,7 @@
         const row = payload as SourceSyncStatus;
         const was = sync.find((other) => other.source_id === row.source_id);
         sync = [...sync.filter((other) => other.source_id !== row.source_id), row];
+        syncRuns.heard(row);
         // A finished run may have judged the source's roles (#1199): a role its
         // records missed, or filled again, changes what the surfaces draw.
         if (was?.running === true && !row.running) {
@@ -862,10 +868,13 @@
       clearInterval(tick);
       stopBadges();
       for (const off of offs.splice(0)) off();
+      syncRuns.forget();
     };
   });
 
   const readings = $derived(sourceReadings(sources, health.all, sync, now));
+  /** As they read with no run going, which keeps the status bar's line its width while one does (#3004). */
+  const settled = $derived(sourceReadings(sources, health.all, sync.map((row) => ({ ...row, running: false })), now));
 
   // ---- the keyboard ----
   function go(next: string) {
@@ -1325,7 +1334,7 @@
       }}
     />
   </main>
-  <TfStatusBar {readings} pending={queue.counts.pending} decisions={decisionsIn(queue.counts)} onqueue={openWriteQueue} {zoom} silent={[...silentSources.values()]} waits={waitingWords(queue.rows, (id) => sources?.find((one) => one.id === id)?.display_name ?? id)} />
+  <TfStatusBar {readings} {settled} pending={queue.counts.pending} decisions={decisionsIn(queue.counts)} onqueue={openWriteQueue} {zoom} silent={[...silentSources.values()]} waits={waitingWords(queue.rows, (id) => sources?.find((one) => one.id === id)?.display_name ?? id)} />
   {@render dialogs?.(sync)}
   {#if writeQueuePanel.open}
     <WriteQueue {queue} {now} {layers} onclose={() => (writeQueuePanel.open = false)} />
