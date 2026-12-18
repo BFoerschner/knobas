@@ -1061,6 +1061,20 @@ impl Names {
         u16::try_from(self.kinds.len() - 1).unwrap_or(u16::MAX)
     }
 
+    /// Hold `row` last, its business keys' values taken out of its title
+    /// ([`named`]): rows pushed in the order of [`newest_first`].
+    fn push(&mut self, row: NameRow) {
+        let kind = self.kind_index(&row.kind);
+        let source = self.source_of(&row.source_id);
+        let (title, values) = named(row.title);
+        self.ids.push(row.entity_id);
+        self.kind.push(kind);
+        self.source.push(source);
+        self.titles.push(title);
+        self.values.push(values);
+        self.dates.push(row.item_updated_at);
+    }
+
     /// `source`, shared with the rows already of it.
     fn source_of(&mut self, source: &str) -> Arc<str> {
         if let Some(held) = self.sources.iter().find(|held| ***held == *source) {
@@ -1442,15 +1456,13 @@ impl Picker {
 
 #[cfg(any(test, feature = "test-util"))]
 fn push_name(names: &mut Names, id: &str, kind: &str, source: &str, title: &str) {
-    let index = names.kind_index(kind);
-    let source = names.source_of(source);
-    let (title, values) = named(title.to_owned());
-    names.ids.push(id.to_owned());
-    names.kind.push(index);
-    names.source.push(source);
-    names.titles.push(title);
-    names.values.push(values);
-    names.dates.push(None);
+    names.push(NameRow {
+        entity_id: id.to_owned(),
+        kind: kind.to_owned(),
+        source_id: source.to_owned(),
+        title: title.to_owned(),
+        item_updated_at: None,
+    });
 }
 
 /// A name as the picker holds it (#3063): the title with its business keys'
@@ -1595,52 +1607,54 @@ const PRUNED_VACUUM: u64 = 10_000;
 /// them one by one into the names held would cost more.
 const CHANGED_WHOLE: usize = 20_000;
 
+/// One row of the names as [`NAMES_SQL`] reads it, and as a reload reads a
+/// changed item again.
+#[derive(sqlx::FromRow)]
+struct NameRow {
+    entity_id: String,
+    kind: String,
+    source_id: String,
+    title: String,
+    item_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 async fn load(pool: &sqlx::PgPool) -> Result<Held, sqlx::Error> {
-    type Row = (
-        String,
-        String,
-        String,
-        String,
-        Option<chrono::DateTime<chrono::Utc>>,
-    );
     let mut tx = pool.begin().await?;
     sqlx::query(READ_IN_ONE_SNAPSHOT).execute(&mut *tx).await?;
     sqlx::query(LOAD_PLANNING).execute(&mut *tx).await?;
     let seen: String = sqlx::query_scalar(SNAPSHOT_SQL).fetch_one(&mut *tx).await?;
-    let mut rows: Vec<Row> = sqlx::query_as(NAMES_SQL).fetch_all(&mut *tx).await?;
+    let mut rows: Vec<NameRow> = sqlx::query_as(NAMES_SQL).fetch_all(&mut *tx).await?;
     // The mirror's words (D10), once the list is whole: until then a word is
     // corrected against nothing.
     let words: Vec<String> = sqlx::query_scalar(WORDS_SQL).fetch_all(&mut *tx).await?;
     tx.commit().await?;
-    rows.sort_by(|a, b| newest_first((a.4, &a.0), (b.4, &b.0)));
+    rows.sort_by(|a, b| {
+        newest_first(
+            (a.item_updated_at, &a.entity_id),
+            (b.item_updated_at, &b.entity_id),
+        )
+    });
     let mut names = Names::default();
     names.titles.reserve(rows.len());
     names.values.reserve(rows.len());
-    for (id, kind, source, title, date) in rows {
-        let kind = names.kind_index(&kind);
-        let source = names.source_of(&source);
-        let (title, values) = named(title);
-        names.ids.push(id);
-        names.kind.push(kind);
-        names.source.push(source);
-        names.titles.push(title);
-        names.values.push(values);
-        names.dates.push(date);
+    for row in rows {
+        names.push(row);
     }
     Ok(Held::new(names, words, Some(seen)))
 }
 
 /// One item [`CHANGED_SQL`] read: its id, whether it was held and its date
 /// then, and its kind, source, title and date now where it is still there.
-type Changed = (
-    String,
-    bool,
-    Option<chrono::DateTime<chrono::Utc>>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<chrono::DateTime<chrono::Utc>>,
-);
+#[derive(sqlx::FromRow)]
+struct Changed {
+    entity_id: String,
+    was: bool,
+    was_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    kind: Option<String>,
+    source_id: Option<String>,
+    title: Option<String>,
+    item_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
 
 /// What a reload read of the items changed since the last one (#3053).
 struct Changes {
@@ -1679,8 +1693,8 @@ async fn load_changed(
     }
     let present: Vec<String> = changed
         .iter()
-        .filter(|row| row.3.is_some())
-        .map(|row| row.0.clone())
+        .filter(|row| row.kind.is_some())
+        .map(|row| row.entity_id.clone())
         .collect();
     let words: Vec<String> = if current.words.is_empty() || present.is_empty() {
         Vec::new()
@@ -1704,29 +1718,29 @@ async fn load_changed(
 /// words, and whether a ticket is among them.
 struct Plan {
     gone: Vec<usize>,
-    fresh: Vec<(usize, Fresh)>,
+    fresh: Vec<(usize, NameRow)>,
     words: Vec<String>,
     tickets: bool,
     seen: String,
 }
-
-/// A row read again: id, kind, source, title, date.
-type Fresh = (
-    String,
-    String,
-    String,
-    String,
-    Option<chrono::DateTime<chrono::Utc>>,
-);
 
 /// Where in `current` each changed item was, and its row now. `None` where a
 /// changed item is not where `current` held it.
 fn planned(current: &Held, changes: Changes) -> Option<Plan> {
     let old = &current.names;
     let mut gone: Vec<usize> = Vec::new();
-    let mut fresh: Vec<Fresh> = Vec::new();
+    let mut fresh: Vec<NameRow> = Vec::new();
     let mut tickets = false;
-    for (id, was, was_updated_at, kind, source, title, date) in changes.changed {
+    for row in changes.changed {
+        let Changed {
+            entity_id: id,
+            was,
+            was_updated_at,
+            kind,
+            source_id,
+            title,
+            item_updated_at,
+        } = row;
         if was {
             let at = old.place(was_updated_at, &id);
             if old.ids.get(at) != Some(&id) || old.dates[at] != was_updated_at {
@@ -1735,17 +1749,28 @@ fn planned(current: &Held, changes: Changes) -> Option<Plan> {
             tickets |= *old.kinds[usize::from(old.kind[at])] == *"ticket";
             gone.push(at);
         }
-        if let (Some(kind), Some(source), Some(title)) = (kind, source, title) {
+        if let (Some(kind), Some(source_id), Some(title)) = (kind, source_id, title) {
             tickets |= kind == "ticket";
-            fresh.push((id, kind, source, title, date));
+            fresh.push(NameRow {
+                entity_id: id,
+                kind,
+                source_id,
+                title,
+                item_updated_at,
+            });
         }
     }
     gone.sort_unstable();
     gone.dedup();
-    fresh.sort_by(|a, b| newest_first((a.4, &a.0), (b.4, &b.0)));
+    fresh.sort_by(|a, b| {
+        newest_first(
+            (a.item_updated_at, &a.entity_id),
+            (b.item_updated_at, &b.entity_id),
+        )
+    });
     let fresh = fresh
         .into_iter()
-        .map(|row| (old.place(row.4, &row.0), row))
+        .map(|row| (old.place(row.item_updated_at, &row.entity_id), row))
         .collect();
     Some(Plan {
         gone,
@@ -1821,14 +1846,14 @@ fn merged(current: Held, plan: Plan) -> Held {
     let mut titles = Vec::with_capacity(plan.fresh.len());
     let mut values = Vec::with_capacity(plan.fresh.len());
     let mut dates = Vec::with_capacity(plan.fresh.len());
-    for (_, (id, kind, source, title, date)) in plan.fresh {
-        kinds.push(names.kind_index(&kind));
-        sources.push(names.source_of(&source));
-        ids.push(Some(id));
-        let (title, held) = named(title);
+    for (_, row) in plan.fresh {
+        kinds.push(names.kind_index(&row.kind));
+        sources.push(names.source_of(&row.source_id));
+        ids.push(Some(row.entity_id));
+        let (title, held) = named(row.title);
         titles.push(Some(title));
         values.push(Some(held));
-        dates.push(date);
+        dates.push(row.item_updated_at);
     }
     names.titles = spliced(old.titles, &steps, |index| {
         titles[index].take().unwrap_or_default()
