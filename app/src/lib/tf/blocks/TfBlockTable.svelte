@@ -618,7 +618,7 @@
   {:else if value.type === "length"}
     <!-- To the millisecond, in *Step by step*'s words (#2972); one still running counts on from its start. -->
     {#if value.since !== undefined}
-      <span class="tf-vt-running">{lengthWords(Math.max(value.ms, runClock.now - Date.parse(value.since)))}</span>
+      <span class="tf-vt-running">{lengthWords(Math.max(value.ms, runClock.now - Date.parse(value.since)), true)}</span>
     {:else}
       {lengthWords(value.ms)}
     {/if}

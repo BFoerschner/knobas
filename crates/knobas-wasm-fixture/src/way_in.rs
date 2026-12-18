@@ -25,21 +25,19 @@ fn ms(at: &Value) -> Option<i64> {
 }
 
 /// A length of time in the words a table says it in (`step-by-step.ts`'s
-/// `lengthWords`): `8 ms` under a second, `2.4 s` under ten, then `1 min 12 s`.
+/// `lengthWords`): `8 ms` under a second, `1.26 s` under a minute, then `1 min 12 s`.
 fn length_words(ms: i64) -> String {
     let at = ms.max(0);
     if at < 1_000 {
         return format!("{at} ms");
     }
-    if at < 10_000 {
-        // Tenths of a second, rounded half up as `Math.round` does.
-        let tenths = (at + 50) / 100;
-        return format!("{}.{} s", tenths / 10, tenths % 10);
+    // Hundredths of a second, rounded half up as `Math.round` does, before
+    // the unit is chosen: 59,996 ms is a minute.
+    let hundredths = (at + 5) / 10;
+    if hundredths < 6_000 {
+        return format!("{}.{:02} s", hundredths / 100, hundredths % 100);
     }
     let s = (at + 500) / 1_000;
-    if s < 60 {
-        return format!("{s} s");
-    }
     let (m, rest) = (s / 60, s % 60);
     if m < 60 {
         return if rest == 0 {
@@ -474,9 +472,11 @@ mod tests {
     #[test]
     fn a_length_is_said_as_the_table_says_it() {
         assert_eq!(length_words(8), "8 ms");
-        assert_eq!(length_words(2_449), "2.4 s");
-        assert_eq!(length_words(2_450), "2.5 s");
-        assert_eq!(length_words(10_010), "10 s");
+        assert_eq!(length_words(2_444), "2.44 s");
+        assert_eq!(length_words(2_445), "2.45 s");
+        assert_eq!(length_words(6_000), "6.00 s");
+        assert_eq!(length_words(11_330), "11.33 s");
+        assert_eq!(length_words(59_996), "1 min");
         assert_eq!(length_words(72_000), "1 min 12 s");
         assert_eq!(length_words(120_000), "2 min");
         assert_eq!(length_words(3_720_000), "1 h 2 min");
