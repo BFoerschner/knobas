@@ -362,3 +362,6 @@ export function tracer(c) {
 
 /** A `.catch` that turns a probe's own error into `fallback` but lets a stall through: `js(x).catch(unlessStalled(false))`. */
 export const unlessStalled = (fallback) => (e) => { if (isStalled(e)) throw e; return fallback; };
+
+/** An app's address with `more` after its own parameters: what a case loads it with beside `--app`'s (`params`). */
+export const withParams = (url, more) => (more ? url.replace(/(?=#|$)/, `&${more}`) : url);

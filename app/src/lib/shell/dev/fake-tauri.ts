@@ -54,7 +54,7 @@
  * modules answering the same command is an error, not a silent override.
  */
 import type { Answers } from "./fake-answers";
-import type { EntityDetail, EntityFilter, EntityPage, Reached } from "../../ipc/entity";
+import type { EntityDetail, EntityFilter, EntityPage, Reached, ViewBlock } from "../../ipc/entity";
 import { lateDiagrams } from "../../render/port";
 import { expandScale, seedScale } from "./fake-scale";
 import { CORPUS } from "./fake/corpus";
@@ -289,7 +289,8 @@ export function installIfRequested(): void {
   const real = params.get("fake-real");
   const handlers = real ? realBackend(Number(real), demoHandlers(params), Number(params.get("fake-real-lanes") ?? 1) || 1) : demoHandlers(params);
   // The real backend's latency is its own: nothing is held back over it.
-  const bridge = installFakeTauri(real ? handlers : holdBack(handlers, params));
+  const answers = real ? handlers : holdBack(handlers, params);
+  const bridge = installFakeTauri(params.has("fake-page-views") ? pickableValues(answers) : answers);
   for (const [, feature] of FEATURES) feature.attach?.(bridge);
   // `?fake-hooks` (the still-rows trips, 2026-11-11): a trip adds rows to the corpus and ends a run that changed
   // something, so a page reads again with rows it did not draw.
@@ -337,6 +338,33 @@ export function realBackend(port: number, fixture: Record<string, Handler>, lane
   return new Proxy(fixture, {
     get: (target, cmd) => (typeof cmd === "string" && !cmd.startsWith("plugin:") ? forward(cmd) : target[cmd as string]),
     ownKeys: (target) => Reflect.ownKeys(target),
+  });
+}
+
+/** `view` with no *values by step* block naming its `view` nor its `pick`, so each offers the reader's pick of views (#2863). */
+export function unfixedValues<T>(view: T): T {
+  for (const { blocks } of (view as { sections?: { blocks: ViewBlock[] }[] } | null)?.sections ?? []) {
+    for (const block of blocks) {
+      if (block.type !== "values_by_step") continue;
+      delete block.view;
+      delete block.pick;
+    }
+  }
+  return view;
+}
+
+/**
+ * `?fake-page-views` (#2868): a page's *values by step* blocks as an adapter hands them that fixes no view, so the grid,
+ * *At a step* and *Changes* can be reached: the fixture fixes *Step by step* (#2942). Over the fixture's answers and the
+ * real backend's alike, for the budgets.
+ */
+export function pickableValues(handlers: Record<string, Handler>): Record<string, Handler> {
+  const reads = new Set<string | symbol>(["page_view", "page_held"]);
+  return new Proxy(handlers, {
+    get: (target, cmd) => {
+      const handler = target[cmd as string];
+      return handler === undefined || !reads.has(cmd) ? handler : async (args: Record<string, unknown>) => unfixedValues(await handler(args));
+    },
   });
 }
 

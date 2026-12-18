@@ -98,8 +98,8 @@ function rightClick(node: Element) {
 
 /** Right-clicks line `n` of a document view until its parts are read and its menu offers *Open with ›*. */
 async function openOnLine(n: number) {
-  await until(() => line(n) !== null, `line ${n} drawn`, { timeout: 10_000 });
-  await until(() => (rightClick(line(n)!), ids(menus()[0]).some((id) => id?.startsWith("open-with"))), `line ${n}'s Open with`, { timeout: 5_000 });
+  await until(() => line(n) !== null, `line ${n} drawn`);
+  await until(() => (rightClick(line(n)!), ids(menus()[0]).some((id) => id?.startsWith("open-with"))), `line ${n}'s Open with`);
 }
 
 const key = (node: Element, k: string, init: KeyboardEventInit = {}) => node.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init }));
@@ -245,7 +245,7 @@ test("a whole message from its head: all of its bytes after a byte-order mark", 
   const empty = () => createSaved({ read: async () => [], save: async () => [] });
   views.push(mount(TfLooseDraw, { target, props: { file: { key: "m-1", path: "Shipping/invoiceOut" }, reads, defaults: empty() as never, pipelines: empty() as never, stepCommands: empty() as never, commands: {} as never, render: plainPort } }));
   const head = () => target.querySelector<HTMLElement>(".tf-loose > header");
-  await until(() => head() !== null && target.querySelector(".tf-loose")?.getAttribute("data-shows") !== "reading", "the message read", { timeout: 10_000 });
+  await until(() => head() !== null && target.querySelector(".tf-loose")?.getAttribute("data-shows") !== "reading", "the message read");
   await settle();
   rightClick(head()!.querySelector(".tf-p")!);
   item("open-with", menus()[0]).click();
@@ -274,7 +274,7 @@ test("a message a pattern's default pipeline runs on still opens whole from its 
   pipelines.hold([TIDY] as never);
   views.push(mount(TfLooseDraw, { target, props: { file: { key: "m-2", path: "Shipping/invoiceOut" }, reads, defaults: defaults as never, pipelines: pipelines as never, stepCommands: empty() as never, commands: {} as never, render: plainPort } }));
   const head = () => target.querySelector<HTMLElement>(".tf-loose > header");
-  await until(() => ran.some((steps) => steps[0]?.step === "xpath"), "the default pipeline ran on the message", { timeout: 10_000 });
+  await until(() => ran.some((steps) => steps[0]?.step === "xpath"), "the default pipeline ran on the message");
   await until(() => head() !== null, "the head");
   await settle();
   rightClick(head()!.querySelector(".tf-p")!);
@@ -367,9 +367,9 @@ test("SOAP XML view (#3021): press in base64 picks ns1:pErr for crumbs, Copy XPa
   });
   await menuOver([]);
   const ran = drawFile(SOAP_XML, "messages/soap.xml", "xml");
-  await until(() => line(4) !== null, "all 4 SOAP lines drawn", { timeout: 10_000 });
+  await until(() => line(4) !== null, "all 4 SOAP lines drawn");
   // Line 1 shows the base64 chip.
-  await until(() => line(1)!.querySelector(".tf-xv-chip") !== null, "line 1 base64 chip", { timeout: 5_000 });
+  await until(() => line(1)!.querySelector(".tf-xv-chip") !== null, "line 1 base64 chip");
 
   // Left-click in the base64 on line 1 -> way down is ns1:Get › ns1:pErr.
   const firstLine = SOAP_XML.split("\n")[0]!;
@@ -380,7 +380,7 @@ test("SOAP XML view (#3021): press in base64 picks ns1:pErr for crumbs, Copy XPa
     line(1)!.querySelector(".tf-lt")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 80, clientY: 10 }));
     flushSync();
   });
-  await until(() => target.querySelector(".tf-xv-crumbs")?.textContent?.includes("ns1:pErr") === true, "crumbs show ns1:pErr", { timeout: 5_000 });
+  await until(() => target.querySelector(".tf-xv-crumbs")?.textContent?.includes("ns1:pErr") === true, "crumbs show ns1:pErr");
   const crumbs = [...target.querySelectorAll(".tf-xv-crumbs button")].map((b) => b.textContent);
   expect(crumbs).toEqual(["ns1:Get", "ns1:pErr"]);
 
@@ -437,8 +437,8 @@ test("SOAP XML view (#3021): press in base64 picks ns1:pErr for crumbs, Copy XPa
 test("SOAP XML view (#3021): a selection wins for Open with on line 1 and later lines, and a partial selection opens only that part", async () => {
   await menuOver([]);
   const ran = drawFile(SOAP_XML, "messages/soap.xml", "xml");
-  await until(() => line(4) !== null, "all 4 SOAP lines drawn", { timeout: 10_000 });
-  await until(() => line(1)!.querySelector(".tf-xv-chip") !== null, "line 1 parts loaded", { timeout: 5_000 });
+  await until(() => line(4) !== null, "all 4 SOAP lines drawn");
+  await until(() => line(1)!.querySelector(".tf-xv-chip") !== null, "line 1 parts loaded");
 
   const firstLine = SOAP_XML.split("\n")[0]!;
   const lastLine = SOAP_XML.split("\n")[3]!;
@@ -487,7 +487,7 @@ test("laid-out XML document (#3021): selecting the base64 opens the same bytes o
   const big = `<?xml version="1.0"?><ns1:Get xmlns:ns1="urn:x" note="Größe"><ns1:pad>${pad}</ns1:pad><ns1:pErr>${SOAP_B64}</ns1:pErr></ns1:Get>`;
   await menuOver([]);
   const ran = drawFile(big, "messages/big.xml", "xml");
-  await until(() => target.querySelector(".tf-xv-laid") !== null && line(7) !== null, "laid-out document drawn", { timeout: 10_000 });
+  await until(() => target.querySelector(".tf-xv-laid") !== null && line(7) !== null, "laid-out document drawn");
 
   // Find which lines hold the start and end of SOAP_B64 in the layout.
   const rows = [...target.querySelectorAll<HTMLElement>(".tf-l[data-n]")];
@@ -516,14 +516,14 @@ test("multi-element XML line (#3021): clicking the second element makes Space op
   const xml = `<root><a>first-value</a><b>second-value</b></root>`;
   await menuOver([]);
   const ran = drawFile(xml, "messages/two.xml", "xml");
-  await until(() => line(1) !== null, "line drawn", { timeout: 10_000 });
+  await until(() => line(1) !== null, "line drawn");
   const colB = xml.indexOf("second-value") + 2;
   const posB = textAtColumn(line(1)!, colB);
   withCaretAt(posB.node, posB.offset, () => {
     line(1)!.querySelector(".tf-lt")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 80, clientY: 10 }));
     flushSync();
   });
-  await until(() => target.querySelector(".tf-xv-crumbs")?.textContent?.includes("b") === true, "crumbs show b", { timeout: 5_000 });
+  await until(() => target.querySelector(".tf-xv-crumbs")?.textContent?.includes("b") === true, "crumbs show b");
 
   const box = target.querySelector<HTMLElement>(".tf-xv-lines pre")!;
   box.focus();

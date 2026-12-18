@@ -15,7 +15,8 @@
 // transfer, which keeps the message. `adapter-form-letter` (spec #2870, #2878) types a letter into a field of a lane's
 // *Settings* form of 40 fields. `adapter-message-start`, `adapter-message-middle` and `adapter-message-end` (spec #2879,
 // #2886) type a letter at the start, the middle and the end of a 1 MB message in a waiting transfer's *Recover with
-// changes…* form, in the shared editor.
+// changes…* form, in the shared editor. `adapter-values-at-step` (spec #2857, #2868) presses `↑` and `↓` in *At a step* of
+// the transfer of 527 trace entries.
 //
 //   node testenv/perf/keys.mjs --app <url> --out <file.json> [--throttle 1,4] [--only a,b] [--repeat 5] [--attach <port>]
 //                              [--check budget.json --lines real]
@@ -36,7 +37,8 @@
 //   reads    every IPC call the key caused, with when it was sent and answered
 // The median over `--repeat` presses is the case's number; each press is set up again.
 import { writeFileSync, readFileSync } from "node:fs";
-import { attach, failedLine, isStalled, launch, runCase, sizeFrom, viewport, sleep } from "./cdp.mjs";
+import { attach, failedLine, isStalled, launch, runCase, sizeFrom, viewport, sleep, withParams } from "./cdp.mjs";
+import { longTransfer, pickValuesView } from "./long-transfer.mjs";
 import { looseDrawn } from "./loose-drawn.mjs";
 
 const args = process.argv.slice(2);
@@ -379,6 +381,24 @@ const traceShow = (before) => `
   show.focus();
   window.__traceFrom = ${TRACE_SHOWN};
   return true;`;
+/** The long transfer's *Variables* (#2868), in *At a step*, which `?fake-page-views` and the view picked before the case let it draw. */
+const AT_STEP = `${YARD}/transfer/${longTransfer()}?tab=variables`;
+const STEPS = ".tf-kept:not([hidden]) .tf-vbs-side";
+/** What *At a step* shows: the picked column, and the name over its table. */
+const STEP_SHOWN = `[document.querySelector(${JSON.stringify(`${STEPS} [aria-current="true"] .tf-cut`)})?.textContent, document.querySelector(".tf-kept:not([hidden]) .tf-vbs-head h3")?.textContent]`;
+/** *At a step* standing on its column `at`, counted back from the newest, with the focus in no field, for `↑` or `↓`. */
+const atStep = (at) => `
+  if (location.hash !== ${JSON.stringify(AT_STEP)}) location.hash = ${JSON.stringify(AT_STEP)};
+  ${until(`document.querySelectorAll(${JSON.stringify(`${STEPS} button`)}).length > 100`)}
+  ${sleepIn(800)}
+  const all = document.querySelectorAll(${JSON.stringify(`${STEPS} button`)});
+  all[all.length - 1 - ${Number(at)}].click();
+  ${sleepIn(600)}
+  document.activeElement?.blur?.();
+  window.__stepFrom = ${STEP_SHOWN};
+  return true;`;
+/** Another column picked, and its table drawn. */
+const STEPPED = `(() => { const now = ${STEP_SHOWN}; return !!now[0] && now[0] !== window.__stepFrom[0] && now[1] !== window.__stepFrom[1]; })()`;
 /** The trace's filter answered: it shows another list than before the key. */
 const TRACED = `(() => { const now = ${TRACE_SHOWN}; return now !== "" && now !== window.__traceFrom; })()`;
 /** The pressed pill's rows drawn: the table holds other rows than before the key. */
@@ -536,6 +556,8 @@ const CASES = [
   { name: "adapter-pick", presses: [["0", "ArrowDown"], ["3", "ArrowDown"], ["7", "ArrowDown"], ["1", "ArrowDown"], ["5", "ArrowDown"], ["9", "ArrowDown"], ["2", "ArrowDown"]], setup: yardRow, root: ADAPTER_ROOT, reads: [], joins: ".tf-vt-body" },
   { name: "adapter-tick", presses: [["0", "x"], ["3", "x"], ["7", "x"], ["1", "x"], ["5", "x"], ["9", "x"], ["2", "x"]], setup: yardRow, root: ADAPTER_ROOT, reads: [], ready: TICKED, joins: ".tf-vt-body" },
   { name: "adapter-trace-show", presses: [["Steps", "Enter"], ["Problems", "Enter"], ["Everything", "Enter"], ["Steps", "Enter"], ["Problems", "Enter"], ["Everything", "Enter"], ["Steps", "Enter"]], setup: traceShow, root: TRACE_ROOT, reads: [], ready: TRACED },
+  // `↑` and `↓` in *At a step* of the transfer of 527 trace entries, over its 125 pass columns (spec #2857, #2868).
+  { name: "adapter-values-at-step", params: "fake-page-views", view: "at_step", presses: [["0", "ArrowUp"], ["60", "ArrowDown"], ["1", "ArrowUp"], ["30", "ArrowDown"], ["90", "ArrowUp"], ["2", "ArrowDown"], ["110", "ArrowDown"]], setup: atStep, root: ADAPTER_ROOT, reads: [], ready: STEPPED },
   { name: "adapter-walk-j", presses: [["0", "j"], ["4", "j"], ["8", "j"], ["2", "j"], ["6", "j"], ["10", "j"], ["12", "j"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   // A transfer's *Messages* tab with a message open (spec #2838, #2853): `]` from message 1, 2 or 3 to the next, and `J` to
   // the next transfer with message 3, 2 or 4 kept. No press meets a message the backend keeps from one before (`READ_MESSAGES`).
@@ -617,13 +639,13 @@ const CASES = [
 ];
 const picked = CASES.filter((x) => !only || only.some((w) => x.name.includes(w)));
 
-async function fresh(everything) {
+async function fresh(everything, params = null) {
   const blank = c.once("Page.loadEventFired");
   await c.send("Page.navigate", { url: "about:blank" });
   await blank;
   await c.send("Storage.clearDataForOrigin", { origin: new URL(app).origin, storageTypes: "local_storage" });
   const loaded = c.once("Page.loadEventFired");
-  await c.send("Page.navigate", { url: app });
+  await c.send("Page.navigate", { url: withParams(app, params) });
   await loaded;
   // Nothing kept from the run before (the answer cache warms the reads it last made from `localStorage`, cleared above).
   await js(`try { localStorage.setItem("knobas.launcher.scope", ${JSON.stringify(everything ? "everything" : "titles")}); } catch {} 1`);
@@ -684,7 +706,8 @@ for (const rate of throttles) {
     const ran = await runCase(c, { name: k.name, throttle: rate }, async () => {
       const runs = [];
       await cpu(1);
-      await fresh(!!k.everything);
+      if (k.view) await pickValuesView(real, k.view);
+      await fresh(!!k.everything, k.params ?? null);
       for (let i = 0; i < Math.min(repeat, k.presses.length); i++) {
         const [before, key] = k.presses[i];
         try {

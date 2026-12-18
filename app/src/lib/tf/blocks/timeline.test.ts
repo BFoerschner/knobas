@@ -2,7 +2,7 @@
 import { expect, test } from "vitest";
 
 import { buildValueDialog } from "./value-dialog";
-import { holdInView, timelineValues, valueLine } from "./timeline";
+import { firstPart, holdInView, roomOf, timelineValues, valueLine } from "./timeline";
 
 test("a value's line ends in an ellipsis where the source cut it, however short it is", () => {
   expect(valueLine({ type: "text", text: "a\n  b" })).toBe("a b");
@@ -36,6 +36,22 @@ test("a list held in view read after read does not creep by the part of a px its
     putBack();
     expect(Math.abs(read.getBoundingClientRect().top - stood)).toBeLessThan(1);
   }
+});
+
+test("entries not drawn take the room they are drawn in, within a few px", () => {
+  const change = { name: "status", after: { type: "text" as const, text: "lifting" } };
+  const one = (changes: number, heading = false) => [{ at: "2026-12-01T12:00:00.000Z", tone: "ok" as const, label: "Lift", text: "Step 2", ...(heading ? { heading } : {}), changes: Array.from({ length: changes }, () => change) }];
+  // Measured in Chrome at 1440 px (2026-12-18), a heading's 6 px margin with it.
+  for (const [entries, px] of [[one(0), 26.8], [one(1), 52.8], [one(2), 75.7], [one(1, true), 63.8], [one(2, true), 86.7], [one(6, true), 181.4]] as const) {
+    expect(Math.abs(roomOf(entries) - px), `${px} px`).toBeLessThan(3);
+  }
+});
+
+test("the first frame draws a trace from its top for an entry near it, and around one further down", () => {
+  expect(firstPart(3, 500, 60, 32)).toEqual({ from: 0, to: 60 });
+  expect(firstPart(50, 500, 60, 32)).toEqual({ from: 0, to: 82 });
+  expect(firstPart(245, 500, 60, 32)).toEqual({ from: 217, to: 277 });
+  expect(firstPart(499, 500, 60, 32)).toEqual({ from: 440, to: 500 });
 });
 
 test("a trace's changes open in the value dialog as a block's writes, an entry a column at its place in the whole (#2973)", () => {

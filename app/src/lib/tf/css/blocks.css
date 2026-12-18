@@ -364,6 +364,9 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-vbs-grid { position: relative; table-layout: fixed; width: 100%; border-collapse: separate; border-spacing: 0; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-vbs-grid :is(th, td) { height: 32px; padding: 0 8px; border-bottom: 1px solid var(--rule-2); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tf-vbs-grid tbody:last-child tr:last-child > * { border-bottom: 0; }
+/* The columns not drawn (#2868). Chrome spreads a spanning cell's padding over columns no other cell stands in, which put
+   the drawn ones up to 1.2 px off, by another part at each scroll. */
+.tf-vbs-grid .tf-vbs-gap { padding: 0; }
 .tf-vbs-n { position: sticky; left: 0; z-index: 1; background: var(--sheet); border-right: 1px solid var(--rule-2); font-weight: var(--wt-ui, 400); }
 .tf-vbs-grid thead :is(th, td) { background: var(--sheet-2); font-weight: 600; color: var(--ink); }
 /* A name is the button of its history, and the row it stands in answers a press on a value. */
