@@ -190,36 +190,43 @@ const PLACES = [
 /**
  * The Orchestra places (spec #3047, #3048; `just open-budget --orchestra`, `orchestra-budget.sh`): the Orchestra page on
  * the source `orchestra-sample`, a mirror of the adapter's sample at a real server's counts, every read of it held by
- * the stand-in, so each is useful only from what the mirror holds. Useful when its rows, or a process's head and facts,
- * are drawn. The ids are the sample's at the pin `testenv/orchestra-sample.sh` names (a pin move checks them):
- * BOLT_Mudguard, its busiest scenario (some 3,100 processes multiplied); the group *Bearing*; and a completed process
- * the server still has, with its trace and three messages kept. A place is opened as a reader would: the nav entry,
- * an address (a rail row's or a link's, `go`), a tab, or J on a process opened from its scenario's list. A tab place
+ * the stand-in, so each is useful only from what the mirror holds. Useful when its rows, or a process's head and steps,
+ * are drawn. The ids and the addresses are the sample's and the adapter's at the pin `testenv/orchestra-sample.sh`
+ * names (a pin move checks them): BOLT_Mudguard, its busiest scenario (some 3,100 processes multiplied); BOLT_PA_Wheel,
+ * one with channels; the group *Bearing*; and a completed process the server still has, with its trace and three
+ * messages kept. Every process stands at `processes` (since adapter 0.17.0 the nav entry opens the server's page, whose
+ * events only a read can say). A place is opened as a reader would: an address (a rail row's or a link's, `go`), a tab, or J on a process opened from its scenario's list. A tab place
  * and the J press are `fresh`: what the page drew before the press does not count.
  */
 const ORC_PAGE = "orchestra.server";
 const ORC = `#/${ORC_PAGE}/orchestra-sample`;
 const ORC_SCENARIO = `${ORC}/scenario/41ba78d4-dad1-6307-acba-f29b77a13a37`;
 const ORC_ENDED = `${ORC}/process/${encodeURIComponent("ORC:P:000000000000001020/0345")}`;
+/** A scenario with channels: the one above has none. */
+const ORC_WIRED = `${ORC}/scenario/9282a88e-920c-2bc5-91d1-260652933ce8`;
+/** Rows that open on a press, a list of processes; and any row, since a channel, a timer and a health check open nothing. */
 const ORC_ROWS = `${shown} .tf-vt-body [role=row].tf-row`;
+const ORC_ANY_ROWS = `${shown} .tf-vt-body [role=row]`;
 const ORC_TAB = (tab) => `${shown} .tf-tabs a[href$="?tab=${tab}"]`;
 const ORC_FIRST_TAB = `${shown} .tf-tabs a:first-child`;
-const ORC_FACTS = `${shown} dl.tf-item-facts`;
-const ORC_PROCESS = [[`${shown} h1`, 1], [ORC_FACTS, 1]];
+/** The process's identifier, the last crumb: what says which process is drawn. */
+const ORC_WHICH = `${shown} .tf-crumbs strong`;
+/** A process's *Overview* from its kept trace: its head, and its run's steps. */
+const ORC_PROCESS = [[`${shown} h1`, 1], [ORC_WHICH, 1], [ORC_ANY_ROWS, 1]];
 const ORCHESTRA = [
-  { name: "orc-every", start: "#/time", press: nav(ORC_PAGE), hash: `#/${ORC_PAGE}`, useful: ORC_ROWS, min: 5, joins: ".tf-vt-body", away: "time" },
+  { name: "orc-every", start: "#/time", go: `${ORC}/processes`, hash: `${ORC}/processes`, useful: ORC_ROWS, min: 5, joins: ".tf-vt-body", away: "time" },
   { name: "orc-scenario", start: "#/time", go: ORC_SCENARIO, hash: ORC_SCENARIO, useful: ORC_ROWS, min: 5, joins: ".tf-vt-body", away: "time" },
   { name: "orc-group", start: "#/time", go: `${ORC}/group/1`, hash: `${ORC}/group/1`, useful: ORC_ROWS, min: 5, joins: ".tf-vt-body", away: "time" },
-  { name: "orc-channels", rounds: ["first", "return"], start: ORC_SCENARIO, press: ORC_TAB("channels"), hash: `${ORC_SCENARIO}?tab=channels`, useful: ORC_ROWS, min: 5, fresh: "nodes", back: ORC_FIRST_TAB },
-  { name: "orc-landscape", rounds: ["first", "return"], start: ORC_SCENARIO, press: ORC_TAB("landscape"), hash: `${ORC_SCENARIO}?tab=landscape`, useful: ORC_ROWS, min: 1, fresh: "nodes", back: ORC_FIRST_TAB },
-  { name: "orc-timers", rounds: ["first", "return"], start: ORC_SCENARIO, press: ORC_TAB("timers"), hash: `${ORC_SCENARIO}?tab=timers`, useful: ORC_ROWS, min: 1, fresh: "nodes", back: ORC_FIRST_TAB },
-  { name: "orc-health", start: "#/time", go: `${ORC}/server?tab=checks`, hash: `${ORC}/server?tab=checks`, useful: ORC_ROWS, min: 5, away: "time" },
+  { name: "orc-channels", rounds: ["first", "return"], start: ORC_WIRED, press: ORC_TAB("channels"), hash: `${ORC_WIRED}?tab=channels`, useful: ORC_ANY_ROWS, min: 5, fresh: "nodes", back: ORC_FIRST_TAB },
+  { name: "orc-landscape", rounds: ["first", "return"], start: ORC_SCENARIO, press: ORC_TAB("landscape"), hash: `${ORC_SCENARIO}?tab=landscape`, useful: ORC_ANY_ROWS, min: 1, fresh: "nodes", back: ORC_FIRST_TAB },
+  { name: "orc-timers", rounds: ["first", "return"], start: ORC_SCENARIO, press: ORC_TAB("timers"), hash: `${ORC_SCENARIO}?tab=timers`, useful: ORC_ANY_ROWS, min: 1, fresh: "nodes", back: ORC_FIRST_TAB },
+  { name: "orc-health", start: "#/time", go: `${ORC}/server?tab=checks`, hash: `${ORC}/server?tab=checks`, useful: ORC_ANY_ROWS, min: 5, away: "time" },
   { name: "orc-overview", start: "#/time", go: ORC_ENDED, hash: ORC_ENDED, useful: ORC_PROCESS, away: "time" },
-  { name: "orc-trace", rounds: ["first", "return"], start: ORC_ENDED, press: ORC_TAB("trace"), hash: `${ORC}/process/`, useful: `${shown} .tf-tl-e`, min: 1, back: ORC_FIRST_TAB },
+  { name: "orc-trace", rounds: ["first", "return"], start: ORC_ENDED, press: ORC_TAB("trace"), hash: `${ORC}/process/`, useful: `${shown} .tf-sbs-row`, min: 1, back: ORC_FIRST_TAB },
   { name: "orc-message", rounds: ["first", "return"], start: ORC_ENDED, press: ORC_TAB("messages"), hash: `${ORC}/process/`, useful: MESSAGE_DRAWN, min: 1, back: ORC_FIRST_TAB },
-  // J on a process opened from its scenario's list (`before`): the next process's facts, which name its own
-  // identifier. The return goes back with K and presses J again.
-  { name: "orc-j", rounds: ["first", "return"], start: ORC_SCENARIO, before: ORC_ROWS, key: { key: "j", code: "KeyJ", windowsVirtualKeyCode: 74 }, hash: `${ORC}/process/`, useful: ORC_FACTS, min: 1, fresh: "words", back: { key: "k", code: "KeyK", windowsVirtualKeyCode: 75 } },
+  // J on a process opened from its scenario's list (`before`): the next process's identifier, the last
+  // crumb. The return goes back with K and presses J again.
+  { name: "orc-j", rounds: ["first", "return"], start: ORC_SCENARIO, before: ORC_ROWS, key: { key: "j", code: "KeyJ", windowsVirtualKeyCode: 74 }, hash: `${ORC}/process/`, useful: ORC_WHICH, min: 1, fresh: "words", back: { key: "k", code: "KeyK", windowsVirtualKeyCode: 75 } },
 ];
 /**
  * The inner pages at one throttle's items. Each starts at an address (`start`, drawn and quiet before the press), and

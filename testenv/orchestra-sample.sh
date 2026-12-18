@@ -43,7 +43,7 @@ repo=$(cd "$here/.." && pwd)
 # The pin: the one place it is written. A commit of the adapter repository
 # whose `fixtures/mirror/` is the sample; the component is the release its
 # Cargo.toml version names. Moving the pin is changing this line.
-ORCHESTRA_SAMPLE_COMMIT=bd291de1ef68ae27db002eda361098d1ad17768f
+ORCHESTRA_SAMPLE_COMMIT=ec95decf2ba0e1e8cfc111bdba176efd973bcf24
 
 adapter_repo=BFoerschner/knobas-adapter-orchestra
 cache=$repo/target/orchestra-sample

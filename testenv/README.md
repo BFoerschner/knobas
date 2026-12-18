@@ -745,8 +745,8 @@ The UI's data for Orchestra (Björn, 2026-12-12): the mirror sample that
 `BFoerschner/knobas-adapter-orchestra` ships under `fixtures/mirror/`, a real
 mirror with every name, text and id replaced by one of the same length and
 form (its README says what was replaced and what was kept). 26 scenarios, 119
-channels, 15 timers, 21 health checks, 26 scenario files, 255 processes in
-every state, 245 traces and 651 messages up to about 1 MB; 17.3 MB in all.
+channels, 15 timers, 21 health checks, 26 scenario files, 195 landscape
+entries, 255 processes in every state, 245 traces and 651 messages up to about 1 MB; 17.3 MB in all.
 
 ```sh
 just orchestra-demo                                   # fetch once, install, fill orchestra-sample, then `just demo`
@@ -780,9 +780,10 @@ testenv/orchestra-sample.sh --fetch                   # fetch only; prints the s
   read the component makes of a server fails as it would with the server down.
   What the component draws from the mirror is drawn: the page's rail, each
   scenario's processes, channels and timers, a process's head and *Overview*,
-  a message's facts and content. What only a server's read can say is not: a
-  process's *Trace*, *Messages*, *Variables* and *Diagram*, and a message's
-  bytes as a loose file.
+  a message's facts and content, and since the pin is 0.24.1 (#2932) an ended
+  process's *Trace*, *Messages* and *Changes* from its kept trace, and a kept
+  message's bytes as a loose file. What only a server's read can say is not: a
+  running process's trace, and the server's events.
 - **A witness for nothing** (ADR-0013). It shows lengths, nesting and volume.
   It certifies no behaviour of Orchestra or of the adapter, and only the demo
   profile takes it (P13).
