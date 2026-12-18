@@ -1,6 +1,6 @@
 /**
  * `?fake-ipc`: The boot screen: `app_status` (held on one state by
- * `?fake-db=starting|storing|rereading|migrating|failed`; with no source under `?fake-empty=sources`, a fresh profile, ux31) and
+ * `?fake-db=starting|storing|rereading|migrating|migrating-one|migrating-first|failed`; with no source under `?fake-empty=sources`, a fresh profile, ux31) and
  * `demo_load`. `?fake-secret-store=memory` answers as a process under
  * `KNOBAS_SECRET_STORE=memory` does: credentials for this session only (#1585).
  */
@@ -16,7 +16,9 @@ const DEMO_STATUS = {
 };
 
 /**
- * `?fake-db=starting|migrating|failed` holds the boot screen on one state. `storing` is the step that writes the
+ * `?fake-db=starting|migrating|failed` holds the boot screen on one state. `starting` is a first start's setup,
+ * `migrating` an update's third of seven migrations, `migrating-one` its only one, and `migrating-first` a first start's
+ * (#3004). `storing` is the step that writes the
  * adapters' declarations, and `rereading` the same step reading the items again after an adapter's declarations
  * changed, 62,000 of 148,000 (#2980).
  *
@@ -27,7 +29,7 @@ const DEMO_STATUS = {
 function fakeDbState(params: URLSearchParams): DbState {
   switch (params.get("fake-db")) {
     case "starting":
-      return { state: "starting", detail: "first run: downloading and initialising PostgreSQL" };
+      return { state: "starting", detail: "first run: downloading and initialising PostgreSQL", long: true };
     case "storing":
       return { state: "starting", detail: "storing the adapters' declarations" };
     case "rereading":
@@ -37,7 +39,11 @@ function fakeDbState(params: URLSearchParams): DbState {
         progress: { done: 62_000, total: 148_000 },
       };
     case "migrating":
-      return { state: "migrating" };
+      return { state: "migrating", progress: { done: 2, total: 7 }, name: "the names a run changed" };
+    case "migrating-one":
+      return { state: "migrating", progress: { done: 0, total: 1 }, name: "what a run was held back for" };
+    case "migrating-first":
+      return { state: "migrating", progress: { done: 57, total: 115 }, name: "the pipeline a run belongs to" };
     case "failed":
       return { state: "failed", message: "port 50861 is in use by another process" };
     default:

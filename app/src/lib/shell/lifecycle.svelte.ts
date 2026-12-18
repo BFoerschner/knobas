@@ -39,6 +39,18 @@ function settled(db: DbState): boolean {
   return db.state === "ready" || db.state === "failed";
 }
 
+/**
+ * Whether `next` is the step the window already draws, less far on (#3004): `frontend_ready` replays the state it read
+ * a moment ago, which can land after a newer event. A count never runs backwards within one start; a *Retry* counts
+ * again from another state.
+ */
+function behind(next: DbState, now: DbState): boolean {
+  if (now.state === "migrating" && next.state === "migrating" && now.progress && !next.progress) return true;
+  if (next.state !== now.state || (next.state !== "starting" && next.state !== "migrating")) return false;
+  const [to, from] = [next.progress, (now as typeof next).progress];
+  return to !== undefined && from !== undefined && to.total === from.total && to.done < from.done;
+}
+
 export function createLifecycle(options: { pollMs?: number } = {}): Lifecycle {
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
   const state = $state<{ db: DbState; status: AppStatus | null }>({
@@ -49,6 +61,8 @@ export function createLifecycle(options: { pollMs?: number } = {}): Lifecycle {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let unlisten: (() => void) | undefined;
   let stopped = false;
+  /** How many events have come, so a poll knows whether one overtook its answer. */
+  let heard = 0;
 
   /**
    * Assign `state.db` only when it says something new. Every payload is a
@@ -57,15 +71,19 @@ export function createLifecycle(options: { pollMs?: number } = {}): Lifecycle {
    * `App.svelte`) on each poll and event (#703).
    */
   function setDb(next: DbState): void {
+    if (behind(next, state.db)) return;
     if (JSON.stringify(next) !== JSON.stringify(state.db)) state.db = next;
   }
 
   async function poll(): Promise<void> {
     if (stopped) return;
+    const before = heard;
     try {
       const status = await appStatus();
       state.status = status;
-      setDb(status.db);
+      // An event that came while the poll was out says what is newer: the answer could be from before it, and would
+      // take the screen a step back. The next poll asks again.
+      if (heard === before) setDb(status.db);
     } catch {
       // Not a failed database: `invoke` rejects until Tauri has injected its
       // internals, and on the very first frames it has not. Reporting that as
@@ -109,6 +127,7 @@ export function createLifecycle(options: { pollMs?: number } = {}): Lifecycle {
       // a third call added here is covered without anyone remembering to.
       try {
         const off = await listen<DbState>(EVENTS.dbState, (event) => {
+          heard += 1;
           setDb(event.payload);
           // `ready` also means the counts are now answerable, and they arrive
           // on `app_status`, not on the event.
