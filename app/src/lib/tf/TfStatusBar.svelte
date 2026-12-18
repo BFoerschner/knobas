@@ -20,6 +20,9 @@
   does not answer, the queue control says so by name (#2748, `waitingWords`):
   *1 write waits for Harbour yard*.
 
+  While a source syncs, one bar under *Sources* says how far (#3004): the sum of the walks of every source read as
+  syncing. It stands in the bar's bottom padding, over nothing, so nothing moves when it comes or goes.
+
   Drawn from what the shell hands it; the readings are `status.ts`'s.
 -->
 <script lang="ts">
@@ -30,6 +33,8 @@
   import { clipboardClear } from "../ipc/passwords";
   import TfPwComb from "./passwords/TfPwComb.svelte";
   import TfRunChip from "./oneoff/TfRunChip.svelte";
+  import TfProgress from "./TfProgress.svelte";
+  import { syncRuns, walkOfAll, type SyncRuns } from "./sync-runs.svelte";
   import type { ClipState } from "../ipc/passwords";
 
   let {
@@ -42,6 +47,7 @@
     onclearclip = () => void clipboardClear().catch(() => {}),
     silent = [],
     waits = null,
+    syncs = syncRuns,
   }: {
     readings: SourceReading[];
     /** Writes still waiting to be sent. */
@@ -58,6 +64,8 @@
     silent?: readonly string[];
     /** How many writes wait for a source that does not answer, and for which (`waitingWords`, #2748); `null` for none. */
     waits?: string | null;
+    /** The syncs under way, read once for the window. */
+    syncs?: Pick<SyncRuns, "of">;
   } = $props();
   const held = $derived(clip());
   const clipUntil = $derived(held.until ? Date.parse(held.until) : 0);
@@ -66,10 +74,16 @@
   const healthy = $derived(readings.filter((reading) => reading.fix === null));
   const failed = $derived(readings.filter((reading) => reading.fix !== null));
   const rollup = $derived(healthyRollup(healthy));
+  /** The runs of the sources the line reads as syncing, and how far they are together. */
+  const going = $derived(healthy.filter((reading) => reading.tone === "info").flatMap((reading) => syncs.of(reading.id) ?? []));
+  const walk = $derived(walkOfAll(going));
 </script>
 
 <footer class="tf-status">
   <a class="tf-sources" href="#/settings">Sources</a>
+  {#if going.length > 0}
+    <TfProgress {...walk} label={going.length === 1 ? "Syncing 1 source" : `Syncing ${going.length} sources`} row long={going.some((run) => run.first)} since={Math.min(...going.map((run) => run.since))} />
+  {/if}
   {#if healthy.length > 0}
     <span class="tf-healthy" class:tf-syncing={healthy.some((reading) => reading.tone === "info")} title={healthy.map((reading) => reading.text).join(" · ")}>
       {#if rollup !== null}<span class={`tf-read tf-${rollup.tone}`}>{rollup.text}</span>{#if rollup.rest !== null}<span>, {rollup.rest}</span>{/if}

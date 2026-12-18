@@ -161,7 +161,7 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
    block at the top of a section, the held line, and a line in the view's place (#2866). The head's own bands, the crumbs,
    the header and the tabs, bring theirs. Zen keeps a file at the page's width. */
 .tf-pv { --page-inset: 22px; }
-.tf-pv section > .tf-blk > :not(.tf-crumbs, .tf-fhead, .tf-tabs), .tf-pv section > .tf-heldnote, .tf-pv .tf-full > :is(.tf-heldnote, .tf-cfail) { margin-inline: var(--page-inset); }
+.tf-pv section > .tf-blk > :not(.tf-crumbs, .tf-fhead, .tf-tabs), .tf-pv section > .tf-heldnote, .tf-pv .tf-full > :is(.tf-heldnote, .tf-cfail, .tf-prog) { margin-inline: var(--page-inset); }
 .tf-pv section > .tf-blk > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt) { margin-block: 12px; }
 .tf-pv section > .tf-blk > :is(.tf-bpanel, .tf-bcols) { margin-block: 14px; }
 .tf-pv section > .tf-blk > .tf-fhead + :is(.tf-item-facts, .tf-facts-flow) { margin-block: 0 6px; }
@@ -181,6 +181,8 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-prl-fold[aria-expanded="true"]::before { transform: rotate(45deg); }
 .tf-prl-row[aria-current="true"] .tf-prl-fold { color: inherit; }
 .tf-prl-note { padding-left: 22px; }
+/* A source's sync (#3004): its bar along the row's foot, from its name to the counts' end, out of the row's line. */
+.tf-prl-row > .tf-prog { position: absolute; left: 26px; right: 8px; bottom: 1px; pointer-events: none; }
 
 /* ---------- a call tree block (#2982) ---------- */
 /* The rail's tree (`.tf-pl`, builds.css) in a box of its own that scrolls inside the page, the row `here` its pill. */

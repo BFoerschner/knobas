@@ -138,6 +138,7 @@
   import { flipZen, isZenKey, zen } from "./zen.svelte";
   import { roleSyncs as sharedRoleSyncs, type RoleSyncs } from "./role-sync.svelte";
   import TfStatusBar from "./TfStatusBar.svelte";
+  import { syncRuns } from "./sync-runs.svelte";
   import { silentSources } from "./adapter-page/watch.svelte";
   import TfRunHost from "./oneoff/TfRunHost.svelte";
   import { oneoffs } from "../render/oneoff.svelte";
@@ -801,7 +802,11 @@
       .syncStatus()
       .then((rows) => {
         // A row an event already brought is newer than the seed's.
-        if (!dead) sync = [...sync, ...rows.filter((row) => !sync.some((had) => had.source_id === row.source_id))];
+        if (dead) return;
+        const fresh = rows.filter((row) => !sync.some((had) => had.source_id === row.source_id));
+        sync = [...sync, ...fresh];
+        // A run already under way as the window opened (#3004).
+        for (const row of fresh) if (row.running) syncRuns.heard(row);
       })
       .catch(() => {});
     // The monitors alone: the builds' counts come with the runs store's first word to the backend, 600 ms on (the
@@ -814,6 +819,7 @@
         const row = payload as SourceSyncStatus;
         const was = sync.find((other) => other.source_id === row.source_id);
         sync = [...sync.filter((other) => other.source_id !== row.source_id), row];
+        syncRuns.heard(row);
         // A finished run may have judged the source's roles (#1199): a role its
         // records missed, or filled again, changes what the surfaces draw.
         if (was?.running === true && !row.running) {
@@ -862,6 +868,7 @@
       clearInterval(tick);
       stopBadges();
       for (const off of offs.splice(0)) off();
+      syncRuns.forget();
     };
   });
 

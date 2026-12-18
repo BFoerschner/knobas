@@ -7,7 +7,8 @@
   its own address, and a press that opens elsewhere folds nothing. Folds and shut sources are kept per page. Up to
   three counts stand in fixed columns at a row's end (#2736), each a bubble that opens its address: the row's scope
   with that state on. A row's right-click menu is the scope's (#2753): one that is a parent of an expiring kind's items
-  offers *Keep finished…*, which the page opens in the shell's dialog.
+  offers *Keep finished…*, which the page opens in the shell's dialog. While a source syncs its top row has the sync's bar
+  along its foot (#3004), under the name and the counts and out of the row's line, so nothing in it moves.
 -->
 <script module lang="ts">
   import type { Tone } from "../../ipc/entity";
@@ -27,6 +28,8 @@
   import { glyphOf } from "../blocks/TfPlainValue.svelte";
   import type { RailLine, RailMemory } from "./rail.svelte";
   import { menuThing } from "../context/thing";
+  import TfProgress from "../TfProgress.svelte";
+  import { syncRuns, walkOfAll, type SyncRuns } from "../sync-runs.svelte";
 
   type Row = Extract<RailLine, { kind: "row" }>;
 
@@ -38,6 +41,7 @@
     memory,
     onpick,
     onkeep,
+    syncs = syncRuns,
   }: {
     /** The rail's element id, which the fold bar controls below 900 px. */
     id: string;
@@ -53,6 +57,8 @@
     onpick: () => void;
     /** *Keep finished…* on a row that is a parent (#2753): the page opens its dialog. */
     onkeep: (row: Row) => void;
+    /** The syncs under way, read once for the window. */
+    syncs?: Pick<SyncRuns, "of">;
   } = $props();
 
   function fold(line: Extract<RailLine, { kind: "row" }>) {
@@ -129,6 +135,10 @@
                     aria-label={cell.title}>{cell.text}</a
                   >{/if}{/each}</span
             >
+            {#if line.top}
+              {@const run = syncs.of(line.source)}
+              {#if run !== undefined}{#key run.run}<TfProgress {...walkOfAll([run])} label="Syncing {line.label}" row long={run.first} since={run.since} />{/key}{/if}
+            {/if}
           </div>
         {/if}
       {/each}

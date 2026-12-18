@@ -3,7 +3,7 @@
  * the Add-source dialog's writes.
  */
 import { GITEA_SCHEMA, JIRA_SCHEMA, TEAMCITY_SCHEMA } from "../../../sources/fixtures";
-import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, Keep, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow, ValuesView } from "../../../ipc/sources";
+import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, Keep, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncProgress, SyncRunRow, ValuesView } from "../../../ipc/sources";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
 import { contentEnding, typeAfter } from "../../../render/defaults";
@@ -445,13 +445,48 @@ const FIXTURE_DB_STATS = {
 };
 
 /** `sync_status` for one fixture source, derived from its last run. */
+/** The runs under way: each source's run, and whether it is its first (#3004). */
+const UNDER_WAY = new Map<string, { run_id: number; first: boolean }>();
+let nextRun = 700;
+
+/**
+ * Starts a source's run and tells the window, as the scheduler does (#3004: `?fake-hooks`' `startSync`). It goes until
+ * {@link endFakeSync}; `first` is a source that never finished one.
+ */
+export function startFakeSync(id: string, first = false): void {
+  const source = FIXTURE_SOURCES.find((row) => row.id === id);
+  if (source === undefined) throw new Error(`fake: no source ${id} to sync`);
+  UNDER_WAY.set(id, { run_id: ++nextRun, first });
+  bridge?.emit("sync:state", fakeStatus(source));
+}
+
+/** Ends the run {@link startFakeSync} started. */
+export function endFakeSync(id: string): void {
+  const run = UNDER_WAY.get(id);
+  const source = FIXTURE_SOURCES.find((row) => row.id === id);
+  if (run === undefined || source === undefined) return;
+  UNDER_WAY.delete(id);
+  bridge?.emit("sync:state", { ...fakeStatus(source), run_id: run.run_id, last_outcome: "ok", last_changed: false });
+}
+
+/** `watch_sync` (#1384): the run under way, with one reading of its walk on the channel; `null` on an idle source. */
+function watchSync(args: Record<string, unknown>): number | null {
+  const id = String(args["sourceId"] ?? "");
+  const run = UNDER_WAY.get(id);
+  if (run === undefined) return null;
+  const said: SyncProgress = { run_id: run.run_id, source_id: id, phase: "fetching", items: 1240, elapsed_ms: 83_000, message: null, walked: 120, of: 300, unit: "projects" };
+  (args["progress"] as { onmessage?: (message: SyncProgress) => void } | undefined)?.onmessage?.(said);
+  return run.run_id;
+}
+
 function fakeStatus(source: (typeof FIXTURE_SOURCES)[number]): SourceSyncStatus {
+  const run = UNDER_WAY.get(source.id);
   return {
     source_id: source.id,
-    running: false,
-    run_id: source.last_run?.id ?? null,
+    running: run !== undefined,
+    run_id: run?.run_id ?? source.last_run?.id ?? null,
     started_at: null,
-    last_finished_at: source.last_run?.finished_at ?? null,
+    last_finished_at: run?.first ? null : (source.last_run?.finished_at ?? null),
     last_outcome: source.last_run?.outcome ?? null,
     next_run_at: source.next_run_at,
     backoff_until: null,
@@ -791,6 +826,7 @@ export function attach(installed: FakeBridge): void {
 }
 onFakeReset(() => {
   bridge = null;
+  UNDER_WAY.clear();
 });
 
 let changedRun = 900;
@@ -1168,9 +1204,7 @@ export function handlers(): Handlers {
     list_sync_runs: (args) => fakeRuns(args),
     db_stats: () => FIXTURE_DB_STATS,
     sync_now: () => 91,
-    // No fixture source is running (`fakeStatus`), so there is no run to join
-    // and the channel hears nothing, as on an idle source (#1384).
-    watch_sync: () => null,
+    watch_sync: (args) => watchSync(args),
     // As the scheduler does: a running `sync:state` before it answers, and its end a moment later (F-645).
     sync_all: () => syncAll(),
     sync_role: (args) => syncRole(args),

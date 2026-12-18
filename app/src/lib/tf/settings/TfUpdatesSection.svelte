@@ -19,6 +19,7 @@
   import TfDialog from "./TfDialog.svelte";
   import TfMarkdown from "../markdown/TfMarkdown.svelte";
   import { BY_POINTER_MS } from "../press-guard";
+  import TfProgress from "../TfProgress.svelte";
   import { draftCount } from "../drafts.svelte";
   import { timer as sharedTimer } from "../../shell/timer.svelte";
   import { routeWeb } from "../../shell/open-web";
@@ -96,16 +97,6 @@
     }
   }
 
-  /**
-   * The track's fill, as a share of its width: set through the element's style object, which the CSP allows (an inline
-   * `style` attribute it does not). A `<progress>` drew as a tall block in WKWebView.
-   */
-  function filled(share: number) {
-    return (node: HTMLElement) => {
-      node.style.width = `${Math.round(Math.min(1, Math.max(0, share)) * 1000) / 10}%`;
-    };
-  }
-
   /** Every word a button ever holds, the current one first: the button is as wide as the widest. */
   const words = (current: string, all: readonly string[]) => [current, ...all.filter((word) => word !== current)];
 
@@ -156,9 +147,8 @@
     <span class="tf-upd-sub">{box?.here.sub ?? " "}</span>
   </div>
   <div class="tf-upd-way">
-    <div class="tf-upd-track" class:tf-upd-go={box?.track.go} class:tf-upd-whole={box?.track.fill === 1} class:tf-upd-bad={box?.track.bad}>
-      {#if box !== null && box.track.fill !== null}<i class="tf-upd-fill" {@attach filled(box.track.fill)}></i>{/if}
-    </div>
+    <!-- The track stands in every state, so it waits for nothing; it is a progress bar only while a download runs. -->
+    <TfProgress done={(box?.track.fill ?? 0) * 100} total={100} label={upd?.phase.phase === "downloading" ? "Downloading the update" : null} arrow={box?.track.go ?? false} row long />
     <span class="tf-upd-n" class:tf-ok={box?.reading.tone === "ok"} class:tf-err={box?.reading.tone === "err"}>{box?.reading.text || " "}</span>
   </div>
   <div class="tf-upd-end tf-upd-new">
