@@ -24,7 +24,7 @@
     the address: *Clock times* says *Began* on the clock in place of the time since the run began; *Every step open*
     opens every row, each step and each pass, and a press then closes one (a press on a closed one opens it again and
     stands there), while `J` and `K` move over every row without closing any; and the panel, shown or hidden.
-  - **The panel** (#2944, `TfStepPanel.svelte`) stands beside the table, stacked under it below 900 px: the item's own
+  - **The panel** (#2944, `TfStepPanel.svelte`) stands beside the table, stacked under it in a block under 910 px wide: the item's own
     values as the row the address holds left them, *at the end* with none.
 
   - **What a step called** (#2945): *It called*, after *Of the run*, its chips (`TfChip.svelte`), each opening its address

@@ -1,6 +1,6 @@
 <!--
   *Step by step*'s panel (spec #2939, #2944; CONTEXT.md *Step by step*): the item's own values as the open step or pass
-  left them, *at the end* with none open, beside the table and stacked under it below 900 px as every side panel is.
+  left them, *at the end* with none open, beside the table, and stacked under it in a block under 910 px wide (#3091).
   What it lists is `step-panel.ts`'s. Each value says since which step it holds so, or *set here* with what it was; a
   name of the item's keys carries a *key* tag, one not set yet says so. A message in a value is the chip that opens it,
   as the block's other views draw one.
