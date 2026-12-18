@@ -25,6 +25,9 @@ const topOf = (el: Element): number => {
   return top;
 };
 
+/** What an observer is told of `el`: nothing but 0 for one drawn without a box of its own, whatever it holds. */
+const sizeOf = (el: Element): number => (getComputedStyle(el).display === "contents" ? 0 : heightOf(el));
+
 /** Every observer alive, with the height each box was last said to have. */
 let observers: { seen: Map<Element, number>; tell: () => void }[] = [];
 class Boxes implements ResizeObserver {
@@ -35,7 +38,7 @@ class Boxes implements ResizeObserver {
     observers.push(this.#own);
   }
   observe(el: Element) {
-    if (!this.#own.seen.has(el)) this.#own.seen.set(el, heightOf(el));
+    if (!this.#own.seen.has(el)) this.#own.seen.set(el, sizeOf(el));
   }
   unobserve(el: Element) {
     this.#own.seen.delete(el);
@@ -48,8 +51,8 @@ class Boxes implements ResizeObserver {
 async function frame() {
   await Promise.resolve();
   for (const o of observers) {
-    const changed = [...o.seen].filter(([el, was]) => heightOf(el) !== was);
-    for (const [el] of changed) o.seen.set(el, heightOf(el));
+    const changed = [...o.seen].filter(([el, was]) => sizeOf(el) !== was);
+    for (const [el] of changed) o.seen.set(el, sizeOf(el));
     if (changed.length > 0) o.tell();
   }
 }
