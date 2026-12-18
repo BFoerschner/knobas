@@ -1291,6 +1291,11 @@ mod rule_tests {
                  \"comment\", which write_ops declares",
             ),
             (
+                Rule::LeavesWithParent,
+                "the adapter's descriptor breaks the leaves with parent rule (payload_paths): \
+                 kind \"berth\" leaves with its parent, and ",
+            ),
+            (
                 Rule::EditorName,
                 "the adapter's descriptor breaks the editor name rule (payload_paths): kind \
                  \"berth\" declares an `editor_name`",

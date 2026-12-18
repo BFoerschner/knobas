@@ -482,7 +482,8 @@ const FORGET_COUNTS: &str = r#"with paths as (
 /// migration `0120`). Only the rows nobody holds, for [`FORGET_COUNTS`]'
 /// reason: a run writes them in its transaction, for items it did not write
 /// itself too. What it skips is taken when that run settles
-/// ([`purge_items`]).
+/// ([`purge_items`]), unless the source went and its items stayed: then the
+/// rows stay with them, and no run reads them.
 const FORGET_PARENTS: &str = "delete from sync.item_leaves_with l
     using (select entity_id from sync.item_leaves_with
             where source_id = $1 for update skip locked) t
@@ -497,11 +498,21 @@ const FORGET_PARENTS: &str = "delete from sync.item_leaves_with l
 /// # Errors
 /// [`sqlx::Error`] if the statement fails.
 pub async fn purge_items(pool: &PgPool, id: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(PURGE_ITEMS).bind(id).execute(pool).await?;
-    // The counts a run in flight at the delete still held (#2828).
-    sqlx::query(FORGET_COUNTS).bind(id).execute(pool).await?;
-    // And the parents it stored (#2855).
-    sqlx::query(FORGET_PARENTS).bind(id).execute(pool).await?;
+    let mut conn = pool.acquire().await?;
+    sqlx::query(PURGE_ITEMS)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    // What a run in flight at the delete still held.
+    forget_derived(&mut conn, id).await
+}
+
+/// Drop what the engine derived from one source's items in tables with no
+/// foreign key: its kept counts (#2828) and its items' parents (#2855).
+async fn forget_derived(conn: &mut sqlx::PgConnection, id: &str) -> Result<(), sqlx::Error> {
+    for forget in [FORGET_COUNTS, FORGET_PARENTS] {
+        sqlx::query(forget).bind(id).execute(&mut *conn).await?;
+    }
     Ok(())
 }
 
@@ -563,15 +574,7 @@ pub async fn delete(pool: &PgPool, id: &str, purge_items: bool) -> Result<bool, 
     if purge_items {
         sqlx::query(PURGE_ITEMS).bind(id).execute(&mut *tx).await?;
     }
-    // Its kept counts (#2828): no foreign key drops them with the row.
-    sqlx::query(FORGET_COUNTS)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(FORGET_PARENTS)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    forget_derived(&mut tx, id).await?;
     let removed = sqlx::query("delete from knobas.source_config where id = $1")
         .bind(id)
         .execute(&mut *tx)

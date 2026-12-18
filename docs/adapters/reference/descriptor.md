@@ -466,6 +466,7 @@ After each run of the source, knobas expires every live item of the kind whose p
 - An item the reader linked or put in a job stays. A linked parent does not expire, so its items stay with it.
 - An item whose parent key names nothing in the mirror stays.
 - A parent that is live again brings nothing back. An item under it is live again when you hand it again.
+- An item you hand while its parent is gone is written and leaves again in the same run. Hand each such item once, or with its parent, so that no run does that for nothing.
 
 `expiry::check_leaves_with_parent` holds it at install (the *leaves with parent* rule) and in the battery, clause 56: a declared kind, with a `parent` that has an `at` and a `key`. A component built against 1.20.0 or earlier has `leaves_with_parent` dropped.
 

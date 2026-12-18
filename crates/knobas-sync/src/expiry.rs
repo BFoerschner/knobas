@@ -62,15 +62,23 @@ pub fn now() -> DateTime<Utc> {
     Utc::now()
 }
 
-/// Whether the entity `e` is linked or anchors a job's context: such an
-/// item never expires. Linked means a confirmed link: a proposal nobody
-/// confirmed is not one (#2769), and `knobas.confirmed_link` holds only
-/// live, confirmed rows.
+/// Whether the entity whose id is the SQL expression `$id` is linked or
+/// anchors a job's context: such an item never expires. Linked means a
+/// confirmed link: a proposal nobody confirmed is not one (#2769), and
+/// `knobas.confirmed_link` holds only live, confirmed rows.
 macro_rules! exempt {
-    () => {
-        "(exists (select 1 from knobas.confirmed_link l
-                   where l.from_id = e.id or l.to_id = e.id)
-          or exists (select 1 from knobas.context c where c.anchor_id = e.id))"
+    ($id:literal) => {
+        concat!(
+            "(exists (select 1 from knobas.confirmed_link l
+                       where l.from_id = ",
+            $id,
+            " or l.to_id = ",
+            $id,
+            ")
+              or exists (select 1 from knobas.context c where c.anchor_id = ",
+            $id,
+            "))"
+        )
     };
 }
 
@@ -417,23 +425,27 @@ const READ_PARENTS: &str = concat!(
             declared = excluded.declared"
 );
 
-/// The live items of kind `$2` at source `$1` whose parent's entity is a
-/// tombstone, expired or not, and which are not exempt themselves, from what
-/// [`READ_PARENTS`] stored. The item is joined, and the exemption asked, for
-/// the few whose parent is gone alone.
+/// The live items of kind `$2` at source `$1` whose parent the mirror holds
+/// as a tombstone, expired or not, and which are not exempt themselves, from
+/// what [`READ_PARENTS`] stored. A parent whose item went with a removed
+/// source left only its entity behind: the mirror does not hold it, so it
+/// takes nothing along. The items are joined, and the exemption asked, for
+/// the few whose parent is gone alone; one that another writer changed since
+/// its parent was read waits for the next run, which reads it again.
 const ORPHANED: &str = concat!(
     "with gone as materialized (
-       select l.entity_id as id, l.read_at
+       select l.entity_id as id, l.parent_id, l.read_at
          from sync.item_leaves_with l
          join knobas.entity p on p.id = l.parent_id and p.deleted_at is not null
          join knobas.entity live on live.id = l.entity_id and live.deleted_at is null
         where l.source_id = $1 and l.kind = $2)
-     select e.id
-       from gone e
-       join sync.item i on i.entity_id = e.id and i.source_id = $1 and i.kind = $2
-                       and i.changed_at = e.read_at
+     select gone.id
+       from gone
+       join sync.item i on i.entity_id = gone.id and i.source_id = $1 and i.kind = $2
+                       and i.changed_at = gone.read_at
+       join sync.item parent on parent.entity_id = gone.parent_id
       where not ",
-    exempt!()
+    exempt!("gone.id")
 );
 
 impl Following {
@@ -463,13 +475,17 @@ impl Following {
 
     /// Expire the items of the kind whose parent is gone, and drop what was
     /// stored of them. Answers how many.
-    async fn leave(&self, conn: &mut PgConnection, source_id: &str) -> Result<u64, sqlx::Error> {
+    async fn expire_orphaned(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+    ) -> Result<u64, sqlx::Error> {
         let orphaned: Vec<String> = sqlx::query_scalar(ORPHANED)
             .bind(source_id)
             .bind(&self.kind)
             .fetch_all(&mut *conn)
             .await?;
-        let left = leave(&mut *conn, source_id, &orphaned).await?;
+        let left = expire_counted(&mut *conn, source_id, &orphaned).await?;
         if left > 0 {
             sqlx::query("delete from sync.item_leaves_with where entity_id = any($1)")
                 .bind(&orphaned)
@@ -584,7 +600,7 @@ impl Enforce {
         }
         let exempt: Vec<String> = sqlx::query_scalar(concat!(
             "select e.id from knobas.entity e where e.id = any($1) and ",
-            exempt!()
+            exempt!("e.id")
         ))
         .bind(&past)
         .fetch_all(&mut *conn)
@@ -613,7 +629,7 @@ impl Enforce {
         source_id: &str,
     ) -> Result<u64, sqlx::Error> {
         let past = self.rested_out(&mut *conn, source_id).await?;
-        let mut expired = leave(&mut *conn, source_id, &past).await?;
+        let mut expired = expire_counted(&mut *conn, source_id, &past).await?;
         for kind in &self.following {
             kind.read_parents(&mut *conn, source_id).await?;
         }
@@ -622,7 +638,7 @@ impl Enforce {
         loop {
             let mut left = 0;
             for kind in &self.following {
-                left += kind.leave(&mut *conn, source_id).await?;
+                left += kind.expire_orphaned(&mut *conn, source_id).await?;
             }
             if left == 0 {
                 break;
@@ -652,7 +668,7 @@ impl Enforce {
                join knobas.entity e on e.id = i.entity_id
               where i.source_id = $1 and i.kind = any($2)
                 and e.deleted_at is null and not ",
-            exempt!()
+            exempt!("e.id")
         ))
         .bind(source_id)
         .bind(&kinds)
@@ -668,7 +684,7 @@ impl Enforce {
 
 /// Expire `gone` after a run, the kinds' counts moved with them (#2828).
 /// Answers how many were live.
-async fn leave(
+async fn expire_counted(
     conn: &mut PgConnection,
     source_id: &str,
     gone: &[String],

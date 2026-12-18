@@ -19,7 +19,7 @@
 --
 -- ## What is stored
 --
--- One row per live item of such a kind that a run has read:
+-- One row per item of such a kind that a run has read while it was live:
 --
 -- * `parent_id`: its parent's entity id (`<source>:<key>`), null where the
 --   item names none, so that it is not read again either.
@@ -35,7 +35,9 @@
 -- columns, whoever makes it, so no writer has to know of this table.
 -- `read_at` is compared for being the same and never for being older:
 -- `changed_at` is when the writing transaction began, so a later writer can
--- carry an earlier instant. The row of an item that left goes with it.
+-- carry an earlier instant. The row of an item that left with its parent is
+-- deleted as it leaves. One that left any other way keeps its row, which is
+-- read only while the item is live.
 --
 -- ## No foreign key
 --
@@ -45,8 +47,10 @@
 -- waits on the delete's lock on the source's row (#632's shape, as `0111`
 -- says of its tables). So the delete takes a source's rows `skip locked`,
 -- and the purge behind a run in flight takes the rest
--- (`knobas_sync::config`). A row whose item is gone makes nothing leave: the
--- engine joins the item before it expires anything.
+-- (`knobas_sync::config`). Where the source goes and its items stay, there is
+-- no purge, and a row a run held stays with its item. A row whose item is
+-- gone makes nothing leave: the engine joins the item before it expires
+-- anything.
 --
 -- ## The first start
 --

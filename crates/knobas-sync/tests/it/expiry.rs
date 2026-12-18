@@ -1219,8 +1219,10 @@ async fn an_item_leaves_with_a_parent_the_adapter_or_the_sweep_tombstoned() {
 }
 
 /// What keeps a child: a link of its own, a job's context anchored on it, a
-/// parent the mirror never held, and a parent that is itself linked and so
-/// never expires. A child naming no parent stays too.
+/// parent the mirror never held, one whose item went with a removed source
+/// and left only its entity, and a parent that is itself linked and so never
+/// expires. A child naming no parent stays too. Once its link is removed, a
+/// child leaves with the next run.
 #[tokio::test]
 async fn a_linked_an_anchored_and_a_parentless_item_stay() {
     let mut f = Fixture::new().await;
@@ -1237,7 +1239,13 @@ async fn a_linked_an_anchored_and_a_parentless_item_stay() {
         slip("d-unmirrored", "never-held"),
         slip("e-under-a-linked-run", "linked"),
         slip("f-blank", " "),
+        slip("g-purged", "purged"),
     ]);
+    sqlx::query("insert into knobas.entity (id, kind, deleted_at) values ($1, 'run', now())")
+        .bind(f.id("purged"))
+        .execute(&f.pool)
+        .await
+        .unwrap();
     f.run_at(noon()).await.unwrap();
     f.link("b-linked", "other").await;
     f.link("linked", "other").await;
@@ -1270,8 +1278,17 @@ async fn a_linked_an_anchored_and_a_parentless_item_stay() {
             stays("d-unmirrored"),
             stays("e-under-a-linked-run"),
             stays("f-blank"),
+            stays("g-purged"),
         ]
     );
+
+    sqlx::query("delete from knobas.link where from_id = $1 or to_id = $1")
+        .bind(f.id("b-linked"))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.slips().await[1], left("b-linked"));
 }
 
 /// An item under one that left with its parent leaves in the same run.
@@ -1428,4 +1445,40 @@ async fn a_changed_declaration_reads_every_parent_again() {
     f.source.slips_under_lanes_only = false;
     f.run_at(later).await.unwrap();
     assert_eq!(f.slips().await, [left("a")]);
+}
+
+/// **Deleting a source does not wait for a run that holds its items'
+/// parents** (migration `0120`): the run's closing cursor update waits on
+/// the delete's lock, so a delete that waited back would deadlock with it
+/// (#632's shape). It takes the rows nobody holds and returns; the purge
+/// after the run takes the rest. The run is a transaction that rewrote one
+/// row, as a run that reads a changed item again does.
+#[tokio::test]
+async fn a_delete_skips_the_parents_a_run_holds_and_the_purge_takes_them() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.hands(vec![run("live", "running", None)]);
+    f.hands_slips(vec![slip("a", "live"), slip("b", "live")]);
+    f.run_at(noon()).await.unwrap();
+
+    let mut held = f.pool.begin().await.unwrap();
+    sqlx::query("update sync.item_leaves_with set read_at = read_at where entity_id = $1")
+        .bind(f.id("a"))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        config::delete(&f.pool, &f.source.id, true),
+    )
+    .await
+    .expect("the delete waited for the run")
+    .unwrap();
+    assert_eq!(
+        stored_parents(&f).await,
+        [("a".to_owned(), Some("live".to_owned()))]
+    );
+    held.commit().await.unwrap();
+    config::purge_if_gone(&f.pool, &f.source.id).await.unwrap();
+    assert_eq!(stored_parents(&f).await, []);
 }

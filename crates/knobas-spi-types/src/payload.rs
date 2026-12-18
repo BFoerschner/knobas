@@ -867,8 +867,9 @@ pub struct KindPaths {
     /// finished instant is, which values of [`state`](Self::state) rest with
     /// the keep time the adapter suggests for each, and optionally a group.
     /// The parent is [`parent`](Self::parent). knobas removes an item that
-    /// rested longer than its state is kept for. `None` for every kind whose
-    /// items stay. Off the wire when `None`; left out of the TypeScript
+    /// rested longer than its state is kept for. `None` for a kind whose
+    /// items have no keep time, which may still leave with their parent
+    /// ([`leaves_with_parent`](Self::leaves_with_parent)). Off the wire when `None`; left out of the TypeScript
     /// mirror, since the shell reads keep times through their own command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(skip)]
