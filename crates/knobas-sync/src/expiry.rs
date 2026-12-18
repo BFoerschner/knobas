@@ -27,6 +27,14 @@
 //! and a parent that comes back live brings no item under it back: those
 //! are live again only once the source hands them.
 //!
+//! A parent taken out on arrival that the mirror never held leaves no
+//! tombstone to go by, so **the run remembers the parents it refused**
+//! (#3082, [`Enforce::refused`]): an item handed after its parent, or with
+//! it, is taken out on arrival as the parent was, and one written earlier in
+//! the run, or held from an earlier one, expires after the run. The memory is
+//! the run's own and is stored nowhere, so an item handed in a later run than
+//! its refused parent stays.
+//!
 //! The first sync's data check ([`ExpiryCheck`]) must resolve the finished
 //! instant and the group on the records: a miss turns expiry off for the
 //! kind and the health line names the path ([`misses`]).
@@ -35,7 +43,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use knobas_source::expiry::{ExpiryCheck, ExpiryVerdict, Keep, Resting};
-use knobas_source::{KindPaths, SyncItem};
+use knobas_source::{KindPaths, ParentPath, SyncItem};
 use sqlx::{PgConnection, PgPool};
 
 #[cfg(feature = "test-util")]
@@ -380,6 +388,10 @@ pub struct Enforce {
     kinds: HashMap<String, KindPaths>,
     /// The kinds that declare `leaves_with_parent` (#2855).
     following: Vec<Following>,
+    /// The ids this run took out on arrival and has not written since, of the
+    /// kinds [`Self::following`] names as a parent (#3082): about 100 bytes
+    /// each, and none where no kind leaves with its parent.
+    refused: HashSet<String>,
     keeps: Keeps,
     now: DateTime<Utc>,
 }
@@ -388,7 +400,9 @@ pub struct Enforce {
 #[derive(Debug, Clone)]
 struct Following {
     kind: String,
-    /// Where its items name their parent, keyed by source and kind as
+    /// Where its items name their parent.
+    parent: Vec<ParentPath>,
+    /// The same, keyed by source and kind as
     /// [`declared_parent_key!`](knobas_core::declared_parent_key) reads it.
     declared: serde_json::Value,
 }
@@ -448,11 +462,32 @@ const ORPHANED: &str = concat!(
     exempt!("gone.id")
 );
 
+/// The live items of kind `$2` at source `$1` whose parent is among `$3`, the
+/// parents the run refused, and not live in the mirror, and which are not
+/// exempt themselves: [`ORPHANED`], for a parent that left no tombstone.
+const UNDER_REFUSED: &str = concat!(
+    "with gone as materialized (
+       select l.entity_id as id, l.read_at
+         from sync.item_leaves_with l
+         join unnest($3::text[]) as refused (id) on refused.id = l.parent_id
+         join knobas.entity live on live.id = l.entity_id and live.deleted_at is null
+        where l.source_id = $1 and l.kind = $2
+          and not exists (select 1 from knobas.entity p
+                           where p.id = l.parent_id and p.deleted_at is null))
+     select gone.id
+       from gone
+       join sync.item i on i.entity_id = gone.id and i.source_id = $1 and i.kind = $2
+                       and i.changed_at = gone.read_at
+      where not ",
+    exempt!("gone.id")
+);
+
 impl Following {
     /// `None` for a kind that does not declare it.
     fn of(source_id: &str, paths: &KindPaths) -> Option<Self> {
         paths.leaves_with_parent.then(|| Self {
             kind: paths.kind.clone(),
+            parent: paths.parent.clone(),
             declared: serde_json::json!({
                 source_id: { paths.kind.as_str(): { "parent": paths.parent } }
             }),
@@ -485,15 +520,42 @@ impl Following {
             .bind(&self.kind)
             .fetch_all(&mut *conn)
             .await?;
-        let left = expire_counted(&mut *conn, source_id, &orphaned).await?;
-        if left > 0 {
-            sqlx::query("delete from sync.item_leaves_with where entity_id = any($1)")
-                .bind(&orphaned)
-                .execute(&mut *conn)
-                .await?;
-        }
-        Ok(left)
+        expire_under(conn, source_id, &orphaned).await
     }
+
+    /// Expire the items of the kind under a parent in `refused`, as
+    /// [`Self::expire_orphaned`] does the others. Answers how many.
+    async fn expire_under_refused(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+        refused: &[&str],
+    ) -> Result<u64, sqlx::Error> {
+        let under: Vec<String> = sqlx::query_scalar(UNDER_REFUSED)
+            .bind(source_id)
+            .bind(&self.kind)
+            .bind(refused)
+            .fetch_all(&mut *conn)
+            .await?;
+        expire_under(conn, source_id, &under).await
+    }
+}
+
+/// Expire `gone`, items that leave with their parent, and drop what was
+/// stored of them. Answers how many were live.
+async fn expire_under(
+    conn: &mut PgConnection,
+    source_id: &str,
+    gone: &[String],
+) -> Result<u64, sqlx::Error> {
+    let left = expire_counted(&mut *conn, source_id, gone).await?;
+    if left > 0 {
+        sqlx::query("delete from sync.item_leaves_with where entity_id = any($1)")
+            .bind(gone)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(left)
 }
 
 impl Enforce {
@@ -538,6 +600,7 @@ impl Enforce {
         Ok(Self {
             kinds,
             following,
+            refused: HashSet::new(),
             keeps: Keeps::new(source_id, settings(&mut *conn, source_id).await?),
             now: now(),
         })
@@ -575,15 +638,17 @@ impl Enforce {
     }
 
     /// On arrival: take out of `batch` each live item past its keep time
-    /// that is not exempt, and expire it where the mirror holds it live.
-    /// Answers the kinds of the items taken out, which arrived all the same,
-    /// and how many live copies expired.
+    /// that is not exempt, and expire it where the mirror holds it live. An
+    /// item that leaves with its parent goes the same way where the run
+    /// refused that parent, in this batch or an earlier one (#3082). Answers
+    /// the kinds of the items taken out, which arrived all the same, and how
+    /// many live copies expired.
     ///
     /// # Errors
     ///
     /// The database's.
     pub async fn arrived(
-        &self,
+        &mut self,
         conn: &mut PgConnection,
         batch: &mut BTreeMap<String, SyncItem>,
     ) -> Result<Arrived, sqlx::Error> {
@@ -595,20 +660,35 @@ impl Enforce {
             .filter(|(_, item)| !item.deleted && self.past(&item.kind, &item.payload))
             .map(|(id, _)| id.clone())
             .collect();
-        if past.is_empty() {
+        if past.is_empty() && self.refused.is_empty() {
+            return Ok(Arrived::default());
+        }
+        // Every item handed again is judged anew: one refused earlier in the
+        // run and written now is a parent like any other again.
+        for (id, _) in batch.iter().filter(|(_, item)| !item.deleted) {
+            self.refused.remove(id);
+        }
+        let under = self.under(batch);
+        // The exemption is asked once, of everything that would leave if
+        // nothing were exempt; what then leaves is a part of that.
+        let asked: Vec<String> = self.leaving(&past, &under, &HashSet::new());
+        if asked.is_empty() {
             return Ok(Arrived::default());
         }
         let exempt: Vec<String> = sqlx::query_scalar(concat!(
             "select e.id from knobas.entity e where e.id = any($1) and ",
             exempt!("e.id")
         ))
-        .bind(&past)
+        .bind(&asked)
         .fetch_all(&mut *conn)
         .await?;
-        let gone: Vec<String> = past.into_iter().filter(|id| !exempt.contains(id)).collect();
+        let gone = self.leaving(&past, &under, &exempt.into_iter().collect());
         let mut kinds = HashSet::new();
         for id in &gone {
             if let Some(item) = batch.remove(id) {
+                if self.is_a_parent_kind(&item.kind) {
+                    self.refused.insert(id.clone());
+                }
                 kinds.insert(item.kind);
             }
         }
@@ -616,9 +696,58 @@ impl Enforce {
         Ok(Arrived { kinds, expired })
     }
 
+    /// Whether a kind that leaves with its parent names `kind` as one.
+    fn is_a_parent_kind(&self, kind: &str) -> bool {
+        self.following
+            .iter()
+            .any(|following| following.parent.iter().any(|parent| parent.kind == kind))
+    }
+
+    /// Each live item of `batch` that leaves with its parent, and that
+    /// parent's entity id.
+    fn under(&self, batch: &BTreeMap<String, SyncItem>) -> Vec<(String, String)> {
+        batch
+            .iter()
+            .filter(|(_, item)| !item.deleted)
+            .filter_map(|(id, item)| {
+                let following = self.following.iter().find(|f| f.kind == item.kind)?;
+                let key =
+                    knobas_core::payload::resolve_parent_key(&item.payload, &following.parent)?;
+                Some((id.clone(), format!("{}:{key}", self.keeps.source_id)))
+            })
+            .collect()
+    }
+
+    /// What leaves a batch: the `past`, and of the items `under` a parent
+    /// each whose parent leaves too or was refused before, but none that is
+    /// `exempt`, nor what only such an item would have taken along.
+    fn leaving(
+        &self,
+        past: &[String],
+        under: &[(String, String)],
+        exempt: &HashSet<String>,
+    ) -> Vec<String> {
+        let mut gone: HashSet<&String> = past.iter().filter(|id| !exempt.contains(*id)).collect();
+        // Again while something joined: an item may stand under one that
+        // leaves with its own parent.
+        loop {
+            let before = gone.len();
+            for (id, parent) in under {
+                if !exempt.contains(id) && (gone.contains(parent) || self.refused.contains(parent))
+                {
+                    gone.insert(id);
+                }
+            }
+            if gone.len() == before {
+                return gone.into_iter().cloned().collect();
+            }
+        }
+    }
+
     /// After the run: expire every live item of the source's expiring kinds
     /// that is past its keep time, then every one that leaves with a parent
-    /// that is gone, none of them exempt. Answers how many.
+    /// that is gone or that the run refused, none of them exempt. Answers how
+    /// many.
     ///
     /// # Errors
     ///
@@ -632,6 +761,14 @@ impl Enforce {
         let mut expired = expire_counted(&mut *conn, source_id, &past).await?;
         for kind in &self.following {
             kind.read_parents(&mut *conn, source_id).await?;
+        }
+        if !self.refused.is_empty() {
+            let refused: Vec<&str> = self.refused.iter().map(String::as_str).collect();
+            for kind in &self.following {
+                expired += kind
+                    .expire_under_refused(&mut *conn, source_id, &refused)
+                    .await?;
+            }
         }
         // Again while something left: an item that left may be the parent
         // of another that leaves with it.
