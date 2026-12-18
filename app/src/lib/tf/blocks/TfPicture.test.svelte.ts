@@ -5,6 +5,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { LooseFile, PictureMark } from "../../ipc/entity";
 import { pageContext } from "../kept-pages.svelte";
 import TfPicture from "./TfPicture.svelte";
+import { waitFor } from "../../shell/test-wait";
 
 const FILE: LooseFile = { key: "model-load", path: "Load/model", content_type: "image/png", unchanging: true };
 const MARKS: PictureMark[] = [
@@ -35,7 +36,7 @@ test("a page opened ahead or kept hidden reads no picture until it is shown, and
   expect(bytes).not.toHaveBeenCalled();
   visible = true;
   flushSync();
-  await vi.waitFor(() => expect(document.querySelector("img")).not.toBeNull());
+  await waitFor(() => expect(document.querySelector("img")).not.toBeNull());
   visible = false;
   flushSync();
   visible = true;
