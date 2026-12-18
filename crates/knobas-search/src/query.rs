@@ -1355,10 +1355,10 @@ mod tests {
             None
         );
 
-        // Keys that are understood but have no M1 home are reported as unknown
-        // so the launcher can grey them out with a reason -- they are not
-        // silently demoted to search words, which would quietly change the
-        // result set.
+        // `env:` and `health:` are understood and filter nothing yet, so they
+        // are reported as unknown and the launcher can grey them out with a
+        // reason -- they are not silently demoted to search words, which would
+        // quietly change the result set. `type:` is `kind:`.
         let p = parse("env:prod health:down type:hypervisor x", &v);
         assert_eq!(p.query.unknown_tokens, ["env:prod", "health:down"]);
         assert_eq!(p.query.filters.kinds, ["hypervisor"]);

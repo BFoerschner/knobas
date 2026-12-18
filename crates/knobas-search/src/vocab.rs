@@ -1,8 +1,9 @@
 //! What the grammar parses *against*.
 //!
 //! [`parse`] on its own cannot tell `in:ji` from `in:nope`, or `@me` from a
-//! stranger: both depend on what this installation is actually configured with. That knowledge is collected here,
-//! once per query, so the parser stays pure and testable.
+//! stranger: both depend on what this installation is actually configured
+//! with. That knowledge is collected here, once per query, so the parser stays
+//! pure and testable.
 //!
 //! Three things live in a [`Vocabulary`]:
 //!
@@ -446,40 +447,35 @@ pub struct KindCatalog {
 impl Default for KindCatalog {
     /// No descriptor has spoken, and knobas' own kinds are still knobas'.
     fn default() -> Self {
-        Self::of([])
+        Self::from_infos([])
     }
 }
 
 impl KindCatalog {
     /// Build a catalog from what the adapters declare, plus what knobas owns.
     ///
-    /// First declaration of a kind wins, in the registry's order, which is the
-    /// answer the front's `KindRegistry.info` gives for the same kind.
+    /// First declaration of a kind wins, in the registry's order, as in the
+    /// front's `KindRegistry.info`.
     ///
     /// A descriptor that declares a kind knobas owns is **ignored for that
-    /// kind** -- see [`Self::owned`]. It is not an error here: refusing an
+    /// kind** -- see [`Self::info`]. It is not an error here: refusing an
     /// adapter is the sync engine's job (`PgSink::check`), and a catalog that
     /// panicked or failed would take the launcher down over a labelling
     /// question.
-    ///
-    /// [`Self::owned`]: KindCatalog
     pub fn from_descriptors(descriptors: impl IntoIterator<Item = SourceDescriptor>) -> Self {
-        Self::of(descriptors.into_iter().flat_map(|d| d.entity_kinds))
+        Self::from_infos(descriptors.into_iter().flat_map(|d| d.entity_kinds))
     }
 
     /// [`Self::from_descriptors`], from the kinds alone, in the descriptors'
     /// order.
-    pub(crate) fn of(kinds: impl IntoIterator<Item = KindInfo>) -> Self {
-        let owned = owned_kinds();
+    pub(crate) fn from_infos(kinds: impl IntoIterator<Item = KindInfo>) -> Self {
         let mut declared: BTreeMap<String, KindInfo> = BTreeMap::new();
         for kind in kinds {
-            if !owned.contains_key(&kind.id) {
-                declared.entry(kind.id.clone()).or_insert(kind);
-            }
+            declared.entry(kind.id.clone()).or_insert(kind);
         }
         Self {
             declared: Arc::new(declared),
-            owned: Arc::new(owned),
+            owned: Arc::new(owned_kinds()),
         }
     }
 
@@ -505,15 +501,7 @@ impl KindCatalog {
     #[cfg(any(test, feature = "test-util"))]
     #[must_use]
     pub fn from_kinds<'a>(kinds: impl IntoIterator<Item = &'a str>) -> Self {
-        Self {
-            declared: Arc::new(
-                kinds
-                    .into_iter()
-                    .map(|kind| (kind.to_owned(), derive_kind_info(kind)))
-                    .collect(),
-            ),
-            owned: Arc::new(owned_kinds()),
-        }
+        Self::from_infos(kinds.into_iter().map(derive_kind_info))
     }
 }
 
@@ -664,6 +652,24 @@ fn derive_monogram(kind: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two adapters that declare one kind, and one that declares a kind
+    /// knobas owns: the first declaration's words, and knobas' own.
+    #[test]
+    fn the_first_declaration_names_a_kind_and_no_adapter_renames_an_owned_one() {
+        let info = |id: &str, plural: &str| KindInfo {
+            plural: plural.to_owned(),
+            ..derive_kind_info(id)
+        };
+        let kinds = KindCatalog::from_infos([
+            info("process", "Processes"),
+            info("process", "Flows"),
+            info("note", "Scribbles"),
+        ]);
+        assert_eq!(kinds.info("process").plural, "Processes");
+        assert_eq!(kinds.info("note").plural, "Notes");
+        assert_eq!(kinds.info("undeclared").plural, "Undeclareds");
+    }
 
     #[test]
     fn an_exact_id_beats_an_alias_that_would_widen_it() {

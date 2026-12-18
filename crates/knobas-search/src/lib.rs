@@ -471,7 +471,7 @@ impl Searcher {
                 (template.adapter_kind, template.payload_paths)
             })
             .collect();
-        self.kinds = KindCatalog::of(kinds);
+        self.kinds = KindCatalog::from_infos(kinds);
         self
     }
 

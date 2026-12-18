@@ -454,7 +454,9 @@ async fn a_kind_is_named_with_the_words_its_adapter_declares() {
     adapter.entity_kinds[0].label = "Process step".to_owned();
     adapter.entity_kinds[0].plural = "Processes".to_owned();
     adapter.entity_kinds[0].monogram = "PX".to_owned();
-    let searcher = Searcher::declaring(pool.clone(), [adapter]).await.unwrap();
+    // Not `declaring`, which would store this one adapter's declarations in the
+    // database the other tests here share.
+    let searcher = Searcher::new(pool.clone()).with_payload_paths([adapter]);
 
     let answer = searcher
         .search(SearchQuery {
