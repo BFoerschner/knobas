@@ -360,8 +360,12 @@
 
   let { blocks, host }: { blocks: ViewBlock[]; host: BlockHost } = $props();
 
-  /** What a timeline or a file list in a panel says under it (#2972), as its count line would; `null` for nothing. */
+  /**
+   * What a timeline or a file list in a panel says under it (#2972), as its count line would; a stack, what each of its
+   * blocks would (#3014). `null` for nothing.
+   */
   function footOf(block: ViewBlock): string | null {
+    if (block.type === "stack") return block.blocks.flatMap((inner) => (inner.type === "stack" ? [] : (footOf(inner) ?? []))).join(" ") || null;
     if (block.type === "timeline") return shownLine(block.entries.length, block.entries.length, block.total, block.start);
     if (block.type !== "file_list") return null;
     const said = [
@@ -423,12 +427,22 @@
 <!-- A timeline (#2794), and in a panel (#2972) its compact form, whose count line the panel's foot says. -->
 {#snippet timeline(block: Extract<ViewBlock, { type: "timeline" }>, panelled: boolean)}
   {@const others = windowLinks(block, host.viewState?.hrefAt ?? null)}
-  <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} {others} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} {panelled} />
+  {@const ends = block.later === undefined && (block.start ?? 0) + block.entries.length >= (block.total ?? 0)}
+  <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} {others} {ends} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} {panelled} />
 {/snippet}
 
 <!-- A file list (#2842), and in a panel (#2972) a line a file, whose count line the panel's foot says. -->
 {#snippet fileList(block: Extract<ViewBlock, { type: "file_list" }>, panelled: boolean)}
   <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null || block.opens !== undefined ? null : (host.loose ?? null)} keys={host.files ?? null} opens={block.opens ?? null} total={block.total ?? null} part={block.window ?? null} {panelled} />
+{/snippet}
+
+<!-- A block as a panel draws it (#2972): facts in columns, a timeline and a file list compact, any other as it is, its box
+     the panel's. -->
+{#snippet panelled(block: ViewBlock)}
+  {#if block.type === "facts"}{@render factColumns(block.facts)}
+  {:else if block.type === "timeline"}{@render timeline(block, true)}
+  {:else if block.type === "file_list"}{@render fileList(block, true)}
+  {:else}<TfBlocks blocks={[block]} {host} />{/if}
 {/snippet}
 
 {#each blocks as block, n (n)}
@@ -603,7 +617,10 @@
   {:else if block.type === "panel"}
     <!-- One block in a box (#2972), the mockup's panel: a header row on the table head's tint (the heading, a quiet line
          beside it, a link at its right end), the block, and a quiet foot on the same tint. The box is the block's frame, so
-         a table or a list in it draws none of its own. A panel with no link of its own around the inline copy of the
+         a table or a list in it draws none of its own. A stack that is the panel's block is its content (#3014): each of
+         its blocks stands in the box as it would alone, a rule between two. A quiet line too long to stand beside the
+         heading goes under it and wraps (`.tf-bpanel-line`), the link keeping the heading's row: the link stands before
+         it here for that. A panel with no link of its own around the inline copy of the
          model's dialog offers *Larger*, which opens the dialog as `M` does. -->
     {@const link = block.link === undefined ? null : host.hrefOfPath(block.link.path, block.link.state ?? {})}
     {@const larger = block.link === undefined && host.model !== undefined && modelCopy(block.block, host.model.key())}
@@ -611,16 +628,16 @@
     {@const foot = block.foot ?? footOf(block.block)}
     <section class="tf-bpanel" aria-label={block.heading}>
       <header>
-        <h3>{block.heading}</h3>
-        {#if block.sub !== undefined}<span class="tf-bpanel-sub">{block.sub}</span>{/if}
-        {#if link !== null && block.link !== undefined}<a class="tf-bpanel-link" href={link}>{block.link.label}</a>
-        {:else if larger}<button type="button" class="tf-open tf-bpanel-larger" aria-keyshortcuts="M" title="Larger (M)" onclick={() => host.model?.open()}>Larger</button>{/if}
+        <!-- No space between the parts: the styles set the gap, which a line's end drops. -->
+        <div class="tf-bpanel-line">
+          <h3>{block.heading}</h3>{#if link !== null && block.link !== undefined}<a class="tf-bpanel-link" href={link}>{block.link.label}</a
+            >{:else if larger}<button type="button" class="tf-open tf-bpanel-larger" aria-keyshortcuts="M" title="Larger (M)" onclick={() => host.model?.open()}>Larger</button
+            >{/if}{#if block.sub !== undefined}<span class="tf-bpanel-sub">{block.sub}</span>{/if}
+        </div>
       </header>
       <div class="tf-bpanel-box" data-block="0">
-        {#if block.block.type === "facts"}{@render factColumns(block.block.facts)}
-        {:else if block.block.type === "timeline"}{@render timeline(block.block, true)}
-        {:else if block.block.type === "file_list"}{@render fileList(block.block, true)}
-        {:else}<TfBlocks blocks={[block.block]} {host} />{/if}
+        {#if block.block.type === "stack"}{#each block.block.blocks as inner, i (i)}<div class="tf-bpanel-box tf-bpanel-part" data-block={i}>{@render panelled(inner)}</div>{/each}
+        {:else}{@render panelled(block.block)}{/if}
       </div>
       {#if foot !== null}<p class="tf-bpanel-foot">{foot}</p>{/if}
     </section>

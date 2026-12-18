@@ -163,6 +163,8 @@ A panel's heading goes above its box, with the panel's action on the same line, 
 
 *Amended 2026-12-15, #2972* (`docs/decisions/2026-12-15-an-item-s-way-in-drawn-as-the-mockup.md`; Björn of the first draw: "far off the real mock … and looks bad"): an adapter page's `panel` block is the one panel whose heading stands in its box, as the mockup draws an item's *Overview*. `.tf-bpanel` draws it, never with `tf-panel tf-headed`: a 1 px `--rule` box, 6 px radius, on `--sheet`; a 35 px header band on `--sheet-2` with `--rule-2` under it, the heading at the level above, a quiet `sub` at `--t-xs` and the link underlined at its right end; then the block; then a quiet foot on the same tint with `--rule-2` over it. The box is the block's frame: a table, a list of lives, a timeline, a file list or facts in it draws no border, radius or fill of its own, and a table's head row in it stands on `--sheet`, so two tinted bands never stack. Builds' panels and every other page keep the heading above.
 
+*Amended 2026-12-18, #3014*: a stack that is such a panel's block is the panel's content. Each block in it draws as it does alone in the panel, with a 1 px `--rule-2` between two and no gap, and a filters block has the panel's 14 px at its sides. A `sub` that fits stands beside the heading. One that doesn't goes under it, across the panel's width, and wraps; it is never cut. The link keeps the right end of the heading's row.
+
 Markdown a file or a comment holds keeps its own order above its body: h1 `--t-2xl`, h2 `--t-xl`, h3 `--t-lg`, h4 `--t-md`.
 
 ### Scale
@@ -441,6 +443,7 @@ There is no third way to draw danger.
 | The settings switch | `.tf-stg-row .tf-stg-sw[role="switch"]` |
 | A panel's heading, above its box | `.tf-panel.tf-headed > header` |
 | An item's panel, its heading in its box | `.tf-bpanel > header` |
+| A picker in an item's panel, over its table | `.tf-bpanel-part > .tf-vf` |
 | An item's ways in, the first the primary | `.tf-blinks .tf-btn.tf-primary` |
 | A code value | `.tf-key` |
 | A state's chip | `.tf-chip.tf-err` |
