@@ -14,6 +14,8 @@
 #   every ux26 database from starting; `knobas-db`'s checksum test is a Rust
 #   test, and nobody who touched it ran Rust);
 # - a changed released WIT world, which breaks every component built for it;
+# - an addition to a released interface minor that changes no WIT file, seen by
+#   its version gate;
 # - rustfmt, the commonest red of the full gate (`justfile`, `gate`);
 # - the doc-list tables and conflict markers (`just docs-check`);
 # - the front end's own gate: svelte-check, the whole vitest suite, vite build;
@@ -62,30 +64,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      # The release the frozen files are compared against. A pre-release tag
-      # is not on the branch: it is one commit off it that writes the version
-      # into the manifests (`v3.2.9-ux28` is `053ce699` plus that commit), so
-      # "the newest tag reachable from HEAD" would be the last full release
-      # and miss every pre-release since. Instead: the newest `v*` tag whose
-      # migrations and WIT worlds came from HEAD's own history, that is, are
-      # the same at the tag as at its merge base with HEAD. On `ux-polish`
-      # that is the newest ux pre-release; on `main` (behind `ux-polish`) the
-      # newest tag `main` has merged.
+      # The release the frozen files are compared against: on `ux-polish` the
+      # newest ux pre-release, on `main` (behind `ux-polish`) the newest tag
+      # `main` has merged. The script says how it is found.
       - id: base
         name: Find the newest release this branch carries
         run: |
           set -euo pipefail
-          frozen=(crates/knobas-db/migrations crates/knobas-db/migrations.sha384
-                  ':(glob)crates/knobas-adapter-sdk/wit-*/**' crates/knobas-wasm-host/wit)
-          base=
-          for t in $(git tag -l 'v*' --sort=-creatordate); do
-            mb=$(git merge-base "$t" HEAD) || continue
-            if git diff --quiet "$mb" "$t" -- "${frozen[@]}"; then base=$t; break; fi
-          done
-          if [ -z "$base" ]; then
-            echo "::error::no v* tag's migrations and WIT worlds are in HEAD's history; nothing to compare the frozen files with"
-            exit 1
-          fi
+          base=$(scripts/release-base.sh HEAD) || { echo "::error::no release to compare the frozen files with (above)"; exit 1; }
           echo "Comparing frozen files with $base ($(git rev-parse --short "$base"))"
           echo "tag=$base" >> "$GITHUB_OUTPUT"
 
@@ -196,6 +182,17 @@ jobs:
           done
           [ "$status" -eq 0 ] && echo "Every world released in $BASE is byte-identical at HEAD."
           exit "$status"
+
+      # An addition that crosses only inside JSON changes no WIT file, so the
+      # check above passes it (#2960 added to 1.16.0 after v3.4.0-rc8 carried
+      # it). Its version gate shows it: a new `*_FROM` constant in the host
+      # names a minor above the released one, and a released one never moves
+      # (#2968). `just interface-gates` is the same check before a push.
+      - name: A released interface minor takes no further addition
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        env:
+          BASE: ${{ steps.base.outputs.tag }}
+        run: python3 -I scripts/interface-gates.py "$BASE" HEAD
 
       # rustfmt needs no build. The toolchain comes from `rust-toolchain.toml`
       # (as in check.yml), minimal profile plus rustfmt only: a bare `cargo

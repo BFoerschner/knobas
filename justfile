@@ -576,6 +576,8 @@ shell:
 # within its count passes, and a stale entry fails. And the Orchestra open
 # budget's pieces (#3048), node's own runner, about a second: the stand-in that
 # holds every read, the sample multiplied, the owed lines' check, the IPC lanes.
+# And the released interface minor's guard (#2968): a new version gate on the
+# released minor fails by name, the next minor passes, a released gate never moves.
 witness-unit:
     testenv/desktop-witness-test.sh
     scripts/bash-guard-test.sh
@@ -593,6 +595,7 @@ witness-unit:
     scripts/update-artifacts-test.sh
     scripts/licence-guard-test.sh
     scripts/test-clock-test.sh
+    scripts/interface-gates-test.sh
     testenv/live-test.sh
     testenv/gitea-token-test.sh
     testenv/seed-env-test.sh
@@ -696,6 +699,14 @@ conflict-markers:
 # (#2924). In `check`'s script half, `check-scripts` and `check-front`.
 test-clock:
     python3 -I scripts/test-clock.py
+
+# A released minor of `knobas:adapter` takes no further addition (#2968): a
+# the host's version gates against the newest release this branch carries, as
+# `scripts/interface-gates.py` says. Light CI runs it on every push; this is
+# the same check on the committed HEAD before one. In no local gate, since a
+# checkout may lack the newest tag: `git fetch --tags` first.
+interface-gates:
+    python3 -I scripts/interface-gates.py "$(scripts/release-base.sh)" HEAD
 
 # The integration-test layout guard of ADR-0017 (issue #573): a top-level
 # `crates/<crate>/tests/*.rs` must be on `test-layout-exceptions.txt`, with its
