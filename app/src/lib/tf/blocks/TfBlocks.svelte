@@ -18,7 +18,7 @@
 -->
 <script module lang="ts">
   import type { Snippet } from "svelte";
-  import type { FileListEntry, TableRow, ViewAction } from "../../ipc/entity";
+  import type { FileListEntry, TableRow, ViewAction, ViewBlock } from "../../ipc/entity";
   import type { ViewState } from "../adapter-page/address";
   import type { EscTarget } from "../escape";
   import type { ViewZone } from "../../time/zone";
@@ -221,6 +221,20 @@
      * children on the address drawn. Absent on a detail, whose tree keeps its own folds and reads no branch.
      */
     callTree?: CallTreeHost | undefined;
+    /**
+     * The panel drawn over the whole window (#3017), which the page keeps for each entry of its history. Absent on a
+     * detail, whose panels offer no *Larger*.
+     */
+    large?: LargeHost | undefined;
+  }
+
+  /** What a panel whose block is cut asks of its page (#3017). */
+  export interface LargeHost {
+    /** Whether `panel` is the one drawn large on the address shown, and how high its box stood in the page, in px; `null` while it isn't. */
+    of: (panel: ViewBlock) => { height: number } | null;
+    /** Draw `panel` large, its box in the page `height` px high. */
+    open: (panel: ViewBlock, height: number) => void;
+    close: () => void;
   }
 
   /** What a call tree asks of its page (#2982). */
@@ -341,7 +355,7 @@
 </script>
 
 <script lang="ts">
-  import type { Fact, ViewBlock } from "../../ipc/entity";
+  import type { Fact } from "../../ipc/entity";
   import TfStepsBar from "../TfStepsBar.svelte";
   import TfProblem from "../TfProblem.svelte";
   import { blockSegments, openSteps, stateKeys } from "../steps-bar";
@@ -357,7 +371,7 @@
   import TfPicture from "./TfPicture.svelte";
   import TfMarkLegend from "./TfMarkLegend.svelte";
   import TfChip from "./TfChip.svelte";
-  import { modelCopy } from "./panel";
+  import TfBlockPanel from "./TfBlockPanel.svelte";
   import TfForm from "./TfForm.svelte";
   import TfCallTree from "./TfCallTree.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
@@ -628,34 +642,15 @@
     <!-- Items under the items that started them (#2982): the page keeps its folds and branches as the reader jumps in it. -->
     <TfCallTree {block} {host} />
   {:else if block.type === "panel"}
-    <!-- One block in a box (#2972), the mockup's panel: a header row on the table head's tint (the heading, a quiet line
-         beside it, a link at its right end), the block, and a quiet foot on the same tint. The box is the block's frame, so
-         a table or a list in it draws none of its own. A stack that is the panel's block is its content (#3014): each of
-         its blocks stands in the box as it would alone, a rule between two. A quiet line too long to stand beside the
-         heading goes under it and wraps (`.tf-bpanel-line`), the link keeping the right end of the heading's row: it
-         stands there over a room of its own words, which the heading and the line flow around. A panel with no link of its own around the inline copy of the
-         model's dialog offers *Larger*, which opens the dialog as `M` does. -->
-    {@const link = block.link === undefined ? null : host.hrefOfPath(block.link.path, block.link.state ?? {})}
-    {@const larger = block.link === undefined && host.model !== undefined && modelCopy(block.block, host.model.key())}
-    <!-- A timeline's and a file list's count line is the panel's foot, where the panel names none of its own. -->
-    {@const foot = block.foot ?? footOf(block.block)}
-    <section class="tf-bpanel" aria-label={block.heading}>
-      <header>
-        <!-- No space between the heading and its line: the heading's margin is the gap. -->
-        <div class="tf-bpanel-line">
-          {#if link !== null && block.link !== undefined}<span class="tf-bpanel-ends tf-bpanel-room" aria-hidden="true"><span class="tf-bpanel-link tf-wordroom" data-words={block.link.label}></span></span>
-          {:else if larger}<span class="tf-bpanel-ends tf-bpanel-room" aria-hidden="true"><span class="tf-open tf-wordroom" data-words="Larger"></span></span>{/if}
-          <h3>{block.heading}</h3>{#if block.sub !== undefined}<span class="tf-bpanel-sub">{block.sub}</span>{/if}
-          {#if link !== null && block.link !== undefined}<span class="tf-bpanel-ends"><a class="tf-bpanel-link" href={link}>{block.link.label}</a></span>
-          {:else if larger}<span class="tf-bpanel-ends"><button type="button" class="tf-open tf-bpanel-larger" aria-keyshortcuts="M" title="Larger (M)" onclick={() => host.model?.open()}>Larger</button></span>{/if}
-        </div>
-      </header>
-      <div class="tf-bpanel-box" data-block="0">
-        {#if block.block.type === "stack"}{#each block.block.blocks as inner, i (i)}<div class="tf-bpanel-box tf-bpanel-part" data-block={i}>{@render inPanel(inner)}</div>{/each}
+    <!-- One block in a box (#2972). A stack that is the panel's block is its content (#3014): each of its blocks stands in
+         the box as it would alone, a rule between two. A timeline's and a file list's count line is the panel's foot, where
+         the panel names none of its own. -->
+    <TfBlockPanel {block} {host} foot={block.foot ?? footOf(block.block)}>
+      {#snippet inner()}
+        {#if block.block.type === "stack"}{#each block.block.blocks as one, i (i)}<div class="tf-bpanel-box tf-bpanel-part" data-block={i}>{@render inPanel(one)}</div>{/each}
         {:else}{@render inPanel(block.block)}{/if}
-      </div>
-      {#if foot !== null}<p class="tf-bpanel-foot">{foot}</p>{/if}
-    </section>
+      {/snippet}
+    </TfBlockPanel>
   {:else if block.type === "lead"}
     <!-- The sentence the page opens with (#2972): plain words, larger than body text and in no box, as the mockup's. -->
     <p class="tf-blead">{block.text}</p>

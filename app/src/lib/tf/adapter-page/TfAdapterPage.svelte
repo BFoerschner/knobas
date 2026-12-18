@@ -97,6 +97,7 @@
   import { LeftOut } from "./left-out.svelte";
   import { CatchUp, keysOnScreen, seenRows } from "./catch-up";
   import { TreeKeep } from "../blocks/call-tree.svelte";
+  import { mayBeHeld, panelKeys } from "../blocks/panel";
   import { PageRails, pickedLine, railBehind, RailMemory, railTree } from "./rail.svelte";
   import TfPageRail from "./TfPageRail.svelte";
   import TfKeepDialog from "./TfKeepDialog.svelte";
@@ -521,23 +522,41 @@
   const MODEL_KEY = "knobasModel";
   /** The address a chip pressed in the dialog opens, until it is arrived at: its entry opens its own model. */
   let carrying: string | null = null;
-  const modelStamped = (): boolean => {
+  /** What the entry of history the reader stands on keeps under `key`. */
+  const entryNote = (key: string): unknown => {
     const state: unknown = history.state;
-    return typeof state === "object" && state !== null && (state as Record<string, unknown>)[MODEL_KEY] === true;
+    return typeof state === "object" && state !== null ? (state as Record<string, unknown>)[key] : undefined;
   };
-  function stampModel(open: boolean): void {
-    if (!visible || modelStamped() === open) return;
-    const { [MODEL_KEY]: _, ...others } = (typeof history.state === "object" && history.state !== null ? history.state : {}) as Record<string, unknown>;
-    history.replaceState(open ? { ...others, [MODEL_KEY]: true } : others, "");
+  /** Keeps `value` under `key` in that entry, beside what else it keeps; `undefined` takes it out. */
+  function noteEntry(key: string, value: unknown): void {
+    if (!visible || entryNote(key) === value) return;
+    const { [key]: _, ...others } = (typeof history.state === "object" && history.state !== null ? history.state : {}) as Record<string, unknown>;
+    history.replaceState(value === undefined ? others : { ...others, [key]: value }, "");
   }
+  const modelStamped = (): boolean => entryNote(MODEL_KEY) === true;
   function openModel(): void {
     modelOpen = true;
-    stampModel(true);
+    noteEntry(MODEL_KEY, true);
   }
   /** `Esc`, ×, the scrim, or a press that goes to a step: the entry keeps it closed. A step through history is none of these. */
   function closeModel(): void {
     modelOpen = false;
-    stampModel(false);
+    noteEntry(MODEL_KEY, undefined);
+  }
+  /**
+   * The panel drawn over the whole window (#3017), by its key in the view and its place among the view's panels, and how
+   * high its box stood: kept in the entry of history as the model is. A press in it opens another entry, which keeps none, so the page is drawn there as from the
+   * panel itself, and a step back comes to the panel large again.
+   */
+  let large = $state.raw<{ panel: string; nth: number; height: number } | null>(null);
+  const LARGE_KEY = "knobasLarge";
+  const largeNoted = (): typeof large => {
+    const note = entryNote(LARGE_KEY) as Partial<NonNullable<typeof large>> | null | undefined;
+    return typeof note?.panel === "string" && typeof note.nth === "number" && typeof note.height === "number" ? { panel: note.panel, nth: note.nth, height: note.height } : null;
+  };
+  function setLarge(next: typeof large): void {
+    large = next;
+    noteEntry(LARGE_KEY, next ?? undefined);
   }
   /** The address the page stands on, as one string: a route drawn anew at the same address is no arrival. */
   const arrivedAt = $derived(`${rest.join("/")}?${query ?? ""}`);
@@ -548,8 +567,9 @@
     untrack(() => {
       const carried = carrying !== null && carrying === location.hash;
       carrying = null;
-      if (carried) stampModel(true);
+      if (carried) noteEntry(MODEL_KEY, true);
       modelOpen = carried || modelStamped();
+      large = largeNoted();
     });
   });
   /** The item whose answer is drawn, and the one the address names: the model is the item's, on every tab of it. */
@@ -564,6 +584,24 @@
   // Its answer holds no model: the page opens alone, and its entry keeps the model closed.
   $effect(() => {
     if (modelOpen && modelHere && model === null) untrack(closeModel);
+  });
+  /** The view's panels by their keys, which the entry names the large one by. */
+  const panels = $derived(panelKeys(drawnBlocks().filter((block) => block.type === "panel")));
+  /**
+   * The large panel in the view drawn. A read may word its heading anew, its key (a count in it): then it is the one at its
+   * place, if that may be cut as it was.
+   */
+  const largePanel = $derived.by(() => {
+    if (large === null || !modelHere) return null;
+    const [panel, nth] = [large.panel, large.nth];
+    const all = [...panels];
+    const there = all[nth]?.[0];
+    return all.find(([, key]) => key === panel)?.[0] ?? (there?.type === "panel" && mayBeHeld(there.block) ? there : null);
+  });
+  // The source's answer for this very address, not the one a step left, holds no such panel: its entry keeps none large, so
+  // no later read opens one by itself.
+  $effect(() => {
+    if (large !== null && largePanel === null && reads.drawn === asking && !reads.synced) untrack(() => setLarge(null));
   });
   /** The item on which the reader folded every step of *Step by step* (#2978): it opens none by itself there until they leave it. */
   let foldedOn = $state<string | null>(null);
@@ -764,6 +802,15 @@
       words: () => model?.dialog ?? null,
       key: () => model?.file.key ?? null,
       open: openModel,
+    },
+    // A panel over the whole window (#3017): only over the answer of the item the address names, as the model.
+    large: {
+      of: (panel) => (visible && panel === largePanel ? large : null),
+      open: (panel, height) => {
+        const key = panels.get(panel);
+        if (key !== undefined) setLarge({ panel: key, nth: [...panels.keys()].indexOf(panel), height });
+      },
+      close: () => setLarge(null),
     },
     // The view of a *values by step* block (#2863) is the page's, whatever the item and its source; where the reader stood is the address's.
     valuesView: {

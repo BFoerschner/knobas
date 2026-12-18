@@ -17,19 +17,21 @@
   children were not sent reads them (`host.callTree.branch`): a quiet line while it reads, then the rows, or that they
   can't be read here, or the read's failure with *Try again*. The page keeps the folds, the branches and the scroll
   (`call-tree.svelte.ts`) so the tree stands as the reader jumps in it; a press that leaves keeps the block where it
-  stood in the page.
+  stood in the page. Drawn over the whole window from its panel (#3017, `TfBlockPanel.svelte`) it is the same tree by what
+  the page keeps, and a press that leaves there keeps the page where the panel stands.
 
   A tree by keyboard (`role="tree"`): one row holds the keys; `↑` and `↓` walk the rows drawn, `←` folds or goes to
   the parent, `→` opens or goes to the first child, `Home` and `End`, `Enter` opens the row's address. Only while focus
   is in the tree, and every other key goes on to the page.
 -->
 <script lang="ts">
-  import { tick, untrack } from "svelte";
+  import { getContext, tick, untrack } from "svelte";
   import type { CallRow, ViewBlock } from "../../ipc/entity";
   import type { BlockHost } from "./TfBlocks.svelte";
   import { lineKey, onKey, readsBranch, toRead, visible, type Line } from "./call-tree";
   import { TreeKeep, type BranchRead } from "./call-tree.svelte";
   import { chipHref } from "./chip-href";
+  import { PLACE_IN_PANEL, type PlaceInPanel } from "./panel";
   import TfChip from "./TfChip.svelte";
   import { isPlain, plainValue } from "./TfPlainValue.svelte";
   import { thousands } from "../counted";
@@ -69,7 +71,22 @@
   let box = $state<HTMLElement | null>(null);
   const rowEl = (key: string) => box?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`) ?? null;
   /** The page's scroller the block stands in. */
-  const scroller = () => box?.closest<HTMLElement>(".tf-main, .tf-scroller") ?? null;
+  const scroller = (of: HTMLElement | null = box) => of?.closest<HTMLElement>(".tf-main, .tf-scroller") ?? null;
+  /** Where the block would stand in its panel while it is drawn over the window (#3017); `null` while it stands there. */
+  const inPanel = getContext<PlaceInPanel | undefined>(PLACE_IN_PANEL) ?? (() => null);
+  const large = $derived(inPanel() !== null);
+
+  /** The scroll this block set itself, until the browser has told it: only the reader's is kept. */
+  let put: number | null = null;
+  /**
+   * Stand at `top`. A box that holds more rows may not reach it and stands at its last screen (#3017): what is kept stays
+   * what the reader chose, so the panel stands there again.
+   */
+  function scrollTo(top: number) {
+    if (box === null) return;
+    box.scrollTop = top;
+    put = box.scrollTop;
+  }
 
   /** Bring the row keyed `key` into view inside the block, scrolling the block alone: to a third of its height, or the least. */
   function bringIn(key: string | null, least: boolean) {
@@ -94,7 +111,7 @@
         bringIn(here, false);
         keep.scroll = box!.scrollTop;
       } else if (placedHere === undefined) {
-        box!.scrollTop = keep.scroll;
+        scrollTo(keep.scroll);
       } else if (here !== placedHere) {
         bringIn(here, true);
         keep.scroll = box!.scrollTop;
@@ -110,7 +127,8 @@
     const synced = host.synced?.() ?? false;
     const here = host.drawn === undefined ? keep.state.here : null;
     void here;
-    if (box === null) return;
+    // Drawn large it stands in no page: the panel's own draw of it answers the anchor.
+    if (box === null || untrack(() => large)) return;
     untrack(() => {
       const anchor = keep.anchor;
       const page = scroller();
@@ -145,9 +163,10 @@
 
   /** A press that leaves by a row's link: the block's place in the page is noted, to stand there on the next address. */
   function leaving(line: RowLine) {
-    const page = scroller();
+    const stands = inPanel();
+    const page = scroller(stands?.box ?? box);
     if (box !== null && page !== null) {
-      keep.anchor = { top: box.getBoundingClientRect().top - page.getBoundingClientRect().top, from: host.drawn?.() ?? null, to: line.row.chip?.path ?? null };
+      keep.anchor = { top: (stands?.top() ?? box.getBoundingClientRect().top) - page.getBoundingClientRect().top, from: host.drawn?.() ?? null, to: line.row.chip?.path ?? null };
     }
   }
 
@@ -201,13 +220,15 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
-  class="tf-ctree"
+  class="tf-ctree tf-held"
   role="tree"
   aria-label="Call tree"
   tabindex="-1"
   bind:this={box}
   onscroll={() => {
-    if (box !== null) keep.scroll = box.scrollTop;
+    if (box === null) return;
+    if (box.scrollTop !== put) keep.scroll = box.scrollTop;
+    put = null;
   }}
   onkeydown={onTreeKey}
   onfocusin={(event) => {
@@ -233,6 +254,7 @@
         aria-current={line.here ? "page" : undefined}
         tabindex={key === tabbable ? 0 : -1}
         data-key={key}
+        data-arrive={large && key === tabbable ? "" : undefined}
         onclick={(event) => press(line, event)}
       >
         <!-- The rail's chevron, out of the way of the keys: the row holds them, and `←` and `→` fold it. -->

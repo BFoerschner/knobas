@@ -12,13 +12,14 @@
   It registers itself with the shell's layer stack while it is open, so the
   window's `Esc` closes it as rung 1 of the ladder (`escape.ts`) even when focus
   is outside it, and history stays put under it (#1086, #1527), unless it
-  `travels`: the model's dialog, which history steps under (#2981). An `Esc` pressed
+  `travels`: the model's dialog (#2981) and a panel's large view (#3017), which history steps under. An `Esc` pressed
   inside it closes it here and stops there, so the shell never unwinds a second
   ladder on the same press. `Tab` stays inside it.
 
   **Arrival focus** (design system, Dialogs): the field it marks `data-arrive`, the one the
   dialog is for (or a scroller it marks so, a run's output: ADR-0060), else its first field, else a control in
-  its body that isn't a button or a link, else the ×. Never a button in the body:
+  its body that isn't a button or a link, else the ×. One in a box marked `data-own-scroll` is focused where that box
+  stands scrolled, and scrolls nothing (a panel's large view, #3017). Never a button in the body:
   `Enter` on arrival must not send what the dialog is asking about. Focus returns
   to what opened it when it closes, and a control removed while it held focus
   (a pick, a row that went) hands it back here rather than to the page.
@@ -102,7 +103,7 @@
     why?: string | null;
     /** Whether a click on the scrim closes it: a dialog with no footer does. The launcher's footer only names keys, so it says so. */
     scrimCloses?: boolean | undefined;
-    /** History may step while it is open (#2981, `Layer`'s `travels`): the model's dialog. */
+    /** History may step while it is open (#2981, `Layer`'s `travels`): the model's dialog, a panel's large view. */
     travels?: boolean;
   } = $props();
 
@@ -159,7 +160,8 @@
     // Untracked: `add` reads the stack it writes, and this effect must run once.
     const off = untrack(() => layers.add(layer));
     // The header's Close comes first in document order, and a reader who opened a dialog to type would type into nothing (#1431).
-    arrival()?.focus();
+    const to = arrival();
+    to?.focus({ preventScroll: to.closest("[data-own-scroll]") !== null });
     // A control removed while focused drops focus on the body, and `Tab` from there walks the page behind (F-030).
     const fallen = new MutationObserver(() => {
       if (layers.open.at(-1) !== layer) return;
