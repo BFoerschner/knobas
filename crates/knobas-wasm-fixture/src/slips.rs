@@ -34,7 +34,9 @@ pub fn kind() -> KindInfo {
         monogram: "SL".into(),
         // Only the ended transfers a run hands have one.
         full_sync_exhaustive: false,
-        refreshes: false,
+        // Read by id, as every kind the page draws is: the page asks for an
+        // item the mirror lacks only where each of them is.
+        refreshes: true,
         title_stays_in_mirror: false,
         searchable: true,
     }
@@ -65,22 +67,33 @@ pub fn payload_paths() -> KindPaths {
 
 /// The slip of each transfer of `walk` that has ended.
 pub fn items(source: &str, walk: &[SyncItem]) -> Vec<SyncItem> {
-    walk.iter()
-        .filter(|item| item.kind == lanes::TRANSFER && !item.deleted)
-        .filter(|item| !item.payload["finished"].is_null())
-        .map(|item| {
-            let transfer = item.entity.key.as_str();
-            SyncItem {
-                entity: EntityRef::new(source, &format!("{SLIP}:{transfer}")),
-                kind: SLIP.into(),
-                title: format!("Slip of {transfer}"),
-                body_text: format!("The unsigned slip of transfer {transfer}"),
-                author: None,
-                updated_at: item.updated_at,
-                payload: json!({ "transfer": { "key": transfer }, "state": "unsigned" }),
-                web_url: None,
-                deleted: false,
-            }
-        })
-        .collect()
+    walk.iter().filter_map(|item| of(source, item)).collect()
+}
+
+/// The slip keyed `key` as it stands at `now`, for a refresh of it: `None`
+/// for a key that is no slip's, `Some(None)` for one whose transfer the yard
+/// no longer holds or has not seen end.
+pub fn read(source: &str, key: &str, now: i64) -> Option<Option<SyncItem>> {
+    let transfer = key.strip_prefix(SLIP)?.strip_prefix(':')?;
+    let transfer = lanes::read(source, transfer, now).flatten();
+    Some(transfer.and_then(|item| of(source, &item)))
+}
+
+/// The slip of `item`; `None` for anything but a transfer that has ended.
+fn of(source: &str, item: &SyncItem) -> Option<SyncItem> {
+    if item.kind != lanes::TRANSFER || item.deleted || item.payload["finished"].is_null() {
+        return None;
+    }
+    let transfer = item.entity.key.as_str();
+    Some(SyncItem {
+        entity: EntityRef::new(source, &format!("{SLIP}:{transfer}")),
+        kind: SLIP.into(),
+        title: format!("Slip of {transfer}"),
+        body_text: format!("The unsigned slip of transfer {transfer}"),
+        author: None,
+        updated_at: item.updated_at,
+        payload: json!({ "transfer": { "key": transfer }, "state": "unsigned" }),
+        web_url: None,
+        deleted: false,
+    })
 }
