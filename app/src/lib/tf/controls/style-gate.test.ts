@@ -72,7 +72,12 @@ const ALLOWLIST = join(ROOT, "lib/tf/controls/style-gate-exceptions");
 const CONTROLS_SHEET = "lib/tf/css/chrome.css";
 const SECTION = "docs/specs/2026-10-15-ticket-first-design-system.md, section Controls";
 
-type Rule = "a" | "b" | "c" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m" | "n" | "o" | "p" | "r" | "s" | "t" | "u";
+/**
+ * The rules `scan()` reports, and so the ones an allowlist entry may name. (d) and (e) are about the entries
+ * themselves, and (q) compares stylesheets in a test of its own, which lists its three exceptions.
+ */
+const RULES = ["a", "b", "c", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u"] as const;
+type Rule = (typeof RULES)[number];
 /** One breach: the rule, the file under `app/src/`, and the selector (a, c) or class (b) it is keyed on. */
 type Violation = { rule: Rule; file: string; key: string; detail: string };
 type Entry = { list: string; line: number; rule: string; file: string; key: string; reason: string };
@@ -414,7 +419,12 @@ function missingLine(file: string, markup: string, add: (v: Violation) => void):
 /** Every breach of rules (a), (b) and (c) under `root`, one per (rule, file, key). */
 function scan(root: string): Violation[] {
   const found = new Map<string, Violation>();
-  const add = (v: Violation) => found.set(`${v.rule} ${v.file} ${v.key}`, found.get(`${v.rule} ${v.file} ${v.key}`) ?? v);
+  const add = (v: Violation) => {
+    // On one line and singly spaced, as an allowlist entry has to write it.
+    const key = v.key.replace(/\s+/g, " ").trim();
+    const id = `${v.rule} ${v.file} ${key}`;
+    if (!found.has(id)) found.set(id, { ...v, key });
+  };
   for (const file of files(root)) {
     const text = readFileSync(join(root, file), "utf8");
     const sheet = rules(stylesheet(file, text));
@@ -535,8 +545,8 @@ function gate(violations: Violation[], entries: Entry[]): string[] {
     const id = `${entry.rule} ${entry.file} ${entry.key}`;
     if (!/^\d+\.txt$/.test(entry.list)) {
       failures.push(`${at}: ${id} sits in a file that names no ticket; entries go in the cleanup ticket's \`<ticket>.txt\``);
-    } else if (!/^[abcfghijklmn]$/.test(entry.rule) || entry.file === "" || entry.key === "") {
-      failures.push(`${at}: "${id}" is not \`<rule a|b|c|f|g|h|i|j|k|l> <file> <selector or class>  <reason>\``);
+    } else if (!(RULES as readonly string[]).includes(entry.rule) || entry.file === "" || entry.key === "") {
+      failures.push(`${at}: "${id}" is not \`<rule ${RULES.join("|")}> <file> <selector or class>  <reason>\``);
     } else if (entry.reason === "") {
       failures.push(`(d) ${at}: ${id} has no reason; every exception says why it is one (${SECTION})`);
     } else if (listed.has(id)) {
@@ -1066,6 +1076,46 @@ test("an entry listed in two tickets' files, or not in the entry format, fails",
     "style-gate-exceptions/2296.txt:1: a lib/tf/css/pr.css .tf-pr-head .tf-btn is already listed in style-gate-exceptions/2295.txt:1; a violation goes in one file",
   ]);
   expect(planted({}, { "2295.txt": "lib/tf/css/pr.css .tf-pr-head .tf-btn  no rule letter\n" })).toHaveLength(1);
+});
+
+/** One breach of each rule the scan reports, which the allowlist must be able to name. */
+const BREACH_OF: Record<Rule, Record<string, string>> = {
+  a: BREACH,
+  b: { "lib/x/Y.svelte": '<button class="btn">Go</button>' },
+  c: { "lib/tf/css/x.css": ".tf-acts { gap: 4px; }" },
+  f: { "lib/tf/css/x.css": ".tf-acts input { height: 30px; }" },
+  g: { "lib/tf/css/x.css": ".tf-x .tf-acts { margin-left: auto; display: flex; }" },
+  h: { "lib/tf/css/x.css": ".tf-x { font-size: 12px; }" },
+  i: { "lib/tf/css/x.css": ".tf-x { border-radius: 12px; } .tf-x[aria-pressed] { color: red; }" },
+  j: { "lib/tf/css/x.css": ".tf-x { grid-template-columns: 132px 1fr; }" },
+  k: { "lib/tf/css/x.css": ".tf-x > * { overflow: hidden; }" },
+  l: { "lib/x/Y.svelte": '<div role="menu"></div>' },
+  m: { "lib/x/Y.svelte": '<span\n  class="tf-dwhy"\n>Name it first.</span>' },
+  n: { "lib/x/Y.svelte": '<TfDialog><button class="tf-btn tf-primary" disabled={!ready ||\n  !named}>Add</button></TfDialog>' },
+  o: { "lib/x/Y.svelte": '<input\n  class="tf-in"\n  placeholder="Filter files"\n/>' },
+  p: { "lib/tf/css/x.css": "tr:focus-within .tf-rowval { visibility: hidden; }" },
+  r: { "lib/x/Y.svelte": '<button\n  class="toggle"\n  role="switch"></button>' },
+  s: { "lib/tf/css/x.css": ".tf-ctx-filter input { height: 30px; }" },
+  t: { "lib/tf/css/x.css": ".tf-dway-part { padding: 2px; }" },
+  u: { "lib/tf/css/x.css": ".tf-prog-track { height: 8px; }" },
+};
+
+test("every rule the scan reports can be allowlisted, whatever lines its breach is written on", () => {
+  const refused = Object.entries(BREACH_OF).flatMap(([rule, sources]) => {
+    const [failure, ...more] = planted(sources);
+    expect(more, rule).toEqual([]);
+    const [, file, key] = /^\(\w\) (\S+) `([\s\S]*?)` /.exec(failure!)!;
+    return planted(sources, { "2832.txt": `${rule} ${file} ${key}  the reason\n` }).length > 0 ? [rule] : [];
+  });
+  expect(refused, "rules whose breach no entry can name").toEqual([]);
+});
+
+test("an entry for a letter that is no rule is refused, and told the letters that are", () => {
+  for (const rule of ["z", "d", "e", "q"]) {
+    expect(planted({}, { "2832.txt": `${rule} lib/tf/css/x.css .tf-x  the reason\n` })).toEqual([
+      `style-gate-exceptions/2832.txt:1: "${rule} lib/tf/css/x.css .tf-x" is not \`<rule a|b|c|f|g|h|i|j|k|l|m|n|o|p|r|s|t|u> <file> <selector or class>  <reason>\``,
+    ]);
+  }
 });
 
 test("an entry in a file that names no ticket fails, and lets nothing through", () => {
