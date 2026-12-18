@@ -56,7 +56,7 @@ import type {
   ValuesView,
   WriteOpPayload,
 } from "./generated/sources";
-import type { CallRow, DirectAction, LooseAt, LooseFile, Pace, PageAddress, PageRail, PipeRun, PipeStep, ShownView, SourceView, TableRow } from "./generated/entity";
+import type { CallRow, DirectAction, LooseAt, LooseFile, Pace, PageAddress, PageRail, PipeRun, PipeStep, ShownView, SourceView, TableRow, UnreadList } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -275,9 +275,11 @@ export function setCountedOnNav(sourceId: string, on: boolean): Promise<boolean>
  * own, and an abort while it is out asks the backend to call it off
  * (`cancel_read`), which drops the guest call and every request it has not
  * sent. The answer then rejects as called off.
+ *
+ * `unread`: the list narrowed to its unread items, the *New* pill (#3020).
  */
-export function pageView(sourceId: string, address: PageAddress, behind = false, signal?: AbortSignal): Promise<SourceView | null> {
-  return namedRead("page", signal, (named) => invoke<SourceView | null>("page_view", { sourceId, address, behind, ...named }));
+export function pageView(sourceId: string, address: PageAddress, behind = false, signal?: AbortSignal, unread?: UnreadList): Promise<SourceView | null> {
+  return namedRead("page", signal, (named) => invoke<SourceView | null>("page_view", { sourceId, address, behind, ...named, ...(unread === undefined ? {} : { unread }) }));
 }
 
 /**
@@ -451,8 +453,8 @@ export function pageRailDrawn(sourceId: string, page: string): Promise<PageRail 
  * (`held_at`): held between sessions by the address and its view state. `null` where none is held. Asks the source
  * nothing: the page draws it at once and reads {@link pageView} behind it.
  */
-export function pageHeld(sourceId: string, address: PageAddress): Promise<ShownView | null> {
-  return invoke<ShownView | null>("page_held", { sourceId, address });
+export function pageHeld(sourceId: string, address: PageAddress, unread?: UnreadList): Promise<ShownView | null> {
+  return invoke<ShownView | null>("page_held", { sourceId, address, ...(unread === undefined ? {} : { unread }) });
 }
 
 /**
