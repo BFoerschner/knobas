@@ -24,6 +24,12 @@
 //! (#3050), which the test stores and works off as the boot screen does,
 //! timed.
 //!
+//! It is seeded as a mirror written before migration `0117` holds it, its
+//! vectors cut into the parser's pieces, and measured before the rewrite of
+//! the vectors behind the app (#3063), which is timed, and after. A write
+//! of 10,000 processes' titles is timed under `0117`'s vector and under the
+//! one before, alternated.
+//!
 //! Its own file, so its own database (`knobas_db::test_util` keys one on the
 //! calling file): `perf.rs`'s budgets are taken on its own fixture alone.
 //!
@@ -65,6 +71,37 @@ const CASES: &[(&str, &str, Option<&str>)] = &[
     ("no match", "zqxwvj", None),
 ];
 
+/// `0117`'s trigger function written as the generated column before it
+/// wrote the vector (`0072`): a mirror written before the change, for the
+/// seed and the write's comparison.
+const VECTOR_BEFORE_0117: &str = r"create or replace function sync.item_vector_written() returns trigger
+language plpgsql as $fn$
+begin
+  new.fts := setweight(to_tsvector('english', coalesce(new.title, '')), 'A') ||
+    setweight(case when strpos(coalesce(new.title, ''), '/') > 0
+                   then to_tsvector('english', translate(new.title, '/', ' '))
+                   else ''::tsvector end, 'A') ||
+    setweight(case when new.kind = 'ticket'
+                   then to_tsvector('english', substr(new.entity_id, strpos(new.entity_id, ':') + 1))
+                   else ''::tsvector end, 'A') ||
+    setweight(case when new.kind = 'pr'
+                   then to_tsvector('english', coalesce(substring(new.entity_id from '#([0-9]+)$'), ''))
+                   else ''::tsvector end, 'A') ||
+    setweight(to_tsvector('english', coalesce(new.key_cell, '')), 'A') ||
+    setweight(to_tsvector('english', coalesce(new.body_text, '')), 'B');
+  return new;
+end
+$fn$";
+
+/// `0117`'s trigger function as the migration writes it.
+const VECTOR_0117: &str = r"create or replace function sync.item_vector_written() returns trigger
+language plpgsql as $fn$
+begin
+  new.fts := sync.item_vector(new.title, new.kind, new.entity_id, new.key_cell, new.body_text);
+  return new;
+end
+$fn$";
+
 fn q(raw: &str) -> SearchQuery {
     SearchQuery {
         titles: false,
@@ -82,9 +119,15 @@ fn percentiles(samples: &mut [u128]) -> (u128, u128) {
 }
 
 /// Print the first-letter index's size, reload `picker` whole, and time
-/// every case of [`CASES`] with it, each line headed by `label`; a case
-/// over its budget goes into `over`.
-async fn measure(pool: &sqlx::PgPool, picker: &Picker, label: &str, over: &mut Vec<String>) {
+/// every case of [`CASES`] and of `values` (a trace id's, unowed) with it,
+/// each line headed by `label`; a case over its budget goes into `over`.
+async fn measure(
+    pool: &sqlx::PgPool,
+    picker: &Picker,
+    values: &[(String, String)],
+    label: &str,
+    over: &mut Vec<String>,
+) {
     // The first-letter index's size, which a trace id cut into pieces made
     // about 29 rows an item (#3052).
     let (rows, size): (i64, String) = sqlx::query_as(
@@ -102,10 +145,20 @@ async fn measure(pool: &sqlx::PgPool, picker: &Picker, label: &str, over: &mut V
         loaded.names, loaded.words, loaded.millis
     );
     let searcher = Searcher::new(pool.clone()).with_picker(picker.clone());
-    for (name, raw, owed) in CASES {
+    let cases = CASES
+        .iter()
+        .map(|(name, raw, owed)| ((*name).to_owned(), (*raw).to_owned(), *owed))
+        .chain(
+            values
+                .iter()
+                .map(|(name, raw)| (name.clone(), raw.clone(), None)),
+        );
+    for (name, raw, owed) in cases {
+        let raw = raw.as_str();
         searcher.search(q(raw)).await.expect("the query answers");
         let mut samples = Vec::with_capacity(RUNS);
         let mut rows = 0;
+        let mut few = Vec::new();
         for _ in 0..RUNS {
             let started = Instant::now();
             let answer = searcher.search(q(raw)).await.expect("the query answers");
@@ -115,12 +168,21 @@ async fn measure(pool: &sqlx::PgPool, picker: &Picker, label: &str, over: &mut V
                 .iter()
                 .map(|group| group.hits.len())
                 .sum::<usize>();
+            few = answer
+                .groups
+                .iter()
+                .flat_map(|group| group.hits.iter().map(|hit| hit.row.entity_id.clone()))
+                .collect();
         }
         let (p50, p90) = percentiles(&mut samples);
         let mark = owed.map_or(String::new(), |ticket| format!("  owed to {ticket}"));
         println!(
             "orchestra: {label}{name:<32} {raw:<14} {rows:>3} rows  p50 {p50:>4} ms  p90 {p90:>4} ms{mark}"
         );
+        // What a trace id's piece still finds, by name.
+        if name.starts_with("a piece") && rows <= 3 {
+            println!("orchestra: {label}  found {few:?}");
+        }
         if owed.is_none() && p90 > BUDGET_MS {
             over.push(format!("{label}{name} ({raw}): p90 {p90} ms"));
         }
@@ -133,16 +195,111 @@ async fn the_launcher_is_under_a_hundred_milliseconds_over_three_hundred_thousan
 {
     let pool = knobas_db::test_util::test_pool().await;
     knobas_db::migrate::run(&pool).await.unwrap();
+    // Seeded as a mirror written before `0117` holds it (#3063).
+    sqlx::query(VECTOR_BEFORE_0117)
+        .execute(&pool)
+        .await
+        .unwrap();
     let started = Instant::now();
     testing::seed_orchestra(&pool, ITEMS).await.unwrap();
     println!(
         "orchestra: {ITEMS} items seeded in {} s",
         started.elapsed().as_secs()
     );
+    sqlx::query(VECTOR_0117).execute(&pool).await.unwrap();
+    sqlx::query("delete from sync.item_vector_keys_whole")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A trace id pasted, begun past the parser's first piece, and a piece
+    // inside it, which finds nothing once the vectors are rewritten.
+    let trace: String = sqlx::query_scalar(
+        "select substring(title from 'trace_id: (.*)$') from sync.item
+          where kind = 'process' order by entity_id limit 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let values = [
+        ("a trace id pasted".to_owned(), trace.clone()),
+        ("a trace id's start".to_owned(), trace[..11].to_owned()),
+        (
+            "a piece inside a trace id".to_owned(),
+            trace[24..28].to_owned(),
+        ),
+    ];
 
     let picker = Picker::default();
     let mut over = Vec::new();
-    measure(&pool, &picker, "", &mut over).await;
+    // Not held to the budget: a mirror on its way.
+    measure(
+        &pool,
+        &picker,
+        &values,
+        "before the rewrite: ",
+        &mut Vec::new(),
+    )
+    .await;
+
+    // The rewrite of the vectors behind the app (#3063, `0117`).
+    let started = Instant::now();
+    let batches = knobas_core::item_search::fill(&pool).await.unwrap();
+    println!(
+        "orchestra: the vectors rewritten in {} s, {batches} batches",
+        started.elapsed().as_secs()
+    );
+    let (items, search): (String, String) = sqlx::query_as(
+        "select pg_size_pretty(pg_total_relation_size('sync.item')),
+                pg_size_pretty(pg_total_relation_size('sync.item_search'))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    println!("orchestra: sync.item {items}, sync.item_search {search}, after the rewrite");
+    measure(&pool, &picker, &values, "", &mut over).await;
+
+    // A write of 10,000 processes' titles under `0117`'s vector and under
+    // the one before it, alternated.
+    let write = |function: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(function).execute(&pool).await.unwrap();
+            let started = Instant::now();
+            sqlx::query(
+                "update sync.item set title = title || ' w'
+                  where entity_id in (select entity_id from sync.item where kind = 'process'
+                                       order by entity_id limit 10000)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            started.elapsed().as_millis()
+        }
+    };
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    for round in 0..4 {
+        if round % 2 == 0 {
+            after.push(write(VECTOR_0117).await);
+            before.push(write(VECTOR_BEFORE_0117).await);
+        } else {
+            before.push(write(VECTOR_BEFORE_0117).await);
+            after.push(write(VECTOR_0117).await);
+        }
+    }
+    sqlx::query(VECTOR_0117).execute(&pool).await.unwrap();
+    println!(
+        "orchestra: 10,000 processes' titles written: {after:?} ms under 0117, \
+         {before:?} ms under the vector before"
+    );
+    sqlx::query(
+        "update sync.item set title = regexp_replace(title, '( w)+$', '')
+          where kind = 'process' and title ~ ' w$'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     // The Orchestra adapter's kept messages and traces declared not
     // searchable (#3050), stored and worked off a batch at a time as
@@ -195,7 +352,7 @@ async fn the_launcher_is_under_a_hundred_milliseconds_over_three_hundred_thousan
         .execute(&pool)
         .await
         .unwrap();
-    measure(&pool, &picker, "processes only: ", &mut over).await;
+    measure(&pool, &picker, &values, "processes only: ", &mut over).await;
 
     // The picker's reload after a run of 100 changed items reads those
     // items alone (#3053): a run renames 100 processes, and the picker

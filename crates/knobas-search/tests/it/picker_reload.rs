@@ -168,3 +168,41 @@ async fn a_run_that_changed_nothing_reloads_nothing() {
     let again = picker.reload(&pool).await.unwrap().expect("a read");
     assert_eq!((again.names, again.read), (5, 0));
 }
+
+/// **The changes' read probes each changed item by its key**, whatever the
+/// planner makes of the kept-out kinds (`CHANGED_SQL`, #3050). With the
+/// kept-out anti-join estimated at one row, the read joined every changed
+/// item to every item by a filter: on the 300k Orchestra case, after the
+/// flip that noted 188,750 items and a run of 90,000, a reload ran past
+/// fifteen minutes (issue-3063's `just search-perf`). The plan is read with
+/// hash and merge joins off, which is the plan that estimate chose.
+#[tokio::test]
+async fn the_changes_read_probes_each_changed_item_by_its_key() {
+    let pool = scratch("picker_changed_plan").await;
+    let mut tx = pool.begin().await.unwrap();
+    for setting in [
+        "set local enable_hashjoin = off",
+        "set local enable_mergejoin = off",
+    ] {
+        sqlx::query(setting).execute(&mut *tx).await.unwrap();
+    }
+    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "explain (costs off) {}",
+        knobas_search::picker::CHANGED_SQL
+    )))
+    .bind("1:1:")
+    .bind(20_001_i64)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    let plan = plan.join("\n");
+    assert!(
+        plan.contains("Index Scan using item_pkey on item"),
+        "{plan}"
+    );
+    assert!(
+        !plan.contains("Join Filter: (i.entity_id = c.entity_id)"),
+        "{plan}"
+    );
+}

@@ -156,6 +156,277 @@ async fn a_business_key_is_found_pasted_typed_whole_or_by_its_start() {
     }
 }
 
+/// **A business key's value is one word of the text and of the picker too**
+/// (#3063, Björn's ruling of 2026-12-18): found by every start of it, at
+/// every length, and by no piece inside it, under *Titles* and
+/// *Everything*, with the picker's names read beside the statements and
+/// without. The body says the trace id too, as an Orchestra process's does:
+/// it is the same value there.
+#[tokio::test]
+async fn a_business_key_is_one_word_of_the_text_and_the_picker() {
+    let pool = pool().await;
+    let s = source("one-word");
+    let title = format!(
+        "itokeb frame · trace_id: {TRACE}, extOrderId: ORD-2024-0001, alt: ORD_2024_0001, \
+         cust: K-10482"
+    );
+    let process = item(
+        &pool,
+        &s,
+        "process",
+        "P-1",
+        &title,
+        &format!("trace_id: {TRACE}\nITOKEB_FRAME\ncompleted ORD_2024_0001"),
+        at(5),
+    )
+    .await;
+    let picker = knobas_search::picker::Picker::default();
+    picker.reload(&pool).await.unwrap();
+    let searchers = [
+        ("no picker", Searcher::new(pool.clone())),
+        (
+            "picker",
+            Searcher::new(pool.clone()).with_picker(picker.clone()),
+        ),
+    ];
+
+    let mut starts: Vec<String> = (1..=TRACE.len()).map(|n| TRACE[..n].to_owned()).collect();
+    starts.extend(
+        [
+            "ORD-",
+            "ORD-2",
+            "ORD-2024",
+            "ORD-2024-",
+            "ORD-2024-0",
+            "ORD_",
+            "ORD_2",
+            "ORD_2024_0",
+            "ord_2024_0001",
+            "K-1",
+            "K-10",
+            "k-1048",
+            "K-10482",
+        ]
+        .map(str::to_owned),
+    );
+    starts.push(TRACE.to_uppercase());
+    for (name, searcher) in &searchers {
+        for raw in &starts {
+            for titles in [false, true] {
+                let answer = searcher.search(query(&s, raw, titles)).await.unwrap();
+                assert_eq!(
+                    hits(&answer, "process"),
+                    std::slice::from_ref(&process),
+                    "{raw:?} is a start, titles: {titles}, {name}"
+                );
+            }
+        }
+        for raw in [
+            "c890",
+            "c89",
+            "253e",
+            "5727",
+            "8b6a",
+            "b6a",
+            "c890815b70e6",
+            "b6a-c890815b70e6",
+            "253e-5727",
+            "2024",
+            "202",
+            "0001",
+            "2024_0001",
+            "10482",
+            "1048",
+        ] {
+            for titles in [false, true] {
+                let answer = searcher.search(query(&s, raw, titles)).await.unwrap();
+                assert!(
+                    hits(&answer, "process").is_empty(),
+                    "{raw:?} is a piece, titles: {titles}, {name}"
+                );
+            }
+        }
+        // The title's other words find it as before.
+        for raw in [
+            "itokeb",
+            "frame",
+            "trace",
+            "itokeb 4eb1a580-25",
+            "completed",
+        ] {
+            let answer = searcher.search(query(&s, raw, false)).await.unwrap();
+            assert_eq!(
+                hits(&answer, "process"),
+                std::slice::from_ref(&process),
+                "{raw:?}, {name}"
+            );
+        }
+        for raw in ["itokeb c890", "frame 2024"] {
+            let answer = searcher.search(query(&s, raw, false)).await.unwrap();
+            assert!(hits(&answer, "process").is_empty(), "{raw:?}, {name}");
+        }
+    }
+}
+
+/// **A value may hold a comma** (the spec's early review, in #3063's
+/// bundle): a comma ends a value only where what follows it starts a pair,
+/// so `customer: Smith, John` is one value, whatever its shape. Found
+/// pasted and by its start, its words typed apart or together, and not by a
+/// piece inside it, in the first-letter index, the text and the picker.
+#[tokio::test]
+async fn a_value_may_hold_a_comma() {
+    let pool = pool().await;
+    let s = source("comma");
+    let process = item(
+        &pool,
+        &s,
+        "process",
+        "P-1",
+        "settle payout · customer: Smith, John, ref: K-1",
+        "",
+        at(5),
+    )
+    .await;
+    let rows = initials(&pool, &process).await;
+    assert!(rows.contains("smith, john"), "{rows:?}");
+    assert!(!rows.contains("joh"), "{rows:?}");
+    let picker = knobas_search::picker::Picker::default();
+    picker.reload(&pool).await.unwrap();
+    let searchers = [
+        ("no picker", Searcher::new(pool.clone())),
+        ("picker", Searcher::new(pool.clone()).with_picker(picker)),
+    ];
+    for (name, searcher) in &searchers {
+        for raw in ["Smith, John", "smith, jo", "smith,", "Smi", "smith", "k-1"] {
+            for titles in [false, true] {
+                let answer = searcher.search(query(&s, raw, titles)).await.unwrap();
+                assert_eq!(
+                    hits(&answer, "process"),
+                    std::slice::from_ref(&process),
+                    "{raw:?}, titles: {titles}, {name}"
+                );
+            }
+        }
+        for raw in ["john", "jo"] {
+            for titles in [false, true] {
+                let answer = searcher.search(query(&s, raw, titles)).await.unwrap();
+                assert!(
+                    hits(&answer, "process").is_empty(),
+                    "{raw:?}, titles: {titles}, {name}"
+                );
+            }
+        }
+    }
+}
+
+/// **Every write keeps the vector, and its search copy**, now that `fts`
+/// is a plain column written by `0117`'s triggers and no longer generated:
+/// an insert, an update of each column the vector is worked out from, the
+/// sync's upsert, and a stamp that changes none of them. After each, every
+/// row of the source holds `sync.item_vector` of its row, and its copy in
+/// `sync.item_search` holds the same.
+#[tokio::test]
+async fn every_write_keeps_the_vector_and_its_copy() {
+    let pool = pool().await;
+    let s = source("writes");
+    let stale = |step: &'static str| {
+        let pool = pool.clone();
+        let s = s.clone();
+        async move {
+            let stale: Vec<String> = sqlx::query_scalar(
+                "select i.entity_id from sync.item i
+                   left join sync.item_search c using (entity_id)
+                  where i.source_id = $1
+                    and (i.fts is distinct from
+                           sync.item_vector(i.title, i.kind, i.entity_id, i.key_cell, i.body_text)
+                         or c.fts is distinct from i.fts
+                         or c.fts_a is distinct from ts_filter(i.fts, '{a}'))",
+            )
+            .bind(&s)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert!(stale.is_empty(), "{step}: {stale:?}");
+        }
+    };
+    let id = item(
+        &pool,
+        &s,
+        "process",
+        "P-1",
+        &format!("itokeb frame · trace_id: {TRACE}"),
+        "nothing said",
+        at(5),
+    )
+    .await;
+    stale("insert").await;
+    let has = |word: &'static str| {
+        let pool = pool.clone();
+        let id = id.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>(
+                "select fts @@ sync.typed_query($2, true) from sync.item where entity_id = $1",
+            )
+            .bind(&id)
+            .bind(word)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    for (step, statement) in [
+        (
+            "title",
+            "update sync.item set title = 'itokeb frame · trace_id: ' || $2 where entity_id = $1",
+        ),
+        (
+            "body",
+            "update sync.item set body_text = 'said ' || $2 where entity_id = $1",
+        ),
+        (
+            "kind",
+            "update sync.item set kind = 'ticket' where entity_id = $1 and $2 <> ''",
+        ),
+        (
+            "key cell",
+            "update sync.item set key_cell = 'payouts' where entity_id = $1 and $2 <> ''",
+        ),
+        (
+            "stamp",
+            "update sync.item set synced_at = now() where entity_id = $1 and $2 <> ''",
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .bind(&id)
+            .bind(OTHER)
+            .execute(&pool)
+            .await
+            .unwrap();
+        stale(step).await;
+    }
+    assert!(has(OTHER).await, "the new value is one word");
+    assert!(!has(TRACE).await, "the old value is gone");
+    assert!(!has("d901").await, "no piece of the new one");
+    assert!(has("payouts").await, "the key cell");
+    assert!(has("P-1").await, "a ticket's key");
+
+    // The sync's upsert: its proposed row loses to the stored one.
+    sqlx::query(
+        "insert into sync.item (entity_id, source_id, kind, title, body_text, payload)
+         values ($1, $2, 'ticket', 'settle payout · ref: K-10482', 'K-10482 is late', '{}'::jsonb)
+         on conflict (entity_id) do update
+            set title = excluded.title, body_text = excluded.body_text",
+    )
+    .bind(&id)
+    .bind(&s)
+    .execute(&pool)
+    .await
+    .unwrap();
+    stale("upsert").await;
+    assert!(has("k-104").await && !has("10482").await);
+    assert!(!has(OTHER).await);
+}
+
 /// **A title's business key value is one row whole and its first
 /// characters, never a piece inside it.** Its other words' first characters
 /// are written as before, the keys' names included. A last part after ` · `
@@ -298,7 +569,7 @@ async fn the_rows_written_before_are_rewritten() {
                 i.item_updated_at
            from sync.item i
           cross join lateral (select distinct left(x, n) as initial
-                                from unnest(tsvector_to_array(ts_filter(i.fts, '{a}'))) x,
+                                from unnest(tsvector_to_array(to_tsvector('english', i.title))) x,
                                      generate_series(1, 3) n
                                where length(x) >= n
                               union select '') p
@@ -350,6 +621,130 @@ async fn the_rows_written_before_are_rewritten() {
     assert!(hits(&answer, "trace").is_empty(), "after the rewrite");
     assert_eq!(
         knobas_core::item_initial::fill(&pool).await.unwrap(),
+        0,
+        "nothing left to rewrite"
+    );
+}
+
+/// The vector `0072`'s generated column wrote, as a mirror written before
+/// `0117` holds it.
+macro_rules! before_0117 {
+    () => {
+        "setweight(to_tsvector('english', coalesce(title, '')), 'A') ||
+    setweight(case when strpos(coalesce(title, ''), '/') > 0
+                   then to_tsvector('english', translate(title, '/', ' '))
+                   else ''::tsvector end, 'A') ||
+    setweight(case when kind = 'ticket'
+                   then to_tsvector('english', substr(entity_id, strpos(entity_id, ':') + 1))
+                   else ''::tsvector end, 'A') ||
+    setweight(case when kind = 'pr'
+                   then to_tsvector('english', coalesce(substring(entity_id from '#([0-9]+)$'), ''))
+                   else ''::tsvector end, 'A') ||
+    setweight(to_tsvector('english', coalesce(key_cell, '')), 'A') ||
+    setweight(to_tsvector('english', coalesce(body_text, '')), 'B')"
+    };
+}
+
+/// **The vectors written before are rewritten** (#3063, migration `0117`),
+/// behind the app's bring-up (`knobas_core::item_search::fill`), the search
+/// copy with them. Until then a piece of a value finds its item by the
+/// words, as it did; after, none does, and its starts still do. An item
+/// without keys is written as `0072` wrote it, and is left as it is.
+#[tokio::test]
+async fn the_vectors_written_before_are_rewritten() {
+    let pool = knobas_db::test_util::scratch_database("business_key_vectors")
+        .await
+        .pool(4)
+        .await
+        .expect("a pool on the scratch database");
+    let s = source("vectors");
+    let mut traced = Vec::new();
+    for n in 0..400 {
+        let uuid = format!("{n:08x}-253e-5727-8b6a-c890815b70e6");
+        let title = format!("Trace · itokeb frame · trace_id: {uuid}");
+        let body = format!("Tread\ntrace_id: {uuid}\nend");
+        traced.push(item(&pool, &s, "trace", &format!("T-{n}"), &title, &body, at(n)).await);
+    }
+    let plain = item(
+        &pool,
+        &s,
+        "ticket",
+        "OPS-1",
+        "Payout scheduler / retries",
+        "c890 in a body",
+        at(1),
+    )
+    .await;
+    let vector = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "select i.fts::text || ' / ' || s.fts::text || ' / ' || s.fts_a::text
+                   from sync.item i join sync.item_search s using (entity_id)
+                  where i.entity_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let rewritten = vector(traced[0].clone()).await;
+    let untouched = vector(plain.clone()).await;
+    let same: bool = sqlx::query_scalar(concat!(
+        "select fts = (",
+        before_0117!(),
+        ") from sync.item where entity_id = $1"
+    ))
+    .bind(&plain)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(same, "a title without keys is written as 0072 wrote it");
+
+    sqlx::query(concat!(
+        "update sync.item set fts = ",
+        before_0117!(),
+        " where entity_id like $1 || ':T-%'"
+    ))
+    .bind(&s)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("delete from sync.item_vector_keys_whole")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_ne!(vector(traced[0].clone()).await, rewritten);
+
+    let searcher = Searcher::new(pool.clone());
+    let piece = "c890";
+    let start = "00000000-25";
+    for titles in [false, true] {
+        let answer = searcher.search(query(&s, piece, titles)).await.unwrap();
+        assert!(
+            !hits(&answer, "trace").is_empty(),
+            "before, titles: {titles}"
+        );
+    }
+
+    let batches = knobas_core::item_search::fill(&pool).await.unwrap();
+    assert!(batches > 0, "every item looked at");
+    assert_eq!(vector(traced[0].clone()).await, rewritten);
+    assert!(!vector(traced[399].clone()).await.contains("'c890815b70e6'"));
+    assert_eq!(vector(plain.clone()).await, untouched);
+    for titles in [false, true] {
+        let answer = searcher.search(query(&s, piece, titles)).await.unwrap();
+        assert!(hits(&answer, "trace").is_empty(), "after, titles: {titles}");
+        let answer = searcher.search(query(&s, start, titles)).await.unwrap();
+        assert_eq!(
+            hits(&answer, "trace"),
+            std::slice::from_ref(&traced[0]),
+            "after, titles: {titles}"
+        );
+    }
+    assert_eq!(
+        knobas_core::item_search::fill(&pool).await.unwrap(),
         0,
         "nothing left to rewrite"
     );

@@ -35,6 +35,7 @@
 //! `sql.rs` so much as names the type, which is also why no other module here
 //! spells it out.
 
+mod business_key;
 pub mod corpus;
 pub(crate) mod coverage;
 pub mod excerpt;

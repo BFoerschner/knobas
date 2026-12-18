@@ -29,6 +29,10 @@ From the fourth character, and for a finished word, the launcher counts the rows
 
 Since ADR-0045 the launcher's names are also matched in memory by frizbee (`knobas_search::picker`). It folds case by smart case and no accent: `größe` finds `Größe`, `grosse` and `andern` do not find `Größe` and `ändern`. What a fold would take there: a second, folded copy of each name, matched beside the first.
 
+## A business key's value is one word, and the typed text is read so (2026-12-18)
+
+Björn's ruling on #3063 makes a business key's value one lexeme of `sync.item.fts` (migration `0117`, ADR-0072), a deliberate exception to this configuration for business keys. The index side is `english` as before for everything else. The query side is no longer `websearch_to_tsquery` alone: `sync.typed_query` asks for each token as `websearch_to_tsquery` reads it, or, where the parser reads it as anything else, the token itself as one lexeme, the last as a prefix while it is typed. That is what lets a value's every start find it, and it also lets a typed start find a compound lexeme of any row (`self-cont` finds `self-contained`) and a stem it begins (`ADProxy` finds `adproxyserv`). It only adds rows; ADR-0072's *Consequences* say what moved. Prefix matching is still on the English lexeme too, so the last gap above stands.
+
 ## The migration shape a later change would take
 
 One migration and one amendment here:
