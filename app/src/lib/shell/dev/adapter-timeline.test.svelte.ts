@@ -371,9 +371,16 @@ function layOut(): { scroller: () => HTMLElement; top: (el: Element) => number }
   };
   // The room of the entries not drawn is as high as it says.
   const height = (el: Element) => (el.ariaHidden === "true" ? parseFloat((el as HTMLElement).style.height) : 30);
+  // Reckoned once for a list as it stands: each of 500 entries is asked for its box in one hold.
+  let laid = { of: "", at: new Map<Element, number>() };
   const top = (el: Element) => {
-    const all = [...el.parentElement!.children];
-    return 400 + all.slice(0, all.indexOf(el)).reduce((sum, one) => sum + height(one), 0) - scroller().scrollTop;
+    const list = el.parentElement!;
+    const of = `${list.childElementCount} ${height(list.firstElementChild!)}`;
+    if (laid.of !== of || !laid.at.has(el)) {
+      let next = 400;
+      laid = { of, at: new Map([...list.children].map((one) => [one, (next += height(one)) - height(one)])) };
+    }
+    return laid.at.get(el)! - scroller().scrollTop;
   };
   const entryOf = (el: Element) => el.matches(".tf-tl-list > li");
   Object.defineProperty(Element.prototype, "getBoundingClientRect", {

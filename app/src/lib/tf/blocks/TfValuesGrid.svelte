@@ -319,7 +319,7 @@
 </div>
 
 <!-- The room of the columns not drawn in a row. -->
-{#snippet undrawn(span: number)}<td colspan={span} aria-hidden="true"></td>{/snippet}
+{#snippet undrawn(span: number)}<td class="tf-vbs-gap" colspan={span} aria-hidden="true"></td>{/snippet}
 
 <!-- The mark of a name gone, `first` where a new value stands after it in the same cell. -->
 {#snippet gone(first: boolean)}<i class={["tf-vbs-gone", { "tf-vbs-first": first }]}><span class="tf-sr">gone</span></i>{/snippet}

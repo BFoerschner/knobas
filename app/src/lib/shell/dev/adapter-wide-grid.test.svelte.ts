@@ -5,7 +5,7 @@
  *
  * jsdom lays nothing out, so the box is 900 px wide here, and its columns stand where `values-grid.ts` says.
  */
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 
 import { LONG } from "./fake/views/adapter-page";
 import { advanceWatch, fakeClock, openSliding, openVariables, press, said, shown, slidingValues, text, until, usePageHarness, valueDialog, valuesGrid, viewPicked, wrote } from "./page-harness";
@@ -210,6 +210,10 @@ test("a window that slides on leaves the focus in the grid, though its place goe
   valuesGrid.scroller().dispatchEvent(new Event("scroll"));
   await until(() => passes().includes(436) && !passes().includes(500), "the scroll drew nothing");
   const chip = valuesGrid.cell("box", "438").querySelector<HTMLElement>("button.tf-chip")!;
+  // jsdom tells a focus as a change of the selection too, a timer later, which a browser doesn't where no words are marked.
+  const quiet = (event: Event) => event.stopImmediatePropagation();
+  window.addEventListener("selectionchange", quiet, true);
+  onTestFinished(() => window.removeEventListener("selectionchange", quiet, true));
   chip.focus();
   await advanceWatch(2_000);
   await until(() => valuesGrid.scroller().scrollLeft === BEFORE + 30 * PASS, "the read never landed");
