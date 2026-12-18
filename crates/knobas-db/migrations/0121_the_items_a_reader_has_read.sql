@@ -27,7 +27,9 @@
 -- it commits (`knobas_sync::item_read::settle`): the mark of an item that now
 -- holds another state or another finished instant, of one that became another
 -- kind, of one that is a tombstone, expired or not, and, after a full sync, of
--- one the mirror does not hold.
+-- one the mirror does not hold. The same is done where a kind is first read,
+-- or by another declaration, for the marks no run could compare. And all marks
+-- of a source go when it is removed with its items.
 --
 -- That step and every press take one advisory lock of the source's, so a mark
 -- is written either before it, and compared, or after the commit, and then of
@@ -63,8 +65,8 @@
 -- `sync.item_read_due` is the items whose kept row a transaction changed or
 -- dropped, and those new to `sync.item_readable` that have a mark already.
 -- The step that drops marks compares those alone, unless the run walked its
--- source whole, and empties it, so it is empty wherever nothing is being
--- written.
+-- source whole or the kind is read for the first time, and empties it, so it
+-- is empty wherever nothing is being written.
 --
 -- `sync.item_readable_paths` says by which declaration a kind's rows were
 -- read. Written where `sync.kind_count` is, in the same transaction and under
