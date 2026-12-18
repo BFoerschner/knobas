@@ -30,6 +30,9 @@
   import { cellsOf, whyOf } from "./cells";
   import { authorGaps, underGaps } from "./coverage";
   import { holdsAnswer, ticketsFirst, type LauncherRow } from "./rows";
+  import type { FilesGoing } from "./files-pass.svelte";
+  import { thousands } from "../tf/counted";
+  import TfProgress from "../tf/TfProgress.svelte";
 
   let {
     response,
@@ -40,6 +43,7 @@
     sourceOf = () => null,
     within = null,
     filtered = false,
+    files = null,
     now,
     onopen,
     onhover,
@@ -60,6 +64,8 @@
     within?: string | null;
     /** Whether filters narrowed the search, so an empty answer is no claim about everything. */
     filtered?: boolean;
+    /** How far the files pass is, while files this answer looked through are still to read (#3004): they can't be in the list. */
+    files?: FilesGoing | null;
     onopen: (row: LauncherRow) => void;
     onhover: (index: number) => void;
   } = $props();
@@ -107,8 +113,15 @@
       clearTimeout(task);
     };
   });
+  /** Whether the files' line has stood under this list: its room stays, so a list scrolled to its end doesn't slip as it goes. */
+  let stood = $state(false);
+  $effect.pre(() => {
+    if (files !== null) stood = true;
+  });
   /** Whether the hit at a flat-list index draws now: every one, or the first frame's share. */
   const drawsNow = (index: number) => !firstRowsOnly || index < placeCount + FIRST_FRAME_ROWS;
+  /** Whether every row draws in this frame, so what stands under the last one stays there. */
+  const wholeNow = $derived(drawsNow(placeCount + response.groups.reduce((all, group) => all + group.hits.length, 0) - 1));
 
   /**
    * The sources this query's author filter could not be asked (#141).
@@ -266,4 +279,14 @@
       </button>
     {/if}
   {/each}
+{/if}
+
+<!-- Last, under every row, and only with the last of them drawn: it moves nothing as it comes. -->
+{#if wholeNow && (files !== null || stood)}
+  <div class="tf-ln-pass">
+    {#if files !== null}
+      {@const owed = files.total - files.done}
+      <TfProgress done={files.done} total={files.total} label="Files read" reading="Files of {thousands(owed)} {owed === 1 ? 'repository' : 'repositories'} still to read" since={files.since} />
+    {/if}
+  </div>
 {/if}
