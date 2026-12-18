@@ -731,16 +731,28 @@ const ARRIVES_ON_A_SELECT: Record<string, string> = {
   "lib/tf/builds/TfRunDialog.svelte": "*Start* chooses what the rest of the form holds",
 };
 
+/** Does a `TfDialog` in `component` open on a `select` it doesn't mark as the field it is for? A tick, a radio or a hidden input is no first field. */
+function arrivesOnASelect(component: string): boolean {
+  const blocks = component.match(/<TfDialog\b[\s\S]*?<\/TfDialog>/g) ?? [];
+  return blocks.some((block) => {
+    const fields = [...block.matchAll(/<(select|textarea|input)\b/g)];
+    const first = fields.find((field) => !/type="(checkbox|radio|hidden)"/.test(block.slice(field.index, tagEnd(block, field.index))));
+    return first?.[1] === "select" && !block.includes("data-arrive");
+  });
+}
+
+test("a dialog's first field is found past a tick whose handler holds an arrow (F-453)", () => {
+  const dialog = (fields: string) => `<TfDialog onclose={() => close()}>${fields}</TfDialog>`;
+  const select = "<select onchange={(e) => pick(e)}></select>";
+  expect(arrivesOnASelect(dialog(`<input onchange={() => (all = !all)} type="checkbox" />${select}`))).toBe(true);
+  expect(arrivesOnASelect(dialog(`<input onchange={() => (all = !all)} type="text" />${select}`))).toBe(false);
+  expect(arrivesOnASelect(dialog(`<input onchange={() => (all = !all)} type="checkbox" />${select}<input data-arrive />`))).toBe(false);
+});
+
 test("a dialog that starts on a select marks the field it is for, or is listed as choosing to (F-453)", () => {
   const onSelect = files(ROOT).flatMap((file) => {
     if (!file.endsWith(".svelte")) return [];
-    const blocks = readFileSync(join(ROOT, file), "utf8").match(/<TfDialog\b[\s\S]*?<\/TfDialog>/g) ?? [];
-    return blocks.some((block) => {
-      const first = [...block.matchAll(/<(select|textarea|input)\b([\s\S]*?)\/?>/g)].find((field) => !/type="(checkbox|radio|hidden)"/.test(field[2]!));
-      return first?.[1] === "select" && !block.includes("data-arrive");
-    })
-      ? [file]
-      : [];
+    return arrivesOnASelect(readFileSync(join(ROOT, file), "utf8")) ? [file] : [];
   });
   expect(onSelect.sort()).toEqual(Object.keys(ARRIVES_ON_A_SELECT).sort());
 });
