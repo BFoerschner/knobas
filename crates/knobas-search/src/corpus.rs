@@ -1319,7 +1319,8 @@ pub const LIVE_ITEM_FILLED_UNAUTHORED: Corpus = Corpus {
     ..LIVE_ITEM
 };
 
-/// [`LIVE_ITEM_MATCH`] of copies that do not all hold their author yet.
+/// [`LIVE_ITEM_MATCH`] for a search that does not ask the copy for an author
+/// ([`LIVE_ITEM_FILLED_UNAUTHORED`] says when).
 const LIVE_ITEM_MATCH_UNAUTHORED: Corpus = Corpus {
     author: None,
     ..LIVE_ITEM_MATCH
@@ -1359,10 +1360,11 @@ pub struct Stored {
     /// were before `0093`. **No item goes back**: the triggers write a new
     /// item's rows with it, so a table found whole stays whole.
     pub names: bool,
-    /// Whether every search copy holds its item's author (migration `0122`):
-    /// the fill behind the app has passed and marked the table
-    /// (`knobas_core::item_search::fill`). Until it has, a search with an
-    /// author reads the mirror's own rows. **No copy goes back**: every writer
+    /// Whether a search with an author may ask the copy for it: every copy holds
+    /// its item's (migration `0122`), the fill behind the app having passed and
+    /// marked the table (`knobas_core::item_search::fill`). Until it has, and for
+    /// authors who wrote little ([`Self::by_their_items`]), such a search reads the
+    /// mirror's own rows. **No copy goes back**: every writer
     /// of the copy writes the author.
     pub authors: bool,
 }
