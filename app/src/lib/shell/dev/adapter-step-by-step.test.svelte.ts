@@ -229,3 +229,30 @@ test("a block whose view is changes draws Changes, with no switch and no steps",
   expect(valuesViews(), "the block fixes its view: no switch").toEqual([]);
   expect(stepByStep.element()).toBeNull();
 });
+
+test("Began and Took say hundredths of a second, so steps within one second are told apart, and a running step's Took whole seconds (#2992)", async () => {
+  // The run began 16.9 s ago, and its last step, 2.5 s in, still runs.
+  const began = Date.now() - 16_900;
+  const at = (ms: number) => new Date(began + ms).toISOString();
+  const spans: readonly (readonly [number, number | null])[] = [[0, 582], [582, 11_912], [14_030, 14_400], [14_400, 14_400], [14_400, null]];
+  const timed = (view: unknown): unknown => {
+    for (const block of (view as SourceView | null)?.sections.flatMap((section) => section.blocks) ?? []) {
+      if (block.type !== "values_by_step") continue;
+      block.columns = block.columns.map((column, n) => {
+        const [from, to] = spans[n]!;
+        const { ended: _, passes: __, ...rest } = column;
+        return { ...rest, began: at(from), ...(to === null ? {} : { ended: at(to) }) };
+      });
+    }
+    return view;
+  };
+  await openStepByStep(LOAD, "", (handlers) => ({
+    ...handlers,
+    page_view: async (args: Record<string, unknown>) => timed(await handlers["page_view"]!(args)),
+    page_held: async (args: Record<string, unknown>) => timed(await handlers["page_held"]!(args)),
+  }));
+  const said = stepByStep().map(([, , ...times]) => times);
+  expect(said.slice(0, 4)).toEqual([["+0 ms", "582 ms"], ["+582 ms", "11.33 s"], ["+14.03 s", "370 ms"], ["+14.40 s", "0 ms"]]);
+  expect(said[4]![0]).toBe("+14.40 s");
+  expect(said[4]![1], "whole seconds while it runs").toMatch(/^\d+ s$/);
+});

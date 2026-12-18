@@ -279,6 +279,11 @@
      * stands on it as on a step the address names. Answers its leave, as the row closes or the block goes.
      */
     opened: (key: string, value: string) => () => void;
+    /**
+     * The values view state key `key` holds where the reader stands: the address's, and where it names no step, the one
+     * *Step by step* opened by itself. The model's ring and a *Steps* bar's mark (#3006) both read it.
+     */
+    at: (key: string) => readonly string[];
   }
 
   /** A file list's viewer as the page's keys reach it (#2846). */
@@ -395,11 +400,13 @@
 <!-- A *Steps* block (#2792): the shared steps bar, a segment per step. A step that names a view state is a link to the
      address with that state; one that names none, or one on a detail, which has no view state, draws no press. A bar drawn
      from a part of a longer whole says which at its start (#2861). A loop's passes are pressed as a step is (#2865). The
-     step the address stands on is marked under its segment (#2976): every key its state names holds the address's value. -->
+     step the address stands on is marked under its segment (#2976): every key its state names holds the address's value, or the
+     step *Step by step* opened by itself where the address names none (#3006), as the model's ring does. -->
 {#snippet stepsBar({ steps, window: part }: Extract<ViewBlock, { type: "steps" }>)}
   {@const state = host.viewState}
   <!-- The steps and passes the address stands on (#2976), reckoned once for the bar. -->
-  {@const open = state === null ? null : openSteps(steps, Object.fromEntries(stateKeys(steps).map((key) => [key, [...state.values(key)]])))}
+  {@const at = host.steps?.at ?? state?.values}
+  {@const open = at === undefined ? null : openSteps(steps, Object.fromEntries(stateKeys(steps).map((key) => [key, [...at(key)]])))}
   <TfStepsBar
     segments={blockSegments(steps, part !== undefined)}
     link={(segment) => (segment.step.state === undefined || state === null ? null : { href: state.hrefAt(segment.step.state) })}

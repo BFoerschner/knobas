@@ -37,7 +37,7 @@
     {/if}
   </th>
   <td class="tf-sbs-t tf-mono">{@render when(row.column.began, began)}</td>
-  <td class="tf-sbs-t tf-mono">{#if times.began !== null}{lengthWords((times.ended ?? now) - times.began)}{/if}</td>
+  <td class="tf-sbs-t tf-mono">{#if times.began !== null}{lengthWords((times.ended ?? now) - times.began, times.ended === null)}{/if}</td>
 {/snippet}
 
 <!-- The cells over `stepHead`'s, in its order. -->

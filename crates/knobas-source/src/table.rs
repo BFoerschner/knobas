@@ -94,12 +94,12 @@ pub enum ViewValue {
     Pairs { pairs: Vec<Pair> },
     /// A length of time to the millisecond (#2972, `knobas:adapter@1.17.0`
     /// and later): a step's, said as *Step by step* says one, `8 ms` under a
-    /// second, `2.4 s` under ten, then `1 min 12 s`. `since` is the instant,
-    /// RFC 3339, it still counts from while what it measures runs: the shell
-    /// then says the time from `since` to now and counts it on, as a
-    /// [`ViewValue::Duration`]'s, and `ms` is what it was at the read (battery
-    /// clause 48). A component built against an earlier minor has it dropped
-    /// by the host.
+    /// second, `1.26 s` under a minute, then `1 min 12 s`. `since` is the
+    /// instant, RFC 3339, it still counts from while what it measures runs:
+    /// the shell then says the time from `since` to now and counts it on in
+    /// whole seconds, as a [`ViewValue::Duration`]'s, and `ms` is what it was
+    /// at the read (battery clause 48). A component built against an earlier
+    /// minor has it dropped by the host.
     Length {
         ms: u64,
         /// Left out when `None`.
