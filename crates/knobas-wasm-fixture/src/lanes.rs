@@ -423,6 +423,11 @@ pub fn payload_paths() -> KindPaths {
         // The page's nav entry counts the transfers that wait for the reader
         // and the ones that failed (#2741).
         nav_counts: vec![Tone::Warn, Tone::Err],
+        // A failed transfer is unread until the reader opens or marks it
+        // (#3020): the rail's failed counts name it (`family::pages`). Sent
+        // by every build, and dropped by the host from one built before
+        // 1.21.0.
+        unread: vec![Tone::Err],
         // A transfer opens on the page at its own address (#2740), the one
         // a row of the yard's table opens: `transfer/<key>`.
         opens_at: Some(knobas_adapter_sdk::spi::page::OpensAt {
