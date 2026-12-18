@@ -14,13 +14,14 @@
     of a press at CPU 6x with about nine in view. Every column keeps its `col`, so the widths, the scroll and the names
     are as with all of them drawn; a row's undrawn ones are one empty cell over as many columns. `aria-colcount` and
     `aria-colindex` say how many there are and which each cell is in. A column that holds the focus or marked words
-    stays drawn wherever the grid is scrolled, and words marked over several rows draw every column, which a copy of them takes.
+    stays drawn wherever the grid is scrolled. Every column is drawn where the rest count too: for words marked over
+    several rows, which a copy takes whole, and from a `Tab` in the grid or back into it, which stops at each link and chip.
   - A value stands on one line, its first characters alone, whole on hover as far as a tip goes. A file is the chip that opens it.
   - **A press on a cell or a name** opens the value dialog over the page (#2973), at the write whose value stands in the
     cell, and one on a file's chip the dialog on the file. The scroll stays.
 -->
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { flushSync, untrack } from "svelte";
   import type { PageLink, ValueColumn } from "../../ipc/entity";
   import { thousands } from "../counted";
   import { held, nameButton } from "./TfHeldValue.svelte";
@@ -92,7 +93,7 @@
   let kept = $state.raw<readonly Stretch[]>([]);
   const parts = $derived([over === null ? WHOLE : columnsOver(tracks, over.left, over.right), ...kept]);
   /** Draws the columns for where the box is scrolled, if the view comes near the end of those drawn. */
-  function look() {
+  function drawInView() {
     const box = scroller;
     if (box === undefined || box.clientWidth === 0) return;
     const [left, right] = [box.scrollLeft, box.scrollLeft + box.clientWidth - NAMES];
@@ -103,13 +104,32 @@
   }
   /** Keeps the columns of the focus and of the marked words drawn, as they stand now. */
   function keepHeld() {
-    const held = [focused(), marked()].filter((one) => one !== null);
+    const focus = focused();
+    tabbed &&= focus !== null;
+    const held = [tabbed ? WHOLE : focus, marked()].filter((one) => one !== null);
     // Told at each move of a pointer that marks words: nothing is drawn anew for the same columns.
     if (held.length !== kept.length || held.some(({ from, to }, n) => from !== kept[n]!.from || to !== kept[n]!.to)) kept = held;
   }
+  /** The columns the focus is in, none on a name's button or the box itself, `null` outside the grid. */
   function focused(): Stretch | null {
-    const cell = scroller?.contains(document.activeElement) ? cellOf(document.activeElement) : null;
-    return cell === null ? null : columnsOf(cell);
+    if (!scroller?.contains(document.activeElement)) return null;
+    const cell = cellOf(document.activeElement);
+    return (cell === null ? null : columnsOf(cell)) ?? NONE;
+  }
+  const NONE: Stretch = { from: 0, to: 0 };
+  /** Whether the focus came to where it is in the grid by `Tab`. Not reactive. */
+  let tabbed = false;
+  /**
+   * `Tab` in the grid, or `⇧Tab` from what comes after it, goes to the next stop the page holds: every column is drawn
+   * before the browser looks for it. `Tab` into the grid stops at the box first, which needs none.
+   */
+  function tabs(event: KeyboardEvent) {
+    const [box, from] = [scroller, document.activeElement];
+    if (event.key !== "Tab" || box === undefined || box.clientWidth === 0 || over === null || from === null || tabbed) return;
+    const after = event.shiftKey && (box.compareDocumentPosition(from) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && from.closest(".tf-dialog") === null;
+    if (!after && !box.contains(from)) return;
+    tabbed = true;
+    flushSync(() => (kept = [WHOLE]));
   }
   /** The columns the reader's marked words run over: all of them where they run over more than one row. */
   function marked(): Stretch | null {
@@ -118,7 +138,7 @@
     const range = selection.getRangeAt(0);
     if (!range.intersectsNode(scroller)) return null;
     const [first, last] = [cellOf(range.startContainer), cellOf(range.endContainer)];
-    if (first === null || last === null || first.parentElement !== last.parentElement) return WHOLE;
+    if (first === null || last === null || first.parentElement !== last.parentElement || first.ariaHidden === "true" || last.ariaHidden === "true") return WHOLE;
     return { from: columnsOf(first)?.from ?? 0, to: columnsOf(last)?.to ?? 0 };
   }
   const cellOf = (node: Node | null): HTMLTableCellElement | null => (node instanceof Element ? node : (node?.parentElement ?? null))?.closest<HTMLTableCellElement>(".tf-vbs-grid :is(th, td)") ?? null;
@@ -132,15 +152,17 @@
     const box = scroller;
     if (box === undefined) return;
     let soon: ReturnType<typeof setTimeout> | undefined;
-    const frame = requestAnimationFrame(() => (soon = setTimeout(look)));
-    const sized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(look);
+    const frame = requestAnimationFrame(() => (soon = setTimeout(drawInView)));
+    const sized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(drawInView);
     sized?.observe(box);
     document.addEventListener("selectionchange", keepHeld);
+    window.addEventListener("keydown", tabs, true);
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(soon);
       sized?.disconnect();
       document.removeEventListener("selectionchange", keepHeld);
+      window.removeEventListener("keydown", tabs, true);
     };
   });
 
@@ -152,6 +174,8 @@
       const box = scroller;
       if (drawn === undefined || box === undefined || !slid(drawn, now)) return;
       stood = box.scrollLeft;
+      // The focus keeps its place among the columns, and those in view move to others.
+      keepHeld();
       const by = scrolledOver(stood, drawn, now) - stood;
       if (over !== null) over = { left: over.left + by, right: over.right + by };
     });
@@ -235,7 +259,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex: a scroller takes focus so the arrows scroll it (arrival focus, design system Dialogs) -->
-<div class="tf-vbs-wrap" tabindex="0" role="region" aria-label="Values by step" bind:this={scroller} onscroll={look}>
+<div class="tf-vbs-wrap" tabindex="0" role="region" aria-label="Values by step" bind:this={scroller} onscroll={drawInView}>
   {#if band !== undefined}<div class={["tf-vbs-band", `tf-vbs-${columns[stands]!.tone}`]} {@attach band}></div>{/if}
   <table class="tf-vbs-grid" aria-colcount={columns.length + placeOf(0) - 1}>
     <colgroup>
@@ -249,7 +273,7 @@
         <th scope="col" class="tf-vbs-n" aria-colindex={1}>Name</th>
         {#if before !== undefined}<th scope="col" class="tf-vbs-h tf-vbs-muted" aria-colindex={2} title={before}>{before}</th>{/if}
         {#each drawnCells(heads, columns.length, parts) as head (keyOf(head))}
-          {#if "kind" in head}{@render room(head.span)}{:else}
+          {#if "kind" in head}{@render undrawn(head.span)}{:else}
           {@const at = head.at}
           {@const column = columns[at]!}
           <th scope="col" class={["tf-vbs-h", `tf-vbs-${column.tone}`, { "tf-vbs-on": at === stands }]} aria-colindex={placeOf(at)} title={labelOrPass(column)} aria-current={at === stands ? "step" : undefined}
@@ -272,7 +296,7 @@
               >
               {#if before !== undefined}<td class="tf-vbs-c" aria-colindex={2} title={row.start === undefined ? undefined : tipWords(row.start)}>{#if row.start !== undefined}<div>{@render held(row.start, hrefOf, DRAWN, (file) => onvalue({ kind: "file", file, write: BEFORE }))}</div>{/if}</td>{/if}
               {#each drawnCells(cells, columns.length, parts) as cell (keyOf(cell))}
-                {#if cell.kind === "gap"}{@render room(cell.span)}
+                {#if cell.kind === "gap"}{@render undrawn(cell.span)}
                 {:else if cell.kind === "set"}
                   <td class={["tf-vbs-c", { "tf-vbs-chg": cell.was !== undefined && !cell.ended }]} aria-colindex={placeOf(cell.at)} title={cellTip(cell)}
                     ><div>{#if cell.ended}{@render gone(true)}{" "}{/if}{@render held(cell.value, hrefOf, DRAWN, (file) => onvalue({ kind: "file", file, write: writeAt(row, cell.at, columns) }))}{#if cell.sets > 1}{" "}<span class="tf-vbs-x">{thousands(cell.sets)}×</span>{/if}{#if cell.gone}{" "}{@render gone(false)}{/if}</div></td
@@ -295,7 +319,7 @@
 </div>
 
 <!-- The room of the columns not drawn in a row. -->
-{#snippet room(span: number)}<td colspan={span} aria-hidden="true"></td>{/snippet}
+{#snippet undrawn(span: number)}<td colspan={span} aria-hidden="true"></td>{/snippet}
 
 <!-- The mark of a name gone, `first` where a new value stands after it in the same cell. -->
 {#snippet gone(first: boolean)}<i class={["tf-vbs-gone", { "tf-vbs-first": first }]}><span class="tf-sr">gone</span></i>{/snippet}

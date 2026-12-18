@@ -36,7 +36,7 @@
 // frame, and every IPC call between the press and settled with its start and end.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { attach, failedLine, isStalled, launch, runCase, sizeFrom, tracer, unlessStalled, viewport, sleep } from "./cdp.mjs";
+import { attach, failedLine, isStalled, launch, runCase, sizeFrom, tracer, unlessStalled, viewport, sleep, withParams } from "./cdp.mjs";
 import * as bigFolders from "./big-folders.mjs";
 import * as bigCompare from "./big-compare.mjs";
 import * as extremes from "./extremes.mjs";
@@ -388,7 +388,7 @@ async function fresh(hash, soon = null, params = null) {
   await c.send("Page.navigate", { url: "about:blank" });
   await blank;
   const loaded = c.once("Page.loadEventFired");
-  await c.send("Page.navigate", { url: `${base}${params === null ? "" : `&${params}`}${hash}` });
+  await c.send("Page.navigate", { url: withParams(`${base}${hash}`, params) });
   await loaded;
   for (let i = 0; i < 300; i++) { if (await js("!!document.querySelector('.tf-nav')").catch(unlessStalled(false))) break; await sleep(50); }
   // `soon`: on as soon as what it names is drawn and `ms` more, not once the page has been quiet.

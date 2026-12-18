@@ -28,7 +28,7 @@
 //         the grid's width moved (a drag that keeps up moves it every frame the pointer moved)
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { attach, failedLine, isStalled, launch, runCase, sizeFrom, viewport, sleep, tracer } from "./cdp.mjs";
+import { attach, failedLine, isStalled, launch, runCase, sizeFrom, viewport, sleep, tracer, withParams } from "./cdp.mjs";
 import { analyse, layerSummary, longestTasks, mainThreadBreakdown, pixelWork, stylePasses } from "./frames.mjs";
 
 const args = process.argv.slice(2);
@@ -206,8 +206,6 @@ const DRAG = [
   { name: "drag-fixture-compare-files", side: "diff-files", setup: `await __s.go("#/repo/mock%3Atidewater%2Fpayout-service/compare", 4000);` },
 ];
 const picked = (name) => !only || only.some((w) => name.includes(w));
-/** The app's address with `more` after its own parameters, a case's `params` (`--app`'s as it is without them). */
-const withParams = (more) => (more ? app.replace(/(?=#|$)/, `&${more}`) : app);
 /** The parameters the page was last loaded with, beside `--app`'s. */
 let params = null;
 /** Whether the app runs on a real database (`fake-real`): a scenario of the fixture's own (`fixture`) is left out. */
@@ -252,12 +250,12 @@ for (const rate of throttles) {
         guard();
         // One case under the watchdog (cdp.mjs): tried once more on a fresh page when a call never answers.
         let entry;
-        const ran = await runCase(c, { name: `${kind} ${sc.name}`, throttle: rate, prepare: () => fresh(withParams(sc.params)) }, async () => {
+        const ran = await runCase(c, { name: `${kind} ${sc.name}`, throttle: rate, prepare: () => fresh(withParams(app, sc.params)) }, async () => {
           entry = { name: sc.name, throttle: rate };
           try {
             await cpu(1);
             // A case with `params` loads the app with them, and the one after it without.
-            await fresh((sc.params ?? null) === params ? null : withParams(sc.params));
+            await fresh((sc.params ?? null) === params ? null : withParams(app, sc.params));
             params = sc.params ?? null;
             const sel = await js(`(async () => __s.mark(await (async () => { ${sc.setup} })()))()`);
             const box = sel ? await js(`__s.box(${JSON.stringify(sel)}, ${!!sc.sideways})`) : null;

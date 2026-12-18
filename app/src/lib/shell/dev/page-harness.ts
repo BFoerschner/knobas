@@ -265,7 +265,8 @@ export const pills = (): string[] =>
 
 /**
  * The shown page's values by step grid (#2862) as a reader reads it: the words of its columns' headers, the one the item
- * stands in marked `*`, and each row as its name, its line where it is local, and the words of its cell in each column. A
+ * stands in marked `*`, and each row as its name, its line where it is local, and the words of its cell in each column. Of
+ * a grid wider than its box only the columns drawn are read (#2868), and a line's cell may run on past the last of them. A
  * cell that says the value holds says `holds`, one whose name is gone `gone`, and one before it was set nothing.
  */
 export const valuesGrid = Object.assign(
@@ -786,7 +787,7 @@ function entryWords(entry: Element): string[] {
 export const changesOf = (entry: Element | undefined): HTMLElement[] => [...(entry?.querySelectorAll<HTMLElement>(":scope > ul > li") ?? [])];
 const showGroup = (): Element | null => shown()?.querySelector('[role=group][aria-label="Show"]') ?? null;
 const showButtons = (): HTMLButtonElement[] => [...(showGroup()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
-const timelineEntries = (): Element[] => [...(showGroup()?.parentElement?.parentElement?.querySelectorAll(":scope > ol > li") ?? [])];
+const timelineEntries = (): Element[] => [...(showGroup()?.parentElement?.parentElement?.querySelectorAll(":scope > ol > li:not([aria-hidden])") ?? [])];
 
 // -- Pressing.
 

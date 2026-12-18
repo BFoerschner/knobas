@@ -21,8 +21,8 @@
   answers, and more under them on each frame after, so nothing in view moves. 500 entries with what each changed are 8,000
   elements, 200 ms of a press at once. A return to a place in the list draws it whole, so the reader stands there at once.
   An address that leads to an entry further down draws the window there first, with a few entries above it (#2868): all
-  of them down to the middle of 500 took 518 ms of a press at CPU 6x. The ones above join on the frames after, then the
-  ones below, and what is drawn stays where the reader sees it.
+  of them down to the middle of 500 took 518 ms of a press at CPU 6x. The ones above have their room kept (`roomOf`) and
+  join on the frames after, then the ones below, and what is drawn stays where the reader sees it.
 
   `focus` (#2810) is the entry the address leads to, as a press on a step names it: drawn marked (`aria-current`, an ink
   outline, as a selection is) and brought to the top of the page where it is not wholly in view, before the frame paints.
@@ -43,7 +43,7 @@
   import { scrollRestoring } from "../return-place";
   import { cut } from "./TfHeldValue.svelte";
   import TfValueDialog from "./TfValueDialog.svelte";
-  import { changeWrite, entryClock, firstPart, holdInView, shownEntries, shownLine, SHOWS, timelineValues, valueLine, wholeInView, wholeValue, type Part, type TimelineShow } from "./timeline";
+  import { changeWrite, entryClock, firstPart, holdInView, roomOf, shownEntries, shownLine, SHOWS, timelineValues, valueLine, wholeInView, wholeValue, type Part, type TimelineShow } from "./timeline";
   import type { DialogAsk } from "./value-dialog";
   import { nameAsk, rowPressed } from "./values-views";
 
@@ -94,14 +94,16 @@
   /** How many entries fill the window. */
   const VIEW = Math.ceil(window.innerHeight / 28) + 1;
   const WHOLE: Part = { from: 0, to: Infinity };
-  /** The place in the whole of the entry the address last led to, so a read that leaves it the same moves nothing. Not reactive. */
-  let aimed: number | undefined;
   // A return is known as the address moves: an answer kept in memory draws in that frame (#3058), before the shell
   // begins to put the place back.
   let part = $state.raw<Part>(scrollRestoring() || arrivalAt(location.hash)?.returning === true ? WHOLE : { from: 0, to: FIRST_ENTRIES });
   const drawn = $derived(shown.slice(part.from, part.to));
-  // The entry an address leads to is in the part drawn, from the frame that draws it: the part around it where it is in
-  // neither the first frame's nor what has joined since, and *Everything* where the filter hides it.
+  /** The room of the entries above the part drawn. */
+  const above = $derived(roomOf(shown.slice(0, part.from).map((at) => entries[at]!)));
+  /** The entry the address last led to, by its place in the whole, so a read that leaves it the same moves nothing. Not reactive. */
+  let aimed: number | undefined;
+  // That entry is in the part drawn from the frame that draws it: in the one around it where it is in none yet, and under
+  // *Everything* where the filter hides it.
   $effect.pre(() => {
     const at = focus;
     const place = at === undefined ? undefined : (start ?? 0) + at;
@@ -111,12 +113,20 @@
     untrack(() => {
       if (!shown.includes(at)) show = "all";
       const n = shown.indexOf(at);
-      if (part !== WHOLE && (n < part.from || n + VIEW > part.to)) part = firstPart(n, shown.length, FIRST_ENTRIES, VIEW);
+      if (n < part.from || n >= part.to) part = firstPart(n, shown.length, FIRST_ENTRIES, VIEW);
+      else if (n + VIEW > part.to) part = { from: part.from, to: n + VIEW };
+    });
+    // After this flush draws the mark, before the frame paints.
+    void tick().then(() => {
+      if (place !== aimed) return;
+      flushSync();
+      const entry = list?.querySelector('li[aria-current="true"]');
+      if (entry && !wholeInView(entry)) entry.scrollIntoView?.({ block: "start" });
     });
   });
   /** Draws `to` in place of the part drawn now: entries that join above leave the others where the reader sees them. */
   function grow(to: Part) {
-    const putBack = part.from > 0 && list !== undefined && !scrollRestoring() ? holdInView(list, true) : null;
+    const putBack = part.from > 0 && list !== undefined && !scrollRestoring() ? holdInView(list) : null;
     flushSync(() => (part = to));
     putBack?.();
   }
@@ -163,7 +173,7 @@
     drawnFrom = now;
     if (was === undefined || now === was) return;
     untrack(() => {
-      putBack = list === undefined ? null : holdInView(list, part.from > 0);
+      putBack = list === undefined ? null : holdInView(list);
       // The part drawn stands by places that just moved.
       if (part.from > 0) part = WHOLE;
     });
@@ -172,23 +182,6 @@
     void first;
     putBack?.();
     putBack = null;
-  });
-  /** The focus last brought into view, by its place in the whole, so a read that leaves it the same scrolls nothing. Not reactive. */
-  let landed: number | undefined;
-  $effect(() => {
-    const at = focus;
-    const place = at === undefined ? undefined : first + at;
-    if (place === landed) return;
-    landed = place;
-    if (at === undefined) return;
-    // After this flush draws the mark, before the frame paints.
-    void tick().then(() => {
-      if (place !== landed) return;
-      flushSync();
-      const entry = list?.querySelector('li[aria-current="true"]');
-      // With entries still to join above it, it stands higher than its place.
-      if (entry && (part.from > 0 || !wholeInView(entry))) entry.scrollIntoView?.({ block: "start" });
-    });
   });
 </script>
 
@@ -225,6 +218,7 @@
     <p class="tf-item-meta">{show === "steps" ? "No entry starts a step." : "No entry is a problem."}</p>
   {:else}
     <ol class="tf-tl-list" bind:this={list}>
+      {#if part.from > 0}<li aria-hidden="true" {@attach (node) => void (node.style.height = `${above}px`)}></li>{/if}
       {#each drawn as at (first + at)}
         {@const entry = entries[at]!}
         {@const when = entryClock(entry.at)}

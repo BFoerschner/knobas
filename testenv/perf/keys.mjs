@@ -15,7 +15,8 @@
 // transfer, which keeps the message. `adapter-form-letter` (spec #2870, #2878) types a letter into a field of a lane's
 // *Settings* form of 40 fields. `adapter-message-start`, `adapter-message-middle` and `adapter-message-end` (spec #2879,
 // #2886) type a letter at the start, the middle and the end of a 1 MB message in a waiting transfer's *Recover with
-// changes…* form, in the shared editor.
+// changes…* form, in the shared editor. `adapter-values-at-step` (spec #2857, #2868) presses `↑` and `↓` in *At a step* of
+// the transfer of 527 trace entries.
 //
 //   node testenv/perf/keys.mjs --app <url> --out <file.json> [--throttle 1,4] [--only a,b] [--repeat 5] [--attach <port>]
 //                              [--check budget.json --lines real]
@@ -36,7 +37,7 @@
 //   reads    every IPC call the key caused, with when it was sent and answered
 // The median over `--repeat` presses is the case's number; each press is set up again.
 import { writeFileSync, readFileSync } from "node:fs";
-import { attach, failedLine, isStalled, launch, runCase, sizeFrom, viewport, sleep } from "./cdp.mjs";
+import { attach, failedLine, isStalled, launch, runCase, sizeFrom, viewport, sleep, withParams } from "./cdp.mjs";
 import { longTransfer, pickValuesView } from "./long-transfer.mjs";
 import { looseDrawn } from "./loose-drawn.mjs";
 
@@ -639,13 +640,12 @@ const CASES = [
 const picked = CASES.filter((x) => !only || only.some((w) => x.name.includes(w)));
 
 async function fresh(everything, params = null) {
-  const url = params === null ? app : app.replace(/(?=#|$)/, `&${params}`);
   const blank = c.once("Page.loadEventFired");
   await c.send("Page.navigate", { url: "about:blank" });
   await blank;
   await c.send("Storage.clearDataForOrigin", { origin: new URL(app).origin, storageTypes: "local_storage" });
   const loaded = c.once("Page.loadEventFired");
-  await c.send("Page.navigate", { url });
+  await c.send("Page.navigate", { url: withParams(app, params) });
   await loaded;
   // Nothing kept from the run before (the answer cache warms the reads it last made from `localStorage`, cleared above).
   await js(`try { localStorage.setItem("knobas.launcher.scope", ${JSON.stringify(everything ? "everything" : "titles")}); } catch {} 1`);
