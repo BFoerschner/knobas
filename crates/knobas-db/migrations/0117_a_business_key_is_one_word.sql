@@ -47,7 +47,12 @@
 --   '4eb1a580-25'`, the last token's both a prefix while it is typed. A
 --   text the parser reads as the token itself everywhere, or holding a
 --   quote or `or`, is `websearch_to_tsquery` of it whole, as before. A
---   token left out (`-word`) is left out as before.
+--   token left out (`-word`) is left out as before. A text of two tokens
+--   and more, none left out, is also the whole text as one lexeme, so a
+--   value with a space (`smith, john`) is found pasted and begun.
+-- * **`sync.title_keys`** (`0114`): a comma ends a value only where what
+--   follows it starts a pair, so a value may hold one (the spec's early
+--   review); `0114`'s rewrite of the first-letter rows runs again.
 --
 -- ## The rewrite, behind the app
 --
@@ -70,6 +75,47 @@
 -- A write of an item whose title holds keys splits the title's last part,
 -- and reads the body once for each value and once more where it says one.
 -- An item without keys is written as before. Numbers are in the PR.
+
+-- `0114`'s keys, with a comma ending a value only where what follows it
+-- starts a pair (`name:` and a space or the end): `customer: Smith, John,
+-- ref: K-1` holds the values `smith, john` and `k-1`. `0114` split the part
+-- at every comma, so a value holding one left a piece that was no pair,
+-- and the whole part was no keys: whether a value was one word hung on its
+-- shape (the spec's early review). The first piece must start a pair.
+create or replace function sync.title_keys(title text, out vals text[], out bare text)
+language sql immutable parallel safe as $fn$
+  with t as (
+    select coalesce(title, '') as title,
+           split_part(coalesce(title, ''), ' · ', -1) as tail
+  ), x as (
+    select t.title, t.tail, x.ord, x.piece,
+           x.piece ~ '^\s*[^\s:]+:(\s|$)' as starts
+      from t, regexp_split_to_table(t.tail, ',') with ordinality as x(piece, ord)
+     where strpos(t.title, ' · ') > 0
+  ), g as (
+    select x.title, x.tail, x.ord, x.piece,
+           count(*) filter (where x.starts) over (order by x.ord) as pair
+      from x
+  ), p as (
+    select min(g.title) as title, min(g.tail) as tail, g.pair,
+           regexp_match(string_agg(g.piece, ',' order by g.ord),
+                        '^\s*([^\s:]+):(?:\s+(.*?))?\s*$') as m
+      from g
+     group by g.pair
+  )
+  select case when count(*) > 0 and bool_and(p.pair > 0 and p.m is not null) then
+              coalesce(array_agg(distinct lower(btrim(p.m[2])))
+                         filter (where nullif(btrim(p.m[2]), '') is not null), '{}') end,
+         case when count(*) > 0 and bool_and(p.pair > 0 and p.m is not null) then
+              left(min(p.title), length(min(p.title)) - length(min(p.tail)))
+              || string_agg(p.m[1] || ':', ', ' order by p.pair) end
+    from p
+$fn$;
+
+-- The first-letter rows of an item whose value holds a comma were written
+-- as words: `0114`'s rewrite passes over the items again, behind the app.
+-- A mirror that holds nothing keeps its mark.
+delete from sync.item_initial_keys_whole where exists (select from sync.item);
 
 -- A run of values as lexemes, at positions 1 to n, in the order given: a
 -- tsvector holds a lexeme's weight on its positions, and one without would
@@ -227,6 +273,8 @@ create function sync.typed_query(raw text, prefix_last boolean) returns tsquery
 language plpgsql immutable parallel safe as $fn$
 declare
   tokens text[] := regexp_split_to_array(btrim(coalesce(raw, '')), '\s+');
+  plain boolean := strpos(coalesce(raw, ''), '"') = 0
+                   and not exists (select from unnest(tokens) t where lower(t) = 'or');
   token text;
   q tsquery;
   lexeme text;
@@ -236,9 +284,10 @@ declare
   part text;
   parts text[] := '{}';
   at integer;
+  typed tsquery;
+  whole text;
 begin
-  if strpos(coalesce(raw, ''), '"') = 0
-     and not exists (select from unnest(tokens) t where lower(t) = 'or') then
+  if plain then
     foreach token in array tokens loop
       -- A token of stop words or signs alone adds nothing, as in the whole
       -- text; asked of `to_tsvector` first, which says no notice for it.
@@ -257,18 +306,31 @@ begin
   end if;
   if not any_alone then
     q := websearch_to_tsquery('english', coalesce(raw, ''));
-    return case when prefix_last then sync.prefixed(q) else q end;
+    typed := case when prefix_last then sync.prefixed(q) else q end;
+  else
+    for at in 1 .. cardinality(words) loop
+      part := words[at];
+      lexeme := alone[at];
+      if prefix_last and at = cardinality(words) then
+        part := sync.prefixed(part::tsquery)::text;
+        lexeme := lexeme || ':*';
+      end if;
+      parts := parts || case when lexeme is null then '(' || part || ')'
+                             else '(' || part || ' | ' || lexeme || ')' end;
+    end loop;
+    typed := array_to_string(parts, ' & ')::tsquery;
   end if;
-  for at in 1 .. cardinality(words) loop
-    part := words[at];
-    lexeme := alone[at];
-    if prefix_last and at = cardinality(words) then
-      part := sync.prefixed(part::tsquery)::text;
-      lexeme := lexeme || ':*';
-    end if;
-    parts := parts || case when lexeme is null then '(' || part || ')'
-                           else '(' || part || ' | ' || lexeme || ')' end;
-  end loop;
-  return array_to_string(parts, ' & ')::tsquery;
+  -- Words with spaces between them are also one value whole, begun or
+  -- pasted (`customer: ACME Corp`), where none is left out. Stop words
+  -- alone stay nothing, as before.
+  if plain and typed is not null and typed::text <> '' and cardinality(tokens) > 1
+     and not exists (select from unnest(tokens) t where left(t, 1) = '-')
+     and octet_length(raw) < 2047 then
+    whole := '''' || replace(replace(lower(array_to_string(tokens, ' ')), '\', '\\'),
+                             '''', '''''') || ''''
+             || case when prefix_last then ':*' else '' end;
+    typed := typed || whole::tsquery;
+  end if;
+  return typed;
 end
 $fn$;

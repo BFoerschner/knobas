@@ -262,6 +262,57 @@ async fn a_business_key_is_one_word_of_the_text_and_the_picker() {
     }
 }
 
+/// **A value may hold a comma** (the spec's early review, in #3063's
+/// bundle): a comma ends a value only where what follows it starts a pair,
+/// so `customer: Smith, John` is one value, whatever its shape. Found
+/// pasted and by its start, its words typed apart or together, and not by a
+/// piece inside it, in the first-letter index, the text and the picker.
+#[tokio::test]
+async fn a_value_may_hold_a_comma() {
+    let pool = pool().await;
+    let s = source("comma");
+    let process = item(
+        &pool,
+        &s,
+        "process",
+        "P-1",
+        "settle payout · customer: Smith, John, ref: K-1",
+        "",
+        at(5),
+    )
+    .await;
+    let rows = initials(&pool, &process).await;
+    assert!(rows.contains("smith, john"), "{rows:?}");
+    assert!(!rows.contains("joh"), "{rows:?}");
+    let picker = knobas_search::picker::Picker::default();
+    picker.reload(&pool).await.unwrap();
+    let searchers = [
+        ("no picker", Searcher::new(pool.clone())),
+        ("picker", Searcher::new(pool.clone()).with_picker(picker)),
+    ];
+    for (name, searcher) in &searchers {
+        for raw in ["Smith, John", "smith, jo", "smith,", "Smi", "smith", "k-1"] {
+            for titles in [false, true] {
+                let answer = searcher.search(query(&s, raw, titles)).await.unwrap();
+                assert_eq!(
+                    hits(&answer, "process"),
+                    std::slice::from_ref(&process),
+                    "{raw:?}, titles: {titles}, {name}"
+                );
+            }
+        }
+        for raw in ["john", "jo"] {
+            for titles in [false, true] {
+                let answer = searcher.search(query(&s, raw, titles)).await.unwrap();
+                assert!(
+                    hits(&answer, "process").is_empty(),
+                    "{raw:?}, titles: {titles}, {name}"
+                );
+            }
+        }
+    }
+}
+
 /// **A title's business key value is one row whole and its first
 /// characters, never a piece inside it.** Its other words' first characters
 /// are written as before, the keys' names included. A last part after ` · `

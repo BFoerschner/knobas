@@ -1,6 +1,8 @@
-//! A title's business keys, read as `sync.title_keys` reads them (migration
-//! `0114`): the `name: value` pairs after a title's last ` · `, every piece
-//! of that part a pair, or none of it keys (#3052, #3063).
+//! A title's business keys, read as `sync.title_keys` reads them (migrations
+//! `0114` and `0117`): the `name: value` pairs after a title's last ` · `,
+//! the part starting with one, or none of it keys (#3052, #3063). A comma
+//! ends a value only where what follows it starts a pair (`name:` and a
+//! space or the end), so a value may hold one (`customer: Smith, John`).
 //!
 //! The picker reads a name with its values taken out, and each value as one
 //! word found only from its start (Björn's ruling of 2026-12-18, a
@@ -17,19 +19,29 @@ pub(crate) struct TitleKeys {
     pub values: Vec<String>,
 }
 
-/// `title`'s business keys, or `None` where its last part after ` · ` is
-/// not pairs, every piece of it, or no pair has a value.
+/// `title`'s business keys, or `None` where its last part after ` · ` does
+/// not start with a pair, or no pair has a value.
 pub(crate) fn title_keys(title: &str) -> Option<TitleKeys> {
     let (head, tail) = title.rsplit_once(" · ")?;
-    let mut names: Vec<&str> = Vec::new();
-    let mut values: Vec<String> = Vec::new();
+    let mut pairs: Vec<(&str, String)> = Vec::new();
     for piece in tail.split(',') {
-        let (name, value) = pair(piece)?;
-        names.push(name);
-        if !value.is_empty() {
-            values.push(value.to_lowercase());
+        match pair(piece) {
+            Some((name, after)) => pairs.push((name, after.to_owned())),
+            // Not a pair's start: the value before goes on past its comma.
+            None => {
+                let (_, value) = pairs.last_mut()?;
+                value.push(',');
+                value.push_str(piece);
+            }
         }
     }
+    let names: Vec<&str> = pairs.iter().map(|(name, _)| *name).collect();
+    let mut values: Vec<String> = pairs
+        .iter()
+        .map(|(_, value)| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(str::to_lowercase)
+        .collect();
     values.sort_unstable();
     values.dedup();
     if values.is_empty() {
@@ -48,8 +60,8 @@ pub(crate) fn title_keys(title: &str) -> Option<TitleKeys> {
     Some(TitleKeys { bare, values })
 }
 
-/// One piece as `^\s*([^\s:]+):(?:\s+(.*?))?\s*$` reads it: its name and its
-/// value, trimmed, empty where it has none.
+/// A piece that starts a pair, as `^\s*[^\s:]+:(\s|$)` reads it: its name,
+/// and what follows the colon, the value's start.
 fn pair(piece: &str) -> Option<(&str, &str)> {
     let piece = piece.trim_start();
     let end = piece
@@ -57,15 +69,8 @@ fn pair(piece: &str) -> Option<(&str, &str)> {
         .unwrap_or(piece.len());
     let (name, rest) = piece.split_at(end);
     let after = rest.strip_prefix(':')?;
-    if name.is_empty() {
-        return None;
-    }
-    if after.trim().is_empty() {
-        return Some((name, ""));
-    }
-    after
-        .starts_with(char::is_whitespace)
-        .then(|| (name, after.trim()))
+    (!name.is_empty() && (after.is_empty() || after.starts_with(char::is_whitespace)))
+        .then_some((name, after))
 }
 
 #[cfg(test)]
@@ -106,11 +111,24 @@ mod tests {
             keys("a · b · at: 12:30"),
             Some(("a · b · at:".to_owned(), vec!["12:30"]))
         );
-        // One piece that is no pair: none of the part is keys.
+        // A part that does not start with a pair is no keys.
         assert_eq!(keys("Payout · new scheduler, owner: annabel"), None);
         assert_eq!(keys("Payout · owner:annabel"), None);
-        assert_eq!(keys("Payout · owner: annabel,"), None);
         assert_eq!(keys("Payout · : annabel"), None);
+        // A comma ends a value only before a pair's start (the spec's early
+        // review): a value may hold one, whatever its shape.
+        assert_eq!(
+            keys("a · customer: Smith, John, ref: K-1"),
+            Some(("a · customer:, ref:".to_owned(), vec!["k-1", "smith, john"]))
+        );
+        assert_eq!(
+            keys("Payout · owner: annabel,"),
+            Some(("Payout · owner:".to_owned(), vec!["annabel,"]))
+        );
+        assert_eq!(
+            keys("x · note: a,b:c, at: 1"),
+            Some(("x · note:, at:".to_owned(), vec!["1", "a,b:c"]))
+        );
         // Pairs without a value are keys of no value.
         assert_eq!(keys("Payout · owner: , retries:"), None);
         assert_eq!(keys("Payout owner: annabel"), None);

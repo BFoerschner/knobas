@@ -99,6 +99,10 @@ pub struct Typed {
     atoms: Vec<Atom>,
     /// The letters of the words not left out.
     letters: usize,
+    /// Two words and more, none left out or marked, lower case and joined
+    /// by a space: what a business key's value with a space in it begins
+    /// (`customer: Smith, John`, #3063).
+    joined: Option<String>,
 }
 
 /// A token shaped like a key: a ticket's (`PAY-231`), a `#` and digits, or
@@ -174,7 +178,22 @@ impl Typed {
             .filter(|atom| !atom.negated)
             .map(Atom::letters)
             .sum();
-        (letters > 0).then_some(Self { atoms, letters })
+        let joined = (atoms.len() > 1
+            && atoms
+                .iter()
+                .all(|atom| !atom.negated && matches!(atom.how, How::Fuzzy | How::Substring)))
+        .then(|| {
+            atoms
+                .iter()
+                .map(|atom| atom.lowered.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        (letters > 0).then_some(Self {
+            atoms,
+            letters,
+            joined,
+        })
     }
 
     /// The letters typed, the words left out not counted.
@@ -241,6 +260,14 @@ impl Typed {
     fn value_fit<V: AsRef<str>>(&self, bare: &str, values: &[V]) -> Option<u16> {
         if values.is_empty() || self.leaves_out(values) {
             return None;
+        }
+        // The words typed together begin one value: a value with a space.
+        if let Some(joined) = &self.joined
+            && values
+                .iter()
+                .any(|value| value.as_ref().starts_with(joined.as_str()))
+        {
+            return Some(u16::try_from(16 * (self.letters + 1)).unwrap_or(u16::MAX));
         }
         let config = Config::default();
         let mut score: u16 = 0;
@@ -1969,6 +1996,11 @@ mod tests {
         assert_eq!(picked("4eb1a580-2"), ["x:1"]);
         assert_eq!(picked("itokeb"), ["x:1", "x:2"]);
         assert_eq!(picked("itokeb ord_2024"), ["x:1"]);
+        let held = Picker::holding(&[("y:1", "process", "y", "a · customer: Smith, John, ref: K-1")]);
+        let picked = |text: &str| held.pick(text, &Limits::default()).ids();
+        assert_eq!(picked("Smith, John"), ["y:1"]);
+        assert_eq!(picked("smith, jo"), ["y:1"]);
+        assert!(picked("john").is_empty(), "a piece inside a value");
         assert!(picked("4ebla580").is_empty(), "no typo in a value");
     }
 
