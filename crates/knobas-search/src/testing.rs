@@ -568,7 +568,9 @@ pub async fn dirty_the_pending_list(pool: &PgPool, rows: i64) -> Result<(), Sear
     .await?;
     // The half of `prepare` that is *not* the vacuum, so the planner is honest
     // and the only difference left is the pending list.
-    sqlx::query("analyze sync.item").execute(pool).await?;
+    sqlx::query("analyze sync.item, sync.item_search, sync.item_initial")
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

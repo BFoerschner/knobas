@@ -27,9 +27,9 @@
 //!
 //! # Take it on a machine that is doing nothing else
 //!
-//! Every assertion in this file but one is wall-clock against a fixed budget.
-//! [`the_match_set_is_not_joined_row_by_row`] counts buffers, which load does
-//! not change. On a machine carrying another agent's
+//! Every budget in this file is wall-clock. Load changes none of what
+//! [`the_match_set_is_not_joined_row_by_row`] counts, buffers and rows, and all
+//! of the rest. On a machine carrying another agent's
 //! `just check` this file fails on cases that have never been near the budget:
 //! `browse, no text` was measured at 27 ms and at **429 ms** on the same tree
 //! within an hour of each other on 2026-09-08, and the rail curve came back
@@ -897,8 +897,8 @@ async fn the_artifact_this_harness_is_built_to_avoid() {
 /// What each branch of [`corpus::ALL`] is called in the report below, in the
 /// launcher's own order.
 ///
-/// Positional, and checked against the corpora it is zipped with. A
-/// fifth corpus added to the launcher with no fixture behind it should stop the
+/// Positional, and checked against the corpora it is zipped with. A further
+/// corpus added to the launcher with no fixture behind it should stop the
 /// plan pin rather than arrive silently as a branch nobody named. The *order* is
 /// the report's and nothing else's: a reordered `corpus::ALL` would print the
 /// wrong names beside the right numbers, and every assertion below is per branch
@@ -910,11 +910,9 @@ const BRANCHES: [&str; 8] = [
 /// Every branch the launcher unions holds rows, read through the crate's own
 /// builder -- and how many of them the pinned query matches, printed.
 ///
-/// **The line between widening a plan pin and appearing to.** The pin below is
-/// on a plan, and a plan over an empty relation is not a plan the planner had
-/// to choose: passing `corpus::ALL` over a fixture that seeds only the mirror
-/// would be the same one-corpus statement under a wider name, which is the
-/// outcome #541 was filed to prevent rather than to produce.
+/// The pin below counts what a search over all of them reads, and over an empty
+/// relation the planner has nothing to choose: a fixture that seeded only the
+/// mirror would measure a one-corpus search under a wider name (#541).
 ///
 /// Browse mode through `sql::search_sql`, one corpus at a time, and **not** a
 /// `select count(*)` per table: a count written here would be a second spelling
@@ -929,8 +927,8 @@ const BRANCHES: [&str; 8] = [
 /// difference between them is the one thing about this fixture a reader has to
 /// know. The estate's assets and routes hold rows and match **nothing** of
 /// `text`: `testing::seed_estate` carries none of the mirror's markers, so what
-/// those two branches contribute to the plan below is a scan the planner has to
-/// cost and statistics it has to read, and no rows in the match set.
+/// those two branches add to the pin below is a scan the planner has to cost and
+/// statistics it has to read, and no rows in the answer.
 ///
 /// That is the honest state of the fixture rather than a thing to infer from
 /// its absence, so the number is printed beside the row count and a zero is
@@ -947,8 +945,8 @@ async fn assert_every_branch_has_rows(
         corpora.len(),
         BRANCHES.len(),
         "the launcher unions {} corpora and this fixture names {}: a corpus was \
-         added without a seed behind it, and the pin below would take its plan \
-         over an empty relation",
+         added without a seed behind it, and the pin below would search an \
+         empty relation",
         corpora.len(),
         BRANCHES.len()
     );
@@ -958,9 +956,8 @@ async fn assert_every_branch_has_rows(
         println!("branch {name:<7} {rows:>7} rows, {matching:>7} matching {text:?}");
         assert!(
             rows > 0,
-            "the {name} branch reached no rows, so the plan below would be taken \
-             over a relation the planner has nothing to do in -- `corpus::ALL` \
-             over an empty corpus is the one-corpus pin this test stopped being"
+            "the {name} branch reached no rows, so the pin below would search a \
+             relation the planner has nothing to choose in"
         );
     }
 }
@@ -999,9 +996,10 @@ async fn branch_total(pool: &sqlx::PgPool, branch: &corpus::Corpus, text: Option
 ///
 /// * **The launcher** counts the rows that hold the word, no further than
 ///   [`sql::RANKED_WHOLE`], and answers a broader word from its names and each
-///   kind's newest rows. Its buffers do not grow with the word: 6,513 here, for
-///   80,000 rows. With the withdrawn entities asked by key it was 18,517, six
-///   for each row it counted.
+///   kind's newest rows: 6,513 buffers here, for 80,000 rows. With the
+///   withdrawn entities asked by key it was 18,517, six for each of the 2,001
+///   rows it counted. The bound stands between the two, so a probe of three
+///   buffers for each of them fails.
 /// * **The Docs search** ranks every match, off `sync.item_search` alone, its
 ///   withdrawn entities read once as a set: 8,082 buffers for 20,000 pages,
 ///   most of them the table's own 7,139. By key it was 128,080, and joined to
@@ -1073,14 +1071,16 @@ async fn the_match_set_is_not_joined_row_by_row() {
     let matches = i64::from(pages.expect("a query with a word").total);
     assert_eq!(matches, 20_000, "one seeded row in five is a page");
 
-    let most = found.groups.iter().map(|group| group.total).max();
+    // Of the mirror's kinds, not the notes: they alone would fill a group.
+    let tickets = found.groups.iter().find(|group| group.kind == "ticket");
+    let counted = tickets.map(|group| group.total);
     println!("buffers: the launcher {launcher}, the Docs search {docs}");
-    println!("the launcher counted {most:?} rows of a kind at most");
-    assert!(
-        most.is_some_and(|total| (1..=10).contains(&total)),
-        "the launcher counted {most:?} rows of one kind: none is an empty \
-         answer, and more than the ten it draws is a word ranked over every row \
-         that holds it"
+    println!("the launcher counted {counted:?} tickets");
+    assert_eq!(
+        counted,
+        Some(10),
+        "20,000 tickets hold the word and the launcher draws ten: to count more \
+         is to have ranked every row that holds it"
     );
     assert!(
         launcher < 12_000,
@@ -1142,9 +1142,9 @@ async fn touched(one: &sqlx::PgPool) -> i64 {
 ///
 /// A named prepared statement is custom-planned for five executions and then
 /// may go generic -- and a generic plan cannot know the tsquery, so it
-/// mis-estimates and reverts to the per-row join above. This is the shape of
-/// bug that a test running a query three times cannot see: it appears on the
-/// **sixth** keystroke of a session.
+/// mis-estimates and looked each match's entity up by its key, 40,000 probes.
+/// This is the shape of bug that a test running a query three times cannot see:
+/// it appears on the **sixth** keystroke of a session.
 ///
 /// Measured before the fix, twenty consecutive searches for one word:
 /// 125, 123, 124, 123, 128, **185**, 187, 185, 196, 191, 230, 284, 257, 347,
