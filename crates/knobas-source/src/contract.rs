@@ -6810,6 +6810,7 @@ mod tests {
             Ok(Some(crate::page::PageRail {
                 rows: vec![row("all", crate::page::ViewState::new(), vec![settings])],
                 counts: Vec::new(),
+                unread: Vec::new(),
             }))
         }
 
