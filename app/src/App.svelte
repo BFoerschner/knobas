@@ -304,7 +304,7 @@
         if (disposed) off();
         else stops.push(off);
       });
-      // Static per build, and answers before the database is up.
+      // Answers before the database is up.
       void kindRegistry.load().catch((error: unknown) => console.error("knobas: the kind registry did not load", error));
 
       await lifecycle.start();

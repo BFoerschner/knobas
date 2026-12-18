@@ -81,7 +81,7 @@ pub use types::{
     ParentSuggestion, ParsedQuery, Prefix, ResultGroup, SearchFilters, SearchHit, SearchQuery,
     SearchResponse, Segment, SourceAnswer, SourceSuggestion,
 };
-pub use vocab::{KindCatalog, SourceVocab, Vocabulary};
+pub use vocab::{KindCatalog, SourceVocab, Vocabulary, identity};
 
 /// Longest raw query the launcher will parse.
 ///
@@ -260,11 +260,9 @@ pub struct Searcher {
 }
 
 impl Searcher {
-    /// A searcher with **derived** kind metadata.
-    ///
-    /// The honest default while nothing wires the adapter registry through
-    /// (open question **E-Q2**): a group is labelled from its kind id, which
-    /// is what a kind no compiled-in adapter declares needs anyway (spec §3a).
+    /// A searcher that has heard from no adapter: a group is labelled from
+    /// its kind id, as a kind no adapter declares is anyway (spec §3a).
+    /// [`Self::with_payload_paths`] gives it the adapters' words.
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
         Self {
@@ -433,7 +431,8 @@ impl Searcher {
     /// payloads -- their **templates**, since where a source keeps its parent
     /// is a property of the adapter kind and not of the instance (#277's
     /// reading, which `knobas_app::sources::paths` makes too). Their search
-    /// aliases too (#2654).
+    /// aliases too (#2654), and the words they declare for their kinds, which
+    /// a group and a `kind:` suggestion are labelled with (#2931).
     #[must_use]
     pub fn with_payload_paths(
         mut self,
@@ -464,10 +463,15 @@ impl Searcher {
                 )
             })
             .collect();
+        let mut kinds = Vec::new();
         self.payload_paths = templates
             .into_iter()
-            .map(|template| (template.adapter_kind, template.payload_paths))
+            .map(|template| {
+                kinds.extend(template.entity_kinds);
+                (template.adapter_kind, template.payload_paths)
+            })
             .collect();
+        self.kinds = KindCatalog::from_infos(kinds);
         self
     }
 

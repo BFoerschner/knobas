@@ -67,7 +67,7 @@
       return sourcesRead ? `no source matches ${token}` : "the sources have not been read yet";
     }
     if (key === "env" || key === "health") return "the estate arrives with assets";
-    if (key === "type" || key === "kind") return "no such kind, or no value yet";
+    if (key === "type" || key === "kind") return "no value yet";
     if (key === "updated") return "not a duration — try today, 7d, 2w";
     return "this filtered nothing";
   }

@@ -537,7 +537,7 @@ pub async fn filter_suggestions(
 ///
 /// **One function for both copies** (the deputy's ruling of 2026-10-12 on
 /// #627): `Searcher::declaring` keeps the templates in memory for the path
-/// line and coverage, and writes the same list to `sync.parent_declaration`,
+/// line, coverage and the words of each kind (#2931), and writes the same list to `sync.parent_declaration`,
 /// from which the database keeps `sync.item_parent` -- what `under:` reads.
 /// Bring-up calls this before the first sync, and every command calls it
 /// again, so the stored copy is always the running process's. A call that changes

@@ -162,17 +162,6 @@ fn comments_of(
         .collect()
 }
 
-/// The identity behind `@me`: the one place "who am I" lives
-/// (`knobas_search::Vocabulary`), as the inbox reads it.
-async fn identity(pool: &PgPool) -> Result<Vec<String>, IpcError> {
-    Ok(
-        knobas_search::Vocabulary::load(pool, knobas_search::KindCatalog::default())
-            .await
-            .map_err(IpcError::internal)?
-            .identity,
-    )
-}
-
 /// The thread of `entity_id`: its comments in the source's order, oldest
 /// first, as each adapter's declared list holds them (Jira's comment list is
 /// ordered by `created`, and the Jira adapter reads it so). Each comment carries the markup its
@@ -198,7 +187,10 @@ pub async fn thread(
     let source_id: String = row.get("source_id");
     let kind: String = row.get("kind");
     let declarations = crate::sources::paths::declared_paths(pool, registry).await?;
-    let me = identity(pool).await?;
+    // Who `@me` is, as the inbox reads it.
+    let me = knobas_search::identity(pool)
+        .await
+        .map_err(IpcError::internal)?;
     let comments = comments_of(&payload, declarations.get(&source_id, &kind), &me);
     Ok(Thread { comments, me })
 }
