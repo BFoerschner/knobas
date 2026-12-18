@@ -189,7 +189,7 @@ select 'bench:' || g,
          || case ($2::text[])[1 + (g % 5)]
               when 'ticket' then jsonb_build_object('fields', jsonb_build_object(
                 'status', jsonb_build_object('name',
-                  (array['Open', 'In Progress', 'In Review', 'Done'])[1 + (g / 5) % 4]),
+                  (array['Open', 'In Progress', 'In Review', 'Done'])[1 + (g / 20) % 4]),
                 'project', jsonb_build_object(
                   'key', (array['PAY', 'OPS', 'ENG'])[1 + (g / 5) % 3],
                   'name', (array['Payments', 'Operations', 'Engineering'])[1 + (g / 5) % 3])))
@@ -219,8 +219,8 @@ const AUTHORS: [&str; 3] = ["mara.lindqvist", "jonas.becker", "priya.nair"];
 ///
 /// **Each ticket's payload holds a status and a project and each page's a
 /// space** (#3110), at the paths Jira and Confluence declare them: four
-/// statuses, so `Open` is a quarter of the tickets, and three projects that are
-/// the spaces too. The database stores them only where the declarations say
+/// statuses, so `Open` is a quarter of the tickets and of the ones that hold
+/// each marker, and three projects that are the spaces too. The database stores them only where the declarations say
 /// where they are, so a searcher that declares nothing reads a mirror without
 /// them, as every reading before #3110 did.
 ///
@@ -587,7 +587,7 @@ pub async fn dirty_the_pending_list(pool: &PgPool, rows: i64) -> Result<(), Sear
     .await?;
     // The half of `prepare` that is *not* the vacuum, so the planner is honest
     // and the only difference left is the pending list.
-    sqlx::query("analyze sync.item, sync.item_search, sync.item_initial")
+    sqlx::query("analyze sync.item, sync.item_search, sync.item_initial, sync.item_field")
         .execute(pool)
         .await?;
     Ok(())

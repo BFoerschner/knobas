@@ -1236,8 +1236,8 @@ impl Searcher {
     /// `bounded` says the stored reads those statements take are whole
     /// (`corpus::Stored::whole`, and `Stored::authors` for a query with one)
     /// and a word's first characters are answered by names: where it is false,
-    /// and for a browse or a query that asks what the narrow relations do not
-    /// hold (a parent, a reach, a name glob, a ticket key),
+    /// and for a browse, a query that asks what the narrow relations do not hold
+    /// (a parent, a reach, a name glob) or one with a ticket key,
     /// [`sql::search_sql`] answers, planned for the query, as before.
     async fn rows_by_words(
         &self,

@@ -101,7 +101,9 @@
 ///
 /// The fields are the expressions the builder splices, not column names: each
 /// one is qualified with the alias [`Self::relation`] introduces, so a corpus
-/// can be a view, a join, or a table with a computed title.
+/// can be a view, a join, or a table with a computed title. A ticket key's
+/// ([`Self::fields`]) is the exception: it reads the row as `i`, which
+/// `crate::sql` joins beside a relation that calls it something else.
 pub struct Corpus {
     /// The `from` item, **including its alias** -- `"sync.live_item i"`.
     pub(crate) relation: &'static str,
@@ -454,6 +456,22 @@ macro_rules! walked_has {
     };
 }
 
+/// Whether the declarations name a path for `$field` of the row's source and kind,
+/// off `$paths`, the CTE that holds them: `fp` for a string, `lp` for a list
+/// ([`field_paths_ctes!`]). Asked before a payload is read: a row whose kind
+/// declares none is a miss without being opened (#3110).
+macro_rules! declares {
+    ($paths:literal, $field:literal) => {
+        concat!(
+            "(i.source_id, i.kind) in (select dp.source_id, dp.kind from ",
+            $paths,
+            " dp where dp.field = '",
+            $field,
+            "')"
+        )
+    };
+}
+
 /// Whether a row's stored string for `$field` is one of the values (`fd.v`),
 /// asked **as a set**: the stored rows that hold a value are read once a
 /// statement, through `item_field_value_idx` (migration `0078`), and each
@@ -494,9 +512,9 @@ macro_rules! stored_field_in {
             "' and su.paths = f.paths where f.field = '",
             $field,
             "' and lower(f.value) = any(fd.v)) \
-              when (i.source_id, i.kind) in (select fp.source_id, fp.kind from fp where fp.field = '",
-            $field,
-            "') then lower(",
+              when ",
+            declares!("fp", $field),
+            " then lower(",
             walked!($crate::corpus::field_of!($field)),
             ") = any(fd.v) end)"
         )
@@ -521,9 +539,9 @@ macro_rules! card_text_in {
               then i.entity_id in (select fc.entity_id from fcards fc where lower(fc.",
             $column,
             ") = any(fd.v)) \
-              when (i.source_id, i.kind) in (select fp.source_id, fp.kind from fp where fp.field = '",
-            $column,
-            "') then lower(",
+              when ",
+            declares!("fp", $column),
+            " then lower(",
             walked!($($walk)+),
             ") = any(fd.v) end)"
         )
@@ -548,9 +566,9 @@ macro_rules! card_list_has {
             ") as l(value) where ",
             $test,
             ")) \
-              when (i.source_id, i.kind) in (select lp.source_id, lp.kind from lp where lp.field = '",
-            $column,
-            "') then ",
+              when ",
+            declares!("lp", $column),
+            " then ",
             walked_has!($test, $($walk)+),
             " end)"
         )
@@ -646,8 +664,9 @@ pub(crate) const LIVE_ITEM_FIELDS: &[(crate::query::FieldKey, &str)] = {
             concat!(
                 "(case when i.entity_id in (select fc.entity_id from fcards fc) \
                   then i.entity_id in (select fc.entity_id from fcards fc where fc.sprint_active) \
-                  when (i.source_id, i.kind) in (select lp.source_id, lp.kind from lp \
-                                                  where lp.field = 'sprint_state') then ",
+                  when ",
+                declares!("lp", "sprint_state"),
+                " then ",
                 walked_has!("lower(l.value) = 'active'", list_of!("sprint_state")),
                 " end)"
             ),
@@ -771,8 +790,9 @@ pub(crate) const LIVE_ITEM_FIELDS_CARDED: &[(crate::query::FieldKey, &str)] = {
                 "(case when crd.entity_id is not null then crd.sprint_active else \
                   (case when i.entity_id in (select fc.entity_id from fcards fc) \
                   then i.entity_id in (select fc.entity_id from fcards fc where fc.sprint_active) \
-                  when (i.source_id, i.kind) in (select lp.source_id, lp.kind from lp \
-                                                  where lp.field = 'sprint_state') then ",
+                  when ",
+                declares!("lp", "sprint_state"),
+                " then ",
                 walked_has!("lower(l.value) = 'active'", list_of!("sprint_state")),
                 " end) end)"
             ),
@@ -1265,6 +1285,8 @@ pub const LIVE_ITEM_INITIAL: Corpus = Corpus {
 /// and no set built for the statement, as [`LIVE_ITEM_INITIAL`]'s is.
 pub const LIVE_ITEM_WALKED: Corpus = Corpus {
     scope: Some(knobas_core::live_by_key!("sx")),
+    // No walk is made with a ticket key (`crate::sql`'s `asks_narrowly`).
+    fields: &[],
     ..LIVE_ITEM_MATCH
 };
 

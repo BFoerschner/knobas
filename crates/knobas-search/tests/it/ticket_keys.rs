@@ -991,7 +991,10 @@ async fn every_key_answers_off_the_copy_what_it_answers_off_the_mirror() {
         "pr",
         "o/r#1",
         3,
-        serde_json::json!({ "state": "open" }),
+        serde_json::json!({
+            "state": "open", "merged": false,
+            "requested_reviewers": [{ "login": "mara.lindqvist" }],
+        }),
     )
     .await;
     of("gitea", "commit", "o/r@1", 4, serde_json::json!({})).await;
@@ -1029,13 +1032,18 @@ async fn every_key_answers_off_the_copy_what_it_answers_off_the_mirror() {
     }
     for statement in [
         // A word every row holds, and an author on every other one.
-        "update sync.item set body_text = 'the payout runs'",
+        "update sync.item set body_text = 'the payout runs quietly'",
         "update sync.item i set author = 'mara'
            from (select entity_id, row_number() over (order by entity_id) as n from sync.item) r
           where r.entity_id = i.entity_id and r.n % 2 = 0",
         "delete from sync.item_card where entity_id in ('jira:PAY-1', 'jira:OPS-7')",
         "update knobas.entity set deleted_at = now() where id = 'jira:PAY-4'",
         "update knobas.source_config set enabled = false where id = 'off'",
+        // What `has:` reads: a ticket another blocks, and one whose open pull
+        // request asks the user for a review.
+        "insert into knobas.link (from_id, to_id, relation, origin, created_by, confirmed_at)
+         values ('jira:PAY-2', 'jira:PAY-3', 'blocks', 'manual', 'user', now()),
+                ('gitea:o/r#1', 'jira:PAY-2', 'related', 'manual', 'user', now())",
     ] {
         sqlx::query(statement).execute(&pool).await.unwrap();
     }
@@ -1060,7 +1068,6 @@ async fn every_key_answers_off_the_copy_what_it_answers_off_the_mirror() {
     }
     let never = Searcher::new(pool.clone()).with_payload_paths(elsewhere);
 
-    let mut found = std::collections::BTreeSet::new();
     for (declared, searcher) in [("stored", &stored), ("never stored", &never)] {
         for raw in KEYED {
             let (copy, narrowly) = keyed(&pool, searcher, &LIVE_ITEM_FILLED, raw).await;
@@ -1069,9 +1076,7 @@ async fn every_key_answers_off_the_copy_what_it_answers_off_the_mirror() {
             assert_eq!(copy, joined, "{declared}: {raw}, the mirror joined");
             let (probed, _) = keyed(&pool, searcher, &LIVE_ITEM_PROBED, raw).await;
             assert_eq!(copy, probed, "{declared}: {raw}, row by row");
-            if !copy.is_empty() {
-                found.insert(*raw);
-            }
+            assert!(!copy.is_empty(), "{declared}: {raw} finds something");
             let ids: Vec<&str> = copy
                 .iter()
                 .flat_map(|(_, _, hits)| hits.iter().map(|(id, _)| id.as_str()))
@@ -1080,17 +1085,25 @@ async fn every_key_answers_off_the_copy_what_it_answers_off_the_mirror() {
                 assert!(!ids.contains(&gone), "{raw} answered {gone}");
             }
         }
-        for raw in ["has:blocker", "-has:blocker", "has:review-for-me"] {
+        for (raw, ticket) in [
+            ("has:blocker", Some("jira:PAY-3")),
+            ("has:review-for-me", Some("jira:PAY-2")),
+            ("-has:blocker", None),
+            ("has:blocker has:review-for-me", None),
+        ] {
             let (copy, _) = keyed(&pool, searcher, &LIVE_ITEM_FILLED, raw).await;
             let (joined, _) = keyed(&pool, searcher, &LIVE_ITEM, raw).await;
             assert_eq!(copy, joined, "{declared}: {raw}");
+            let ids: Vec<&str> = copy
+                .iter()
+                .flat_map(|(_, _, hits)| hits.iter().map(|(id, _)| id.as_str()))
+                .collect();
+            match ticket {
+                Some(ticket) => assert_eq!(ids, [ticket], "{declared}: {raw}"),
+                None => assert!(!ids.is_empty(), "{declared}: {raw}"),
+            }
         }
     }
-    assert_eq!(
-        found.len(),
-        KEYED.len(),
-        "every key finds something: {found:?}"
-    );
 
     // A negation keeps a row whose kind declares no such field, a miss.
     let (kept, _) = keyed(&pool, &stored, &LIVE_ITEM_FILLED, "-status:done").await;
@@ -1118,6 +1131,8 @@ async fn every_key_answers_off_the_copy_what_it_answers_off_the_mirror() {
     assert_eq!(pages("payout", Some(("wiki", "PAY"))).await, ["wiki:p1"]);
     assert_eq!(pages("payout", Some(("wiki", "NONE"))).await, [""; 0]);
     assert_eq!(pages("p", Some(("wiki", "PAY"))).await, ["wiki:p1"]);
+    // A letter no page's name holds is asked of the bodies.
+    assert_eq!(pages("q", Some(("wiki", "PAY"))).await, ["wiki:p1"]);
     assert_eq!(
         pages("space:OPS payout", Some(("wiki", "PAY"))).await,
         ["wiki:p2"],

@@ -477,7 +477,7 @@ const BY_MARA: &[&str] = &[
     "by:mara p",
     "by:mara",
     "by:nobody payout",
-    // Beside what the copy does not hold, the mirror's own row still.
+    // Beside a filter of another kind, the mirror's own row's or a key's.
     "by:mara name:*payout* payout",
     "by:mara status:open payout",
     "by:mara -status:open payout",

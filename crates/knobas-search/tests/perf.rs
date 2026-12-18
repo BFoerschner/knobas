@@ -82,7 +82,8 @@
 //! (#541, #3062), so it now counts what the app's own searches touch.
 //!
 //! **One database, so what a test seeds the later ones inherit.**
-//! `knobas_db::test_util` gives this *binary* one database and libtest runs the
+//! `knobas_db::test_util` gives this *binary* one database (two tests take one
+//! of their own) and libtest runs the
 //! tests in name order, which puts the two budget gates and the estate test
 //! before the plan pin and
 //! [`the_plan_does_not_decay_after_the_fifth_execution`] after it. So the
@@ -1090,7 +1091,9 @@ async fn a_word_with_a_key_is_matched_in_the_search_copy() {
     assert!(over.is_empty(), "read past what the copy holds: {over:#?}");
 }
 
-/// A key no source declares opens no row (#3110): `status:` over a mirror whose
+/// A key no source declares opens no row (#3110): reading the word's 5,000 rows
+/// in the copy is about 10,000 buffers, as `in:jira payout` is, and a probe of
+/// `sync.item` for each would be 20,000 more: `status:` over a mirror whose
 /// declarations were never stored read every row of the word in `sync.item`, to
 /// find no path to read there.
 #[tokio::test]

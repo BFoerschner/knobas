@@ -182,9 +182,10 @@ pub fn search_sql(
 
 /// Whether a query asks only what the mirror's narrow relations hold
 /// (`sync.item_search`, `sync.item_initial`): the words, the scope, and the
-/// authors, sources, kinds and dates. A parent, a reach, a name glob or a
-/// ticket key reads the mirror's own row, and such a query is built by
-/// [`search_sql`] alone. An author is asked of a mirror whose copies all hold
+/// authors, sources, kinds and dates. A parent, a reach or a name glob reads the
+/// mirror's own row. A ticket key is matched in the copy ([`matched_narrowly`])
+/// and ranked whole all the same, planned for the query. Such a query is built
+/// by [`search_sql`] alone. An author is asked of a mirror whose copies all hold
 /// theirs (`crate::corpus::Stored::authors`), which is the caller's to know.
 fn asks_narrowly(filters: &EffectiveFilters) -> bool {
     !(filters.filters_by_under()
@@ -1998,6 +1999,7 @@ fn walk_probe(corpus: &Corpus, bound: &BoundFilters) -> String {
     if bound.fields.is_empty() || corpus.fields.is_empty() {
         String::new()
     } else {
+        // Every other relation a key is asked of names its mirror row `i`.
         let row = if corpus.entity_id == "i.entity_id" {
             String::new()
         } else {
@@ -3712,8 +3714,8 @@ mod tests {
             built.sql
         );
 
-        // An author, a parent, a reach, a name glob or a ticket key reads the
-        // mirror's own row, which the stored characters are not.
+        // An author, a parent, a reach, a name glob or a ticket key asks what
+        // the stored characters do not hold.
         use crate::query::{FieldFilter, FieldKey};
         let plain = EffectiveFilters::default();
         for asked in [
@@ -3968,8 +3970,8 @@ mod tests {
         assert!(!joined.matches_narrowly());
         assert!(joined.sql.contains("i.author = any("), "{}", joined.sql);
 
-        // A parent, a reach, a name glob or a ticket key reads the mirror's
-        // own row.
+        // A parent, a reach and a name glob read the mirror's own row, and a
+        // ticket key is ranked whole: none is counted and bounded.
         use crate::query::{FieldFilter, FieldKey};
         let plain = EffectiveFilters::default();
         for asked in [
