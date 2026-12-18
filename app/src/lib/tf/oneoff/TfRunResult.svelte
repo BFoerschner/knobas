@@ -18,7 +18,6 @@
     bytes,
     name,
     bytesSize,
-    room = ".tf-oo-stage",
     frame = (doc: string) => folderRenderFrame(doc),
   }: {
     kind: OneOffResultKind;
@@ -26,7 +25,6 @@
     bytes: () => Promise<Uint8Array>;
     name: string;
     bytesSize: number;
-    room?: string;
     frame?: (document: string) => Promise<string>;
   } = $props();
 
@@ -67,7 +65,7 @@
 {:else if kind.kind === "image"}
   <div class="tf-oo-image">{#if url !== null}<img src={url} alt="{name}, what the command made" />{/if}</div>
 {:else if kind.kind === "page"}
-  <div class="tf-oo-page"><TfHtmlPage html={text} title="{name}, drawn without its scripts" {frame} {room} /></div>
+  <div class="tf-oo-page"><TfHtmlPage html={text} title="{name}, drawn without its scripts" {frame} /></div>
 {:else if kind.kind === "bytes"}
   <div class="tf-oo-lines"><TfLines text={hexDump(read)} path="out.txt" {render} find="overlay" /></div>
 {:else}

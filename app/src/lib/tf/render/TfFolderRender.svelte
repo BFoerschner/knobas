@@ -271,7 +271,7 @@
             <span class="tf-pdf-zoom">{zoom === null ? "Fit" : `${Math.round(zoom * 100)}%`}</span>
             <button type="button" class="tf-iconbtn tf-sm" aria-label="Zoom in" title="Zoom in" onclick={() => step(1, fitted())}>+</button>
           </div>
-          <div class="tf-frender-img" class:tf-fit={zoom === null} {@attach fitRoom(".tf-frender")}>
+          <div class="tf-frender-img" class:tf-fit={zoom === null} {@attach fitRoom()}>
             <img
               bind:this={img}
               src={shown.image}
@@ -280,7 +280,7 @@
             />
           </div>
         {:else if drawn.kind.kind === "html" && shown.html !== undefined}
-          <TfHtmlPage html={shown.html} title="{renderer.name}'s page" frame={(doc) => ports.frame(doc)} room=".tf-frender" {bridge} extra="tf-frender-frame" />
+          <TfHtmlPage html={shown.html} title="{renderer.name}'s page" frame={(doc) => ports.frame(doc)} {bridge} />
         {:else if drawn.kind.kind === "markdown" && shown.text !== undefined}
           <div class="tf-rendered"><TfMarkdown text={shown.text} base={folder} {fileLink} {render} /></div>
         {:else if drawn.kind.kind === "text" && shown.text !== undefined}

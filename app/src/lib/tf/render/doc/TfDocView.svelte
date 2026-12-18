@@ -2,7 +2,7 @@
   **The XML view** (`docs/decisions/2026-11-23-an-xml-file-is-read-as-a-document.md`): an XML file drawn as a document.
   Its own lines, as Source draws them, in the explorers' pane, with what a document has that text has not.
 
-  - **The pane** fits the window, as the API explorer's does: the rail (the head, *Findings* and *Results*, the keys),
+  - **The pane** is as tall as the document, up to the room it stands in (#3005): the rail (the head, *Findings* and *Results*, the keys),
     the document (the way down and *Levels*, the query, the lines), and from 1,480 px the element picked.
   - **The first frame is the file's lines**, drawn from the text at hand with every column held: the caret's column
     beside the number, the line's end, the rail's head. The outline is read in the document worker
@@ -24,8 +24,9 @@
   import { columnAt } from "../../code/selected-lines";
   import TfSideEdge from "../../TfSideEdge.svelte";
   import { sideWidth } from "../../side-width.svelte";
-  import { zen } from "../../zen.svelte";
-  import { columnsSeen, paneHeight } from "../explorer/layout";
+  import { fitRoom } from "../../../render/frame-room";
+  import { fixedRow } from "../../fonts.svelte";
+  import { columnsSeen } from "../explorer/layout";
   import TfDocRail from "./TfDocRail.svelte";
   import TfDocPicked from "./TfDocPicked.svelte";
   import TfDocQuery from "./TfDocQuery.svelte";
@@ -441,63 +442,61 @@
     return root !== null && entryFor(path, root) !== null;
   });
 
-  /** The longest line as drawn, in characters: every row is as wide, so a line's end holds to the pane's edge. */
-  const longest = $derived.by(() => {
+  /** The lines drawn, and the longest of them in characters: every row is as wide, so a line's end holds to the edge. */
+  const drawnAs = $derived.by(() => {
     const drawn = shownText ?? "";
-    let most = 0;
+    let longest = 0;
+    let lines = 1;
     let from = 0;
     for (let i = drawn.indexOf("\n"); ; i = drawn.indexOf("\n", i + 1)) {
       const len = (i === -1 ? drawn.length : i) - from;
-      if (len > most) most = len;
+      if (len > longest) longest = len;
       if (i === -1) break;
       from = i + 1;
+      lines += 1;
     }
-    return Math.min(most, CLIP.keep + 16);
+    // A last line end closes a line and opens none.
+    return { longest: Math.min(longest, CLIP.keep + 16), lines: lines > 1 && drawn.endsWith("\n") ? lines - 1 : lines };
   });
+  /** The query is XPath; the JSON view asks with jq, where a session can be opened (section 26). */
+  const asks = $derived(!inline && (kind === "xml" || jq !== null));
 
-  // ---- The pane: its height set once at mount and on resize, its columns by the file view's width ----
+  /**
+   * What the box holds above and under its rows: the way down's bar (32 px), the query's (42, where it is drawn), the
+   * lines' own padding (18) and the bar they scroll sideways by (8). Each is the height `css/xml.css` draws it at.
+   */
+  const around = $derived(32 + (asks ? 42 : 0) + 18 + 8);
+  /**
+   * The document whole, in px (#3005, ruled by Fable 2026-12-18): the box is this tall, up to its room (`fitRoom`). It
+   * counts the document's lines, folded or not, so a fold moves nothing and the rail's list keeps its height; `null`
+   * while knobas lays the file out, when the box takes the room.
+   */
+  const tall = $derived(shownText === null ? null : around + drawnAs.lines * fixedRow(ROW));
+  function sized(el: HTMLElement) {
+    $effect(() => {
+      if (tall === null) el.style.removeProperty("--xv-tall");
+      else el.style.setProperty("--xv-tall", `${tall}px`);
+    });
+  }
+
+  // ---- The pane: its columns by the file view's width ----
   let cols = $state<2 | 3 | 4>(2);
   function pane(el: HTMLElement) {
-    const fit = () => {
-      const scroller = scrollerOf(el);
-      const status = document.querySelector<HTMLElement>(".tf-status")?.offsetHeight ?? 0;
-      const top = el.getBoundingClientRect().top + (scroller?.scrollTop ?? 0);
-      el.style.setProperty("--oas-h", `${paneHeight(window.innerHeight, top, status)}px`);
-    };
-    fit();
-    window.addEventListener("resize", fit);
-    $effect(() => {
-      void zen.shown;
-      const frame = requestAnimationFrame(fit);
-      return () => cancelAnimationFrame(frame);
-    });
     const view = el.closest<HTMLElement>(".tf-fileview") ?? el;
     // The columns from the first frame: an observer answers a frame late.
     const first = columnsSeen(view.getBoundingClientRect().width);
     if (first !== null && first !== cols) cols = first;
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver((entries) => {
-        const next = columnsSeen(entries[0]?.contentRect.width ?? 0);
-        if (next !== null && next !== cols) cols = next;
-      });
-      ro.observe(view);
-    }
-    return () => {
-      window.removeEventListener("resize", fit);
-      ro?.disconnect();
-    };
-  }
-  function scrollerOf(el: HTMLElement): HTMLElement | null {
-    for (let up = el.parentElement; up !== null; up = up.parentElement) {
-      const y = getComputedStyle(up).overflowY;
-      if (y === "auto" || y === "scroll") return up;
-    }
-    return null;
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const next = columnsSeen(entries[0]?.contentRect.width ?? 0);
+      if (next !== null && next !== cols) cols = next;
+    });
+    ro.observe(view);
+    return () => ro.disconnect();
   }
   function wide(el: HTMLElement) {
     $effect(() => {
-      el.style.setProperty("--xv-longest", `${longest}ch`);
+      el.style.setProperty("--xv-longest", `${drawnAs.longest}ch`);
     });
   }
 
@@ -1103,7 +1102,7 @@
 {#snippet tail(n: number, len: number)}{#if len > 0}<button type="button" class="tf-xv-more" title="The line is {NUM.format(len)} characters long.">{NUM.format(len - CLIP.keep)} more</button>{/if}{#if st !== null && st.shut(n)}{@const said = countOf(st, n)}{@const f = st.folds.byLine[n]!}<button type="button" class="tf-xv-fold" data-xv-fold={n} title="{NUM.format(st.folds.end[f]! - n)} lines folded. Press to unfold.">{#if said !== null}<b class="tf-xv-occ">{said.count}</b>{" "}<span>{said.word}</span>{/if}{#if st.hitLines.length > 0}{@const inside = countInside(st.folds, f, st.hitLines)}{#if inside > 0}<span class="tf-xv-in tf-xv-inhit">{NUM.format(inside)} {inside === 1 ? "match" : "matches"}</span>{/if}{/if}</button><span class="tf-xv-shut">{st.folds.closers[st.folds.closer[f]!]}</span>{/if}{/snippet}
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class={bare ? `tf-xv tf-xv-inline${compact ? " tf-xv-compactview" : ""}` : `tf-oas tf-xv tf-oas-${cols >= 3 ? 3 : 2}`} data-cols={bare ? undefined : cols} onkeydown={keys} {@attach bare ? null : pane} {@attach bare ? null : sideWidth("doc-rail")}>
+<div class={bare ? `tf-xv tf-xv-inline${compact ? " tf-xv-compactview" : ""}` : `tf-oas tf-xv tf-oas-${cols >= 3 ? 3 : 2}`} data-cols={bare ? undefined : cols} data-head={bare ? undefined : kind !== "xml" ? "none" : expectsSchema ? "full" : "line"} onkeydown={keys} {@attach bare ? null : fitRoom({ floor: 0 })} {@attach bare ? null : sized} {@attach bare ? null : pane} {@attach bare ? null : sideWidth("doc-rail")}>
   {#if st !== null}
     {@const state = st}
     {#if !bare}
@@ -1180,8 +1179,7 @@
           </span>
         </span>
       </div>
-      <!-- The query is XPath; the JSON view asks with jq, where a session can be opened (section 26). -->
-      {#if !inline && (kind === "xml" || jq !== null)}
+      {#if asks}
       <TfDocQuery
         st={state}
         lang={kind === "xml" ? "XPath" : "jq"}

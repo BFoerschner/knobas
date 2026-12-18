@@ -11,7 +11,15 @@
 */
 
 .tf-fileview.tf-fv-doc { overflow: clip; }
-.tf-oas.tf-xv { grid-template-columns: var(--side-doc-rail, 300px) minmax(0, 1fr); }
+/* As tall as the document (`--xv-tall`, its bars and its lines, `TfDocView`) up to the room (#3005): a short file is a
+   short box. Where its lines are not known yet it takes the room. Never under the rail's fixed parts: its head, the
+   list's switch and two lines of keys; the list itself has what is left. A head that comes later (a document that is
+   not well formed) changes no height: the rail is cut at the box's foot. */
+.tf-oas.tf-xv { grid-template-columns: var(--side-doc-rail, 300px) minmax(0, 1fr); height: min(var(--tf-room), var(--xv-tall, 100vh)); min-height: calc(var(--xv-head) + 41px + 61px); }
+.tf-oas.tf-xv[data-head="none"] { --xv-head: 0px; }
+.tf-oas.tf-xv[data-head="line"] { --xv-head: 33px; }
+.tf-oas.tf-xv[data-head="full"] { --xv-head: 119px; }
+.tf-oas.tf-xv > .tf-xv-rail { overflow: hidden; }
 .tf-oas.tf-xv.tf-oas-3 { grid-template-columns: var(--side-doc-rail, 300px) minmax(0, 1fr) minmax(430px, 36%); }
 
 /* ---- the rail: the head holds its room, a verdict line and two lines under it ---- */

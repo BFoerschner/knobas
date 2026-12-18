@@ -70,7 +70,7 @@ test("a file with no repository asks jq through where it came from, and opens no
     pipeline: () => {},
     values: null,
   };
-  view = mount(TfFileDraw, { target, props: { drawn, renderer: renderer("json"), render, commands, frame: async () => "", room: "body", from } });
+  view = mount(TfFileDraw, { target, props: { drawn, renderer: renderer("json"), render, commands, frame: async () => "", from } });
   await settle();
 
   const field = () => target.querySelector<HTMLInputElement>("input[aria-label='jq filter']");
@@ -98,7 +98,7 @@ test.each([
     pipeline: (path, step) => added.push([path, step]),
     values: null,
   };
-  view = mount(TfFileDraw, { target, props: { drawn, renderer: renderer("xml"), render, commands, frame: async () => "", room: "body", from } });
+  view = mount(TfFileDraw, { target, props: { drawn, renderer: renderer("xml"), render, commands, frame: async () => "", from } });
   await settle();
 
   const field = () => target.querySelector<HTMLInputElement>("input[aria-label='XPath query']");
@@ -118,7 +118,7 @@ test.each([
 
 test("a Markdown file with no repository draws its relative links as text", async () => {
   const drawn = { path: "docs/runbook.md", text: "# Runbook\n\n[Back](../README.md), [the retry](../src/retry.rs#L3).\n", binary: false };
-  view = mount(TfFileDraw, { target, props: { drawn, renderer: renderer("markdown"), render, commands, frame: async () => "", room: "body" } });
+  view = mount(TfFileDraw, { target, props: { drawn, renderer: renderer("markdown"), render, commands, frame: async () => "" } });
   await settle();
 
   expect(target.querySelector(".tf-md")?.textContent).toContain("Back");

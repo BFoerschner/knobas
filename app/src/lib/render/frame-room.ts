@@ -1,11 +1,13 @@
 /**
- * A renderer's page in its sandboxed frame, as a person scrolls and zooms it (2026-11-17, Björn: "When I have an
- * application render an html for code folders I can't scroll it even though it's longer than the page").
+ * A viewer's box and the room it stands in (#3005): one rule for a renderer's page, the folder renderer's drawing, the
+ * XML view and the two explorers. {@link fitRoom} gives a box the room from its top to the bottom edge of the pane that
+ * scrolls it, as `--tf-room`, and keeps it current, so the box's foot is in the window at rest whatever stands above it.
  *
- * The frame scrolls inside itself: with no script in it, the page's height can't be read, so it can't be sized to its
- * content. {@link fitRoom} gives it the room from where it starts to the bottom of the pane it is drawn in, so the
- * header above it (*Run again*, *Stop*) and both of its scrollbars are in the window at rest, and a wheel runs on into
- * the pane only once the page is at its end.
+ * A renderer's page in its sandboxed frame takes all of it (2026-11-17, Björn: "When I have an application render an
+ * html for code folders I can't scroll it even though it's longer than the page"). The frame scrolls inside itself:
+ * with no script in it, the page's height can't be read, so it can't be sized to its content. Its header (*Run again*,
+ * *Stop*) and both of its scrollbars are in the window, and a wheel runs on into the pane only once the page is at its
+ * end.
  *
  * A wheel over the frame goes to the frame's document, which the app can't hear, so ⌘ or Ctrl and the wheel never
  * reached the window's zoom there. {@link zoomThrough} takes the pointer off the frame while ⌘ or Ctrl is held, so the
@@ -14,8 +16,8 @@
 
 /** The least room a frame takes, where the pane is short or the frame starts low: the pane scrolls then. */
 export const ROOM_FLOOR = 360;
-/** What is left between the frame's box and the pane's bottom edge. */
-export const ROOM_GAP = 12;
+/** What is left between the box and the pane's bottom edge: the card's own edge and the page's margin under it. */
+export const ROOM_GAP = 14;
 
 /** The nearest box that scrolls up and down, `null` for the page itself. */
 function paneOf(node: HTMLElement): HTMLElement | null {
@@ -28,37 +30,67 @@ function paneOf(node: HTMLElement): HTMLElement | null {
 
 /**
  * The room from `node`'s top, with its pane scrolled to the top, to the pane's bottom edge less {@link ROOM_GAP}; at
- * least {@link ROOM_FLOOR}. Where the pane stands now does not count, so a return to a scrolled page gives the same.
+ * least `floor`. Where the pane stands now does not count, so a return to a scrolled page gives the same. A pane as tall
+ * as what it holds up to a `max-height` (Settings' *Try it on*) gives the room up to that, or the box would be measured
+ * by itself.
  */
-export function roomIn(node: HTMLElement, pane: HTMLElement | null): number {
+export function roomIn(node: HTMLElement, pane: HTMLElement | null, floor: number = ROOM_FLOOR): number {
   const top = node.getBoundingClientRect().top;
-  const [paneTop, paneHeight, scrolled] =
-    pane === null ? [0, document.documentElement.clientHeight, window.scrollY] : [pane.getBoundingClientRect().top, pane.clientHeight, pane.scrollTop];
-  return Math.max(ROOM_FLOOR, Math.floor(paneTop + paneHeight - (top + scrolled) - ROOM_GAP));
+  if (pane === null) return Math.max(floor, Math.floor(document.documentElement.clientHeight - (top + window.scrollY) - ROOM_GAP));
+  const most = Number.parseFloat(getComputedStyle(pane).maxHeight);
+  const tall = Number.isFinite(most) ? Math.max(pane.clientHeight, most) : pane.clientHeight;
+  return Math.max(floor, Math.floor(pane.getBoundingClientRect().top + tall - (top + pane.scrollTop) - ROOM_GAP));
 }
 
 /**
  * An attachment: sets `--tf-room` on `node`, its room in the pane ({@link roomIn}), before its first frame, and again
- * when the pane's size changes or the nearest `watch` (a selector for what holds the lines above it) grows or shrinks,
- * so a banner that comes above the frame shortens it rather than pushing its bottom out of the window.
+ * when the pane's size changes or anything above the box grows, shrinks, comes or goes: a head drawn from the mirror and
+ * then from the source, a banner, the viewer's own header. An observer answers before the frame is drawn, so the box's
+ * foot never stands wrong in one. A scroll asks for nothing.
+ *
+ * What is above the box is every block before it and before each of its parents, up to the pane. One drawn without a box
+ * of its own (`display: contents`, an adapter page's blocks) has no size to watch, so what it holds is watched instead.
  */
-export function fitRoom(watch: string | null = null) {
+export function fitRoom({ floor = ROOM_FLOOR, onroom }: { floor?: number; onroom?: (room: number) => void } = {}) {
   return (node: HTMLElement) => {
     const pane = paneOf(node);
-    let set = "";
+    let set: number | null = null;
     const fit = () => {
-      const room = `${roomIn(node, pane)}px`;
+      // A page kept hidden is not laid out: its box keeps the room it had, and is measured as the page comes back.
+      if (set !== null && node.getClientRects().length === 0) return;
+      const room = roomIn(node, pane, floor);
       if (room === set) return;
       set = room;
-      node.style.setProperty("--tf-room", room);
+      node.style.setProperty("--tf-room", `${room}px`);
+      onroom?.(room);
     };
     fit();
     if (typeof ResizeObserver === "undefined") return;
-    const seen = new ResizeObserver(fit);
-    seen.observe(pane ?? document.documentElement);
-    const held = watch === null ? null : node.closest(watch);
-    if (held !== null) seen.observe(held);
-    return () => seen.disconnect();
+
+    const sizes = new ResizeObserver(fit);
+    const lists = new MutationObserver(() => {
+      watch();
+      fit();
+    });
+    const above = (el: Element) => {
+      if (getComputedStyle(el).display !== "contents") return sizes.observe(el);
+      lists.observe(el, { childList: true });
+      for (const child of el.children) above(child);
+    };
+    const watch = () => {
+      sizes.disconnect();
+      lists.disconnect();
+      sizes.observe(pane ?? document.documentElement);
+      for (let at: HTMLElement = node; at !== pane && at.parentElement !== null; at = at.parentElement) {
+        lists.observe(at.parentElement, { childList: true });
+        for (let before = at.previousElementSibling; before !== null; before = before.previousElementSibling) above(before);
+      }
+    };
+    watch();
+    return () => {
+      sizes.disconnect();
+      lists.disconnect();
+    };
   };
 }
 

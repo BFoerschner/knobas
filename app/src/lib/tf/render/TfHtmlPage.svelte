@@ -21,7 +21,6 @@
     html,
     title,
     frame,
-    room,
     bridge = tauriBridge,
     extra = "",
   }: {
@@ -31,8 +30,6 @@
     title: string;
     /** Keep the sanitized document, answering the token it is served by. */
     frame: (document: string) => Promise<string>;
-    /** The pane the frame takes its room in (`fitRoom`). */
-    room: string;
     bridge?: FrameBridge;
     /** More classes for the frame. */
     extra?: string;
@@ -56,7 +53,7 @@
 </script>
 
 {#if local}
-  <iframe class="tf-rframe {extra}" sandbox="" {title} srcdoc={page} {@attach fitRoom(room)} {@attach zoomThrough}></iframe>
+  <iframe class="tf-rframe {extra}" sandbox="" {title} srcdoc={page} {@attach fitRoom()} {@attach zoomThrough}></iframe>
 {:else if src !== undefined}
-  <iframe class="tf-rframe {extra}" sandbox="" {title} {src} {@attach fitRoom(room)} {@attach zoomThrough}></iframe>
+  <iframe class="tf-rframe {extra}" sandbox="" {title} {src} {@attach fitRoom()} {@attach zoomThrough}></iframe>
 {/if}

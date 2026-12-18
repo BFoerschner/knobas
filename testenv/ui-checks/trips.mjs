@@ -721,7 +721,7 @@ const PAGES = [
   { page: "A folder renderer's long page", route: `${REPO}/render/folder-listing/src`, trips: [
     ...[["plain", ""], ["hidden", "hidden"], ["vh", "vh"], ["fixed", "fixed"], ["inner", "inner"], ["wide", "wide"]].map(([name, words]) => ({
       id: `frame-scroll-folder-${name}`, kind: "frame-scroll", finding: "frame-scroll", query: `&fake-folder-render=${encodeURIComponent(`page ${words}`.trim())}`,
-      frame: ".tf-frender-frame", header: ".tf-frender > header", fits: true, wide: name === "wide",
+      frame: ".tf-frender .tf-rframe", header: ".tf-frender > header", fits: true, wide: name === "wide",
     })),
   ] },
   { page: "A file renderer's long page", route: `${REPO}/files/docs/report.cat.html`, trips: [
