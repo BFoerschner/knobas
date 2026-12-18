@@ -15,7 +15,8 @@
 # --real <port>  the windowless backend on the saved scale database (examples/headless_ipc.rs); the places are its
 #                pages (the SCLENG space, a TeamCity pipeline), so there is no fixture run. The nav pages' run first
 #                installs the fixture adapter into that copy, with a source whose page is the yard (`fixture-page.mjs`,
-#                #2755), so an adapter page is a place too; the fixture is built if it is stale (`just wasm-fixture`)
+#                #2755), so an adapter page is a place too; the fixture is built if it is stale (`just wasm-fixture`). It
+#                imports the perf estate too (`perf-estate.mjs`, #2763), which the Assets places press
 # --inner        the inner pages instead (`open.mjs --set inner`): a repository's landing, tabs and files, a commit,
 #                Compare, a pull request's tabs and a run's tabs, against a live forge, checked against `inner` lines
 # --no-big       with --inner: no big folders or big compares, which are made on the live Gitea for the run: for a
@@ -64,13 +65,13 @@ while [ $# -gt 0 ]; do
     --keep-extremes) keep=1; shift ;;
     --moves) moves=1; shift ;;
     --keep-compares) keepcmp=1; shift ;;
-    *) sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 # The nav pages and the inner pages at 1x, 4x and 6x (Björn's three lines, 2026-11-14; the inner pages' 6x items since
 # the inner-6x pass, 2026-11-15); the extremes at 1x and 4x, the throttles their items name.
 [ -n "$throttle" ] || { if [ -n "$extremes" ]; then throttle="1,4"; else throttle="1,4,6"; fi; }
-[ -n "$real" ] || { sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ -n "$real" ] || { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ -z "$extremes" ] || [ -z "$inner" ] || { echo "open-budget: --extremes and --inner are two runs" >&2; exit 2; }
 [ -z "$forge" ] || [ -n "$inner" ] || { echo "open-budget: --forge measures the inner pages: add --inner" >&2; exit 2; }
 [ -z "$nobig" ] || [ -n "$inner" ] || { echo "open-budget: --no-big leaves out the inner pages' big folders: add --inner" >&2; exit 2; }
@@ -106,6 +107,8 @@ set_args=() lines=real
 if [ -z "$inner$extremes$forge$syncing" ]; then
   env -C "$root" just wasm-fixture > "$out/wasm-fixture.log" 2>&1 || { tail -20 "$out/wasm-fixture.log" >&2; exit 1; }
   node "$here/fixture-page.mjs" --port "$real" --root "$root" || exit 1
+  # The Assets places' estate (#2763): the saved scale database holds no asset.
+  node "$here/perf-estate.mjs" --port "$real" || exit 1
 fi
 # open.mjs gives up after 45 minutes unless told otherwise; the nav pages at 1x, 4x and 6x outran that (2026-11-14), so they
 # get 45 a throttle.

@@ -13,7 +13,8 @@
 # pipelines are short, and its own query engine's tasks fall in the scroll, so it holds no line for them.
 #
 # --real <port>  the windowless backend on a real database (examples/headless_ipc.rs) instead of the fixture at
-#                scale (?fake-scale); the budget's "real" lines then apply
+#                scale (?fake-scale); the budget's "real" lines then apply. The perf estate is imported into it first
+#                (`perf-estate.mjs`, #2763), for the long asset column
 # --sizes        the pages run again at these sizes, at 4x and 6x, against the same lines (the sizes pass, 2026-11-15):
 #                by default a 4K screen at 200 % (1920x1080@2, the most device pixels) and a 1440p screen at 125 %
 #                (2560x1440@1.25, the most CSS pixels at a fractional scale); `none` runs 1440x868@1 alone
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
     --all) only=""; shift ;;
     --out) out=$2; shift 2 ;;
     --sizes) sizes=$2; shift 2 ;;
-    *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 out=${out:-$(mktemp -d "${TMPDIR:-/tmp}/knobas-frame-budget.XXXXXX")}
@@ -47,6 +48,9 @@ KNOBAS_PERF=1 "$root/testenv/ui-checks/build-app.sh" "$root" "$out/app" || exit 
 # The fixture at scale holds an adapter page's yard of 3,000 transfers too (`?fake-page=3000`, #2755), each transfer's
 # trace 500 entries long (`?fake-page-trace=500`, #2806), each invoice 2,000 lines of goods (`?fake-page-message=2000`,
 # #2853), each lane's settings a form of 40 fields read every 2 s (`?fake-form=40`, #2878).
+# On a real database the long asset column (`assets-column`, and the scrollers' audit) is the perf estate's, imported into
+# the backend's copy first (#2763): the saved scale database holds no asset.
+[ -z "$real" ] || node "$here/perf-estate.mjs" --port "$real" || exit 1
 if [ -n "$real" ]; then corpus="fake-real=$real" lines=real; else corpus="fake-scale&fake-page=3000&fake-page-trace=500&fake-page-message=2000&fake-form=40" lines=fake; fi
 url="http://127.0.0.1:$port/?fake-ipc&$corpus#/inbox"
 "$root/testenv/ui-checks/with-built.sh" "$out/app" "$port" node "$here/run.mjs" --app "$url" --out "$out/run.json" \
