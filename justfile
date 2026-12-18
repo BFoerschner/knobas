@@ -701,9 +701,8 @@ test-clock:
     python3 -I scripts/test-clock.py
 
 # A released minor of `knobas:adapter` takes no further addition (#2968): a
-# version gate (`*_FROM` in `crates/knobas-wasm-host/src/`) that the newest
-# release this branch carries does not have names a minor above the released
-# one, and a released gate never moves. Light CI runs it on every push; this is
+# the host's version gates against the newest release this branch carries, as
+# `scripts/interface-gates.py` says. Light CI runs it on every push; this is
 # the same check on the committed HEAD before one. In no local gate, since a
 # checkout may lack the newest tag: `git fetch --tags` first.
 interface-gates:

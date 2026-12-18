@@ -17,25 +17,30 @@ revisions from git and building nothing:
   changes what a component built for a released minor is given.
 
 Gates are matched by name, not by file, so one may move between modules; two
-of one name cannot be told apart and fail. A constant counts wherever its line
-starts with `const` or `pub… const`, test code included, so a comment does not.
+of one name cannot be told apart and fail. The source is read as tokens
+(`comment-scope.py`'s), so a comment or a string is never a gate, nor part of
+one. Test code counts.
 
-What it cannot see: an addition with no gate at all. That is a defect of its
-own, which the review of a frozen-surface PR looks for (`interface.md`).
+What it cannot see: an addition with no gate at all, or one put behind a gate
+that was already released. The review looks for both (`interface.md`).
 
 Exit 1 naming each constant, 2 when a revision cannot be read.
 """
+import importlib.util
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location("comment_scope", Path(__file__).with_name("comment-scope.py"))
+comment_scope = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(comment_scope)
 
 SRC = "crates/knobas-wasm-host/src"
 WIT = "crates/knobas-wasm-host/wit/adapter.wit"
 RULE = "docs/adapters/reference/interface.md, *A minor version only adds*"
-GATE = re.compile(
-    r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?const\s+(\w+_FROM)\s*:\s*(?:\w+::)*Version\s*=\s*([^;]*);",
-    re.M,
-)
+GATE = re.compile(r"\b(?:const|static) (\w+_FROM) : ([^=;]*)= ([^;]*);")  # over tokens, one space between
 
 
 class Unreadable(Exception):
@@ -64,14 +69,26 @@ def version(value):
     return tuple(int(parts[k]) for k in ("major", "minor", "patch")) if len(parts) == 3 else None
 
 
+def code(text):
+    """Rust source without its comments and strings, one space between tokens."""
+    kept = (t for kind, t in comment_scope.tokens(text) if kind == "code")
+    return " ".join('""' if '"' in t else t for t in kept)
+
+
 def gates(rev):
     """Every gate of `rev`: name -> [(file, version or None)]."""
     found = {}
     # 1: the revision has no such constant.
     files = git("grep", "-lzE", "--full-name", "_FROM", rev, "--", f":(top){SRC}/*.rs", ok=(0, 1)).split("\0")
     for path in (f.removeprefix(f"{rev}:") for f in files if f):
-        for name, value in GATE.findall(git("show", f"{rev}:{path}")):
-            found.setdefault(name, []).append((path, version(value)))
+        try:
+            source = code(git("show", f"{rev}:{path}"))
+        except ValueError as e:
+            raise Unreadable(f"{rev}:{path}: {e}") from e
+        for name, kind, value in GATE.findall(source):
+            # A type under another name still shows by its value.
+            if "Version" in kind or version(value):
+                found.setdefault(name, []).append((path, version(value)))
     return found
 
 
@@ -104,7 +121,7 @@ def problems(base, head):
             )
     for name in sorted(was.keys() - now.keys()):
         path, old = was[name][0]
-        yield path, f"{name}, released in {base} at {spell(old)}, is gone: put it back under that name"
+        yield path, f"{name}, released in {base} at {spell(old)}, is gone: put it back under that name, or merge main if this branch never had it"
 
 
 def main():

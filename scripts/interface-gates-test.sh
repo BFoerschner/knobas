@@ -26,7 +26,7 @@ gate READ_FIELD_FROM 1 17 0 crate::Version > "$host/src/source.rs"
 gate BELOW_FROM 1 20 0 > "$host/src/family/pages.rs"
 g init -q -b main
 g add -A
-g commit -q -m base
+GIT_COMMITTER_DATE="2026-01-01T12:00:00Z" g commit -q -m base
 g tag v0.1.0
 
 failures=0
@@ -96,8 +96,23 @@ gate BELOW_FROM 1 20 0 >> "$host/src/lib.rs"
 ask red "a second gate under a released name" "BELOW_FROM is declared 2 times"
 printf 'const MARKS_FROM: Version = FAMILIES_FROM;\n' >> "$pages"
 ask red "a gate that does not spell its version" MARKS_FROM "does not spell its version"
-printf '// const MARKS_FROM: Version = Version { major: 1, minor: 20, patch: 0 };\n' >> "$pages"
-ask green "a gate in a comment" "3 version gates"
+
+# The source is read as Rust: a comment or a string is no gate and no part of
+# one, and a gate is seen however it is declared.
+planted='MARKS_FROM: Version = Version { major: 1, minor: 20, patch: 0 };'
+printf '// const %s\n/*\nconst %s\n*/\nconst S: &str = "\nconst %s\n";\n' "$planted" "$planted" "$planted" >> "$pages"
+ask green "a gate in a comment or a string" "3 version gates"
+gate MARKS_FROM 1 20 0 | sed 's|minor: 20,|minor: 20, // not minor: 21|' >> "$pages"
+ask red "a released minor with the next one in a comment" "MARKS_FROM names 1.20.0"
+gate MARKS_FROM 1 21 0 | sed 's|minor: 21,|minor: 21, // opened; see #2855|' >> "$pages"
+ask green "the next minor with a semicolon in a comment" "4 version gates"
+for spelled in "#[rustfmt::skip] const $planted" "const MARKS_FROM: Version /* why */ ${planted#*Version }" \
+    "static $planted" "const MARKS_FROM: &Version = &${planted#*= }" "const MARKS_FROM: V = V ${planted##*Version }"; do
+    printf '%s\n' "$spelled" >> "$pages"
+    ask red "$spelled" "MARKS_FROM names 1.20.0"
+done
+printf 'const SENT_FROM: \x26str = "knobas";\n' >> "$pages"
+ask green "a constant of another type" "3 version gates"
 
 # A guard that read nothing must not pass.
 unread() { # unread <label> <base>
@@ -124,11 +139,11 @@ release() {
     g checkout -q main
 }
 echo 1 > "$scratch/Cargo.toml"
-release v0.2.0 2040-01-01
+release v0.2.0 2026-01-02
 got=$(base_of)
 [ "$got" = v0.2.0 ] || fail "a release one commit off the branch: got '$got', want v0.2.0"
 sed -i.bak 's/1\.20\.0/1.21.0/' "$host/wit/adapter.wit" && rm "$host/wit/adapter.wit.bak"
-release v0.3.0 2040-01-02
+release v0.3.0 2026-01-03
 got=$(base_of HEAD)
 [ "$got" = v0.2.0 ] || fail "a newer release whose world is not in this history: got '$got', want v0.2.0"
 g tag -d v0.1.0 v0.2.0 > /dev/null
