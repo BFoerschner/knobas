@@ -898,6 +898,19 @@ pub struct KindPaths {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(skip)]
     pub nav_counts: Vec<crate::tone::Tone>,
+    /// The tones of this kind's [`state`](Self::state) chip whose items **can
+    /// be read** (#3020, ADR-0073): an item whose chip draws one is unread
+    /// until the reader opens it or marks it, knobas' own mark, which no
+    /// source is told of. A count of the rail that names the kind and such a
+    /// tone (`RailCount::unread`) then counts the unread ones, and so does
+    /// the nav's count of it. Each must be a tone the kind's state map draws
+    /// (battery clause 58, `contract::check_unread`). Empty for a kind whose
+    /// items are never unread. Off the wire when empty, so a declaration
+    /// without it is stored as before; left out of the TypeScript mirror,
+    /// since the shell asks which items are unread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(skip)]
+    pub unread: Vec<crate::tone::Tone>,
     /// The address this kind's items **open at** (spec #2719, #2740,
     /// ADR-0066): a page the adapter brings and a path on it built from the
     /// item's key. An item of such a kind opens there from the launcher, a

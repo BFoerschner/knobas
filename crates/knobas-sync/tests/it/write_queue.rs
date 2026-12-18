@@ -2029,12 +2029,12 @@ async fn a_save_is_held_by_what_the_source_it_is_sent_to_declares() {
 /// out. Each is held over a change the mirror saw, and nothing is sent.
 #[tokio::test]
 async fn every_other_save_is_held_where_the_mirrored_record_changed() {
+    type Change = fn(&mut String, &mut std::collections::BTreeMap<String, String>);
     let h = harness().await;
     h.file_at("25");
     let berth = |op: &mut String, _: &mut std::collections::BTreeMap<String, String>| {
         "save_berth".clone_into(op);
     };
-    type Change = fn(&mut String, &mut std::collections::BTreeMap<String, String>);
     let cases: [(&str, Change); 3] = [
         ("an undeclared action", berth),
         ("no values as read", |_, fields| {

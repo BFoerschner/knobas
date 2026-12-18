@@ -225,11 +225,14 @@ pub enum Rule {
     /// Each tone a kind counts on the nav is drawn by its state map, named
     /// once (battery clause 32, #2741).
     NavCounts,
+    /// Each tone a kind says its items can be read in is drawn by its state
+    /// map, named once (battery clause 58's static half, #3020, ADR-0073).
+    Unread,
     /// Each of `direct_actions` is a source action the descriptor declares,
     /// named once (battery clause 47's static half, #2877).
     DirectActions,
     /// Each of `compares_read` is a source action the descriptor declares,
-    /// named once (battery clause 58, #2966).
+    /// named once (battery clause 59, #2966).
     ComparesRead,
 }
 
@@ -237,7 +240,7 @@ impl Rule {
     /// Every rule, in the order [`broken_rules`] checks them. Install checks
     /// [`Rule::Pages`] first, before the role claims, so a page's own fault
     /// is named (#2725); the others after the role claims, in this order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
@@ -257,6 +260,7 @@ impl Rule {
         Self::LeavesWithParent,
         Self::OpensAt,
         Self::NavCounts,
+        Self::Unread,
         Self::DirectActions,
         Self::ComparesRead,
     ];
@@ -284,6 +288,7 @@ impl Rule {
             Self::LeavesWithParent => "leaves with parent",
             Self::OpensAt => "opens at",
             Self::NavCounts => "nav counts",
+            Self::Unread => "unread",
             Self::DirectActions => "direct actions",
             Self::ComparesRead => "compares read",
         }
@@ -312,6 +317,7 @@ impl Rule {
             Self::LeavesWithParent => "payload_paths",
             Self::OpensAt => "payload_paths",
             Self::NavCounts => "payload_paths",
+            Self::Unread => "payload_paths",
             Self::DirectActions => "direct_actions",
             Self::ComparesRead => "compares_read",
         }
@@ -363,6 +369,7 @@ impl Rule {
             Self::LeavesWithParent => knobas_source::expiry::check_leaves_with_parent(descriptor),
             Self::OpensAt => knobas_source::page::check_opens_at(descriptor),
             Self::NavCounts => knobas_source::contract::check_nav_counts(descriptor),
+            Self::Unread => knobas_source::contract::check_unread(descriptor),
             // Clause 47's static half, then clause 49's (#2885): a
             // direct-only action is a write, never a check.
             Self::DirectActions => knobas_source::direct::check(descriptor)
@@ -1173,6 +1180,10 @@ mod rule_tests {
                 "payload_paths": [{ "kind": "berth", "nav_counts": ["warn"], "state": [
                     { "at": ["state"], "values": [{ "value": "failed", "tone": "err" }] }] }]
             }),
+            Rule::Unread => serde_json::json!({
+                "payload_paths": [{ "kind": "berth", "unread": ["warn"], "state": [
+                    { "at": ["state"], "values": [{ "value": "failed", "tone": "err" }] }] }]
+            }),
             Rule::DirectActions => {
                 serde_json::json!({ "direct_actions": [{ "id": "test_berth" }] })
             }
@@ -1302,6 +1313,10 @@ mod rule_tests {
                 Rule::LeavesWithParent,
                 "the adapter's descriptor breaks the leaves with parent rule (payload_paths): \
                  kind \"berth\" leaves with its parent, and ",
+            ),
+            (
+                Rule::Unread,
+                "the adapter's descriptor breaks the unread rule (payload_paths): kind \"berth\" ",
             ),
             (
                 Rule::EditorName,
@@ -1489,7 +1504,7 @@ mod rule_tests {
     fn the_guide_names_every_rule_install_checks() {
         const TESTING: &str = include_str!("../../../docs/adapters/testing.md");
         const CHECKLIST: &str = include_str!("../../../docs/adapters/checklist.md");
-        const COUNTS: [&str; 22] = [
+        const COUNTS: [&str; 23] = [
             "",
             "one",
             "two",
@@ -1512,6 +1527,7 @@ mod rule_tests {
             "nineteen",
             "twenty",
             "twenty-one",
+            "twenty-two",
         ];
         let count = COUNTS[Rule::ALL.len()];
         let opening = format!("the descriptor keeps the {count} static rules (");

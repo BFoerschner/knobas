@@ -245,7 +245,7 @@ pub struct SourceDescriptor {
     /// doesn't compare overwrites changes nobody was shown.
     ///
     /// [`contract::check_compares_read`] holds the list to its shape (battery
-    /// clause 58, install's *compares read* rule): each a declared source
+    /// clause 59, install's *compares read* rule): each a declared source
     /// action, named once. Read on the Rust side; the shell never does.
     ///
     /// `#[serde(default)]`, and off the wire when empty. The host drops it
