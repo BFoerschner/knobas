@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import type { BoardPage, LanesAsked, MiniBoard, MiniBoardCard, MiniBoardColumn } from "../../ipc/entity";
 import { createBoardReader, type BoardReaderPorts, type BoardView, type ViewSessions } from "./board-reader.svelte";
+import { waitFor } from "../../shell/test-wait";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -96,7 +97,7 @@ test("an older answer never lands: not one a later read overtook, nor one out wh
   expect(reader.board?.columns.map((c) => c.status)).toEqual(["Done"]);
 
   reader.setFilter({ query: "x", words: true });
-  await vi.waitFor(() => expect(reads, "the read for the typed key").toHaveLength(3), { timeout: 10_000, interval: 10 });
+  await waitFor(() => expect(reads, "the read for the typed key").toHaveLength(3));
   // A key typed while the read for "x" is out: that answer never draws.
   reader.setFilter({ query: "xy", words: true });
   reads[2]!.answer(board(column("To Do", 7)));
