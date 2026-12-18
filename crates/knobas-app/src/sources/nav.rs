@@ -286,7 +286,8 @@ pub async fn page_counts(
 /// (#3020). From the mirror's kept counts ([`knobas_sync::kind_count`],
 /// #2828), each row resolved as the rail resolves it
 /// ([`Counted::resolve`](knobas_sync::kind_count::Counted::resolve), #2830),
-/// and the marks ([`knobas_sync::item_read::unread_counts`]).
+/// less the kept number of the marks
+/// ([`knobas_sync::item_read::unread_counts`]).
 async fn kind_tones(
     pool: &PgPool,
     paths: &knobas_source::KindPaths,
