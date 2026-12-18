@@ -711,7 +711,7 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 /* A form block (#2872), drawn as the mockup's landscape entry (#2907): a panel, its title above it (Heading steps), its
    fields on the one form grid (Controls, *Forms*) and a foot band under them, what the form says at its start and the
    buttons at its end. A short field has its label beside it, then its hint, then the room where it says what changed
-   (`.tf-bform-slot`, two lines at most, whole in its title), held while it says nothing, so a mark moves nothing below
+   (`.tf-bform-slot`, two lines at most, a longer value cut in its middle and whole in the title, #3032), held while it says nothing, so a mark moves nothing below
    it. A number is short, its unit right after it. A long text takes the whole row under its label, and an on/off is a
    tick on a row of its own: either says what changed at the end of its label's row, on one line. A read-only value is a
    greyed box where the others stand. On a narrow form the room is a line held under each field it can change, and the
@@ -757,8 +757,10 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 }
 .tf-bform-slot > .tf-bform-bad { color: var(--err); font-weight: 600; }
 .tf-bform-slot > .tf-bform-mark { color: var(--info); font-weight: 600; }
-/* The old value dimmed, as the mockup's history draws it; the new one is what the box holds. */
-.tf-bform-mark > .tf-bform-was { color: var(--ink-2); font-weight: 400; }
+/* The old value dimmed after its *was*, as the mockup's history draws it; the new one is what the box holds. */
+.tf-bform-old > .tf-bform-was { color: var(--ink-2); font-weight: 400; }
+/* An address breaks anywhere: at its hyphens alone, or after *was*, it would leave half a line empty and be cut (#3032). */
+.tf-bform-mark .tf-bform-unbroken { word-break: break-all; }
 /* What changed on the source under the reader's edit (#2873): their save would write over it. */
 .tf-bform-mark > .tf-bform-now { color: var(--warn); }
 /* A long text's and a tick's row: the label (or the tick), then from the field column on, what changed, on one line. */
