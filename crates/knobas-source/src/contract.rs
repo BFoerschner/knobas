@@ -4738,6 +4738,7 @@ mod tests {
                         },
                     ),
                 }],
+                ..crate::page::PageRail::default()
             })
         }
     }
@@ -6773,6 +6774,7 @@ mod tests {
                             tone: crate::Tone::Err,
                         }),
                     }],
+                    ..crate::page::PageRail::default()
                 }));
             }
             let scoped = self.behavior == Behavior::DrawsAFormNamedAlikeOnARailRowsTab;
@@ -6808,6 +6810,7 @@ mod tests {
             Ok(Some(crate::page::PageRail {
                 rows: vec![row("all", crate::page::ViewState::new(), vec![settings])],
                 counts: Vec::new(),
+                unread: Vec::new(),
             }))
         }
 

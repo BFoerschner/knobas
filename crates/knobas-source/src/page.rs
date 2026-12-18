@@ -120,6 +120,29 @@ pub struct PageRail {
     /// the whole source's, as the adapter counts them.
     #[serde(default)]
     pub counts: Vec<RailCount>,
+    /// The unread items the rail's counts mean (#3020, ADR-0073), by kind,
+    /// tone and parent, as the mirror holds them: what knobas draws in place
+    /// of each count that names an [`unread`](RailCount::unread). knobas
+    /// writes it beside the adapter's rail; one an adapter sends is dropped.
+    /// Off the wire when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<UnreadCount>>", optional)]
+    pub unread: Vec<UnreadCount>,
+}
+
+/// How many items of `kind` under one parent are unread in `tone` (#3020):
+/// part of [`PageRail::unread`], never zero.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct UnreadCount {
+    pub kind: String,
+    pub tone: crate::Tone,
+    /// The parent's entity id, as a row's [`entity`](RailRow::entity) names
+    /// it; `None` for items that name no parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent: Option<String>,
+    pub count: u64,
 }
 
 /// One row of a [`PageRail`]: a scope of the page, whose address shows its
@@ -675,6 +698,7 @@ mod tests {
                 failed(Some(("transfer", Tone::Err))),
             )],
             counts: vec![failed(None)],
+            ..PageRail::default()
         };
         let draws = ["transfer".to_owned()];
         let paths = [KindPaths {

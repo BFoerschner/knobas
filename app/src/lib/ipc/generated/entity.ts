@@ -2894,6 +2894,31 @@ snoozed: Array<InboxEntry>,
 count: number, };
 
 /**
+ * What a *Mark … as read* covers (ADR-0073).
+ */
+export type ItemMarkScope = { "type": "items", source_id: string, items: Array<string>, } | { "type": "under", source_id: string, entities: Array<string>, of: Array<UnreadOf>, } | { "type": "source", source_id: string, } | { "type": "page", page: string, };
+
+/**
+ * What a *Mark … as read* wrote: what its *Undo* hands back.
+ */
+export type ItemMarks = { 
+/**
+ * The items it marked, by entity id; one already read is not among
+ * them.
+ */
+items: Array<string>, 
+/**
+ * The press's instant, which each of its marks carries.
+ */
+at: string, };
+
+/**
+ * What some items stand at: what a list draws its dots by, and which way
+ * each row's menu marks it. An item that cannot be read is in neither.
+ */
+export type ItemsStand = { unread: Array<string>, read: Array<string>, };
+
+/**
  * One of a parent ticket's own links: the far end.
  */
 export type JobLink = { entity_id: string, kind: string, title: string | null, 
@@ -4323,7 +4348,15 @@ rows: Array<RailRow>,
  * The counts on the source's own top row (#2736), as a row's are:
  * the whole source's, as the adapter counts them.
  */
-counts: Array<RailCount>, };
+counts: Array<RailCount>, 
+/**
+ * The unread items the rail's counts mean (#3020, ADR-0073), by kind,
+ * tone and parent, as the mirror holds them: what knobas draws in place
+ * of each count that names an [`unread`](RailCount::unread). knobas
+ * writes it beside the adapter's rail; one an adapter sends is dropped.
+ * Off the wire when empty.
+ */
+unread?: Array<UnreadCount>, };
 
 /**
  * One tab of a [`Block::PageHead`] (#2729): the address with view-state key
@@ -6591,6 +6624,31 @@ stamp?: string, };
  *   or one including a page that includes it.
  */
 export type Unfilled = "not_mirrored" | "no_excerpt" | "too_deep" | "cycle";
+
+/**
+ * How many items of `kind` under one parent are unread in `tone` (#3020):
+ * part of [`PageRail::unread`], never zero.
+ */
+export type UnreadCount = { kind: string, tone: Tone, 
+/**
+ * The parent's entity id, as a row's [`entity`](RailRow::entity) names
+ * it; `None` for items that name no parent.
+ */
+parent?: string, count: number, };
+
+/**
+ * A list narrowed to its unread items (the *New* pill): which ones.
+ */
+export type UnreadList = { 
+/**
+ * The kind and tone, as the rail's count names them.
+ */
+of: UnreadOf, 
+/**
+ * The parents they stand under, by entity id; `None` for the whole
+ * source.
+ */
+under?: Array<string>, };
 
 /**
  * The items a [`RailCount`] counts that can be read (#3020): those of

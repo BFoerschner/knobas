@@ -17,6 +17,11 @@ import type {
   RunCounts,
   RunMarks,
   SeenMove,
+  ItemMarks,
+  ItemMarkScope,
+  ItemsStand,
+  UnreadCount,
+  PageAddress,
   ClassOutline,
   ActionItemTicket,
   CardRows,
@@ -409,6 +414,8 @@ export type {
 } from "./generated/entity";
 // A loose file in a view (spec #2838, #2842): the file list block's entries, and what its byte read is asked by.
 export type { FileListEntry, LooseAt, LooseFile } from "./generated/entity";
+// What an adapter page's reader has read (#3020).
+export type { ItemMarks, ItemMarkScope, ItemsStand, UnreadCount, UnreadList, UnreadOf } from "./generated/entity";
 // What a timeline's entry changed (spec #2857, #2860), and the way to the entries before a window of one (#2861).
 export type { EarlierLink, EntryChange } from "./generated/entity";
 // What an item held by step (spec #2857, #2862): the values by step block's columns, writes and values.
@@ -2311,4 +2318,33 @@ export function archiveDecompile(handle: string, entry: string): Promise<string>
 /** The archive (`entry` `null`) or one entry saved into Downloads under a free name — `archive_download`; answers its path. */
 export function archiveDownload(handle: string, entry: string | null): Promise<string> {
   return invoke<string>("archive_download", { handle, entry });
+}
+
+/**
+ * Mark the unread items of an adapter page that `scope` covers as read (#3020, ADR-0073, `mark_items_read`): items by
+ * id, those under some parents, a source's, or every source's of a page. Nothing is sent to a source. Answers the items
+ * it marked and the press's instant, which {@link markItemsUnread} takes for *Undo*.
+ */
+export function markItemsRead(scope: ItemMarkScope): Promise<ItemMarks> {
+  return invoke<ItemMarks>("mark_items_read", { scope });
+}
+
+/** *Mark as unread*, or with `at` the *Undo* of the press made at it, which leaves every mark written or gone since (`mark_items_unread`). Answers the items that had a mark. */
+export function markItemsUnread(items: string[], at?: string): Promise<string[]> {
+  return invoke<string[]>("mark_items_unread", { items, at });
+}
+
+/** The reader opened `address` on source `sourceId`'s page: its item is read if it was unread (`mark_item_opened`). Answers its id where a mark was written. */
+export function markItemOpened(sourceId: string, address: PageAddress): Promise<string | null> {
+  return invoke<string | null>("mark_item_opened", { sourceId, address });
+}
+
+/** Which of `items` of source `sourceId` are unread and which are read; one that can't be read is in neither (`items_stand`). */
+export function itemsStand(sourceId: string, items: string[]): Promise<ItemsStand> {
+  return invoke<ItemsStand>("items_stand", { sourceId, items });
+}
+
+/** The unread numbers beside page `page`'s rail of source `sourceId` (`PageRail.unread`), read alone (`page_unread`). */
+export function pageUnread(sourceId: string, page: string): Promise<UnreadCount[]> {
+  return invoke<UnreadCount[]>("page_unread", { sourceId, page });
 }

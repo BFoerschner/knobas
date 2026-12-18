@@ -1684,6 +1684,7 @@ pub async fn installed_pages(
         String,
         ItemPaths,
         Vec<String>,
+        bool,
     );
     let declared: Vec<Declared> = registry
         .descriptors()
@@ -1697,6 +1698,12 @@ pub async fn installed_pages(
                 .filter(|decl| decl.only)
                 .map(|decl| decl.id.clone())
                 .collect();
+            let readable: Vec<String> = template
+                .payload_paths
+                .iter()
+                .filter(|paths| !paths.unread.is_empty())
+                .map(|paths| paths.kind.clone())
+                .collect();
             let opening: Vec<(String, knobas_source::page::OpensAt)> = template
                 .payload_paths
                 .into_iter()
@@ -1708,12 +1715,15 @@ pub async fn installed_pages(
                     .filter(|(_, opens)| opens.page == claim.role)
                     .map(|(kind, opens)| (kind.clone(), opens.path.clone()))
                     .collect();
+                let page = claim.page?;
+                let reads = page.draws.iter().any(|kind| readable.contains(kind));
                 Some((
                     claim.role,
-                    claim.page?,
+                    page,
                     kind.clone(),
                     item_paths,
                     direct_only.clone(),
+                    reads,
                 ))
             })
         })
@@ -1732,22 +1742,25 @@ pub async fn installed_pages(
         .iter()
         .zip(scopes)
         .map(
-            |((role, page, adapter_kind, item_paths, direct_only), scope)| super::InstalledPage {
-                role: role.clone(),
-                name: page.name.clone(),
-                adapter_kind: adapter_kind.clone(),
-                pace: page.pace.unwrap_or(knobas_source::page::Pace::FALLBACK),
-                sources: rows
-                    .iter()
-                    .filter(|row| row.enabled && scope.sources.contains(&row.id))
-                    .map(|row| super::PageSource {
-                        id: row.id.clone(),
-                        display_name: row.display_name.clone(),
-                    })
-                    .collect(),
-                direct_only: direct_only.clone(),
-                item_paths: item_paths.clone(),
-                hidden: hidden.contains(role),
+            |((role, page, adapter_kind, item_paths, direct_only, readable), scope)| {
+                super::InstalledPage {
+                    role: role.clone(),
+                    name: page.name.clone(),
+                    adapter_kind: adapter_kind.clone(),
+                    pace: page.pace.unwrap_or(knobas_source::page::Pace::FALLBACK),
+                    sources: rows
+                        .iter()
+                        .filter(|row| row.enabled && scope.sources.contains(&row.id))
+                        .map(|row| super::PageSource {
+                            id: row.id.clone(),
+                            display_name: row.display_name.clone(),
+                        })
+                        .collect(),
+                    direct_only: direct_only.clone(),
+                    item_paths: item_paths.clone(),
+                    readable: *readable,
+                    hidden: hidden.contains(role),
+                }
             },
         )
         .collect();
@@ -2003,7 +2016,8 @@ pub(crate) async fn read_loose(
 /// The rail of source `source_id`'s page `page` (spec #2719, #2735,
 /// [`knobas_source::Source::page_rail`]): one source's rows, read live and
 /// kept nowhere. The shell stacks every source's answer into one tree; the
-/// adapter is asked for its own source alone. `None` is no rail.
+/// adapter is asked for its own source alone. `None` is no rail. The unread
+/// items its counts mean stand beside it, from the mirror ([`super::item_read`]).
 ///
 /// # Errors
 ///
@@ -2020,7 +2034,13 @@ pub async fn page_rail(
     let lent = live
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
-    Ok(lent.source.page_rail(page).await?)
+    let Some(rail) = lent.source.page_rail(page).await? else {
+        return Ok(None);
+    };
+    let source = lent.source.as_ref();
+    Ok(Some(
+        super::item_read::on_rail(pool, source, source_id, page, rail).await,
+    ))
 }
 
 /// The rows of `address`'s table `table` (its `id`, empty for the table
@@ -2153,7 +2173,99 @@ pub async fn page_rail_drawn(
     let lent = live
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
-    Ok(super::page_draw::rail(pool, live.draw_reads(), &lent.source, source_id, page).await)
+    let Some(rail) =
+        super::page_draw::rail(pool, live.draw_reads(), &lent.source, source_id, page).await
+    else {
+        return Ok(None);
+    };
+    let source = lent.source.as_ref();
+    Ok(Some(
+        super::item_read::on_rail(pool, source, source_id, page, rail).await,
+    ))
+}
+
+/// [`page_held`] of a list narrowed to its unread items (the *New* pill,
+/// #3020): drawn from the mirror alone, its kind's records the unread ones
+/// `list` means and every other kind's as ever. `None` where the adapter
+/// draws nothing from the mirror, and the page waits for the source.
+///
+/// # Errors
+///
+/// As [`page_held`].
+pub async fn page_held_unread(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+    list: &super::item_read::UnreadList,
+) -> Result<Option<super::live::ShownView>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    let drawn = super::page_draw::draw_unread(
+        pool,
+        live.draw_reads(),
+        &lent.source,
+        source_id,
+        &address,
+        list,
+    )
+    .await?;
+    let Some((view, at)) = drawn else {
+        return Ok(None);
+    };
+    let view =
+        super::item_read::narrow(pool, lent.source.as_ref(), source_id, list, view, None).await?;
+    let (view, unsynced) = finish(pool, registry, view).await?;
+    Ok(Some(super::live::ShownView {
+        view,
+        held_at: Some(at),
+        unsynced,
+        tree_unkept: None,
+        drawn: true,
+    }))
+}
+
+/// [`page_view`] of a list narrowed to its unread items (#3020): the source
+/// asked as ever, and what it answers held to the unread items `list` means
+/// with the mirror's own draw of them ([`super::item_read::narrow`]). The
+/// answer is held for the address whole, as [`page_view`]'s.
+///
+/// # Errors
+///
+/// As [`page_view`].
+pub async fn page_view_unread(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+    list: &super::item_read::UnreadList,
+) -> Result<Option<knobas_source::view::SourceView>, SourcesError> {
+    let Some(answer) = page_view(pool, secrets, registry, live, source_id, address).await? else {
+        return Ok(None);
+    };
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    let drawn = super::page_draw::draw_unread(
+        pool,
+        live.draw_reads(),
+        &lent.source,
+        source_id,
+        &address,
+        list,
+    )
+    .await?
+    .map(|(view, _)| view);
+    let view = super::item_read::narrow(pool, lent.source.as_ref(), source_id, list, answer, drawn)
+        .await?;
+    Ok(Some(view))
 }
 
 /// What the page draws of `address` on source `source_id` before the
