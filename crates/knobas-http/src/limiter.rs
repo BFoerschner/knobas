@@ -960,16 +960,25 @@ impl Slot {
     /// one for each refill: a hundred of a person's requests queued beside
     /// ten of a sync's let none of the ten through in five seconds.
     ///
+    /// One turn at a time: where the sync is still overdue after a turn left
+    /// to it, it did not take it, and this tries for the next (#2926). A
+    /// walk's request can wait on the quota with nothing polling it, as a
+    /// Gitea run's do while the run writes a batch, and a person's request
+    /// left it every turn until the write was done.
+    ///
     /// [`overdue`]: Self::overdue
     async fn until_ready(&self) {
         let paced = self.current();
+        let mut gave_turn = false;
         loop {
-            if self.overdue() {
+            if self.overdue() && !gave_turn {
                 // The next request the quota lets through is the sync's;
                 // the one after is the first this could take.
                 tokio::time::sleep_until(paced.free_at() + paced.interval).await;
+                gave_turn = true;
                 continue;
             }
+            gave_turn = false;
             match paced.take(1, 0) {
                 Ok(()) => return,
                 Err(at) => tokio::time::sleep_until(at).await,
@@ -2233,6 +2242,34 @@ mod tests {
             let sync = fly(&limiter, start, 5, ms(60_000), |_| ms(20_000), &flights);
             assert_eq!(read(&limiter, start, ms(2_500), ms(10)).await, ms(3_000));
             all(sync).await;
+        }
+
+        /// A turn left to a sync request that nothing polls is left once
+        /// (#2926): the read goes a refill later, where it waited until the
+        /// sync was polled again, two seconds on.
+        #[tokio::test(start_paused = true)]
+        async fn a_person_leaves_a_sync_that_takes_no_turn_one_and_no_more() {
+            let url = url::Url::parse("http://unpolled.invalid:2926").expect("url");
+            let limiter = InstanceLimiter::for_origin(&url, Rate::new(10, 1));
+            let start = Instant::now();
+            let sync = || {
+                on_lane(
+                    Lane::Background,
+                    limiter.until_ready_sending(Duration::from_secs(60)),
+                )
+            };
+            let first = sync().await.expect("the burst");
+            // Polled once, so it waits on the quota, and then not again.
+            let mut second = std::pin::pin!(sync());
+            assert!(
+                tokio::time::timeout(Duration::ZERO, &mut second)
+                    .await
+                    .is_err()
+            );
+            let went = read(&limiter, start, ms(3_000), ms(10)).await;
+            assert_eq!(went, ms(3_100));
+            drop(first);
+            drop(second.await.expect("polled again, it goes"));
         }
 
         /// What a person's reads wait on a server that answers one request at
