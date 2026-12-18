@@ -65,7 +65,7 @@ impl Readable {
     /// it, as `sync.item_readable` holds them:
     /// `$1` the kind, `$2` the source, then [`Self::paths`], then with
     /// `by_ids` the ids.
-    fn from_mirror(&self, by_ids: bool) -> String {
+    fn select_rows(&self, by_ids: bool) -> String {
         let path = |n: usize| format!("${}::text[]", n + 3);
         let held = |n: usize| {
             let at = path(n);
@@ -126,7 +126,7 @@ impl Readable {
         )
     }
 
-    /// The paths [`Self::from_mirror`] binds, in order.
+    /// The paths [`Self::select_rows`] binds, in order.
     fn paths(&self) -> impl Iterator<Item = &Vec<String>> {
         self.by.iter().chain(&self.finished).chain(&self.states)
     }
@@ -211,7 +211,7 @@ async fn keep(
                 finished = excluded.finished, vals = excluded.vals \
           where (item_readable.kind, item_readable.state, item_readable.finished, item_readable.vals) \
              is distinct from (excluded.kind, excluded.state, excluded.finished, excluded.vals)",
-        readable.from_mirror(ids.is_some())
+        readable.select_rows(ids.is_some())
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(kind)
@@ -318,13 +318,12 @@ async fn ensure(
     kind: &str,
     readable: &Readable,
 ) -> Result<bool, sqlx::Error> {
-    let want = sqlx::types::Json(readable);
     const KEPT: &str = "select exists (select 1 from sync.item_readable_paths
                                 where source_id = $1 and kind = $2 and declared = $3)";
     let is_kept: bool = sqlx::query_scalar(KEPT)
         .bind(source_id)
         .bind(kind)
-        .bind(&want)
+        .bind(sqlx::types::Json(readable))
         .fetch_one(pool)
         .await?;
     if is_kept {
@@ -337,7 +336,7 @@ async fn ensure(
     let is_kept: bool = sqlx::query_scalar(KEPT)
         .bind(source_id)
         .bind(kind)
-        .bind(&want)
+        .bind(sqlx::types::Json(readable))
         .fetch_one(&mut *tx)
         .await?;
     if !is_kept {
@@ -415,8 +414,9 @@ pub(crate) enum Wrote<'a> {
 
 /// Drop the marks of `source_id` that no longer hold: of an item that holds
 /// another state or finished instant than the reader saw, or became another
-/// kind, of a tombstone, and after a full run of one the mirror holds nothing of. A mark that holds is
-/// counted under what its item holds now, such as another parent.
+/// kind, of a tombstone, and after a full run of one the mirror holds nothing
+/// of. A mark that holds is counted under what its item holds now, such as
+/// another parent.
 ///
 /// **The last thing a writer does before its closing statement.** It takes
 /// the marks' lock and row locks on the marks it drops, and keeps both until
@@ -585,7 +585,7 @@ impl Ready {
                 3,
             )
         } else {
-            (self.readable.from_mirror(false), self.readable.params())
+            (self.readable.select_rows(false), self.readable.params())
         };
         let (ids, next) = match ask.of {
             Of::Items(_) => (

@@ -178,25 +178,14 @@ const realSetTimeout = globalThis.setTimeout;
 
 /**
  * Waits for `condition` as `test-wait`'s `until` does, but under {@link fakeClock} the clock stands still while it
- * waits. Vitest's `waitFor`, which that `until` uses, moves a faked clock on by its poll interval at every look (5 ms),
- * so a draw slowed by a loaded machine would let the watch read and the running times count on between two
- * {@link advanceWatch} calls. Here each look runs only the timers already due and the wait itself is on the real clock.
+ * waits. That `until` moves a faked clock on by its poll interval at every look (5 ms), so a draw slowed by a loaded
+ * machine would let the watch read and the running times count on between two {@link advanceWatch} calls. Here each look
+ * runs only the timers already due.
  */
-export async function until(
-  condition: () => boolean,
-  whatWasWaitedFor: string,
-  { timeout = 3_000, interval = 5 }: { timeout?: number; interval?: number } = {},
-): Promise<void> {
+export async function until(condition: () => boolean, whatWasWaitedFor: string): Promise<void> {
   // The timeouts faked, not only `Date`: `test-setup.ts` pins `Date` for every test, so `vi.isFakeTimers()` always says yes.
-  if (globalThis.setTimeout === realSetTimeout) return waitUntil(condition, whatWasWaitedFor, { timeout, interval });
-  const start = performance.now();
-  for (;;) {
-    vi.advanceTimersByTime(0);
-    flushSync();
-    if (condition()) return;
-    if (performance.now() - start >= timeout) throw new Error(`${whatWasWaitedFor} (waited ${timeout} ms with the fake clock held at ${new Date().toISOString()})`);
-    await new Promise<void>((resolve) => realSetTimeout(resolve, interval));
-  }
+  const held = globalThis.setTimeout !== realSetTimeout;
+  return waitUntil(condition, whatWasWaitedFor, held ? { advance: 0 } : undefined);
 }
 
 /** Moves the fake clock on by `ms`, running the watch's reads and the counts on the way, then flushes the draw. */

@@ -35,6 +35,9 @@ struct Run(
     Option<&'static str>,
 );
 
+/// Says a batch is written, and waits to be let go.
+type Pause = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
 /// A source of `run`s under lanes, red when they failed, kept a week.
 struct Runs {
     id: String,
@@ -42,7 +45,7 @@ struct Runs {
     /// Filler runs handed first, so a batch is written before the pause.
     filler: usize,
     /// Says the first batch is written, then waits to be let go.
-    pause: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    pause: Mutex<Option<Pause>>,
     /// Declares its failed runs readable.
     readable: bool,
     /// Declares the finished instant, and that the kind expires.
