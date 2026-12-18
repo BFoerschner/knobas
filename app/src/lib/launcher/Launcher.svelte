@@ -125,6 +125,7 @@
   import { pastedUrl } from "./url";
   import { opener } from "../tf/inbox/inbox";
   import { Session, type SessionPorts } from "./session.svelte";
+  import { filesPass, type FilesPass } from "./files-pass.svelte";
   import { type ScopeChoice, launcherScope } from "./scope.svelte";
   import { type Suggestion, activeToken, complete, suggest } from "./suggest";
   import { addFilter, narrowFilters, overlayFilters } from "./syntax";
@@ -150,6 +151,7 @@
     legendPorts,
     openExternal = realOpenExternal,
     scope = launcherScope,
+    pass = filesPass,
     keys = launcherKeys,
     places,
   }: {
@@ -230,6 +232,8 @@
      * its own and read it back as a restart would.
      */
     scope?: ScopeChoice;
+    /** How far the files pass is, which the shell hears for the window (#3004): the launcher reads nothing for it. */
+    pass?: Pick<FilesPass, "going">;
     /** The keys bound (#2429): the window's store, which the shell reads too; injectable for a test. */
     keys?: KeyStore;
     /**
@@ -476,6 +480,11 @@
    * the usual search never moves it at all.
    */
   const deep = $derived(scope.titles === false);
+  /** Whether the answer drawn looked through files: *Everything*, and no filter that leaves repositories out. */
+  const looksInFiles = $derived.by(() => {
+    const kinds = session.response?.interpreted.filters.kinds ?? [];
+    return deep && (kinds.length === 0 || kinds.includes("repo"));
+  });
   const split = $derived(deep && overlay === null && naming === null && sheet.current === null && session.mode === "results" && holdsAnswer(session.rows));
   const nothingFound = $derived(session.mode === "results" && session.response !== null && !holdsAnswer(session.rows));
   let found = $state(false);
@@ -1466,6 +1475,7 @@
             within={seedLabel}
             filtered={narrowed(session.answered, session.response.interpreted.text)}
             selected={session.selected}
+            pass={looksInFiles ? pass : null}
             {optionId}
             {now}
             onopen={activate}

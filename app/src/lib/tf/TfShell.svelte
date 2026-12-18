@@ -139,6 +139,8 @@
   import { roleSyncs as sharedRoleSyncs, type RoleSyncs } from "./role-sync.svelte";
   import TfStatusBar from "./TfStatusBar.svelte";
   import { syncRuns } from "./sync-runs.svelte";
+  import { filesPass } from "../launcher/files-pass.svelte";
+  import type { FilesProgress } from "../ipc";
   import { silentSources } from "./adapter-page/watch.svelte";
   import TfRunHost from "./oneoff/TfRunHost.svelte";
   import { oneoffs } from "../render/oneoff.svelte";
@@ -770,6 +772,7 @@
       .then((rows) => {
         if (dead) return;
         sources = rows;
+        filesPass.keep(rows.filter((row) => row.enabled).map((row) => row.id));
         // The sites' nameplates (ADR-0050).
         siteStore.nameAll(rows);
         // A source added since the sites' settings were read has none: its Settings page would have no Site section,
@@ -831,6 +834,8 @@
         if (!row.running && row.last_changed === true && pageOfSource(row.source_id) !== undefined) askCounts();
       }),
     );
+    // How far the files search looks through are read (#3004), which the launcher draws under its results.
+    hold(ports.listen(EVENTS.codeFiles, ({ payload }) => filesPass.heard(payload as FilesProgress)));
     // So does a refresh of one of its items (#2741): the item's id is `<source>:<key>`.
     hold(
       ports.listen(EVENTS.itemRefreshed, ({ payload }) => {
