@@ -363,25 +363,6 @@ async fn runs_commits_and_jira_boards_are_in_no_answer_whatever_the_query() {
     }
 }
 
-/// A saved list counts what applying its text answers (#2422 with #2423):
-/// `#b` counts the configuration as the pipeline it is, and the word alone
-/// counts neither of its runs.
-#[tokio::test]
-async fn a_saved_lists_count_is_the_answer_its_text_applies() {
-    let pool = pool().await;
-    let searcher = searcher(&pool).await;
-    let t = token();
-    pipeline(&pool, &t, at()).await;
-
-    let pipelines = searcher
-        .save_list(&format!("Pipelines {t}"), &format!("#b {t}"))
-        .await
-        .unwrap();
-    assert_eq!(pipelines.count, 1, "{pipelines:?}");
-    let word = searcher.save_list(&format!("Word {t}"), &t).await.unwrap();
-    assert_eq!(word.count, 1, "{word:?}");
-}
-
 /// A commit of a repository the mirror does not hold, the shape Gitea stores:
 /// the name it declares is known, and nothing else sits beneath it.
 async fn lone_commit(pool: &sqlx::PgPool, t: &str, name: &str) {

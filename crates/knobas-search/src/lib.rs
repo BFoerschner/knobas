@@ -1850,25 +1850,24 @@ impl Searcher {
     }
 
     /// Every list a reader saved (#506), in the order they were saved, each
-    /// with its count, or the reason it needs attention.
+    /// with its text, or the reason it needs attention.
     ///
-    /// Two round trips: the vocabulary, then [`saved::summaries`]. Not on the
-    /// `⌘K` path since #2423: the board draws no lists, and `#l` finds them
-    /// through [`Self::search`].
+    /// The vocabulary, then [`saved::summaries`]: neither asks the mirror what
+    /// a list holds (#3110). Not on the `⌘K` path since #2423: the board draws
+    /// no lists, and `#l` finds them through [`Self::search`].
     ///
     /// # Errors
     ///
     /// [`SearchError::Db`] if the summary cannot be read.
     pub async fn smart_lists(&self) -> Result<Vec<SmartListSummary>, SearchError> {
         let vocab = self.vocabulary().await?;
-        saved::summaries(&self.pool, &vocab, self.corpora()).await
+        saved::summaries(&self.pool, &vocab).await
     }
 
     /// Save the launcher's current query as a smart list (story 56).
     ///
-    /// Answers with the row as the rail will draw it, so a caller that has
-    /// just saved one has the count and the badge without re-reading the
-    /// board.
+    /// Answers with the row as [`Self::smart_lists`] reads it, so a caller that
+    /// has just saved one holds its id without reading them all.
     ///
     /// # Errors
     ///
@@ -1878,15 +1877,7 @@ impl Searcher {
     pub async fn save_list(&self, label: &str, raw: &str) -> Result<SmartListSummary, SearchError> {
         let vocab = self.vocabulary().await?;
         let created = saved::create(&self.pool, &vocab, label, raw).await?;
-        // Read back through the same function the rail reads, rather than
-        // assembling a summary here: a second way to build this row is a
-        // second answer to "what does a saved list look like", and the one the
-        // caller gets on save is the one it would get on the next opening.
-        saved::summaries(&self.pool, &vocab, self.corpora())
-            .await?
-            .into_iter()
-            .find(|list| list.id == created.id)
-            .ok_or_else(|| SearchError::UnknownList(created.id))
+        Ok(saved::summary(created, &vocab))
     }
 
     /// Give a saved list a different name (story 58). The id does not move.
@@ -2075,15 +2066,15 @@ impl knobas_core::mini_board::CardsNarrowing for Narrowing {
 /// A saved list whose text today's grammar refuses says so (#2423): its
 /// state is the refusal, in the warning tone, so the row is coloured by it and
 /// the launcher refuses to apply it with the reason. Read here and not in the
-/// corpus's SQL because the grammar is this crate's Rust ([`saved::plan`]),
-/// and a list hit's path line is the text it plans.
+/// corpus's SQL because the grammar is this crate's Rust ([`saved::check`]),
+/// and a list hit's path line is the text it checks.
 fn flag_lists_needing_attention(groups: &mut [ResultGroup], vocab: &Vocabulary) {
     for group in groups.iter_mut().filter(|group| group.kind == "list") {
         for hit in &mut group.hits {
             let Some(text) = hit.row.path.as_deref() else {
                 continue;
             };
-            if let Err(refusal) = saved::plan(text, vocab) {
+            if let Err(refusal) = saved::check(text, vocab) {
                 hit.row.state = Some(knobas_core::payload::StateChip {
                     text: refusal.description(),
                     tone: Some(knobas_core::tone::Tone::Warn),

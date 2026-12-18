@@ -315,7 +315,7 @@ struct Seeded {
 ///
 /// Saved through the command a reader presses rather than inserted, so the row
 /// is one the product can actually make: the id is the generated slug, and the
-/// query is text `saved::plan` accepts -- an `insert` could put either beyond
+/// query is text `saved::check` accepts -- an `insert` could put either beyond
 /// what the feature produces and the archive would be carrying a row nothing
 /// else in knobas would.
 const SAVED_LABEL: &str = "Payout tickets this week";

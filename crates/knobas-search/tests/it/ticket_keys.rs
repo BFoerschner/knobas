@@ -411,11 +411,10 @@ async fn a_mirror_row_whose_kind_declares_no_path_fails_the_key_and_passes_its_n
     }
 }
 
-/// A list saved from a ticket-key query counts and lists the rows the query
-/// answers with: the rail's count and the rows behind it come from one
-/// predicate (`sql::corpus_predicates`), ticket keys included.
+/// A list saved from a ticket-key query answers with the rows the query does,
+/// and a key beside its own negation with none.
 #[tokio::test]
-async fn a_saved_list_of_ticket_keys_counts_what_it_lists() {
+async fn a_saved_list_of_ticket_keys_answers_with_its_rows() {
     let pool = pool().await;
     let p = project();
     let done = store(
@@ -433,31 +432,22 @@ async fn a_saved_list_of_ticket_keys_counts_what_it_lists() {
     let saved = s
         .save_list(
             &format!("{p} done"),
-            &format!("project:{p} -status:\"To Do\" sprint:current status:done -sprint:current"),
-        )
-        .await
-        .unwrap();
-    // Contradictory on purpose: `sprint:current` and its negation leave nothing.
-    assert_eq!(saved.count, 0);
-    let saved = s
-        .save_list(
-            &format!("{p} done 2"),
             &format!("project:{p} -status:\"To Do\""),
         )
         .await
         .unwrap();
-    assert_eq!(saved.count, 1);
     // Applied the way the launcher applies one: its own text, searched.
-    let rows = s
-        .search(q(&format!("project:{p} -status:\"To Do\"")))
+    let rows = s.search(q(&saved.description)).await.unwrap();
+    assert_eq!(ids(&rows), vec![done]);
+
+    // Contradictory on purpose: `sprint:current` and its negation leave nothing.
+    let none = s
+        .search(q(&format!(
+            "project:{p} -status:\"To Do\" sprint:current status:done -sprint:current"
+        )))
         .await
         .unwrap();
-    assert_eq!(ids(&rows), vec![done]);
-    let rail = s.smart_lists().await.unwrap();
-    assert_eq!(
-        rail.iter().find(|l| l.id == saved.id).map(|l| l.count),
-        Some(1)
-    );
+    assert!(ids(&none).is_empty());
 }
 
 /// The Tickets view's server-side filter (#810): every ticket the grammar
