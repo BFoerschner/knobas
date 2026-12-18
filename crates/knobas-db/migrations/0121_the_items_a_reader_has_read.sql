@@ -48,8 +48,19 @@
 -- hash of its values at the paths the kind is counted by
 -- (`sync.kind_count.vals`, `0111`). The unread items of a tone and a parent
 -- are then the rows of a few hashes with no mark, and the number of them is
--- `sync.kind_count.items` less the marks of the same hash, which
--- `item_read_counted_idx` answers alone.
+-- `sync.kind_count.items` less `knobas.item_read_count.items` of the same
+-- hash.
+--
+-- `knobas.item_read_count` is how many marks share a hash, moved by the
+-- triggers below with every statement that writes marks, so a count reads no
+-- mark either, however many there are. Beside the marks in `knobas`, so a
+-- backup carries the two together. Every writer of marks holds the advisory
+-- lock above, so none waits for another's row of it.
+--
+-- `sync.item_read_due` is the items whose row of `sync.item_readable` a
+-- transaction moved. The step that drops marks compares those alone, unless
+-- the run walked its source whole, and empties it, so it is empty wherever
+-- nothing is being written.
 --
 -- `sync.item_readable_paths` says by which declaration a kind's rows were
 -- read. Written where `sync.kind_count` is, in the same transaction and under
@@ -58,7 +69,7 @@
 --
 -- ## The first start
 --
--- Writes no row: three empty tables. The first run of a source whose adapter
+-- Writes no row: five empty tables. The first run of a source whose adapter
 -- declares the tones reads each item of the kind once. No item is marked, so
 -- the first count is the count the page showed before.
 
@@ -72,7 +83,53 @@ create table knobas.item_read (
   vals      bigint      not null
 );
 
-create index item_read_counted_idx on knobas.item_read (source_id, kind, vals);
+create index item_read_source_idx on knobas.item_read (source_id, kind);
+
+create table knobas.item_read_count (
+  source_id text   not null,
+  kind      text   not null,
+  vals      bigint not null,
+  items     bigint not null,
+  primary key (source_id, kind, vals)
+);
+
+-- One function, four triggers: transition tables allow one event a trigger.
+create function knobas.item_read_counted() returns trigger
+language plpgsql as $fn$
+begin
+  if tg_op = 'TRUNCATE' then
+    delete from knobas.item_read_count;
+    return null;
+  end if;
+  if tg_op <> 'DELETE' then
+    insert into knobas.item_read_count as c (source_id, kind, vals, items)
+    select n.source_id, n.kind, n.vals, count(*)
+      from new_rows n
+     group by n.source_id, n.kind, n.vals
+    on conflict (source_id, kind, vals) do update set items = c.items + excluded.items;
+  end if;
+  if tg_op <> 'INSERT' then
+    update knobas.item_read_count c set items = c.items - o.items
+      from (select r.source_id, r.kind, r.vals, count(*) as items
+              from old_rows r
+             group by r.source_id, r.kind, r.vals) o
+     where c.source_id = o.source_id and c.kind = o.kind and c.vals = o.vals;
+    delete from knobas.item_read_count where items <= 0;
+  end if;
+  return null;
+end
+$fn$;
+create trigger item_read_counted_on_insert after insert on knobas.item_read
+  referencing new table as new_rows
+  for each statement execute function knobas.item_read_counted();
+create trigger item_read_counted_on_update after update on knobas.item_read
+  referencing old table as old_rows new table as new_rows
+  for each statement execute function knobas.item_read_counted();
+create trigger item_read_counted_on_delete after delete on knobas.item_read
+  referencing old table as old_rows
+  for each statement execute function knobas.item_read_counted();
+create trigger item_read_counted_on_truncate after truncate on knobas.item_read
+  for each statement execute function knobas.item_read_counted();
 
 create table sync.item_readable_paths (
   source_id text  not null,
@@ -91,3 +148,9 @@ create table sync.item_readable (
 );
 
 create index item_readable_vals_idx on sync.item_readable (source_id, kind, vals) include (entity_id);
+
+create table sync.item_read_due (
+  source_id text not null,
+  entity_id text collate "C" not null,
+  primary key (source_id, entity_id)
+);

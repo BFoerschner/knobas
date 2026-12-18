@@ -19,12 +19,12 @@ Beside [ADR-0063](0063-a-run-is-unread-until-opened-or-marked-and-counts-in-one-
 
 ## How the count stays off the items
 
-- `sync.kind_count` (`0111`) keeps how many items of a kind share their values at its state and parent paths. `sync.item_readable` keeps one narrow row per item with the hash of those values, and a mark carries the same hash. The unread items under a parent are then the kept count less the marks of those hashes, answered by the kept counts and one index of the marks.
+- `sync.kind_count` (`0111`) keeps how many items of a kind share their values at its state and parent paths. `sync.item_readable` keeps one narrow row per item with the hash of those values, and a mark carries the same hash. `knobas.item_read_count` keeps how many marks share a hash, moved by triggers on the marks. The unread items under a parent are then one kept count less the other, however many items and marks there are.
 - The unread items themselves are found by that hash, so marking 500 of 500,000 or listing the three new ones reads no other item's record.
 
 ## A run and a press
 
-A run's transaction stays open across its network work (`docs/contract.md` section 10.6(c)). A run that dropped marks as it wrote its batches would make the reader's next mark of those items wait for the whole run (#632's shape). So a run settles the marks once, as its last step before it commits, under a lock every press takes too. A press during the run sees the mirror as committed and marks what the reader sees. The run's last step then compares that mark with what it wrote. A press that meets that step waits for it, a moment, and marks only what was unread before it and still is the same.
+A run's transaction stays open across its network work (`docs/contract.md` section 10.6(c)). A run that dropped marks as it wrote its batches would make the reader's next mark of those items wait for the whole run (#632's shape). So a run settles the marks once, as its last step before it commits, under a lock every press takes too. A press during the run sees the mirror as committed and marks what the reader sees. The run's last step then compares that mark with what it wrote. It compares only the marks of items the run moved (`sync.item_read_due`), and all of them after a full sync, so a run that brings one item costs the same beside 100,000 marks. A press that meets that step waits for it, a moment, and marks only what was unread before it and still is the same.
 
 ## When a mark goes
 
@@ -35,6 +35,7 @@ With its item: expired, tombstoned by the adapter or swept, in the run that did 
 - **A count that leads with the page's live read.** It could count what nobody can open or mark.
 - **Seeding the history read, as ADR-0063 did.** Builds' upgrade changed the number the top bar showed. Here it does not change.
 - **The mark dropped in each batch**, for the reason above.
+- **The marks counted when a count is asked.** Beside 100,000 marks each such count read all of them, 301,408 buffers and 0.6 s where the table was never analyzed, and a run that brought one item compared them all.
 - **A mark compared when it is read, and never dropped.** An item that failed, ran and failed again with no finished instant would be read once more.
 - **The state and the finished instant read from the payloads when a count is asked.** On 500,000 items such a read took 1.8 to 2.3 s (#2826).
 

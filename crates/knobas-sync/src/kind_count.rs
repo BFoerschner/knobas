@@ -473,8 +473,9 @@ pub async fn read(
 }
 
 /// [`read`], each row with how many of its items carry a mark that reads
-/// them (`knobas.item_read`, #3020), in one statement, so a run's commit in
-/// between never sets the two apart.
+/// them (`knobas.item_read_count`, #3020), in one statement, so a run's
+/// commit in between never sets the two apart. It reads no mark: their
+/// number is kept too.
 ///
 /// # Errors
 ///
@@ -552,11 +553,8 @@ pub async fn read_marked(
         "select c.vals, c.items, coalesce(m.items, 0)
            from sync.kind_count c
            join sync.kind_count_paths p on p.source_id = c.source_id and p.kind = c.kind
-           left join (select r.source_id, r.vals, count(*) as items
-                        from knobas.item_read r
-                       where r.kind = $1 and r.source_id = any($2)
-                       group by r.source_id, r.vals) m
-             on m.source_id = c.source_id and m.vals = {}
+           left join knobas.item_read_count m
+             on m.source_id = c.source_id and m.kind = c.kind and m.vals = {}
           where c.kind = $1 and c.source_id = any($2) and p.paths = $3",
         hash_of("c.vals")
     )))
@@ -579,7 +577,7 @@ pub async fn read_marked(
     Ok(answer)
 }
 
-/// How many marks (`knobas.item_read`) the items of each of `rows` carry, in
+/// How many marks (`knobas.item_read_count`) the items of each of `rows` carry, in
 /// their order: for rows counted past the kept ones.
 async fn marks_of(
     conn: &mut PgConnection,
@@ -589,8 +587,8 @@ async fn marks_of(
 ) -> Result<Vec<u64>, sqlx::Error> {
     let vals: Vec<serde_json::Value> = rows.iter().map(|row| stored(&row.vals)).collect();
     let marks: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "select (select count(*) from knobas.item_read r
-                  where r.source_id = $1 and r.kind = $2 and r.vals = {})
+        "select coalesce((select m.items from knobas.item_read_count m
+                           where m.source_id = $1 and m.kind = $2 and m.vals = {}), 0)
            from unnest($3::jsonb[]) with ordinality as u(v, n) order by n",
         hash_of("u.v")
     )))

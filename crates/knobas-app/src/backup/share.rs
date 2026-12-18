@@ -466,6 +466,7 @@ mod tests {
             "run_read",
             // The same on an item of an adapter's page (#3020).
             "item_read",
+            "item_read_count",
             "activity",
             "write_queue",
             "sync_run",

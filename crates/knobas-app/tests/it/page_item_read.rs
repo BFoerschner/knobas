@@ -426,8 +426,8 @@ async fn a_list_narrowed_to_the_unread_holds_one_the_source_does_not_send() {
     assert_eq!(read, unread);
 }
 
-/// The numbers beside the rail and on the nav read the kept counts and the
-/// marks alone, over 100,000 transfers: they answer while another
+/// The numbers beside the rail and on the nav read the kept counts of the
+/// items and the marks alone, over 100,000 transfers: they answer while another
 /// transaction holds every table that has a row an item.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_counts_read_no_item_of_a_large_kind() {
@@ -464,7 +464,7 @@ async fn the_counts_read_no_item_of_a_large_kind() {
         .unwrap();
     holder
         .execute(
-            "begin; lock table sync.item, sync.item_readable, knobas.entity
+            "begin; lock table sync.item, sync.item_readable, knobas.entity, knobas.item_read
                       in access exclusive mode",
         )
         .await
