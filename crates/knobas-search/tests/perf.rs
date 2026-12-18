@@ -1006,12 +1006,17 @@ async fn a_word_with_an_author_reads_what_a_word_in_a_source_reads() {
 }
 
 /// An author who wrote little, and a name nobody has, cost their own items and not
-/// the word's rows (#3110, Fable's ruling of 2026-12-19).
+/// the word's rows (#3110, Fable's rulings of 2026-12-19).
 ///
 /// Matched in the copy, a mistyped name read every row of the word to find none:
 /// 16,410 buffers for `by:nobody ledger`, where the mirror's read, which starts
 /// from the author's items, took 2,234. So the author's items are counted first.
-/// The bounds are what the searches read before the copy held an author.
+///
+/// * **A name nobody has** reads no more than it did then, 2,215 for the cheapest
+///   of the words. No search is sent for it.
+/// * **An author of a hundred items** reads what the mirror's own rows take, and 8
+///   buffers for the count and the authors' mark. That reading is made here, with
+///   the mark taken away: no copy is then asked for an author.
 #[tokio::test]
 #[ignore = "needs a mirror large enough for a probe a match to show"]
 async fn a_rare_author_reads_their_own_items() {
@@ -1035,19 +1040,34 @@ async fn a_rare_author_reads_their_own_items() {
     testing::prepare(&pool).await.unwrap();
     let one = one_connection(&pool).await;
     let searcher = Searcher::new(one.clone());
+    let words = ["ledger", "payout", "settlement", "tombstone", "b"];
+    let read = async |author: &str, word: &str| {
+        let raw = format!("by:{author} {word}");
+        searcher.search(q(&raw)).await.unwrap();
+        let before = touched(&one).await;
+        let found = searcher.search(q(&raw)).await.unwrap();
+        let buffers = touched(&one).await - before;
+        assert_eq!(found.total > 0, author != "nobody", "{raw}");
+        buffers
+    };
+    let mut nobody = Vec::new();
+    let mut rare = Vec::new();
+    for word in words {
+        nobody.push(read("nobody", word).await);
+        rare.push(read("rare.person", word).await);
+    }
+    sqlx::query("delete from sync.item_search_author_whole")
+        .execute(&pool)
+        .await
+        .unwrap();
     let mut over = Vec::new();
-    for (author, most) in [("nobody", NOBODY_BEFORE), ("rare.person", RARE_BEFORE)] {
-        for word in ["ledger", "payout", "settlement", "tombstone", "b"] {
-            let raw = format!("by:{author} {word}");
-            searcher.search(q(&raw)).await.unwrap();
-            let before = touched(&one).await;
-            let found = searcher.search(q(&raw)).await.unwrap();
-            let buffers = touched(&one).await - before;
-            println!(
-                "{raw:<28} {buffers:>7} buffers of {most}, {} rows",
-                found.total
-            );
-            assert_eq!(found.total > 0, author != "nobody", "{raw}");
+    for (n, word) in words.into_iter().enumerate() {
+        let mirror = read("rare.person", word).await;
+        for (raw, buffers, most) in [
+            (format!("by:nobody {word}"), nobody[n], 2_215),
+            (format!("by:rare.person {word}"), rare[n], mirror + 8),
+        ] {
+            println!("{raw:<28} {buffers:>7} buffers of {most}");
             if buffers > most {
                 over.push(format!("{raw}: {buffers} buffers, {most} allowed"));
             }
@@ -1076,13 +1096,6 @@ async fn a_rare_author_reads_their_own_items() {
         );
     }
 }
-
-/// What `by:nobody` read for each of the words before the copy held an author, the
-/// least of them.
-const NOBODY_BEFORE: i64 = 2_215;
-
-/// What an author of a hundred items read for each of the words before, the least.
-const RARE_BEFORE: i64 = 4_000;
 
 /// A date that moves is a heap-only update of the search copy, where its page has
 /// room (`0084`'s `fillfactor`): no index of the copy holds a column a sync's write
