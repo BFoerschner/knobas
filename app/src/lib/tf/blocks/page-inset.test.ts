@@ -33,3 +33,8 @@ test("below 900 px the page's column scrolls, so a block's box holds no header t
     expect(value(narrow, new RegExp(`${holds.source} > \\.tf-sclip\\s*$`), "margin-right"), block).toBe("0");
   }
 });
+
+test("an adapter page's title wraps, though Builds' run header, whose styles it takes, keeps a name on one line (#3014)", () => {
+  expect(value(sheet("builds.css"), /^\s*\.tf-bhead h1\s*$/, "white-space")).toBe("nowrap");
+  expect(value(sheet("blocks.css"), /^\s*\.tf-pv \.tf-bhead h1\s*$/, "white-space")).toBe("normal");
+});

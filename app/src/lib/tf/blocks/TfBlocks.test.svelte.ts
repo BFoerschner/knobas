@@ -338,3 +338,48 @@ test("on a detail, Step by step opens its first row, also of an item with a step
   flushSync();
   expect(open(), "folded, it stays folded while the block is drawn").toEqual([]);
 });
+
+// -- A panel that holds a stack, and its quiet line (#3014).
+
+const PICKER: ViewBlock = {
+  type: "filters",
+  pills: [{ label: "This scenario", key: "scope", value: "same", count: null, tone: null }],
+  search: null,
+  range: null,
+  note: null,
+};
+const SAME_KEY: ViewBlock = {
+  type: "table",
+  columns: [{ label: "Process", kind: "text", width: null }],
+  rows: [{ key: "one", path: null, cells: [{ type: "text", text: "Create order" }] }],
+  empty: "None.",
+  no_match: null,
+};
+const LOGGED: ViewBlock = { type: "timeline", entries: [{ at: "2026-12-01T12:00:00Z", tone: "info", label: "step 1", text: "Opened" }], total: 40 };
+
+test("a stack that is a panel's block is the panel's own content: each block stands in the panel's box, parted, at its place (#3014)", () => {
+  const went: [string, readonly string[]][] = [];
+  const host: BlockHost = {
+    ...HOST,
+    viewState: { values: () => [], href: () => "#", hrefAt: () => "#", enter: () => {}, go: (key, values) => went.push([key, values]) },
+  };
+  draw([{ type: "panel", heading: "With the same ORDER_NUMBER", block: { type: "stack", blocks: [PICKER, SAME_KEY, LOGGED, { type: "facts", facts: [{ label: "Lane", value: "Reefer", tone: null }] }] } }], host);
+  const box = target.querySelector<HTMLElement>(".tf-bpanel > .tf-bpanel-box")!;
+  const parts = [...box.children] as HTMLElement[];
+  expect(parts.map((part) => part.dataset["block"])).toEqual(["0", "1", "2", "3"]);
+  expect(box.dataset["block"], "a held field's way up names the panel's block, then the stack's").toBe("0");
+  // Each is drawn as alone in a panel: the table and the filters in a panel's box of their own, the log with no bar, the facts flowing.
+  expect(parts.every((part) => part.matches(".tf-bpanel-box"))).toBe(true);
+  expect(parts.map((part) => part.firstElementChild?.classList[0])).toEqual(["tf-fbar", "tf-vt", "tf-tl", "tf-facts-flow"]);
+  expect(parts[2]!.querySelector(".tf-tl-bar")).toBeNull();
+  // The count line the log draws no bar for is the panel's foot, as alone.
+  expect(target.querySelector(".tf-bpanel-foot")?.textContent).toBe("Showing the first 1 of 40 entries.");
+  // And the pill works as anywhere.
+  parts[0]!.querySelector<HTMLButtonElement>(".tf-fchips button")!.click();
+  expect(went).toEqual([["scope", ["same"]]]);
+});
+
+test("a stack deeper in a panel is drawn as a stack is anywhere (#3014)", () => {
+  draw([{ type: "panel", heading: "Two sides", block: { type: "columns", columns: [{ width: null, block: { type: "stack", blocks: [SAME_KEY, SAME_KEY] } }] } }]);
+  expect(target.querySelectorAll(".tf-bcol > .tf-bstack > .tf-blk > .tf-vt")).toHaveLength(2);
+});
