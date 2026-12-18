@@ -433,6 +433,18 @@ pub fn payload_paths() -> KindPaths {
             with: vec![crate::traces::TRACE.into()],
             #[cfg(not(since_1_16))]
             with: Vec::new(),
+            // The channel it waits on is handed beside it (#3066), by the key
+            // its payload builds: `channel-` and the channel's reference.
+            #[cfg(since_1_20)]
+            beside: vec![knobas_adapter_sdk::spi::page::Beside {
+                kind: crate::channels::CHANNEL.into(),
+                key: vec![
+                    knobas_adapter_sdk::spi::page::KeyPart::Text(crate::channels::PREFIX.into()),
+                    knobas_adapter_sdk::spi::page::KeyPart::At(vec![PayloadPath::of(["waits_on"])]),
+                ],
+            }],
+            #[cfg(not(since_1_20))]
+            beside: Vec::new(),
         }),
         ..KindPaths::default()
     }

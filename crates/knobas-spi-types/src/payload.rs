@@ -917,6 +917,55 @@ pub struct OpensAt {
     /// when empty, so a declaration without it is stored as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<String>,
+    /// The items handed **beside** the item at its address that are not
+    /// its children (#3066, read since 1.20.0): each the item of a kind
+    /// whose key the shown item's payload builds ([`Beside::key_in`]), such
+    /// as a process's model of its own version. A read of the address is
+    /// handed each one the mirror holds live with the children, and a draw
+    /// its record after theirs. Empty for a kind that is handed none. Off
+    /// the wire when empty, so a declaration without it is stored as
+    /// before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<Beside>,
+}
+
+/// An item handed beside a shown item at its address (#3066,
+/// [`OpensAt::beside`]): the item of kind `kind` whose key the shown item's
+/// payload builds, part by part.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Beside {
+    /// The kind of the item handed.
+    pub kind: String,
+    /// Its key at the shown item's source, the parts joined in order:
+    /// `[{"text": "model:"}, {"at": [["scenario"]]}, {"text": "|"}, …]`.
+    pub key: Vec<KeyPart>,
+}
+
+/// One part of a key built from a payload ([`Beside::key`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyPart {
+    /// Text written as it stands.
+    Text(String),
+    /// The first usable string of these candidates in the payload
+    /// ([`resolve_string`]'s rule): a miss is no key.
+    At(Vec<PayloadPath>),
+}
+
+impl Beside {
+    /// The key `payload` builds: each part's text joined, `None` where a
+    /// part read from it misses or the key comes out blank.
+    #[must_use]
+    pub fn key_in(&self, payload: &serde_json::Value) -> Option<String> {
+        let mut key = String::new();
+        for part in &self.key {
+            match part {
+                KeyPart::Text(text) => key.push_str(text),
+                KeyPart::At(candidates) => key.push_str(&resolve_string(payload, candidates)?),
+            }
+        }
+        (!key.trim().is_empty()).then_some(key)
+    }
 }
 
 impl OpensAt {
@@ -2726,6 +2775,42 @@ macro_rules! declared_segments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A key built from a payload (#3066) joins its text and what each
+    /// path reads, the first candidate that reads winning; a part that
+    /// misses is no key. It crosses as `{"text": …}` and `{"at": […]}`.
+    #[test]
+    fn a_key_beside_is_built_from_the_payload_part_by_part() {
+        let beside: Beside = serde_json::from_value(serde_json::json!({
+            "kind": "model",
+            "key": [
+                { "text": "model:" },
+                { "at": [["scenarioID", "scenario"]] },
+                { "text": "|" },
+                { "at": [["number"], ["processModelID"]] },
+            ],
+        }))
+        .unwrap();
+        let process = serde_json::json!({
+            "scenarioID": { "scenario": "S1" },
+            "processModelID": "12",
+        });
+        assert_eq!(beside.key_in(&process).as_deref(), Some("model:S1|12"));
+        let numbered = serde_json::json!({
+            "scenarioID": { "scenario": "S1" }, "number": " 7 ", "processModelID": "12",
+        });
+        assert_eq!(beside.key_in(&numbered).as_deref(), Some("model:S1|7"));
+        let none = serde_json::json!({ "scenarioID": { "scenario": "S1" }, "number": " " });
+        assert_eq!(beside.key_in(&none), None, "a part that misses is no key");
+        assert_eq!(
+            serde_json::to_value(&beside).unwrap()["key"][1],
+            serde_json::json!({ "at": [["scenarioID", "scenario"]] })
+        );
+        let opens: OpensAt =
+            serde_json::from_value(serde_json::json!({ "page": "p", "path": "x/{key}" })).unwrap();
+        assert!(opens.beside.is_empty());
+        assert!(serde_json::to_value(&opens).unwrap().get("beside").is_none());
+    }
 
     fn jira_issue() -> serde_json::Value {
         serde_json::json!({

@@ -56,6 +56,15 @@ pub(crate) const WITH_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a kind's `opens_at` names the items handed
+/// beside its items by a key their payload builds (`beside`, #3066): a
+/// component built [`Version::before`] it has them dropped.
+pub(crate) const BESIDE_FROM: Version = Version {
+    major: 1,
+    minor: 20,
+    patch: 0,
+};
+
 /// The version from which a page table holds chip and span cells (spec
 /// #2939, #2941): a component built [`Version::before`] it has every such
 /// cell dropped ([`trim_view`], [`trim_rows`]), so it draws as before.
@@ -1022,8 +1031,18 @@ pub(crate) fn rail_draw_with_counts(
 /// not have declared: each claim's page, each kind's expiry (#2751), where
 /// its items open (#2740) and the tones it counts on the nav (#2741), before
 /// 1.9.0; the kinds handed beside a kind's items (#2937) and a direct action
-/// declared direct only (#2882), before 1.16.0.
+/// declared direct only (#2882), before 1.16.0; the items handed beside a
+/// kind's items by a key (#3066), before 1.20.0.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
+    if version.before(BESIDE_FROM) {
+        for opens in descriptor
+            .payload_paths
+            .iter_mut()
+            .filter_map(|paths| paths.opens_at.as_mut())
+        {
+            opens.beside.clear();
+        }
+    }
     if version.before(DIRECT_ONLY_FROM) {
         for decl in &mut descriptor.direct_actions {
             decl.only = false;
@@ -1067,6 +1086,7 @@ mod tests {
                 page: "wasm-fixture:survey-desk".into(),
                 path: "transfer/{key}".into(),
                 with: vec!["trace".into()],
+                ..OpensAt::default()
             }),
             ..KindPaths::default()
         }];
@@ -1104,6 +1124,36 @@ mod tests {
         let mut descriptor = handing();
         trim(WITH_FROM, &mut descriptor);
         assert_eq!(with_of(&descriptor), ["trace"]);
+    }
+
+    /// A 1.19.0 component has `beside` dropped and keeps `with` (#3066); a
+    /// 1.20.0 component keeps both.
+    #[test]
+    fn a_component_before_1_20_hands_nothing_beside_its_items_by_a_key() {
+        use knobas_source::page::{Beside, KeyPart};
+        let beside = || {
+            let mut descriptor = handing();
+            descriptor.payload_paths[0].opens_at.as_mut().unwrap().beside = vec![Beside {
+                kind: "channel".into(),
+                key: vec![KeyPart::At(vec![knobas_source::PayloadPath::of(["on"])])],
+            }];
+            descriptor
+        };
+        let older = Version {
+            major: 1,
+            minor: 19,
+            patch: 0,
+        };
+        let mut descriptor = beside();
+        trim(older, &mut descriptor);
+        let opens = descriptor.payload_paths[0].opens_at.as_ref().unwrap();
+        assert!(opens.beside.is_empty());
+        assert_eq!(opens.with, ["trace"]);
+
+        let mut descriptor = beside();
+        trim(BESIDE_FROM, &mut descriptor);
+        let opens = descriptor.payload_paths[0].opens_at.as_ref().unwrap();
+        assert_eq!(opens.beside.len(), 1);
     }
 
     /// A table of a column of each kind before 1.16.0, then a chip column

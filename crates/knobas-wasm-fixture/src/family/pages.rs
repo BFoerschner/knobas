@@ -105,9 +105,10 @@ type Channels = Vec<crate::channels::Shown>;
 #[cfg(not(since_1_11))]
 type Channels = ();
 
-/// The two requests a read of a page sends first where the config's
-/// `"page_fetch"` names a server (#3057): `GET <url>/1`, then `GET <url>/2`
-/// once the first answered. Nothing where it names none.
+/// The two requests a read of a page, or of its rail (#3066 bundle), sends
+/// first where the config's `"page_fetch"` names a server (#3057):
+/// `GET <url>/1`, then `GET <url>/2` once the first answered. Nothing where
+/// it names none.
 pub(crate) fn fetched_first(fixture: &Fixture) -> Result<(), SourceError> {
     if fixture.page_fetch.is_empty() {
         return Ok(());
@@ -623,6 +624,28 @@ fn counted_pills(view: &mut Value, source: &str, address: &PageAddress, counts: 
 /// The section a page drawn from the mirror says what it was handed in,
 /// with `"draw_handed": true` (#3054).
 pub(crate) const HANDED: &str = "handed";
+
+/// `view`, a read's answer handed `items` beside the shown item's payload,
+/// with the section [`HANDED`] listing their ids, one a line, where the
+/// config says `"draw_handed": true` (#3066): what a test reads a read's
+/// handed items from.
+#[cfg(since_1_20)]
+pub(crate) fn read_handed(fixture: &Fixture, mut view: SourceView, items: &[PageRecord]) -> SourceView {
+    if fixture.draw_handed {
+        let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        view.sections.push(knobas_adapter_sdk::spi::view::ViewSection {
+            id: HANDED.into(),
+            title: "Handed".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![knobas_adapter_sdk::spi::view::Block::Text {
+                text: ids.join("\n"),
+                markdown: false,
+            }],
+        });
+    }
+    view
+}
 
 /// The rail of the fixture's page (#2735): `None` for a page that is not
 /// the fixture's; a group *Lanes*, which opens the yard's *Lanes* tab, and

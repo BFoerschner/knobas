@@ -66,7 +66,7 @@ The rail drawn from the mirror is handed the mirror's counts beside the records 
 
 A list is handed the same counts (1.20.0, `page-draw-with-counts`, #3060), so its pills can be counted on a real mirror. A list here is any address that names no item: the page's own, a group's, a lane's scope. Without the counts, a page whose kind has 1,000 items or more draws its pills from the newest 1,000 and they jump when the read lands. Count a pill from the counts where they say what it counts, a parent and a tone. Where the view state narrows further, by a search, a time range or two state words of one tone, count that pill from the records as `page-draw` does. An address that names an item is asked `page-draw` and handed no counts: it draws no pills, and knobas reads no counts for it. Handed the counts of exactly the records it is handed, your list must draw what `page-draw` draws (battery clause 55). knobas reads the counts once for the rail and the list when it draws both at the same moment, as a page's first paint does. It asks `page-draw` of a component built against 1.19.0 or earlier.
 
-knobas holds the last answer of each address it read, by its address and view state, and draws that instead of the mirror where it is newer than the last change to what the address draws: for an address that shows an item, that item and its children of the kinds in `with`; for any other, any item of the source. A sync that only sees what the mirror already holds changes nothing ([ADR-0042](../adr/0042-a-page-shows-what-knobas-last-read-and-reads-the-source-behind-it.md)).
+knobas holds the last answer of each address it read, by its address and view state, and draws that instead of the mirror where it is newer than the last change to what the address draws: for an address that shows an item, that item, its children of the kinds in `with` and the items `beside` names; for any other, any item of the source. A sync that only sees what the mirror already holds changes nothing ([ADR-0042](../adr/0042-a-page-shows-what-knobas-last-read-and-reads-the-source-behind-it.md)).
 
 ## The rail
 
@@ -929,6 +929,26 @@ Draw from the children what the mirror holds and your server can no longer chang
 
 A kind with no `with` is asked as before. So is a component built against 1.15.0 or earlier: knobas drops its `with` and never hands it the children. The SDK's default `page_view_with_items` asks `page_view_with_payload`.
 
+### An item beside it, by a key
+
+From 1.20.0 the shown kind can also name items that are not its children, under `beside` in its `opens_at` (#3066). A process is drawn from its process model of its own version, and that model is a child of the process's scenario, not of the process. knobas can't know your key format, so you say how the shown item's payload builds the other item's key, part by part:
+
+```json
+{"kind": "process", "opens_at": {"page": "orchestra:processes", "path": "process/{key}",
+  "beside": [{"kind": "model", "key": [
+    {"text": "model:"}, {"at": [["scenarioID", "scenario"]]},
+    {"text": "|"}, {"at": [["modelNumber"]]},
+    {"text": "|"}, {"at": [["versionTag"]]}]}]}}
+```
+
+A `text` part is written as it stands. An `at` part is the first usable string of its candidate paths, the same rule as every declared path. If an `at` part reads nothing, there is no key and nothing is handed. A number or a value your payload spells another way is not read: write the string you need into the record at sync. knobas looks up `<source>:<key>` of that kind in the mirror. If it holds that item live, then:
+
+- **A read** of the address is asked `page_view_with_items`, the item in `children` after the real children, each record once. Your kind is asked `page_view_with_items` whenever it declares `beside`, even when no key reads or the mirror holds no such item.
+- **A draw** of the address is handed its record after the shown item's, its parent's and its children's, whatever the cap of 1,000 and whatever the page's `draws`.
+- **The held answer** gives way when that item changes or is tombstoned, as for a change to a child. A change to any other item of that kind keeps it.
+
+The fixture's transfer names the channel it waits on, `[{"text": "channel-"}, {"at": [["waits_on"]]}]`. Install refuses a `beside` of a kind the descriptor does not declare, a key with no `at` part (it would hand one item beside every item), and an `at` part with no path or an empty one. A component built against 1.19.0 or earlier has its `beside` dropped.
+
 ## Loose files
 
 A loose file is a file in no repository, such as a message an integration server passed between two steps ([ADR-0069](../adr/0069-a-loose-file-is-named-in-a-view-and-read-on-a-press.md), 1.13.0). Your view names it by a key you own, and knobas opens it in the Code page's viewer, with *Render as*, the pipeline, the value viewer and *Run…*. An image a [picture](#picture) block names is drawn in the view instead. The view names the file and never carries its content. knobas asks for the bytes through one byte read, and only when a person presses to open the file or the tab that draws the picture. The watch never asks for them, so the answer knobas holds for the page keeps the name, the path and the size and nothing else.
@@ -1204,6 +1224,7 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] Every action is in `source_actions`; a write to an address reads it with `WriteOp::address()`.
 - [ ] `opens_at`, `nav_counts` and `expiry` keep their rules; the battery's clauses 29 to 33 pass.
 - [ ] Each kind an `opens_at` names in `with` is declared, and its first `parent` declaration names and keys the opening kind.
+- [ ] Each `beside` of an `opens_at` is of a declared kind, by a key with at least one `at` part, each with a path that is not empty.
 - [ ] A `steps`, `problem` or `timeline` block sets only `state_keys` in the state of a step, a pass, a chip, an `earlier` or a `later` link, and a timeline's `focus` comes from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too.
 - [ ] A table's `chip` cell sets only `state_keys`, a gone one names no address, and a `span` cell's `to` and `pieces` lie at or after its `from`, the pieces in order; clause 48 passes, on tabs and details too (1.16.0).
 - [ ] A loop is one step with its `passes`, each labelled, and no step or pass to come is sent; clause 36 passes.

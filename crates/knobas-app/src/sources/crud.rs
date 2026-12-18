@@ -1797,9 +1797,9 @@ pub async fn page_view(
     let read_at = chrono::Utc::now();
     let shown = super::page_draw::shown(pool, lent.source.as_ref(), source_id, &address).await;
     let view = match &shown {
-        Some(shown) if !shown.with.is_empty() => {
+        Some(shown) if shown.hands_items() => {
             lent.source
-                .page_view_with_items(&address, &shown.record.payload, &shown.children)
+                .page_view_with_items(&address, &shown.record.payload, &shown.items())
                 .await?
         }
         Some(shown) => {

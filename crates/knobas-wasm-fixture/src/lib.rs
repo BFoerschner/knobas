@@ -163,9 +163,13 @@
 //!   **`"draw_handed": true`** adds a section `handed` to every page drawn
 //!   from the mirror, a text of the ids of the records the draw was handed,
 //!   one a line, in their order (#3054): what a test reads the draw's
-//!   records from, since a draw runs where no host call reaches.
-//!   **`"page_fetch": "<url>"`** makes every read of a page `GET <url>/1`
-//!   and then `GET <url>/2`, one after the other, before it answers
+//!   records from, since a draw runs where no host call reaches. From the
+//!   1.20.0 build, a read handed items beside its payload lists their ids
+//!   in the same section (#3066), and a transfer that waits on a channel is
+//!   handed that channel beside it (`opens_at.beside`).
+//!   **`"page_fetch": "<url>"`** makes every read of a page, and of its
+//!   rail, `GET <url>/1` and then `GET <url>/2`, one after the other, before
+//!   it answers
 //!   (#3057): a read whose requests a host test counts, for a read called
 //!   off between them.
 //! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
@@ -2228,7 +2232,12 @@ impl Adapter for Fixture {
     ) -> Result<Option<view::SourceView>, SourceError> {
         self.count(family::pages::PAGE_ASKS)?;
         family::pages::fetched_first(self)?;
-        family::pages::page_view_with_items(self, address, payload, children)
+        let view = family::pages::page_view_with_items(self, address, payload, children)?;
+        // What the read was handed beside the payload (#3066), from the
+        // 1.20.0 build on, with `"draw_handed": true`.
+        #[cfg(since_1_20)]
+        let view = view.map(|view| family::pages::read_handed(self, view, children));
+        Ok(view)
     }
 
     /// The rail of the yard's page (#2735).
@@ -2237,6 +2246,7 @@ impl Adapter for Fixture {
         &self,
         page: &str,
     ) -> Result<Option<knobas_adapter_sdk::spi::page::PageRail>, SourceError> {
+        family::pages::fetched_first(self)?;
         family::pages::page_rail(self, page)
     }
 

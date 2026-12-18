@@ -44,9 +44,11 @@
 /// 1.19.0 adds no file and no function, only a call tree row's (#3039) and a
 /// table state cell's (#3041) `below` state inside a view's, row read's and
 /// branch read's JSON, which the host drops for an older component.
-/// 1.20.0 adds no file and no function, only a kind's `searchable` inside the
-/// descriptor's JSON (#3050), which the host reads as `true` for an older
-/// component. Each
+/// 1.20.0 adds no file, only `page-counts` to `pages.wit` (#3060), and a
+/// kind's `searchable` (#3050), which the host reads as `true` for an older
+/// component, and the items handed beside a kind's items by a key its
+/// payload builds, `opens_at.beside` (#3066), which the host drops for an
+/// older component, inside the descriptor's JSON. Each
 /// declares the family's interfaces and two worlds, `<family>-imports`, which
 /// `hosted` includes, and `<family>-exports`, which `adapter` includes, so a
 /// function joins its family by an edit to that family's file alone. When the

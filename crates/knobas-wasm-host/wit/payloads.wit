@@ -128,9 +128,12 @@ interface payload-items {
     /// `payload`, the payload of the item the address shows, and
     /// `children`, its children the mirror holds live of the kinds its
     /// kind's `opens_at` names in `with`: each a `PageRecord`'s JSON,
-    /// `{"id", "kind", "payload"}`, newest first, at most 16. knobas asks
-    /// this in place of `page-view-with-payload` for an address whose kind
-    /// names any such kind, `children` empty where the mirror holds none.
+    /// `{"id", "kind", "payload"}`, newest first, at most 16. After them,
+    /// from 1.20.0, the items its `opens_at` names in `beside`, each the
+    /// live item whose key the shown item's payload builds (#3066). knobas
+    /// asks this in place of `page-view-with-payload` for an address whose
+    /// kind names any kind in `with` or any item in `beside`, `children`
+    /// empty where the mirror holds none.
     /// A `SourceView`'s JSON, or none for no page; a failed read is an
     /// error.
     page-view-with-items: func(instance: instance, address: json, payload: json, children: list<json>) -> result<option<json>, source-error>;

@@ -422,6 +422,119 @@ async fn an_item_address_s_held_answer_gives_way_only_to_a_change_of_the_item_or
     );
 }
 
+// -- An item handed beside the shown item by a key (#3066) ----------------
+
+impl Yard {
+    /// The key of the first transfer the mirror holds that waits on a
+    /// stopped channel, and that channel's id: the fixture's transfer hands
+    /// it beside it by the key `channel-<waits_on>` (#3066).
+    async fn waiting(&self) -> (String, String) {
+        sqlx::query_as(
+            "select payload->>'key', 'yard:channel-' || (payload->>'waits_on') from sync.item
+              where source_id = 'yard' and kind = 'transfer'
+                and jsonb_typeof(payload->'waits_on') = 'string'
+              order by entity_id limit 1",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .expect("a transfer waits on the channel stopped at noon")
+    }
+
+    /// 1,200 channels newer than everything the sync wrote, copied from one
+    /// the sync kept under keys of their own, written past the engine, so
+    /// no channel the sync wrote is among the kind's newest 1,000.
+    async fn crowd_channels(&self) {
+        sqlx::query(
+            "with one as (select payload from sync.item
+                           where source_id = 'yard' and kind = 'channel'
+                           order by entity_id limit 1),
+                  made as (insert into knobas.entity (id, kind)
+                           select 'yard:channel-CROWD_' || n, 'channel'
+                             from generate_series(1, 1200) n returning id)
+             insert into sync.item (entity_id, source_id, kind, payload, item_updated_at)
+             select made.id, 'yard', 'channel',
+                    one.payload || jsonb_build_object('key', substr(made.id, 6)),
+                    '2026-12-01T13:00:00Z'::timestamptz
+               from made, one",
+        )
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+}
+
+/// An address whose kind declares an item beside it, by a key its payload
+/// builds (#3066), is handed that item on a draw, first after the item and
+/// its parent and however many newer items of its kind the mirror holds,
+/// and on a read beside the payload. Nothing else of that kind is handed
+/// the read.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_s_declared_item_beside_it_is_handed_on_a_draw_and_on_a_read() {
+    let yard = Yard::synced("handed-beside").await;
+    let (key, channel) = yard.waiting().await;
+    yard.crowd_channels().await;
+    let address = transfer(&key);
+
+    let shown = yard.first(&address).await;
+    assert!(shown.drawn, "the mirror's draw");
+    let handed = yard.handed(&shown.view).await;
+    let ids: Vec<&str> = handed.iter().map(|(id, _)| id.as_str()).collect();
+    let item = format!("yard:{key}");
+    assert_eq!(ids[0], item);
+    assert_eq!(ids[2], channel, "the channel after the item and its lane");
+    assert_eq!(
+        handed.iter().filter(|(id, _)| *id == channel).count(),
+        1,
+        "handed once"
+    );
+
+    let read = yard.read(&address).await;
+    let text = read
+        .sections
+        .iter()
+        .find(|section| section.id == "handed")
+        .and_then(|section| section.blocks.first())
+        .and_then(|block| match block {
+            knobas_source::view::Block::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .expect("a read handed items says which");
+    assert_eq!(text.lines().collect::<Vec<_>>(), [channel.as_str()]);
+}
+
+/// A change to the item handed beside the shown item sets the address's
+/// held answer aside, as a change to a child does (#3066); a change to
+/// another item of its kind keeps it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_to_the_item_beside_sets_the_held_answer_aside() {
+    let yard = Yard::synced("handed-beside-held").await;
+    let (key, channel) = yard.waiting().await;
+    let address = transfer(&key);
+    yard.read(&address).await;
+    assert!(!yard.first(&address).await.drawn, "held after the read");
+
+    let other: String = sqlx::query_scalar(
+        "select entity_id from sync.item
+          where source_id = 'yard' and kind = 'channel' and entity_id <> $1
+          order by entity_id limit 1",
+    )
+    .bind(&channel)
+    .fetch_one(&yard.pool)
+    .await
+    .unwrap();
+    yard.reword(&other).await;
+    assert!(
+        !yard.first(&address).await.drawn,
+        "a change to another channel keeps it"
+    );
+
+    yard.reword(&channel).await;
+    assert!(
+        yard.first(&address).await.drawn,
+        "a change to the channel beside sets it aside"
+    );
+}
+
 impl Yard {
     /// The source's answer for `address`, without waiting for its hold.
     async fn read_only(&self, address: &PageAddress) -> SourceView {

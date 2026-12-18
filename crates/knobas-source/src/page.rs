@@ -379,7 +379,7 @@ impl Pace {
     }
 }
 
-pub use knobas_spi_types::payload::OpensAt;
+pub use knobas_spi_types::payload::{Beside, KeyPart, OpensAt};
 
 /// Each kind that declares where its items open
 /// ([`KindPaths::opens_at`](crate::KindPaths::opens_at), #2740) is a kind
@@ -446,6 +446,49 @@ pub fn check_opens_at(descriptor: &crate::SourceDescriptor) -> Result<(), String
             ));
         }
         check_with(descriptor, kind, &opens.with)?;
+        check_beside(descriptor, kind, &opens.beside)?;
+    }
+    Ok(())
+}
+
+/// The items `kind` hands beside it at its address (#3066,
+/// [`OpensAt::beside`]): each of a kind the descriptor declares, by a key
+/// at least one part of which is read from the item's payload, each such
+/// part reading somewhere. A key of text alone would hand one item beside
+/// every item of the kind.
+fn check_beside(
+    descriptor: &crate::SourceDescriptor,
+    kind: &str,
+    beside: &[Beside],
+) -> Result<(), String> {
+    for item in beside {
+        let other = item.kind.as_str();
+        if !descriptor.entity_kinds.iter().any(|k| k.id == other) {
+            return Err(format!(
+                "kind {kind:?} hands an item of {other:?} beside its items, a kind the \
+                 descriptor does not declare"
+            ));
+        }
+        let mut read = false;
+        for part in &item.key {
+            if let KeyPart::At(candidates) = part {
+                if candidates.is_empty()
+                    || candidates.iter().any(|path| path.segments().is_empty())
+                {
+                    return Err(format!(
+                        "kind {kind:?} builds the key of the {other:?} beside its items from a \
+                         part that reads nowhere: no path, or an empty one"
+                    ));
+                }
+                read = true;
+            }
+        }
+        if !read {
+            return Err(format!(
+                "kind {kind:?} builds the key of the {other:?} beside its items from nothing \
+                 read from its payload"
+            ));
+        }
     }
     Ok(())
 }
@@ -806,6 +849,48 @@ mod tests {
             },
         );
         refused(second, "first parent declaration");
+    }
+
+    /// A kind hands beside its items the item of a kind it declares, by a
+    /// key its payload builds (#3066): a key with no part read from the
+    /// payload, or a part that reads nowhere, is refused.
+    #[test]
+    fn a_kind_hands_beside_it_a_declared_kind_by_a_key_its_payload_builds() {
+        use crate::PayloadPath;
+        let beside = |kind: &str, key: Vec<KeyPart>| {
+            let mut d = handing(&[], None);
+            d.payload_paths[0].opens_at.as_mut().unwrap().beside = vec![Beside {
+                kind: kind.into(),
+                key,
+            }];
+            d
+        };
+        let built = || {
+            vec![
+                KeyPart::Text("trace:".into()),
+                KeyPart::At(vec![PayloadPath::of(["key"])]),
+            ]
+        };
+        assert_eq!(check_opens_at(&beside("trace", built())), Ok(()));
+        let refused = |d: crate::SourceDescriptor, says: &str| {
+            let error = check_opens_at(&d).unwrap_err();
+            assert!(error.contains("\"transfer\""), "{error}");
+            assert!(error.contains(says), "{says}: {error}");
+        };
+        refused(beside("log", built()), "does not declare");
+        refused(
+            beside("trace", vec![KeyPart::Text("trace:a".into())]),
+            "from its payload",
+        );
+        refused(beside("trace", Vec::new()), "from its payload");
+        refused(
+            beside("trace", vec![KeyPart::At(Vec::new())]),
+            "reads nowhere",
+        );
+        refused(
+            beside("trace", vec![KeyPart::At(vec![PayloadPath::of(Vec::<String>::new())])]),
+            "reads nowhere",
+        );
     }
 
     /// A kind opens on a page its adapter brings, at a path its key completes (#2740).

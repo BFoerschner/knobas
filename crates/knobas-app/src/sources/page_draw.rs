@@ -12,8 +12,10 @@
 //! asks at the same moment, as the rail and the list of a page's first
 //! paint do ([`DrawReads`], #3064).
 //! An address that shows an item (#3055) is handed that item, its
-//! [`parent`] and its [`children`] (the kinds its kind names to hand with
-//! it, [`OpensAt::with`](knobas_source::page::OpensAt::with), #2937) first,
+//! [`parent`], its [`children`] (the kinds its kind names to hand with
+//! it, [`OpensAt::with`](knobas_source::page::OpensAt::with), #2937) and
+//! the items its payload's keys name beside it
+//! ([`OpensAt::beside`](knobas_source::page::OpensAt::beside), #3066) first,
 //! whatever the cap and the page's kinds, and the newest of each other kind
 //! the page draws after them: none of the item's own kind but itself, so a
 //! process with a thousand siblings costs what one with none does.
@@ -149,6 +151,35 @@ pub(crate) struct Shown {
     pub(crate) with: Vec<String>,
     /// Its [`children`] of those kinds; empty where `with` is.
     pub(crate) children: Vec<PageRecord>,
+    /// Whether its kind declares items handed beside it by a key
+    /// ([`OpensAt::beside`](knobas_source::page::OpensAt::beside), #3066).
+    pub(crate) hands_beside: bool,
+    /// The ids of the items its payload's keys name beside it, live or
+    /// not: what a change to sets a held answer aside ([`item_changed_at`]).
+    pub(crate) beside_ids: Vec<String>,
+    /// Those items the mirror holds live, each as a record of its kind.
+    pub(crate) beside: Vec<PageRecord>,
+}
+
+impl Shown {
+    /// Whether a read of its address is handed items beside its payload
+    /// ([`Source::page_view_with_items`]): its kind names children to hand
+    /// with it, or items beside it, whether or not the mirror holds any.
+    pub(crate) fn hands_items(&self) -> bool {
+        !self.with.is_empty() || self.hands_beside
+    }
+
+    /// What a read of its address is handed beside its payload: its
+    /// children, then the items beside it, each once.
+    pub(crate) fn items(&self) -> Vec<PageRecord> {
+        let mut handed = std::collections::HashSet::new();
+        self.children
+            .iter()
+            .chain(&self.beside)
+            .filter(|record| handed.insert(record.id.as_str()))
+            .cloned()
+            .collect()
+    }
 }
 
 /// The item `address` shows on source `source_id` ([`Shown`]), with its
@@ -177,6 +208,11 @@ pub(crate) async fn shown(
         if let Some(payload) =
             super::live::live_payload(pool, source_id, &id, Some(&paths.kind)).await
         {
+            let beside_keys: Vec<(&str, String)> = opens
+                .beside
+                .iter()
+                .filter_map(|item| Some((item.kind.as_str(), item.key_in(&payload)?)))
+                .collect();
             let mut shown = Shown {
                 record: PageRecord {
                     id,
@@ -186,9 +222,25 @@ pub(crate) async fn shown(
                 key: key.to_owned(),
                 with: opens.with.clone(),
                 children: Vec::new(),
+                hands_beside: !opens.beside.is_empty(),
+                beside_ids: Vec::new(),
+                beside: Vec::new(),
             };
             if !shown.with.is_empty() {
                 shown.children = children(pool, source_id, &declared, &shown).await;
+            }
+            for (kind, key) in beside_keys {
+                let id = knobas_core::entity::EntityRef::new(source_id, &key).to_string();
+                if let Some(payload) =
+                    super::live::live_payload(pool, source_id, &id, Some(kind)).await
+                {
+                    shown.beside.push(PageRecord {
+                        id: id.clone(),
+                        kind: kind.to_owned(),
+                        payload,
+                    });
+                }
+                shown.beside_ids.push(id);
             }
             return Some(shown);
         }
@@ -377,9 +429,10 @@ pub(crate) async fn parent(
 }
 
 /// When what an address that shows `shown` draws last changed in the
-/// mirror (#3055): the item itself, and each item under it of the kinds its
+/// mirror (#3055): the item itself, each item under it of the kinds its
 /// kind hands with it ([`children`], tombstoned ones and those past the
-/// bound among them), written or tombstoned (`sync.item.changed_at`,
+/// bound among them), and each item its keys name beside it (#3066,
+/// tombstoned or not), written or tombstoned (`sync.item.changed_at`,
 /// migration `0113`, or its entity's tombstone). A run that only stamps
 /// them, or changes any other item of the source, does not move it. `None`
 /// on a failed read. `paths` are the source's declarations.
@@ -409,7 +462,7 @@ pub(crate) async fn item_changed_at(
         "with drawn as (
               select i.entity_id, greatest(i.changed_at, e.deleted_at) as at
                 from sync.item i join knobas.entity e on e.id = i.entity_id
-               where i.entity_id = $6
+               where i.entity_id = any($6)
               union all
               select i.entity_id, greatest(i.changed_at, e.deleted_at)
                 from sync.item i join knobas.entity e on e.id = i.entity_id
@@ -425,7 +478,11 @@ pub(crate) async fn item_changed_at(
     .bind(&names)
     .bind(&keyed)
     .bind(&shown.key)
-    .bind(&shown.record.id)
+    .bind(
+        std::iter::once(&shown.record.id)
+            .chain(&shown.beside_ids)
+            .collect::<Vec<_>>(),
+    )
     .bind(&ids)
     .bind(&stamps)
     .fetch_one(pool)
@@ -732,6 +789,7 @@ pub(crate) async fn draw(
             let records: Vec<PageRecord> = std::iter::once(shown.record)
                 .chain(parent)
                 .chain(shown.children)
+                .chain(shown.beside)
                 .chain(newest)
                 .filter(|record| handed.insert(record.id.clone()))
                 .collect();

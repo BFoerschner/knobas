@@ -65,6 +65,7 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 - [ ] A row's `key` is stable from read to read; `no_match` is set only while a filter is; every length is a typed size.
 - [ ] A kind's `opens_at`, `nav_counts` and `expiry` keep their rules (below), and `page-view` answers each such kind's address.
 - [ ] Each kind an `opens_at` names in `with` is a declared child of the opening kind, its first `parent` declaration naming it with `names` and `key`.
+- [ ] An item a page needs beside the shown item that is not its child (a process's model of its own version) is named in `opens_at.beside` (from 1.20.0), by a key built from strings the shown item's record holds.
 - [ ] A `steps`, `problem` or `timeline` block (1.11.0) sets only `state_keys` in the state of a step, a pass (1.14.0), a chip, an `earlier` or a `later` link (1.14.0), a `problem` block's heading is not blank, and a timeline keeps at most 500 entries, oldest first, with its `focus` read from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too ([pages.md](pages.md#steps)).
 - [ ] Only a table row's action says `"bulk": true` (1.11.0), and its `confirm` reads after knobas' sentence with the count ([writes.md](writes.md#many-items-at-once)); the battery's clause 35 passes.
 - [ ] An action that names `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank; the battery's clause 39 passes.

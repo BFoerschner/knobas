@@ -3528,9 +3528,12 @@ pub trait Source: Send + Sync {
     /// item's kind names in its [`opens_at`](KindPaths::opens_at)'s `with`
     /// and whose parent is the shown item, each as a
     /// [`PageRecord`](page::PageRecord), newest first, at most
-    /// [`page::SHOWN_CHILDREN`]. knobas asks this in place of
-    /// `page_view_with_payload` for an address whose kind names any such
-    /// kind, `children` empty where the mirror holds none.
+    /// [`page::SHOWN_CHILDREN`]. After them come the items the kind's
+    /// `opens_at` names in `beside` (#3066, 1.20.0), each the live item
+    /// whose key the shown item's payload builds, where the mirror holds
+    /// one. knobas asks this in place of `page_view_with_payload` for an
+    /// address whose kind names any kind in `with` or any item in `beside`,
+    /// `children` empty where the mirror holds none.
     ///
     /// What the mirror holds and the source can no longer change (a kept
     /// trace of a process that ended) can be drawn from `children` with no
