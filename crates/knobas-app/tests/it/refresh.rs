@@ -327,6 +327,7 @@ fn kind(id: &str) -> KindInfo {
         full_sync_exhaustive: true,
         refreshes: true,
         title_stays_in_mirror: false,
+        searchable: true,
     }
 }
 

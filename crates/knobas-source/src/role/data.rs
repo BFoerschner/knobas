@@ -543,6 +543,7 @@ mod tests {
                 full_sync_exhaustive: true,
                 refreshes: true,
                 title_stays_in_mirror: false,
+                searchable: true,
             }],
             config_schema: json!({}),
             payload_paths: vec![KindPaths {
@@ -941,6 +942,7 @@ mod tests {
             full_sync_exhaustive: true,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         });
         d.payload_paths.push(KindPaths {
             kind: "board".into(),

@@ -121,6 +121,7 @@ impl Source for PausingSource {
                 full_sync_exhaustive: false,
                 refreshes: true,
                 title_stays_in_mirror: false,
+                searchable: true,
             }],
             config_schema: serde_json::json!({ "type": "object", "properties": {} }),
             payload_paths: Vec::new(),

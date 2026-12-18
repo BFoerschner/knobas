@@ -650,11 +650,40 @@ pub struct KindInfo {
     #[serde(default)]
     #[ts(skip)]
     pub title_stays_in_mirror: bool,
+    /// Whether the launcher finds items of this kind (spec #3047, #3050). A
+    /// kind that is not searchable is mirrored, parented, drawn on pages,
+    /// opened at its address, linked, backed up and expired as any other,
+    /// but its items never enter the search index: no row in the full-text
+    /// table or the first-letter index, no words in the word list and no
+    /// name in the picker. For items people open but never look for, such
+    /// as an integration server's kept messages. Every built-in kind is
+    /// searchable.
+    ///
+    /// The database reads it from the declaration stored for the kind
+    /// (`sync.parent_declaration`, migration `0116`), so a new release that
+    /// changes it takes the kind's rows out of the index or writes them back
+    /// on the next start. An external adapter declares it from
+    /// `knobas:adapter@1.20.0`; the host reads every kind of an older
+    /// component as searchable.
+    ///
+    /// `#[serde(default = ...)]` to `true`, so a descriptor that predates
+    /// this reads as one whose every kind is found, as before. Left out of
+    /// the TypeScript mirror: Settings › Search reads the kinds kept out of
+    /// search from its own answer.
+    #[serde(default = "every_kind_is_searchable")]
+    #[ts(skip)]
+    pub searchable: bool,
 }
 
 /// [`KindInfo::refreshes`]' default: a kind is refreshed unless its
 /// descriptor says otherwise.
 fn every_kind_refreshes() -> bool {
+    true
+}
+
+/// [`KindInfo::searchable`]'s default: a kind is found unless its
+/// descriptor says otherwise.
+fn every_kind_is_searchable() -> bool {
     true
 }
 
@@ -3794,6 +3823,7 @@ pub(crate) mod tests {
                 full_sync_exhaustive: true,
                 refreshes: true,
                 title_stays_in_mirror: false,
+                searchable: true,
             }],
             config_schema: serde_json::json!({ "type": "object", "properties": {} }),
             payload_paths: vec![KindPaths {

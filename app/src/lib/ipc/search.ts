@@ -29,6 +29,7 @@ import type {
 
 export type {
   EverythingMatches,
+  KeptOut,
   FileAt,
   FilesFound,
   FilesInRepo,

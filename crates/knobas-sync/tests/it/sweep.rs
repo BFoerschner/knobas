@@ -95,6 +95,7 @@ impl Source for Shrinking {
                     full_sync_exhaustive: *exhaustive,
                     refreshes: true,
                     title_stays_in_mirror: false,
+                    searchable: true,
                 })
                 .collect(),
             config_schema: serde_json::json!({ "type": "object", "properties": {} }),

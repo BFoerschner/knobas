@@ -147,6 +147,7 @@ fn descriptor(id: &str, kind: &str, write_ops: &[String]) -> SourceDescriptor {
             full_sync_exhaustive: true,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         }],
         config_schema: serde_json::json!({"type": "object", "properties": {}}),
         // Where this stand-in keeps what the inbox reads (#277). Gitea's

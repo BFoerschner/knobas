@@ -740,7 +740,7 @@ xwiki-adapter:
 #
 # Once against each frozen older world, kept beside the current one under its
 # feature's name (`knobas_wasm_fixture_v1_0.wasm`, #1205; `_v1_3`, #2101;
-# `_v1_5`, ADR-0054; `_v1_6`, ADR-0050; `_v1_7`, #2648; `_v1_8`, #2721; `_v1_9`, #2778; `_v1_10`, #2787; `_v1_11`, #2825; `_v1_12`, #2839; `_v1_13`, #2858; `_v1_14`, #2871; `_v1_15`, #2937; `_v1_16`, #2935; `_v1_17`, #3019; `_v1_18`, #3039), then the current one, with its
+# `_v1_5`, ADR-0054; `_v1_6`, ADR-0050; `_v1_7`, #2648; `_v1_8`, #2721; `_v1_9`, #2778; `_v1_10`, #2787; `_v1_11`, #2825; `_v1_12`, #2839; `_v1_13`, #2858; `_v1_14`, #2871; `_v1_15`, #2937; `_v1_16`, #2935; `_v1_17`, #3019; `_v1_18`, #3039; `_v1_19`, #3050), then the current one, with its
 # dep-info. What `build_fixture` in `knobas-wasm-host` does when a test finds
 # the fixture missing or stale, in the same order (its `FIXTURE_VARIANTS`) and
 # in the same target folder of its own, `target/wasm-fixture`, so the two share
@@ -754,7 +754,7 @@ wasm-fixture:
     built=$own/wasm32-wasip2/release/knobas_wasm_fixture
     out=target/wasm32-wasip2/release
     mkdir -p "$out"
-    for feature in v1_0 v1_3 v1_5 v1_6 v1_7 v1_8 v1_9 v1_10 v1_11 v1_12 v1_13 v1_14 v1_15 v1_16 v1_17 v1_18 ""; do
+    for feature in v1_0 v1_3 v1_5 v1_6 v1_7 v1_8 v1_9 v1_10 v1_11 v1_12 v1_13 v1_14 v1_15 v1_16 v1_17 v1_18 v1_19 ""; do
         env -u RUSTUP_TOOLCHAIN CARGO_TARGET_DIR="$own" cargo build -p knobas-wasm-fixture \
             --target wasm32-wasip2 --release --quiet ${feature:+--features "$feature"}
         cp "$built.wasm" "$out/knobas_wasm_fixture${feature:+_$feature}.wasm"

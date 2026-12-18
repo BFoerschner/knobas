@@ -79,6 +79,7 @@ impl Source for Server {
             full_sync_exhaustive: false,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         }];
         d
     }

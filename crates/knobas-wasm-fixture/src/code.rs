@@ -218,6 +218,7 @@ pub fn kinds() -> [KindInfo; 4] {
         full_sync_exhaustive: true,
         refreshes: true,
         title_stays_in_mirror: false,
+        searchable: true,
     };
     [
         kind("repo", "Repository", "Repositories", "RP"),

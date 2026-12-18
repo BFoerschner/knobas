@@ -149,6 +149,7 @@ impl Adapter for Memos {
                 full_sync_exhaustive: true,
                 refreshes: false,
                 title_stays_in_mirror: false,
+                searchable: true,
             }],
             config_schema: serde_json::json!({
                 "type": "object", "properties": {}, "additionalProperties": false
@@ -276,7 +277,7 @@ shasum -a 256 dist/knobas_adapter_memos.wasm
 {
   "adapter_kind": "memos",
   "adapter_version": "0.1.0",
-  "interface_version": "1.19.0",
+  "interface_version": "1.20.0",
   "artifact": { "file": "knobas_adapter_memos.wasm", "sha256": "<the 64 hex digits>" },
   "hosts": ["{base_url}"]
 }

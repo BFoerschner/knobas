@@ -444,6 +444,38 @@ pub fn check_undeclared_reasons(d: &crate::SourceDescriptor) -> Result<(), Strin
     Ok(())
 }
 
+/// Clause 54 (#3050, interface 1.20.0): a kind that is not searchable is
+/// reached another way. The launcher never offers its items, so it declares
+/// a parent among the descriptor's kinds, whose page or detail leads to it,
+/// or a place its items open at (`opens_at`), which a link or a job names.
+///
+/// # Errors
+///
+/// A sentence naming the kind.
+pub fn check_searchable(d: &crate::SourceDescriptor) -> Result<(), String> {
+    for kind in d.entity_kinds.iter().filter(|k| !k.searchable) {
+        let reached = d
+            .payload_paths
+            .iter()
+            .filter(|paths| paths.kind == kind.id)
+            .any(|paths| {
+                paths.opens_at.is_some()
+                    || paths
+                        .parent
+                        .iter()
+                        .any(|parent| d.entity_kinds.iter().any(|k| k.id == parent.kind))
+            });
+        if !reached {
+            return Err(format!(
+                "kind {:?} is not searchable, and declares neither a parent among the \
+                 descriptor's kinds nor where its items open",
+                kind.id
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Clause 32 (#2741, spec #2719): the tones a kind counts on the nav are
 /// tones its state map draws, each named once, on a kind the descriptor
 /// declares. A tone no value of the map has would count nothing, ever, and
@@ -997,6 +1029,12 @@ where
     //     kind's state map, named once -- see `check_nav_counts`.
     if let Err(error) = check_nav_counts(&d) {
         panic!("descriptor.payload_paths: {error}");
+    }
+    // 54. A kind that is not searchable (#3050, interface 1.20.0) is reached
+    //     another way: it declares a parent among the descriptor's kinds or
+    //     where its items open -- see `check_searchable`.
+    if let Err(error) = check_searchable(&d) {
+        panic!("descriptor.entity_kinds: {error}");
     }
     // 33, 35 to 39, 41 and 43 to 46. The views a walk of the pages reads
     //     keep the view clauses -- see `walk_page_views`, which the local
@@ -4938,6 +4976,7 @@ mod tests {
                                 | Behavior::RefreshesAKindDeclaredNotRefreshed
                         ),
                         title_stays_in_mirror: false,
+                        searchable: true,
                     };
 
                     let mut kinds = vec![kind("ticket", "Ticket", "TE")];
@@ -8570,6 +8609,54 @@ mod tests {
             super::check_nav_counts(&d).unwrap_err(),
             "kind \"berth\" counts on the nav, and the descriptor declares no such kind"
         );
+    }
+
+    // -- clause 54: a kind that is not searchable is reached (#3050) --------
+
+    #[test]
+    fn a_kind_that_is_not_searchable_declares_a_parent_or_where_it_opens() {
+        use knobas_spi_types::payload::{KindPaths, OpensAt, ParentPath, PayloadPath};
+        let mut d = TestSource {
+            fault: Fault::None,
+            behavior: Behavior::Good,
+        }
+        .descriptor();
+        assert_eq!(super::check_searchable(&d), Ok(()));
+        let parent = d.entity_kinds[0].id.clone();
+        let mut kept = d.entity_kinds[0].clone();
+        kept.id = "kept".into();
+        kept.searchable = false;
+        d.entity_kinds.push(kept);
+        assert_eq!(
+            super::check_searchable(&d).unwrap_err(),
+            "kind \"kept\" is not searchable, and declares neither a parent among the \
+             descriptor's kinds nor where its items open"
+        );
+
+        // A parent the descriptor does not declare reaches nothing.
+        d.payload_paths.push(KindPaths {
+            kind: "kept".into(),
+            parent: vec![ParentPath {
+                kind: "berth".into(),
+                at: PayloadPath::of(["parent"]),
+                names: vec![PayloadPath::of(["key"])],
+                key: Vec::new(),
+            }],
+            ..KindPaths::default()
+        });
+        assert!(super::check_searchable(&d).is_err());
+
+        let last = d.payload_paths.len() - 1;
+        d.payload_paths[last].parent[0].kind = parent;
+        assert_eq!(super::check_searchable(&d), Ok(()));
+
+        d.payload_paths[last].parent.clear();
+        d.payload_paths[last].opens_at = Some(OpensAt {
+            page: "yard".into(),
+            path: format!("/kept/{}", OpensAt::KEY),
+            with: Vec::new(),
+        });
+        assert_eq!(super::check_searchable(&d), Ok(()));
     }
 
     #[tokio::test]

@@ -258,14 +258,17 @@ The kinds of item the adapter emits, each a `KindInfo`. The UI draws a new sourc
 | `monogram` | string | The two-character monogram on the item chip. |
 | `full_sync_exhaustive` | boolean, required | Whether a sync with no cursor emits the complete current corpus of this kind. |
 | `refreshes` | boolean, default `true` | Whether `refresh` reads an item of this kind by id. Read only when the descriptor declares `Refresh`. |
+| `searchable` | boolean, default `true` | Whether the launcher finds items of this kind. Read from 1.20.0. |
 
 `full_sync_exhaustive` is what licenses the sweep. After an exhaustive full sync, the engine tombstones every row of this source and this kind whose `synced_at` predates the run, which is the only way a hard delete upstream reaches knobas. Declare `false` for a kind whose full sync is a window, such as the newest N builds, or every older one is tombstoned on every run. A kind whose sync is budgeted is non-exhaustive. No check can verify the flag; only the adapter's own tests against its source hold it honest.
+
+`searchable: false` keeps a kind's items out of search (#3050): they get no row in the full-text index or the first-letter index, no words in the word list that corrects a typo, and no name in the launcher's picker. Everything else is as for any kind: the items are mirrored, parented, drawn on pages, opened at their address, linked, backed up and expired. Declare it for items people open but never look for, such as an integration server's kept messages and traces, which can be most of a mirror and slow every search. Settings › Search names the kinds each source keeps out. Such a kind must be reached another way, and the battery, clause 54, holds that it declares a parent among your kinds or where its items open (`opens_at`). A release that changes the flag takes effect on the next start: knobas takes the kind's rows out of the index, or writes them back, while the boot screen counts. A component built against 1.19.0 or earlier has every kind read as searchable.
 
 `refreshes` is per kind. The battery, clause 13, fails a kind declared refreshed whose refresh answers `not-offered`, and a kind declared not refreshed whose refresh answers anything else.
 
 The wiki role requires a kind whose id is exactly `page`. The Docs frame draws only `page`, and the host builds search text from the projection only for `page` items.
 
-Source: `KindInfo` in `crates/knobas-source/src/lib.rs`; `check_refresh` in `crates/knobas-source/src/contract.rs`; `PAGE_KIND` in `crates/knobas-source/src/docs.rs`.
+Source: `KindInfo` in `crates/knobas-source/src/lib.rs`; `check_searchable` and `check_refresh` in `crates/knobas-source/src/contract.rs`; `PAGE_KIND` in `crates/knobas-source/src/docs.rs`.
 
 ### `config_schema`
 

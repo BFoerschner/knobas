@@ -10,6 +10,7 @@
 
 mod ancestor_path;
 mod bare_name;
+mod business_key;
 mod cased_identity;
 mod corpus_seam;
 mod declaration_change;
@@ -23,6 +24,7 @@ mod key_cell;
 mod launcher_kinds;
 mod long_words;
 mod name_glob;
+mod not_searchable;
 mod one_letter;
 mod parent_key_pin;
 mod path_line;
@@ -37,7 +39,6 @@ mod sql_shape;
 mod suggest;
 mod ticket_by_key;
 mod ticket_keys;
-mod trace_id;
 mod typed_key;
 mod under;
 mod under_confluence;

@@ -95,6 +95,7 @@ impl Source for Runs {
                 full_sync_exhaustive: false,
                 refreshes: false,
                 title_stays_in_mirror: false,
+                searchable: true,
             },
             KindInfo {
                 id: "lane".into(),
@@ -104,6 +105,7 @@ impl Source for Runs {
                 full_sync_exhaustive: true,
                 refreshes: false,
                 title_stays_in_mirror: false,
+                searchable: true,
             },
         ];
         let at = |key: &str| vec![PayloadPath::of([key])];

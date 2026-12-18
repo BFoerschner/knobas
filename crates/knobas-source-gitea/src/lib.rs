@@ -159,6 +159,7 @@ pub fn entity_kinds() -> Vec<KindInfo> {
             // walks it (ADR-0047), for this kind, a branch and a commit.
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         },
         KindInfo {
             id: KIND_BRANCH.into(),
@@ -175,6 +176,7 @@ pub fn entity_kinds() -> Vec<KindInfo> {
             // Its repository walked (ADR-0047).
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         },
         KindInfo {
             id: KIND_PR.into(),
@@ -186,6 +188,7 @@ pub fn entity_kinds() -> Vec<KindInfo> {
             full_sync_exhaustive: false,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         },
         KindInfo {
             id: KIND_COMMIT.into(),
@@ -197,6 +200,7 @@ pub fn entity_kinds() -> Vec<KindInfo> {
             // Its repository walked (ADR-0047).
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         },
         KindInfo {
             id: KIND_TICKET.into(),
@@ -214,6 +218,7 @@ pub fn entity_kinds() -> Vec<KindInfo> {
             full_sync_exhaustive: false,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         },
     ]
 }

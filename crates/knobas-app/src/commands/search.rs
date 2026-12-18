@@ -160,7 +160,7 @@ pub async fn search_files(
 pub async fn search_settings(
     lifecycle: State<'_, Lifecycle>,
 ) -> Result<crate::search_settings::SearchSettings, IpcError> {
-    crate::search_settings::settings(&lifecycle.pool()?).await
+    crate::search_settings::settings(&lifecycle.pool()?, &lifecycle.registry().descriptors()).await
 }
 
 /// Store what *Everything* matches, and answer the page as it now stands:
@@ -177,7 +177,7 @@ pub async fn set_search_everything(
 ) -> Result<crate::search_settings::SearchSettings, IpcError> {
     let pool = lifecycle.pool()?;
     crate::search_settings::set_everything(&pool, matches).await?;
-    crate::search_settings::settings(&pool).await
+    crate::search_settings::settings(&pool, &lifecycle.registry().descriptors()).await
 }
 
 /// Store *Keep at most* (the everything-search decisions, D13), `mb` of file
@@ -194,7 +194,7 @@ pub async fn set_search_files_kept(
 ) -> Result<crate::search_settings::SearchSettings, IpcError> {
     let pool = lifecycle.pool()?;
     crate::search_settings::set_files_kept(&pool, mb).await?;
-    crate::search_settings::settings(&pool).await
+    crate::search_settings::settings(&pool, &lifecycle.registry().descriptors()).await
 }
 
 /// *Read every repository again* (D13): every repository's files are read
@@ -210,7 +210,7 @@ pub async fn reread_files(
 ) -> Result<crate::search_settings::SearchSettings, IpcError> {
     let pool = lifecycle.pool()?;
     crate::search_settings::reread_files(&pool).await?;
-    crate::search_settings::settings(&pool).await
+    crate::search_settings::settings(&pool, &lifecycle.registry().descriptors()).await
 }
 
 /// What the launcher shows before anything is typed: the newest items, and

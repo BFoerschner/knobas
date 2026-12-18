@@ -461,6 +461,7 @@ mod tests {
             full_sync_exhaustive: false,
             refreshes,
             title_stays_in_mirror: false,
+            searchable: true,
         }
     }
 
