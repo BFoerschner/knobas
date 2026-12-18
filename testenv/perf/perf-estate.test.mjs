@@ -1,5 +1,6 @@
 // The perf estate (`perf-estate.mjs`) from its outside: the file it builds, and what it asks of a backend, here a stub
-// that answers the two import commands and `asset_tree` as `commands/assets.rs` does. `node --test testenv/perf/perf-estate.test.mjs`.
+// that answers the two import commands and `asset_tree` as `commands/assets.rs` does.
+// `node --test testenv/perf/perf-estate.test.mjs`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -9,6 +10,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { perfEstate } from "./perf-estate.mjs";
 
+const TEST_ESTATE = JSON.parse(readFileSync(new URL("../estate.json", import.meta.url), "utf8"));
 const SCRIPT = fileURLToPath(new URL("./perf-estate.mjs", import.meta.url));
 
 /** A backend holding the assets of `held`; `refuse` is the error it answers an apply with. Keeps the files applied. */
@@ -67,8 +69,7 @@ test("a backend with no asset gets the test estate, then the perf estate, so the
 });
 
 test("a backend that holds both estates is asked to write nothing", async () => {
-  const test = JSON.parse(readFileSync(new URL("../estate.json", import.meta.url), "utf8"));
-  const b = await backend({ held: [...test.assets, ...perfEstate().assets] });
+  const b = await backend({ held: [...TEST_ESTATE.assets, ...perfEstate().assets] });
   const r = await against(b);
   assert.equal(r.code, 0, r.stderr);
   assert.deepEqual(b.applied, []);
@@ -77,8 +78,7 @@ test("a backend that holds both estates is asked to write nothing", async () => 
 
 test("a tree of one root fails the run: the app would open that root by itself, and the `asset` place press nothing new", async () => {
   // Both estates are there, but the test estate's root was moved into the perf site.
-  const test = JSON.parse(readFileSync(new URL("../estate.json", import.meta.url), "utf8"));
-  const b = await backend({ held: [...test.assets.map((a) => ({ parent: "asset:perf-site", ...a })), ...perfEstate().assets] });
+  const b = await backend({ held: [...TEST_ESTATE.assets.map((a) => ({ parent: "asset:perf-site", ...a })), ...perfEstate().assets] });
   const r = await against(b);
   assert.equal(r.code, 1);
   assert.match(r.stderr, /1 asset at its top/);

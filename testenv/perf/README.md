@@ -1176,14 +1176,14 @@ home.
 |---|---|---|
 | `just open-budget` | `assets`, `asset`, `asset-long` | yes |
 | `just keys-budget` | `assets-letter`, `assets-two-letters` | yes |
-| `just frame-budget` | `assets-column`, not in a plain run: ask for it with `--only assets-column`, or `--all` | yes |
+| `just frame-budget` | `assets-column`, `assets-filter` and the switch to `#/assets`, not in a plain run: ask for them with `--only assets`, or `--all`. The scrollers' audit of every run opens the long column too | yes |
 | `just moves` | `assets`, `assets-nav`, `asset`, `cols-assets-column`, all optional | no: run it by hand first to have them |
 
 **The Assets places from nothing**, for somebody who has never run a budget. You need the saved home (above), Google
-Chrome, `just`, Rust with the `wasm32-wasip2` target (`rustup target add wasm32-wasip2`) and `npm ci` run in `app/`. Use
-one terminal throughout, at the root of the checkout you want to measure. Each block waits for the one before.
+Chrome, `just`, rustup, a newer bash than macOS's own (`brew install bash`) and `npm ci` run in `app/`. Use one terminal
+throughout, at the root of the checkout you want to measure. Each block waits for the one before.
 
-1. Build the backend. Do it before step 3 sets `HOME`, since cargo and rustup look for their own files there.
+1. Build the backend.
 
    ```sh
    env -u RUSTUP_TOOLCHAIN cargo build --release -p knobas-app --features test-util --example headless_ipc
@@ -1204,7 +1204,8 @@ one terminal throughout, at the root of the checkout you want to measure. Each b
    HOME="$run/home" KNOBAS_UPDATE=off target/release/examples/headless_ipc --data-dir "$data" --port 5411 --timings "$run/ipc.jsonl" > "$run/backend.log" 2>&1 &
    ```
 
-   It is up when this prints `{"ok":[]}`, an empty asset tree. If it never does, read `"$run/backend.log"`.
+   Run this until it prints `{"ok":[]}`, an empty asset tree; until then the backend refuses the connection or answers
+   with an error. If a few minutes pass, read `"$run/backend.log"`.
 
    ```sh
    curl -X POST http://127.0.0.1:5411/invoke -d '{"cmd":"asset_tree","args":{}}'
@@ -1227,8 +1228,8 @@ one terminal throughout, at the root of the checkout you want to measure. Each b
    rm -rf "$run"
    ```
 
-`nothing to press` or `never useful` means the tree isn't in the copy. A line over its budget is a timing, and counts only
-from a quiet machine, so write both `uptime` loads beside the numbers.
+`nothing to press` or `never useful` means the tree isn't in the copy. A line over its budget is a timing, and counts
+only from a quiet machine, so write both `uptime` loads beside the numbers.
 
 ## In Edge or WebView2 on Windows
 
