@@ -79,7 +79,8 @@ runs it and when. Two workflows run on their own, and neither is the gate:
 
 - `light.yml`, on every push to `ux-polish` and `main` and on pull requests
   (Björn, 2026-11-22): the checks that need no cargo build. Released
-  migrations and WIT worlds unchanged since the newest release tag, the
+  migrations and WIT worlds unchanged since the newest release tag, no
+  addition to a released interface minor (`just interface-gates`), the
   migration checksum list, `cargo fmt --check`, `just docs-check`'s two
   checks, and svelte-check, the whole vitest suite and `vite build`. Its
   header says why the full gate stays manual.
