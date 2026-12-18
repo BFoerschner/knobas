@@ -166,7 +166,11 @@ async fn build_config(
     } else {
         Vec::new()
     };
-    let mut view = SourceView { sections, actions };
+    let mut view = SourceView {
+        sections,
+        actions,
+        zone: None,
+    };
     if let (Some(Ok(grants)), Some(project)) = (grants, nonblank(record.project_id.as_deref())) {
         view.refuse_writes(|op| grants.refusal(op, None, project));
         let overrides = crate::grants::RUN_PARAMETERS;

@@ -47,8 +47,11 @@ struct Runs {
     readable: bool,
     /// Declares the finished instant, and that the kind expires.
     finishes: bool,
-    /// Declares a state candidate more, which no record has.
+    /// Declares two state candidates more: one ahead that no record has, and
+    /// the run's phase behind.
     other_path: bool,
+    /// What every run's record says of its phase, which no chip draws.
+    phase: Mutex<Option<&'static str>>,
     /// How often it was sent a write.
     written_to: Arc<AtomicUsize>,
 }
@@ -67,6 +70,7 @@ impl Runs {
         let mut candidates = vec![state("state")];
         if self.other_path {
             candidates.insert(0, state("condition"));
+            candidates.push(state("phase"));
         }
         KindPaths {
             kind: "run".into(),
@@ -97,13 +101,15 @@ impl Runs {
     fn item(&self, Run(key, lane, state, finished): &Run) -> SyncItem {
         SyncItem {
             entity: knobas_core::entity::EntityRef::new(&self.id, key),
-            kind: "run".into(),
+            // A run handed as a memo is another kind under the same id.
+            kind: if *state == "memo" { "memo" } else { "run" }.into(),
             title: format!("{key} {state}"),
             body_text: String::new(),
             author: None,
             updated_at: finished.map(at),
             payload: serde_json::json!({
                 "state": state, "finished": finished, "lane": { "key": lane },
+                "phase": *self.phase.lock().unwrap(),
             }),
             web_url: None,
             deleted: *state == "deleted",
@@ -126,7 +132,9 @@ impl Source for Runs {
             "id": self.id, "adapter_kind": "runs", "name": "Runs", "capabilities": [],
             "adapter_version": "0.1.0", "auth_methods": ["Pat"], "write_ops": [],
             "entity_kinds": [{ "id": "run", "label": "Run", "plural": "Runs", "monogram": "RN",
-                               "full_sync_exhaustive": true }],
+                               "full_sync_exhaustive": true },
+                             { "id": "memo", "label": "Memo", "plural": "Memos", "monogram": "ME",
+                               "full_sync_exhaustive": false }],
             "config_schema": { "type": "object", "properties": {} }
         }))
         .unwrap();
@@ -217,6 +225,7 @@ impl Yard {
                 readable: true,
                 finishes: true,
                 other_path: false,
+                phase: Mutex::new(None),
                 written_to: Arc::default(),
             },
         };
@@ -521,6 +530,91 @@ async fn a_press_during_a_run_does_not_wait_for_it() {
     run.await.unwrap();
     assert_eq!(yard.unread().await, ["a", "c"]);
     assert_eq!(yard.marks().await, ["b"]);
+}
+
+/// A press that waits for a run's last step marks what the reader saw before
+/// it: not the failure that step commits, though it stands under the same lane
+/// in the same state, nor one that failed anew in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_that_waits_marks_nothing_the_reader_never_saw() {
+    use sqlx::Connection as _;
+    let yard = Arc::new(Yard::of(&yard_runs()).await);
+    let mut step = sqlx::PgConnection::connect_with(&yard.pool.connect_options())
+        .await
+        .unwrap();
+    let mut tx = step.begin().await.unwrap();
+    // The step as the engine leaves it before it commits: the source's marks
+    // held, `new` brought in beside `a`, and `b` failed anew.
+    for (statement, key) in [
+        (
+            "select pg_advisory_xact_lock(hashtext('knobas.item_read'), hashtext($1))",
+            None,
+        ),
+        (
+            "insert into sync.item_readable
+             select $1 || ':new', source_id, kind, state, finished, vals
+               from sync.item_readable where entity_id = $1 || ':' || $2",
+            Some("a"),
+        ),
+        (
+            "update sync.item_readable set finished = 'later' where entity_id = $1 || ':' || $2",
+            Some("b"),
+        ),
+    ] {
+        let mut query = sqlx::query(statement).bind(&yard.source.id);
+        if let Some(key) = key {
+            query = query.bind(key);
+        }
+        query.execute(&mut *tx).await.unwrap();
+    }
+    let pressing = Arc::clone(&yard);
+    let press = tokio::spawn(async move { pressing.mark(Of::All, PRESS).await });
+    let waits = async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "select exists (select 1 from pg_locks
+                                 where locktype = 'advisory' and not granted
+                                   and classid = hashtext('knobas.item_read')::bigint & 4294967295
+                                   and objid = hashtext($1)::bigint & 4294967295)",
+            )
+            .bind(&yard.source.id)
+            .fetch_one(&yard.pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), waits)
+        .await
+        .expect("the press never waited for the step");
+    tx.commit().await.unwrap();
+    assert_eq!(press.await.unwrap(), ["a", "c"]);
+    assert_eq!(yard.unread().await, ["b", "new"]);
+}
+
+/// A mark is for the state the chip draws: another value the record holds at
+/// a later candidate leaves it. And an id that comes back as another kind
+/// takes its mark along, so the count it left is right.
+#[tokio::test]
+async fn a_mark_holds_for_the_state_drawn_and_goes_with_its_kind() {
+    let mut yard = Yard::of(&yard_runs()).await;
+    yard.source.other_path = true;
+    yard.full_sync().await;
+    yard.mark(Of::All, PRESS).await;
+    *yard.source.phase.lock().unwrap() = Some("done");
+    yard.full_sync().await;
+    assert_eq!(yard.marks().await, ["a", "b", "c"]);
+
+    let mut runs = yard_runs();
+    runs[0].2 = "memo";
+    runs.push(Run("f", "north", "failed", Some(TWO)));
+    yard.hands(&runs);
+    yard.full_sync().await;
+    assert_eq!(yard.marks().await, ["b", "c"]);
+    assert_eq!(yard.counts().await, [("north".into(), 1)], "f is new");
 }
 
 /// The marks outlive a mirror that is filled anew, as after a restore, and a

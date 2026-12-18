@@ -523,9 +523,14 @@ const FORGET_MARKS: &str = "delete from knobas.item_read m
 /// [`sqlx::Error`] if the statement fails.
 pub async fn purge_items(pool: &PgPool, id: &str) -> Result<(), sqlx::Error> {
     let mut conn = pool.acquire().await?;
-    for purge in [PURGE_ITEMS, FORGET_MARKS] {
-        sqlx::query(purge).bind(id).execute(&mut *conn).await?;
-    }
+    sqlx::query(PURGE_ITEMS)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(FORGET_MARKS)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
     // What a run in flight at the delete still held.
     forget_derived(&mut conn, id).await
 }
@@ -596,16 +601,19 @@ pub async fn purge_if_gone(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error>
 pub async fn delete(pool: &PgPool, id: &str, purge_items: bool) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     if purge_items {
-        for purge in [PURGE_ITEMS, FORGET_MARKS] {
-            sqlx::query(purge).bind(id).execute(&mut *tx).await?;
-        }
+        sqlx::query(PURGE_ITEMS).bind(id).execute(&mut *tx).await?;
     }
-    forget_derived(&mut tx, id).await?;
     let removed = sqlx::query("delete from knobas.source_config where id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
+    // After the source's row, which a run may hold until it commits: held
+    // before it, these rows would make that run wait for this delete in turn.
+    forget_derived(&mut tx, id).await?;
+    if purge_items {
+        sqlx::query(FORGET_MARKS).bind(id).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(removed > 0)
 }

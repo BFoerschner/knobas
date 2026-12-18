@@ -5,6 +5,7 @@
 import type { EntryChange, HeldValue, TimelineEntry, ValueColumn, ValueWrite } from "../../ipc/entity";
 import { scrollerOf } from "../../shell/near-view";
 import { thousands } from "../counted";
+import { bothClocks, wallOf, type ViewZone } from "../../time/zone";
 import { windowWords, type ValuesBlock } from "./values-by-step";
 
 /** What the timeline shows: every entry, the headings, or the problems under their headings. */
@@ -107,13 +108,20 @@ export function wholeValue(value: Extract<HeldValue, { type: "text" }>): string 
 const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 
 /**
- * An entry's instant as the timeline says it, in the reader's clock: the time of day (`11:59:40`) and its milliseconds
- * (`.250`), drawn quieter. Empty for an instant that is not one.
+ * An entry's instant as the timeline says it, in the reader's clock or the zone the view names (`zone`, #3002): the time
+ * of day (`11:59:40`) and its milliseconds (`.250`), drawn quieter. Empty for an instant that is not one.
  */
-export function entryClock(at: string): { clock: string; ms: string } {
+export function entryClock(at: string, zone: ViewZone = null): { clock: string; ms: string } {
   const when = new Date(at);
   if (Number.isNaN(when.getTime())) return { clock: "", ms: "" };
-  return { clock: `${pad(when.getHours())}:${pad(when.getMinutes())}:${pad(when.getSeconds())}`, ms: `.${pad(when.getMilliseconds(), 3)}` };
+  const { hours, minutes, seconds, ms } = wallOf(when, zone);
+  return { clock: `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`, ms: `.${pad(ms, 3)}` };
+}
+
+/** What such a time says on hover where the view names another zone than the reader's: both clocks (#3002). `undefined` where it has one. */
+export function entryTitle(at: string, zone: ViewZone): string | undefined {
+  const [there, here] = [entryClock(at, zone), entryClock(at)];
+  return zone === null || there.clock === "" ? undefined : bothClocks(`${there.clock}${there.ms}`, zone, `${here.clock}${here.ms}`);
 }
 
 /**

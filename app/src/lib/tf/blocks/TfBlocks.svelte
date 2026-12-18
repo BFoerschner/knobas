@@ -22,6 +22,7 @@
   import type { Stand } from "../adapter-page/item-marks.svelte";
   import type { ViewState } from "../adapter-page/address";
   import type { EscTarget } from "../escape";
+  import type { ViewZone } from "../../time/zone";
   import type { OlderState } from "../adapter-page/older.svelte";
   import type { LeftOutRow } from "../adapter-page/left-out.svelte";
   import type { Crumb } from "../TfCrumbs.svelte";
@@ -107,6 +108,11 @@
     marks?: ReadsHost | undefined;
     /** The address an entity row opens, as its link's `href`. */
     hrefOf: (entityId: string) => string;
+    /**
+     * The zone the drawn view says its times in (#3002, `viewZone`): every clock time and day a block words from an
+     * instant is said in it, the reader's own clock in the time's title. Absent or `null`, the reader's clock.
+     */
+    zone?: () => ViewZone;
     /**
      * The address of a path on the adapter page the view stands on (spec #2719, #2726), with view state `state` (none:
      * nothing set), as its link's `href`: a page head's crumb, a timeline's chip (#2794). `null` where the view stands on no page, an item's detail, which draws the place unlinked.
@@ -298,6 +304,11 @@
      * stands on it as on a step the address names. Answers its leave, as the row closes or the block goes.
      */
     opened: (key: string, value: string) => () => void;
+    /**
+     * The values view state key `key` holds where the reader stands: the address's, and where it names no step, the one
+     * *Step by step* opened by itself. The model's ring and a *Steps* bar's mark (#3006) both read it.
+     */
+    at: (key: string) => readonly string[];
   }
 
   /** A file list's viewer as the page's keys reach it (#2846). */
@@ -414,11 +425,13 @@
 <!-- A *Steps* block (#2792): the shared steps bar, a segment per step. A step that names a view state is a link to the
      address with that state; one that names none, or one on a detail, which has no view state, draws no press. A bar drawn
      from a part of a longer whole says which at its start (#2861). A loop's passes are pressed as a step is (#2865). The
-     step the address stands on is marked under its segment (#2976): every key its state names holds the address's value. -->
+     step the address stands on is marked under its segment (#2976): every key its state names holds the address's value, or the
+     step *Step by step* opened by itself where the address names none (#3006), as the model's ring does. -->
 {#snippet stepsBar({ steps, window: part }: Extract<ViewBlock, { type: "steps" }>)}
   {@const state = host.viewState}
   <!-- The steps and passes the address stands on (#2976), reckoned once for the bar. -->
-  {@const open = state === null ? null : openSteps(steps, Object.fromEntries(stateKeys(steps).map((key) => [key, [...state.values(key)]])))}
+  {@const at = host.steps?.at ?? state?.values}
+  {@const open = at === undefined ? null : openSteps(steps, Object.fromEntries(stateKeys(steps).map((key) => [key, [...at(key)]])))}
   <TfStepsBar
     segments={blockSegments(steps, part !== undefined)}
     link={(segment) => (segment.step.state === undefined || state === null ? null : { href: state.hrefAt(segment.step.state) })}
@@ -440,7 +453,7 @@
 <!-- A timeline (#2794), and in a panel (#2972) its compact form, whose count line the panel's foot says. -->
 {#snippet timeline(block: Extract<ViewBlock, { type: "timeline" }>, panelled: boolean)}
   {@const others = windowLinks(block, host.viewState?.hrefAt ?? null)}
-  <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} {others} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} {panelled} />
+  <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} {others} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} zone={host.zone?.() ?? null} {panelled} />
 {/snippet}
 
 <!-- A file list (#2842), and in a panel (#2972) a line a file, whose count line the panel's foot says. -->
@@ -594,7 +607,7 @@
   {:else if block.type === "values_by_step"}
     <!-- What an item held by step (#2862, #2863): its views are built from the block alone; a chip and a column's name open an address. -->
     {#key host.valuesView?.address()}
-      <TfValuesByStep {block} kept={host.valuesView ?? null} place={host.viewState} keys={host.steps ?? null} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
+      <TfValuesByStep {block} kept={host.valuesView ?? null} place={host.viewState} keys={host.steps ?? null} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} zone={host.zone?.() ?? null} />
     {/key}
   {:else if block.type === "picture"}
     <!-- An image with marks on it (#2866), its bytes read from the page's source; a detail has no page to read from. One

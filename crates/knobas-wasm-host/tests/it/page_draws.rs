@@ -314,9 +314,15 @@ async fn the_rail_drawn_with_the_mirror_s_counts_counts_from_them() {
         older.rail_draw(PAGE, &records),
         "the 1.11.0 build draws from the records alone"
     );
+    // But for what a count says can be read (#3020), which the host drops from
+    // the older build.
+    let mut plain = read;
+    for count in plain.every_count_mut() {
+        count.unread = None;
+    }
     assert_eq!(
         older.rail_draw(PAGE, &records),
-        Some(read),
+        Some(plain),
         "which count what they hold"
     );
 }
@@ -622,5 +628,48 @@ async fn a_draw_of_a_few_hundred_records() {
             "page_draw of {n} records ({bytes} bytes of payload, {drawn_rows} rows drawn): median {:?}, fastest {:?}, slowest {:?}",
             took[3], took[0], took[6]
         );
+    }
+}
+
+/// The zone a view names crosses the boundary on a read and on a draw from
+/// the mirror alike (#3002, 1.21.0), so no time changes as the source's
+/// answer lands; and a view that names none says none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_and_a_draw_name_the_zone_their_times_are_said_in() {
+    let built = |config: serde_json::Value| {
+        knobas_wasm_host::load_fixture()
+            .build(SourceInstance {
+                id: "yard".to_owned(),
+                kind: "wasm-fixture".to_owned(),
+                display_name: "Harbour yard".to_owned(),
+                base_url: "https://yard.example".to_owned(),
+                auth: None,
+                secret: None,
+                account: None,
+                config,
+            })
+            .expect("the fixture builds")
+    };
+    for (config, zone) in [
+        (
+            json!({ "lanes": true, "now": "2026-12-01T12:00:00Z", "zone": "UTC" }),
+            Some("UTC"),
+        ),
+        (
+            json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+            None,
+        ),
+    ] {
+        let source = built(config);
+        let held = records(&*source, "transfer").await;
+        let key = held[0].payload["key"].as_str().expect("a key").to_owned();
+        for address in [at("", &[]), at(&format!("transfer/{key}"), &[])] {
+            let read = source.page_view(&address).await.expect("the read");
+            let read = read.expect("a view");
+            let drawn = source.page_draw(&address, &held).expect("a draw");
+            assert_eq!(read.zone.as_deref(), zone, "{address:?}");
+            assert_eq!(drawn.zone.as_deref(), zone, "{address:?}");
+            assert_eq!(read.check_zone(), Ok(()));
+        }
     }
 }

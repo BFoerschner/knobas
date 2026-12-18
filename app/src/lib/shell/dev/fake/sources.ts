@@ -941,11 +941,13 @@ export function seed(params: URLSearchParams): void {
   // `?fake-page-picture=large|gone|refused|shapes|big|small` (#2866, #2902, #2981): how the read of every transfer's
   // picture ends, for a shot of its line, or a picture with a mark of each shape, or a model large or small, in its place.
   drawPicturesAs(params.get("fake-page-picture"));
+  // `?fake-page-zone=UTC` (#3002): the yard's views say their times in that zone.
+  const zone = params.get("fake-page-zone");
   if (params.has("fake-page") && !FIXTURE_ADAPTERS.some((adapter) => adapter.adapter_kind === "wasm-fixture")) {
     const manifest = "/releases/harbour/knobas-adapter.json";
     installAdapter({ manifest, sha256: previewFor(manifest).confirm_sha256 });
     handlers()["add_source"]!({
-      input: { id: "yard", display_name: "Harbour yard", adapter_kind: "wasm-fixture", base_url: "https://yard.example", auth_kind: "Pat", config: { lanes: true }, sync_interval_secs: 900, enabled: true },
+      input: { id: "yard", display_name: "Harbour yard", adapter_kind: "wasm-fixture", base_url: "https://yard.example", auth_kind: "Pat", config: { lanes: true, ...(zone === null ? {} : { zone }) }, sync_interval_secs: 900, enabled: true },
     });
   }
   if (!params.has("fake-sources-healthy")) return;

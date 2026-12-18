@@ -904,7 +904,7 @@ pub struct KindPaths {
     /// source is told of. A count of the rail that names the kind and such a
     /// tone (`RailCount::unread`) then counts the unread ones, and so does
     /// the nav's count of it. Each must be a tone the kind's state map draws
-    /// (battery clause 59, `contract::check_unread`). Empty for a kind whose
+    /// (battery clause 58, `contract::check_unread`). Empty for a kind whose
     /// items are never unread. Off the wire when empty, so a declaration
     /// without it is stored as before; left out of the TypeScript mirror,
     /// since the shell asks which items are unread.

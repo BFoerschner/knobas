@@ -21,7 +21,8 @@
   import type { LooseFile, PageLink } from "../../ipc/entity";
   import TfLooseDraw, { type LooseReads } from "../render/TfLooseDraw.svelte";
   import TfDialog from "../settings/TfDialog.svelte";
-  import { entryClock } from "./timeline";
+  import type { ViewZone } from "../../time/zone";
+  import { entryClock, entryTitle } from "./timeline";
   import { buildValueDialog, followedInBlock, type DialogAsk, type DialogEntry } from "./value-dialog";
   import { tipWords, valueWords, type ValuesBlock } from "./values-by-step";
 
@@ -31,6 +32,7 @@
     item = "item",
     loose = null,
     hrefOf,
+    zone = null,
     onclose,
   }: {
     /** The block as the adapter nests it, so a loop keeps its passes. */
@@ -42,6 +44,8 @@
     /** How the page reads its loose files; `null` on a detail, where a message can't be read. */
     loose?: LooseReads | null;
     hrefOf: (opens: PageLink) => string | null;
+    /** The zone the view says its times in (#3002), `null` for the reader's clock. */
+    zone?: ViewZone;
     onclose: () => void;
   } = $props();
 
@@ -106,7 +110,7 @@
                 <button type="button" class="tf-vd-row" aria-current={at === pickedAt ? "true" : undefined} tabindex={at === pickedAt ? 0 : -1} onclick={() => (chosen = one.key)} onkeydown={(event) => walk(event, at)}>
                   <span class="tf-vd-top">
                     <span class="tf-vd-step">{one.step}</span>
-                    {#if one.at !== undefined}{@const t = entryClock(one.at)}<time class="tf-vd-at" datetime={one.at}>{t.clock}<span class="tf-tl-ms">{t.ms}</span></time>{/if}
+                    {#if one.at !== undefined}{@const t = entryClock(one.at, zone)}<time class="tf-vd-at" datetime={one.at} title={entryTitle(one.at, zone)}>{t.clock}<span class="tf-tl-ms">{t.ms}</span></time>{/if}
                   </span>
                   {#if one.role !== null}<span class="tf-vd-said">{one.role}</span>
                   {:else if one.value !== undefined}<span class="tf-vd-said tf-mono">{valueWords(one.value, 60)}</span>
@@ -138,7 +142,7 @@
       <dl class="tf-vd-foot">
         {#if entry.expression !== undefined}<div><dt>Assigned from</dt><dd class="tf-mono" title={entry.expression}>{entry.expression}</dd></div>{/if}
         {#if entry.before !== undefined}<div><dt>Before this write it was</dt><dd class="tf-mono" title={tipWords(entry.before)}>{valueWords(entry.before, 160)}</dd></div>{/if}
-        {#if entry.at !== undefined}{@const t = entryClock(entry.at)}<div><dt>Written at</dt><dd><time datetime={entry.at}>{t.clock}<span class="tf-tl-ms">{t.ms}</span></time></dd></div>{/if}
+        {#if entry.at !== undefined}{@const t = entryClock(entry.at, zone)}<div><dt>Written at</dt><dd><time datetime={entry.at} title={entryTitle(entry.at, zone)}>{t.clock}<span class="tf-tl-ms">{t.ms}</span></time></dd></div>{/if}
       </dl>
     {/if}
   {/snippet}

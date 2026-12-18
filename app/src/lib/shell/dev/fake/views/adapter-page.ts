@@ -48,7 +48,7 @@
  * values and each changed message as a new version (`messages.ts`' `fakeRewrite`). A transfer that isn't waiting
  * answers the form's address with a note.
  */
-import type { CallRow, Chip, DirectAction, EarlierLink, EntryChange, FormField, ItemMarks, ItemMarkScope, ItemsStand, UnreadCount, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { CallRow, Chip, DirectAction, EarlierLink, EntryChange, FormField, ItemMarks, ItemMarkScope, ItemsStand, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, UnreadCount, ValueColumn, ViewAction, ViewBlock, ViewValue } from "../../../../ipc/entity";
 import type { DirectReply, Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
@@ -1183,7 +1183,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
           log: serverLog(trace, `transfer/${key}`),
           others: yard
             .filter((one) => one.lane === found.lane && one.row.key !== key)
-            .map((one) => ({ key: one.row.key, flow: flowOf(one), state: one.state, tone: TONE[one.state], started: one.started })),
+            .map((one) => ({ key: one.row.key, flow: flowOf(one), state: one.state, tone: TONE[one.state], started: one.started, step: one.steps[one.step - 1] ?? "" })),
         });
   };
   return page([
@@ -1308,14 +1308,16 @@ function belowOf(one: Transfer, held: ReadonlyMap<string, Transfer>): CallRow["b
 
 /** The row of `one`: its lane and flow as the chip, leading to its address; its state; when it started and how long it took. */
 function callRow(one: Transfer, held: ReadonlyMap<string, Transfer>): CallRow {
-  const took = one.row.cells.find((cell) => cell?.type === "duration");
+  const cell = one.row.cells.find((cell) => cell?.type === "duration");
+  // To the millisecond, as the fixture's 1.21.0 build says it (#3014).
+  const took: ViewValue | null = cell?.type === "duration" ? { type: "length", ms: cell.seconds * 1_000, ...(typeof cell.since === "string" ? { since: cell.since } : {}) } : null;
   const below = belowOf(one, held);
   return {
     key: one.row.key,
     chip: { context: LANES.find((lane) => lane.toLowerCase().startsWith(one.lane))!, name: one.about.flow, count: null, path: `transfer/${one.row.key}` },
     state: { word: one.state, tone: TONE[one.state] },
     ...(below !== undefined ? { below } : {}),
-    quiet: [{ type: "instant", at: spelled(one.started) }, ...(took === undefined || took === null ? [] : [took])],
+    quiet: [{ type: "instant", at: spelled(one.started) }, ...(took === null ? [] : [took])],
   };
 }
 
@@ -1369,7 +1371,8 @@ function boxesOf(one: Transfer, now: number): CallRow[] {
       key: `${one.row.key}${BOX}${n + 1}`,
       chip: { context: "Reefer lane", name: "Weigh box", count: null, path: null },
       state: done ? { word: "done", tone: "ok" } : { word: "waiting", tone: "muted" },
-      quiet: [{ type: "mono", text: `box ${n + 1}` }],
+      // How long its weighing took, under a second for the first ones (#3014), as the fixture's 1.21.0 build.
+      quiet: [{ type: "mono", text: `box ${n + 1}` }, ...(done ? [{ type: "length" as const, ms: 412 + 43 * (n + 1) }] : [])],
     };
   });
 }
@@ -1606,8 +1609,16 @@ export function fakePageRows(source: SourceSummary | undefined, sourceId: string
   return keys.flatMap((key) => held.get(key) ?? []);
 }
 
+/** `view` saying its times in the `zone` of `source`'s config (#3002), as the fixture's `zoned`: a read and a draw alike. */
+function zoned(source: SourceSummary | undefined, view: SourceView | null): SourceView | null {
+  const zone = ((source?.config ?? {}) as Record<string, unknown>)["zone"];
+  return view === null || typeof zone !== "string" ? view : { ...view, zone };
+}
+
 /** The view of `address` on `source`'s page, as the fixture answers it; `null` for another page. */
-export function fakePageView(source: SourceSummary | undefined, sourceId: string, address: PageAddress): SourceView | null {
+export const fakePageView = (source: SourceSummary | undefined, sourceId: string, address: PageAddress): SourceView | null => zoned(source, readView(source, sourceId, address));
+
+function readView(source: SourceSummary | undefined, sourceId: string, address: PageAddress): SourceView | null {
   if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
   if (source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE) return null;
   const config = (source.config ?? {}) as Record<string, unknown>;
@@ -1660,7 +1671,9 @@ function mirrored(sourceId: string): Transfer[] {
  * record; `null` where the mirror draws nothing: another page, a source with no yard, a transfer the mirror lacks, a
  * place the fixture does not know. Pure: a source that does not answer is drawn all the same.
  */
-export function fakePageDraw(source: SourceSummary | undefined, address: PageAddress): SourceView | null {
+export const fakePageDraw = (source: SourceSummary | undefined, address: PageAddress): SourceView | null => zoned(source, drawnView(source, address));
+
+function drawnView(source: SourceSummary | undefined, address: PageAddress): SourceView | null {
   if (source === undefined || source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE) return null;
   const config = (source.config ?? {}) as Record<string, unknown>;
   if (config["lanes"] !== true) return null;

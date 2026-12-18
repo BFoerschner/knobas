@@ -537,6 +537,7 @@ async fn commit(
                 record.repo.mirror.then(|| act::MIRRORED.to_owned()),
             );
             return Ok(SourceView {
+                zone: None,
                 sections: vec![overview, diff],
                 actions: vec![new_branch],
             });

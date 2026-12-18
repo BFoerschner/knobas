@@ -849,8 +849,8 @@ pub(crate) async fn draw(
 /// The list `address` drawn from the mirror as [`draw`] draws it, the
 /// records of `list`'s kind its unread items alone (#3020), with the
 /// instant it is as of. `None` where the page draws from no kind, nothing of
-/// the kind can be read, the source never synced, or the adapter draws
-/// nothing.
+/// the kind can be read, the mirror never held anything of the source, or the
+/// adapter draws nothing.
 ///
 /// # Errors
 ///
@@ -873,13 +873,15 @@ pub(crate) async fn draw_unread(
         .filter(|kind| **kind != list.of.kind)
         .cloned()
         .collect();
-    let (unread, others, synced, counts) = tokio::join!(
+    let (unread, others, synced, changed, counts) = tokio::join!(
         super::item_read::records(pool, source.as_ref(), source_id, list),
         records(pool, source_id, &others),
         synced_at(pool, source_id),
+        source_stamp(pool, source_id),
         reads.counts(pool, source_id, &kinds, &paths)
     );
-    let (Some(unread), Some(at)) = (unread?, synced) else {
+    // As of the last sync, else of the mirror's last change, as [`draw`].
+    let (Some(unread), Some(at)) = (unread?, synced.or(changed)) else {
         return Ok(None);
     };
     // The narrowed kind first: the others are what its rows stand under.

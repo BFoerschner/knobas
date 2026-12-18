@@ -226,7 +226,7 @@ pub enum Rule {
     /// once (battery clause 32, #2741).
     NavCounts,
     /// Each tone a kind says its items can be read in is drawn by its state
-    /// map, named once (battery clause 59's static half, #3020, ADR-0073).
+    /// map, named once (battery clause 58's static half, #3020, ADR-0073).
     Unread,
     /// Each of `direct_actions` is a source action the descriptor declares,
     /// named once (battery clause 47's static half, #2877).

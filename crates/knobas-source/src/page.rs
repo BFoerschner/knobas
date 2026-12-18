@@ -220,7 +220,7 @@ pub struct RailCount {
 /// `kind`, one of the page's `draws`, whose state chip draws `tone`, one of
 /// the tones the kind declares can be read
 /// ([`KindPaths::unread`](crate::KindPaths::unread)). On the wire
-/// `{"kind": "transfer", "tone": "err"}`. Clause 59 holds a rail to it
+/// `{"kind": "transfer", "tone": "err"}`. Clause 58 holds a rail to it
 /// ([`PageRail::check_unread`]); knobas leaves a count that names another
 /// kind or tone the adapter's own.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
@@ -270,7 +270,7 @@ impl PageRail {
         counts.into_iter()
     }
 
-    /// Clause 59's half on a rail (#3020): each count that names what can be
+    /// Clause 58's half on a rail (#3020): each count that names what can be
     /// read names a kind of the page's `draws` and a tone that kind declares
     /// in `paths`. Anything else counts nothing the reader could mark.
     ///
@@ -663,7 +663,7 @@ fn check_with(
 mod tests {
     use super::*;
 
-    /// Clause 59 on a rail (#3020): a count that names what can be read is
+    /// Clause 58 on a rail (#3020): a count that names what can be read is
     /// held wherever it stands, a nested row's as the top row's, and the
     /// sentence names the row. One that names nothing is the adapter's own.
     #[test]

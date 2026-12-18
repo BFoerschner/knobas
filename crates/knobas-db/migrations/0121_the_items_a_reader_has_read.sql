@@ -22,15 +22,17 @@
 --
 -- ## When a mark goes
 --
--- At the end of a run, a refresh or a direct write that changed something,
--- after its network work and just before it commits
--- (`knobas_sync::item_read::settle`): the mark of an item that now holds
--- another state or another finished instant, of one that is a tombstone,
--- expired or not, and, after a full sync, of one the mirror does not hold.
+-- At the end of a refresh, of a direct write and of a run that changed
+-- something or walked the source whole, after its network work and just before
+-- it commits (`knobas_sync::item_read::settle`): the mark of an item that now
+-- holds another state or another finished instant, of one that became another
+-- kind, of one that is a tombstone, expired or not, and, after a full sync, of
+-- one the mirror does not hold.
 --
--- That step and every press that writes marks take one advisory lock of the
--- source's, so a mark is written either before it, and compared, or after the
--- commit, and then of what the reader can see. The step is the last thing in
+-- That step and every press take one advisory lock of the source's, so a mark
+-- is written either before it, and compared, or after the commit, and then of
+-- what the reader saw alone: a press that waited marks no item that changed
+-- while it did. The step is the last thing in
 -- the run's transaction: a run stays open across its network work (contract
 -- section 10.6(c)), and a press never waits for that.
 --

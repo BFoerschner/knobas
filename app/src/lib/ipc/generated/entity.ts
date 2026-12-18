@@ -2894,6 +2894,31 @@ snoozed: Array<InboxEntry>,
 count: number, };
 
 /**
+ * What a *Mark … as read* covers (ADR-0073).
+ */
+export type ItemMarkScope = { "type": "items", source_id: string, items: Array<string>, } | { "type": "under", source_id: string, entities: Array<string>, of: Array<UnreadOf>, } | { "type": "source", source_id: string, } | { "type": "page", page: string, };
+
+/**
+ * What a *Mark … as read* wrote: what its *Undo* hands back.
+ */
+export type ItemMarks = { 
+/**
+ * The items it marked, by entity id; one already read is not among
+ * them.
+ */
+items: Array<string>, 
+/**
+ * The press's instant, which each of its marks carries.
+ */
+at: string, };
+
+/**
+ * What some items stand at: what a list draws its dots by, and which way
+ * each row's menu marks it. An item that cannot be read is in neither.
+ */
+export type ItemsStand = { unread: Array<string>, read: Array<string>, };
+
+/**
  * One of a parent ticket's own links: the far end.
  */
 export type JobLink = { entity_id: string, kind: string, title: string | null, 
@@ -4323,7 +4348,15 @@ rows: Array<RailRow>,
  * The counts on the source's own top row (#2736), as a row's are:
  * the whole source's, as the adapter counts them.
  */
-counts: Array<RailCount>, };
+counts: Array<RailCount>, 
+/**
+ * The unread items the rail's counts mean (#3020, ADR-0073), by kind,
+ * tone and parent, as the mirror holds them: what knobas draws in place
+ * of each count that names an [`unread`](RailCount::unread). knobas
+ * writes it beside the adapter's rail; one an adapter sends is dropped.
+ * Off the wire when empty.
+ */
+unread?: Array<UnreadCount>, };
 
 /**
  * One tab of a [`Block::PageHead`] (#2729): the address with view-state key
@@ -4867,7 +4900,16 @@ count: number,
  * What it counts, as its title says it: `3 failed transfers in
  * Reefer lane`.
  */
-title: string, path: string, state: Record<string, string[]>, };
+title: string, path: string, state: Record<string, string[]>, 
+/**
+ * That it counts items the reader can read, and which (#3020,
+ * ADR-0073): knobas then draws how many of them are unread under the
+ * row's `entity`, from the mirror, in place of `count`, and says both
+ * in the title, its own before this one. `None` for a count that is the
+ * adapter's own, which nothing the reader does clears. Off the wire
+ * when `None`.
+ */
+unread?: UnreadOf, };
 
 /**
  * One pipeline as the Builds rail draws it (#2571): a [`PipelineRow`]
@@ -4924,7 +4966,8 @@ folded: boolean,
  * one column each by its place in the list: keep a column's tone the
  * same on every row, and give a zero rather than leave one out, so the
  * columns line up. A group row's counts are the adapter's own: the
- * shell sums nothing. Past three are not drawn.
+ * shell sums nothing, but for a count that says what can be read
+ * ([`RailCount::unread`]). Past three are not drawn.
  */
 counts: Array<RailCount>, 
 /**
@@ -5617,7 +5660,19 @@ drawn?: boolean, sections: Array<ViewSection>,
  * A [`Block::Actions`] is for an action that belongs to one section; an
  * action is in one place or the other, never both.
  */
-actions: Array<ViewAction>, };
+actions: Array<ViewAction>, 
+/**
+ * The zone this view's instants are said in (#3002,
+ * `knobas:adapter@1.21.0` and later): `UTC` or a place of the IANA
+ * database, `Europe/Berlin`, such as the zone the source's server
+ * writes into its logs. The shell then says every clock time and day
+ * it words from an instant of the view in it, and the reader's own
+ * clock in the time's title. No offset and no abbreviation: neither
+ * knows summer time (battery clause 57, [`SourceView::check_zone`]). A
+ * name the web view can't resolve reads as none. `None`, the default,
+ * says the reader's clock. Left out when `None`.
+ */
+zone?: string, };
 
 /**
  * One signal on one ticket: what the card and the list row draw.
@@ -5714,7 +5769,19 @@ export type SourceView = { sections: Array<ViewSection>,
  * A [`Block::Actions`] is for an action that belongs to one section; an
  * action is in one place or the other, never both.
  */
-actions: Array<ViewAction>, };
+actions: Array<ViewAction>, 
+/**
+ * The zone this view's instants are said in (#3002,
+ * `knobas:adapter@1.21.0` and later): `UTC` or a place of the IANA
+ * database, `Europe/Berlin`, such as the zone the source's server
+ * writes into its logs. The shell then says every clock time and day
+ * it words from an instant of the view in it, and the reader's own
+ * clock in the time's title. No offset and no abbreviation: neither
+ * knows summer time (battery clause 57, [`SourceView::check_zone`]). A
+ * name the web view can't resolve reads as none. `None`, the default,
+ * says the reader's clock. Left out when `None`.
+ */
+zone?: string, };
 
 /**
  * One part of a [`ViewValue::Span`] (spec #2939, #2941): a loop's pass,
@@ -6024,7 +6091,17 @@ searched?: boolean,
  * 48). `None`, the default, says each on the clock. Left out when
  * `None`.
  */
-since?: string, };
+since?: string, 
+/**
+ * Where the column's header and cells stand (#3014,
+ * `knobas:adapter@1.21.0` and later): [`ALIGN_END`] sets them at its
+ * right edge, as a log says each entry's step at the row's end. A text
+ * too long is still cut at its end. Only on a `text` or a `mono`
+ * column, and only that word (battery clause 48); a column of figures
+ * stands at the right by itself. `None`, the default, sets them at the
+ * left. Left out when `None`.
+ */
+align?: string, };
 
 /**
  * That a [`Block::Table`](crate::view::Block::Table) reads its rows past
@@ -6547,6 +6624,42 @@ stamp?: string, };
  *   or one including a page that includes it.
  */
 export type Unfilled = "not_mirrored" | "no_excerpt" | "too_deep" | "cycle";
+
+/**
+ * How many items of `kind` under one parent are unread in `tone` (#3020):
+ * part of [`PageRail::unread`], never zero.
+ */
+export type UnreadCount = { kind: string, tone: Tone, 
+/**
+ * The parent's entity id, as a row's [`entity`](RailRow::entity) names
+ * it; `None` for items that name no parent.
+ */
+parent?: string, count: number, };
+
+/**
+ * A list narrowed to its unread items (the *New* pill): which ones.
+ */
+export type UnreadList = { 
+/**
+ * The kind and tone, as the rail's count names them.
+ */
+of: UnreadOf, 
+/**
+ * The parents they stand under, by entity id; `None` for the whole
+ * source.
+ */
+under?: Array<string>, };
+
+/**
+ * The items a [`RailCount`] counts that can be read (#3020): those of
+ * `kind`, one of the page's `draws`, whose state chip draws `tone`, one of
+ * the tones the kind declares can be read
+ * ([`KindPaths::unread`](crate::KindPaths::unread)). On the wire
+ * `{"kind": "transfer", "tone": "err"}`. Clause 59 holds a rail to it
+ * ([`PageRail::check_unread`]); knobas leaves a count that names another
+ * kind or tone the adapter's own.
+ */
+export type UnreadOf = { kind: string, tone: Tone, };
 
 /**
  * A row's children that were not sent.

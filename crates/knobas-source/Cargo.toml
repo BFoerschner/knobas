@@ -12,6 +12,9 @@ async-trait.workspace = true
 # lock through other crates; builds for wasm32-wasip2.
 base64 = "0.22"
 chrono.workspace = true
+# Read by the battery alone (clause 57, #3002): the linker leaves it out of an
+# adapter, whose component is no larger for it.
+chrono-tz.workspace = true
 knobas-spi-types = { path = "../knobas-spi-types" }
 serde.workspace = true
 serde_json.workspace = true
