@@ -158,6 +158,7 @@ async fn measure(
         searcher.search(q(raw)).await.expect("the query answers");
         let mut samples = Vec::with_capacity(RUNS);
         let mut rows = 0;
+        let mut few = Vec::new();
         for _ in 0..RUNS {
             let started = Instant::now();
             let answer = searcher.search(q(raw)).await.expect("the query answers");
@@ -167,12 +168,21 @@ async fn measure(
                 .iter()
                 .map(|group| group.hits.len())
                 .sum::<usize>();
+            few = answer
+                .groups
+                .iter()
+                .flat_map(|group| group.hits.iter().map(|hit| hit.row.entity_id.clone()))
+                .collect();
         }
         let (p50, p90) = percentiles(&mut samples);
         let mark = owed.map_or(String::new(), |ticket| format!("  owed to {ticket}"));
         println!(
             "orchestra: {label}{name:<32} {raw:<14} {rows:>3} rows  p50 {p50:>4} ms  p90 {p90:>4} ms{mark}"
         );
+        // What a trace id's piece still finds, by name.
+        if name.starts_with("a piece") && rows <= 3 {
+            println!("orchestra: {label}  found {few:?}");
+        }
         if owed.is_none() && p90 > BUDGET_MS {
             over.push(format!("{label}{name} ({raw}): p90 {p90} ms"));
         }
@@ -186,7 +196,10 @@ async fn the_launcher_is_under_a_hundred_milliseconds_over_three_hundred_thousan
     let pool = knobas_db::test_util::test_pool().await;
     knobas_db::migrate::run(&pool).await.unwrap();
     // Seeded as a mirror written before `0117` holds it (#3063).
-    sqlx::query(VECTOR_BEFORE_0117).execute(&pool).await.unwrap();
+    sqlx::query(VECTOR_BEFORE_0117)
+        .execute(&pool)
+        .await
+        .unwrap();
     let started = Instant::now();
     testing::seed_orchestra(&pool, ITEMS).await.unwrap();
     println!(
@@ -211,13 +224,23 @@ async fn the_launcher_is_under_a_hundred_milliseconds_over_three_hundred_thousan
     let values = [
         ("a trace id pasted".to_owned(), trace.clone()),
         ("a trace id's start".to_owned(), trace[..11].to_owned()),
-        ("a piece inside a trace id".to_owned(), trace[24..28].to_owned()),
+        (
+            "a piece inside a trace id".to_owned(),
+            trace[24..28].to_owned(),
+        ),
     ];
 
     let picker = Picker::default();
     let mut over = Vec::new();
     // Not held to the budget: a mirror on its way.
-    measure(&pool, &picker, &values, "before the rewrite: ", &mut Vec::new()).await;
+    measure(
+        &pool,
+        &picker,
+        &values,
+        "before the rewrite: ",
+        &mut Vec::new(),
+    )
+    .await;
 
     // The rewrite of the vectors behind the app (#3063, `0117`).
     let started = Instant::now();

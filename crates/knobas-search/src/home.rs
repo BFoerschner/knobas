@@ -138,7 +138,6 @@ macro_rules! recent_named_sql {
 
 const RECENT_NAMED_SQL: &str = recent_named_sql!("");
 
-
 /// Whether every item has its rows in the first-letter index (migration
 /// `0095`): the board reads it then.
 const NAMED_WHOLE_SQL: &str = "select exists (select from sync.item_initial_whole)";
@@ -290,11 +289,7 @@ pub async fn recent(
         .into_iter()
         .filter(|kind| !frames.leaves_out(kind))
         .collect();
-    let statement = if named {
-        RECENT_NAMED_SQL
-    } else {
-        RECENT_SQL
-    };
+    let statement = if named { RECENT_NAMED_SQL } else { RECENT_SQL };
     let rows = sqlx::query_as::<_, RecentRow>(statement)
         .bind(&kinds)
         .bind(i64::from(limit))

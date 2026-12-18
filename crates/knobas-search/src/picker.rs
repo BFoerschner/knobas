@@ -245,10 +245,7 @@ impl Typed {
     /// Whether a word left out begins one of `values` (#3063).
     fn leaves_out<V: AsRef<str>>(&self, values: &[V]) -> bool {
         self.atoms.iter().any(|atom| {
-            atom.negated
-                && values
-                    .iter()
-                    .any(|value| atom.starts_value(value.as_ref()))
+            atom.negated && values.iter().any(|value| atom.starts_value(value.as_ref()))
         })
     }
 
@@ -295,7 +292,8 @@ impl Typed {
             let patterns: Vec<Pattern> = rest.iter().map(|atom| pattern(atom, None)).collect();
             let mut matcher = Matcher::from_patterns(&patterns, &config);
             let found = matcher.match_one(bare, 0)?;
-            if self.letters < LOOSE_FROM && !rest.iter().all(|atom| starts_a_word(bare, &atom.needle))
+            if self.letters < LOOSE_FROM
+                && !rest.iter().all(|atom| starts_a_word(bare, &atom.needle))
             {
                 return None;
             }
@@ -1462,7 +1460,10 @@ fn named(title: String) -> (String, Box<[Box<str>]>) {
     match crate::business_key::title_keys(&title) {
         Some(keys) => (
             keys.bare,
-            keys.values.into_iter().map(String::into_boxed_str).collect(),
+            keys.values
+                .into_iter()
+                .map(String::into_boxed_str)
+                .collect(),
         ),
         None => (title, Box::default()),
     }
@@ -1996,7 +1997,8 @@ mod tests {
         assert_eq!(picked("4eb1a580-2"), ["x:1"]);
         assert_eq!(picked("itokeb"), ["x:1", "x:2"]);
         assert_eq!(picked("itokeb ord_2024"), ["x:1"]);
-        let held = Picker::holding(&[("y:1", "process", "y", "a · customer: Smith, John, ref: K-1")]);
+        let held =
+            Picker::holding(&[("y:1", "process", "y", "a · customer: Smith, John, ref: K-1")]);
         let picked = |text: &str| held.pick(text, &Limits::default()).ids();
         assert_eq!(picked("Smith, John"), ["y:1"]);
         assert_eq!(picked("smith, jo"), ["y:1"]);

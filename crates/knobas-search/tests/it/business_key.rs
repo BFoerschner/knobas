@@ -247,7 +247,13 @@ async fn a_business_key_is_one_word_of_the_text_and_the_picker() {
             }
         }
         // The title's other words find it as before.
-        for raw in ["itokeb", "frame", "trace", "itokeb 4eb1a580-25", "completed"] {
+        for raw in [
+            "itokeb",
+            "frame",
+            "trace",
+            "itokeb 4eb1a580-25",
+            "completed",
+        ] {
             let answer = searcher.search(query(&s, raw, false)).await.unwrap();
             assert_eq!(
                 hits(&answer, "process"),
@@ -608,7 +614,10 @@ async fn the_vectors_written_before_are_rewritten() {
     let start = "00000000-25";
     for titles in [false, true] {
         let answer = searcher.search(query(&s, piece, titles)).await.unwrap();
-        assert!(!hits(&answer, "trace").is_empty(), "before, titles: {titles}");
+        assert!(
+            !hits(&answer, "trace").is_empty(),
+            "before, titles: {titles}"
+        );
     }
 
     let batches = knobas_core::item_search::fill(&pool).await.unwrap();

@@ -89,7 +89,9 @@ async fn rewrite_keys(pool: &PgPool) -> Result<u32, CoreError> {
     )
     .await?;
     if batches > 0 {
-        sqlx::query("vacuum (analyze) sync.item").execute(pool).await?;
+        sqlx::query("vacuum (analyze) sync.item")
+            .execute(pool)
+            .await?;
         sqlx::query("vacuum (analyze) sync.item_search")
             .execute(pool)
             .await?;

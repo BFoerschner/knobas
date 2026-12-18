@@ -100,7 +100,9 @@ mod tests {
             ))
         );
         assert_eq!(
-            keys("settle payout · extOrderId: ORD_2024_0001, customer: ACME Corp, retries: , ok: 0"),
+            keys(
+                "settle payout · extOrderId: ORD_2024_0001, customer: ACME Corp, retries: , ok: 0"
+            ),
             Some((
                 "settle payout · extOrderId:, customer:, retries:, ok:".to_owned(),
                 vec!["0", "acme corp", "ord_2024_0001"]

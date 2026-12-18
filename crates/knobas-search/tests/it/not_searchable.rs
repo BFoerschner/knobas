@@ -349,7 +349,10 @@ async fn the_board_lists_no_item_of_a_kind_kept_out_of_search() {
     .unwrap();
     mirrored(&pool, "other", "other:o/r:kept-in", "branch", 5).await;
     let listed = board(&pool).await;
-    assert!(listed.contains(&"other:o/r:kept-in".to_owned()), "{listed:?}");
+    assert!(
+        listed.contains(&"other:o/r:kept-in".to_owned()),
+        "{listed:?}"
+    );
     assert!(listed.contains(&PR.to_owned()), "{listed:?}");
     assert!(
         listed.iter().all(|id| !id.starts_with("gitea:o/r:")),
