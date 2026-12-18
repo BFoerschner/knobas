@@ -110,4 +110,13 @@ test("a rail read out while the reader marked draws the newest numbers, never th
   held[1]!(RAIL);
   await new Promise((done) => setTimeout(done, 0));
   expect(now(), "a read asked since brings its own").toEqual(UNREAD);
+
+  // The numbers first, then the rail that was out before the mark.
+  rails.read("yard", "desk");
+  rails.again("yard", "desk");
+  numbers[1]!([]);
+  await new Promise((done) => setTimeout(done, 0));
+  held[2]!(RAIL);
+  await new Promise((done) => setTimeout(done, 0));
+  expect(now(), "an older read landing last draws none of its numbers").toEqual([]);
 });
