@@ -13,10 +13,10 @@ const LINE = 33;
 let room = 2;
 const sides = ["scrollHeight", "clientHeight"] as const;
 const laidOut = sides.map((side) => Object.getOwnPropertyDescriptor(Element.prototype, side)!);
-/** What the slot draws: its words without those kept for a screen reader alone. */
+/** What the slot draws: its words without those hidden, or kept for a screen reader alone. */
 function drawnWords(slot: Element): string {
   const copy = slot.cloneNode(true) as Element;
-  for (const heard of copy.querySelectorAll(".tf-sr")) heard.remove();
+  for (const heard of copy.querySelectorAll(".tf-sr, [hidden]")) heard.remove();
   return copy.textContent!.replace(/\s+/g, " ").trim();
 }
 

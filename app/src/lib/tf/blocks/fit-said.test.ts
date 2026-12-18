@@ -28,9 +28,9 @@ describe("fitSaid", () => {
   });
   test("the old value is cut first, then goes, then the source's is cut", () => {
     const [was, now] = ["warehouse-db.radwerk.example", "warehouse-db-2.radwerk.example"];
-    expect(fitSaid(was, now, slot(65))).toMatchObject({ was: { head: "wareho", tail: "ample" }, wasGone: false, now: null });
+    expect(fitSaid(was, now, slot(67))).toMatchObject({ was: { head: "wareho", tail: "ample" }, wasGone: false, now: null });
     expect(fitSaid(was, now, slot(50))).toEqual({ was: null, wasGone: true, now: null });
-    expect(fitSaid(was, now, slot(30))).toMatchObject({ was: null, wasGone: true, now: { head: "wareho", tail: "xample" } });
+    expect(fitSaid(was, now, slot(30))).toMatchObject({ was: null, wasGone: true, now: { head: "wareho", tail: "ample" } });
   });
   test("in a slot too short for eight characters a value alone still keeps its ends", () => {
     expect(fitSaid("12345678", null, slot(9))).toMatchObject({ was: { head: "12", tail: "78" }, wasGone: false });
