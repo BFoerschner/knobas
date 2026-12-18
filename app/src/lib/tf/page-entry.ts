@@ -126,6 +126,11 @@ export interface TfPageEntry {
    */
   crumbs?: boolean;
   /**
+   * With `crumbs`: the page is as tall as the window's main area, and its boxes scroll in it, not the page. A class on
+   * the page's box and not `:has()` on it: that made every row coming or going on any page restyle the box (#2887).
+   */
+  tall?: boolean;
+  /**
    * The role the page is a view of (#2106), as `knobas_source::role` spells
    * it. The frame then draws *Sync now* for it into the page's header, and
    * hands the page {@link RoleFrameProps}.
@@ -154,6 +159,7 @@ export function definePage<Props extends object, Matched extends TfRoute>(page: 
   knows?: (route: Matched) => boolean;
   component: Component<Props>;
   crumbs?: boolean;
+  tall?: boolean;
   role?: string;
   address?: (route: Matched) => string;
   props: (ctx: TfPageContext & { route: Matched }) => Props;

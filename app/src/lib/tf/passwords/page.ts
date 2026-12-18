@@ -14,6 +14,7 @@ export const page = definePage({
   role: PASSWORDS,
   component: TfPasswords,
   crumbs: true,
+  tall: true,
   knows: (route) => route.rest.length === 0 || (["in", "source", "entry"].includes(route.rest[0]!) && !!route.rest[1]),
   props: ({ route, ready, visible, timedTicket, layers }) => ({ ready, rest: route.rest, visible, timedTicket, layers }),
 });
