@@ -576,9 +576,10 @@ async fn branch_total(pool: &sqlx::PgPool, branch: &corpus::Corpus, text: Option
 /// (`docs/decisions/2026-11-16-a-word-many-rows-hold.md`, ruling 7), and a
 /// ranked one counts all 20,000.
 ///
-/// A search that also asks for an author, a parent, a reach, a name glob or a
-/// ticket key, and a Docs search within one space, are not pinned: each still
-/// reads the mirror's own row of every match.
+/// A search with an author is held beside this
+/// ([`a_word_with_an_author_reads_what_a_word_in_a_source_reads`]). One with a
+/// parent, a reach, a name glob or a ticket key, and a Docs search within one
+/// space, are not: each still reads the mirror's own row of every match.
 ///
 /// # The fixture
 ///

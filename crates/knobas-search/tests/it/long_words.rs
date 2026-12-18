@@ -379,7 +379,7 @@ async fn an_author_is_counted_and_answered_as_a_source_is() {
                 .unwrap();
         }
     }
-    let of_key = |response: &SearchResponse| -> Vec<(String, u32, Vec<(String, f32)>)> {
+    let of_key = |response: &SearchResponse| -> Answer {
         read(response)
             .into_iter()
             .map(|(kind, total, hits)| {
