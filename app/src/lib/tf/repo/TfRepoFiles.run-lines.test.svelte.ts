@@ -80,7 +80,7 @@ function rightClick(node: Element) {
 
 async function openRetry(ran: RecordedRun[]) {
   await openPage(RETRY, withRecordedRuns(ran));
-  await until(() => lineRow(20) !== null && runButton() !== null && !runButton()!.disabled, "src/sepa/retry.rs never drew with Run… enabled", { timeout: 10_000 });
+  await until(() => lineRow(20) !== null && runButton() !== null && !runButton()!.disabled, "src/sepa/retry.rs never drew with Run… enabled");
 }
 
 test("right-clicking inside a selection of lines 10 to 14 runs Blame with {line} 10 and {endline} 14, and stdin command gets [10, 14]", async () => {
@@ -211,7 +211,7 @@ test("Shift+F10 with lines 10 to 14 selected sends 10 to 14, and a selection out
 test("Markdown view selection is out of scope: Run… sends lines: null", async () => {
   const ran: RecordedRun[] = [];
   await openPage(README, withRecordedRuns(ran));
-  await until(() => fileView()?.querySelector(".tf-md") !== null && runButton() !== null && !runButton()!.disabled, "README.md never drew", { timeout: 10_000 });
+  await until(() => fileView()?.querySelector(".tf-md") !== null && runButton() !== null && !runButton()!.disabled, "README.md never drew");
   const md = fileView()!.querySelector(".tf-md")!;
   const range = document.createRange();
   range.selectNodeContents(md);
