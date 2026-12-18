@@ -31,11 +31,12 @@
   import { flushSync, tick, untrack } from "svelte";
   import type { HeldValue, TimelineChip, TimelineEntry, ValueWrite } from "../../ipc/entity";
   import type { LooseReads } from "../render/TfLooseDraw.svelte";
+  import type { ViewZone } from "../../time/zone";
   import { arrivalAt } from "../opener";
   import { scrollRestoring } from "../return-place";
   import { cut } from "./TfHeldValue.svelte";
   import TfValueDialog from "./TfValueDialog.svelte";
-  import { changeWrite, entryClock, holdInView, shownEntries, shownLine, SHOWS, timelineValues, valueLine, wholeInView, wholeValue, type TimelineShow } from "./timeline";
+  import { changeWrite, entryClock, entryTitle, holdInView, shownEntries, shownLine, SHOWS, timelineValues, valueLine, wholeInView, wholeValue, type TimelineShow } from "./timeline";
   import type { DialogAsk } from "./value-dialog";
   import { nameAsk, rowPressed } from "./values-views";
 
@@ -48,6 +49,7 @@
     item = "item",
     loose = null,
     hrefOf,
+    zone = null,
     panelled = false,
   }: {
     entries: TimelineEntry[];
@@ -64,6 +66,8 @@
     loose?: LooseReads | null;
     /** The address a chip opens, as its link's `href`; `null` where the view stands on no page, which draws it unlinked. */
     hrefOf: (chip: TimelineChip) => string | null;
+    /** The zone the view says its times in (#3002), `null` for the reader's clock. */
+    zone?: ViewZone;
     /**
      * In a panel (#2972): no bar, since the panel's foot says how many it shows; a rule between entries, and each entry's
      * label at the row's end.
@@ -179,9 +183,9 @@
     <ol class="tf-tl-list" bind:this={list}>
       {#each drawn as at (first + at)}
         {@const entry = entries[at]!}
-        {@const when = entryClock(entry.at)}
+        {@const when = entryClock(entry.at, zone)}
         <li class={["tf-tl-e", `tf-tl-${entry.tone}`, { "tf-tl-head": entry.heading === true }]} aria-current={at === focus ? "true" : undefined}>
-          <span class="tf-tl-at"><time datetime={entry.at}>{when.clock}<span class="tf-tl-ms">{when.ms}</span></time></span>
+          <span class="tf-tl-at"><time datetime={entry.at} title={entryTitle(entry.at, zone)}>{when.clock}<span class="tf-tl-ms">{when.ms}</span></time></span>
           <span class="tf-tl-dot" aria-hidden="true"></span>
           <span class="tf-tl-label">{entry.label}</span>
           <!-- A heading is one to a screen reader too, so the trace reads as steps with their detail under them. -->
@@ -208,6 +212,6 @@
     </ol>
   {/if}
   {#if dialog !== null}
-    {#key dialog}<TfValueDialog block={values} ask={dialog} {item} {loose} hrefOf={(opens) => hrefOf(opens)} onclose={() => (dialog = null)} />{/key}
+    {#key dialog}<TfValueDialog block={values} ask={dialog} {item} {loose} hrefOf={(opens) => hrefOf(opens)} {zone} onclose={() => (dialog = null)} />{/key}
   {/if}
 </div>

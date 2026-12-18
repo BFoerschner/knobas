@@ -11,7 +11,11 @@
  * Minutes, never decimal hours, and never days: the timesheet is
  * minute-granular with no rounding (CONTEXT.md, *Timesheet*), and how long a
  * working day is belongs to the source's settings.
+ *
+ * Every "when" is the reader's clock, or the zone's a view names (`zone`,
+ * #3002; `zone.ts`), which its day turns by too.
  */
+import { bothClocks, wallOf, type ViewZone, type Wall } from "./zone";
 
 /**
  * The key half of an entity id, past its first colon only: `jira:PAY-231`
@@ -55,25 +59,21 @@ export function runLengthLabel(seconds: number): string {
   if (minutes >= 60) return `${Math.floor(minutes / 60)}h ${pad(minutes % 60)}m`;
   return `${minutes}m ${pad(seconds % 60)}s`;
 }
-const dateOf = (at: Date) => `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+const clockOf = (at: Wall) => `${pad(at.hours)}:${pad(at.minutes)}`;
 
-const clockOf = (at: Date) => `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-
-/** `today`, `yesterday` or `null` for an older (or later) day, in the reader's calendar. */
-function dayWord(at: Date, now: Date): "today" | "yesterday" | null {
-  if (dateOf(at) === dateOf(now)) return "today";
-  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  return dateOf(at) === dateOf(yesterday) ? "yesterday" : null;
+/** `today`, `yesterday` or `null` for an older (or later) day, in the calendar both are read in. */
+function dayWord(at: Wall, now: Wall): "today" | "yesterday" | null {
+  if (at.day === now.day) return "today";
+  return at.day === now.day - 1 ? "yesterday" : null;
 }
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const DAY_MS = 86_400_000;
 
 /** The one date form: `4 Nov`, and `4 Nov 2025` in another year than `now`'s. */
-function dateWords(at: Date, now: Date): string {
-  const date = `${at.getDate()} ${MONTHS[at.getMonth()]}`;
-  return at.getFullYear() === now.getFullYear() ? date : `${date} ${at.getFullYear()}`;
+function dateWords(at: Wall, now: Wall): string {
+  const date = `${at.date} ${MONTHS[at.month]}`;
+  return at.year === now.year ? date : `${date} ${at.year}`;
 }
 
 /**
@@ -81,8 +81,7 @@ function dateWords(at: Date, now: Date): string {
  * meta carries. `now`'s year is UTC's too, so a stamp at a new year's midnight names its year the same way everywhere.
  */
 export function utcDateWords(at: Date, now: Date): string {
-  const inUtc = (day: Date) => new Date(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate());
-  return dateWords(inUtc(at), inUtc(now));
+  return dateWords(wallOf(at, "UTC"), wallOf(now, "UTC"));
 }
 
 const VIEW_DATE = /(^|\s)(\d{4}-\d{2}-\d{2})$/;
@@ -112,9 +111,8 @@ export function viewStamp(value: string, now: Date = new Date()): string {
 }
 
 /** Whether `at` fell in the six days before yesterday's end, so its weekday names one day only. */
-function thisPastWeek(at: Date, now: Date): boolean {
-  const midnight = (day: Date) => new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
-  const days = Math.round((midnight(now) - midnight(at)) / DAY_MS);
+function thisPastWeek(at: Wall, now: Wall): boolean {
+  const days = now.day - at.day;
   return days > 0 && days < 7;
 }
 
@@ -130,13 +128,14 @@ function thisPastWeek(at: Date, now: Date): boolean {
  * heading says neither: {@link timeLabel}. An age in a sentence stays an age:
  * {@link ageLabel}.
  */
-export function clockLabel(iso: string | null, now: Date = new Date(), bare = false): string {
+export function clockLabel(iso: string | null, now: Date = new Date(), bare = false, zone: ViewZone = null): string {
   if (iso === null) return "never";
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return "";
-  const word = dayWord(at, now);
+  const instant = new Date(iso);
+  if (Number.isNaN(instant.getTime())) return "";
+  const [at, today] = [wallOf(instant, zone), wallOf(now, zone)];
+  const word = dayWord(at, today);
   if (word !== null) return bare && word === "today" ? clockOf(at) : `${word} ${clockOf(at)}`;
-  return thisPastWeek(at, now) ? `${DAYS[at.getDay()]} ${clockOf(at)}` : dateWords(at, now);
+  return thisPastWeek(at, today) ? `${DAYS[at.weekday]} ${clockOf(at)}` : dateWords(at, today);
 }
 
 /**
@@ -145,10 +144,11 @@ export function clockLabel(iso: string | null, now: Date = new Date(), bare = fa
  * clock: `today 09:35`, `yesterday 17:41`, `Wed 14:32`, `12 Aug 09:14`. `bare`
  * drops the word on today as there. `""` for an instant that is not one (#1986).
  */
-export function stampLabel(iso: string, now: Date = new Date(), bare = false): string {
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return "";
-  return dayWord(at, now) === null && !thisPastWeek(at, now) ? `${dateWords(at, now)} ${clockOf(at)}` : clockLabel(iso, now, bare);
+export function stampLabel(iso: string, now: Date = new Date(), bare = false, zone: ViewZone = null): string {
+  const instant = new Date(iso);
+  if (Number.isNaN(instant.getTime())) return "";
+  const [at, today] = [wallOf(instant, zone), wallOf(now, zone)];
+  return dayWord(at, today) === null && !thisPastWeek(at, today) ? `${dateWords(at, today)} ${clockOf(at)}` : clockLabel(iso, now, bare, zone);
 }
 
 /**
@@ -156,13 +156,14 @@ export function stampLabel(iso: string, now: Date = new Date(), bare = false): s
  * server's log needs where five events share a minute: `11:30:12`, `yesterday 16:05:09`, `Wed 14:32:40`, `4 Nov
  * 14:32:40`. Never the millisecond: a record read that finely is a timeline. `""` for an instant that is not one.
  */
-export function secondLabel(iso: string, now: Date = new Date(), bare = false): string {
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return "";
-  const clock = `${clockOf(at)}:${pad(at.getSeconds())}`;
-  const word = dayWord(at, now);
+export function secondLabel(iso: string, now: Date = new Date(), bare = false, zone: ViewZone = null): string {
+  const instant = new Date(iso);
+  if (Number.isNaN(instant.getTime())) return "";
+  const [at, today] = [wallOf(instant, zone), wallOf(now, zone)];
+  const clock = `${clockOf(at)}:${pad(at.seconds)}`;
+  const word = dayWord(at, today);
   if (word !== null) return bare && word === "today" ? clock : `${word} ${clock}`;
-  return `${thisPastWeek(at, now) ? DAYS[at.getDay()] : dateWords(at, now)} ${clock}`;
+  return `${thisPastWeek(at, today) ? DAYS[at.weekday] : dateWords(at, today)} ${clock}`;
 }
 
 /**
@@ -191,29 +192,31 @@ export interface InstantLabel {
  * wide enough, `label` matches `clockLabel(iso, now, true)` (or `secondLabel(iso, now, true)` when `second` is true).
  * Narrower fixed columns step down along the same vocabulary — e.g. `yesterday 20:15` becomes `Mon 20:15` in 84 px and
  * `14 Dec` in 64 px, and `28 Sep 2025` becomes `28 Sep '25` in 84 px and `28 Sep` in 64 px — so an older day's time
- * is never sliced off mid-character.
+ * is never sliced off mid-character. In a view's `zone` (#3002) both are said there, and `title` has the reader's stamp too.
  */
-export function instantLabel(iso: string, now: Date = new Date(), widthPx: number | null = null, second = false): InstantLabel {
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return { label: "", title: "" };
+export function instantLabel(iso: string, now: Date = new Date(), widthPx: number | null = null, second = false, zone: ViewZone = null): InstantLabel {
+  const instant = new Date(iso);
+  if (Number.isNaN(instant.getTime())) return { label: "", title: "" };
+  const [at, today] = [wallOf(instant, zone), wallOf(now, zone)];
   const fits = (need: number) => widthPx === null || widthPx >= need;
   const clock = clockOf(at);
-  const clockSec = `${clock}:${pad(at.getSeconds())}`;
-  const shortDate = `${at.getDate()} ${MONTHS[at.getMonth()]}`;
-  const sameYear = at.getFullYear() === now.getFullYear();
-  const fullDate = sameYear ? shortDate : `${shortDate} ${at.getFullYear()}`;
-  const shortYear = `${shortDate} '${pad(Math.abs(at.getFullYear()) % 100)}`;
-  const word = dayWord(at, now);
-  const title = second ? secondLabel(iso, now) : stampLabel(iso, now);
+  const clockSec = `${clock}:${pad(at.seconds)}`;
+  const shortDate = `${at.date} ${MONTHS[at.month]}`;
+  const sameYear = at.year === today.year;
+  const fullDate = sameYear ? shortDate : `${shortDate} ${at.year}`;
+  const shortYear = `${shortDate} '${pad(Math.abs(at.year) % 100)}`;
+  const word = dayWord(at, today);
+  const stamp = (of: ViewZone) => (second ? secondLabel(iso, now, false, of) : stampLabel(iso, now, false, of));
+  const title = zone === null ? stamp(null) : bothClocks(stamp(zone), zone, stamp(null));
 
   let label: string;
   if (word === "today") {
     label = second && fits(FIT_TODAY_SEC) ? clockSec : clock;
   } else if (word === "yesterday" && fits(second ? FIT_YESTERDAY_SEC : FIT_YESTERDAY_MIN)) {
     label = `yesterday ${second ? clockSec : clock}`;
-  } else if (thisPastWeek(at, now)) {
-    if (second && fits(FIT_WEEK_SEC)) label = `${DAYS[at.getDay()]} ${clockSec}`;
-    else if (fits(FIT_WEEK_MIN)) label = `${DAYS[at.getDay()]} ${clock}`;
+  } else if (thisPastWeek(at, today)) {
+    if (second && fits(FIT_WEEK_SEC)) label = `${DAYS[at.weekday]} ${clockSec}`;
+    else if (fits(FIT_WEEK_MIN)) label = `${DAYS[at.weekday]} ${clock}`;
     else label = shortDate;
   } else if (sameYear) {
     if (second && fits(FIT_DATE_SEC)) label = `${shortDate} ${clockSec}`;
@@ -232,15 +235,16 @@ export function instantLabel(iso: string, now: Date = new Date(), widthPx: numbe
 /** The time alone, for a row under a heading that already names its day (F-049). `""` for an instant that is not one. */
 export function timeLabel(iso: string): string {
   const at = new Date(iso);
-  return Number.isNaN(at.getTime()) ? "" : clockOf(at);
+  return Number.isNaN(at.getTime()) ? "" : clockOf(wallOf(at));
 }
 
 /** A date heading over rows of one day: `Today`, `Yesterday`, else `Wed 4 Nov`. */
-export function dayHeadingLabel(at: Date, now: Date = new Date()): string {
-  const word = dayWord(at, now);
+export function dayHeadingLabel(on: Date, now: Date = new Date()): string {
+  const [at, today] = [wallOf(on), wallOf(now)];
+  const word = dayWord(at, today);
   if (word === "today") return "Today";
   if (word === "yesterday") return "Yesterday";
-  return `${DAYS[at.getDay()]} ${dateWords(at, now)}`;
+  return `${DAYS[at.weekday]} ${dateWords(at, today)}`;
 }
 
 /**

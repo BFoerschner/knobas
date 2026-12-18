@@ -8,7 +8,8 @@
 //! A row says what it is as a [`Chip`] in two parts (a scenario and a
 //! process model), which also names the address of the page it leads to;
 //! a state with its tone; and up to [`QUIET_MOST`] quiet values, typed as a
-//! table's cells are (a start as an instant, a length as a duration), which
+//! table's cells are (a start as an instant, a length as a duration or, from
+//! 1.21.0 (#3014), as a length to the millisecond), which
 //! the shell says in its own words. A row the source cannot say an item for
 //! is a **line** instead: *what started it is no longer on the server*.
 //!
@@ -314,7 +315,9 @@ fn check_quiet(at: &str, value: &ViewValue) -> Result<(), String> {
             .map_err(|error| {
                 format!("{at} has a quiet instant {instant:?}, not RFC 3339: {error}")
             }),
-        ViewValue::Duration { since, .. } => match since {
+        // A length to the millisecond (#3014): most runs a server starts take
+        // less than a second.
+        ViewValue::Duration { since, .. } | ViewValue::Length { since, .. } => match since {
             Some(since) => chrono::DateTime::parse_from_rfc3339(since)
                 .map(|_| ())
                 .map_err(|error| {
@@ -330,9 +333,7 @@ fn check_quiet(at: &str, value: &ViewValue) -> Result<(), String> {
         | ViewValue::Chip(_)
         | ViewValue::Span { .. }
         | ViewValue::Pairs { .. }
-        // A length to the millisecond and several chips (#2972) are a run's
-        // table's, not a tree row's.
-        | ViewValue::Length { .. }
+        // Several chips (#2972) are a run's table's, not a tree row's.
         | ViewValue::Chips { .. } => Err(format!(
             "{at} has a quiet value knobas does not draw on a tree's row: hand text, a monospaced \
              id, a number, an instant, a length or a size"
@@ -395,6 +396,17 @@ mod tests {
     #[test]
     fn a_tree_with_one_row_here_keeps_its_shape() {
         assert_eq!(check_rows("the tree", &tree(), &[], true), Ok(()));
+    }
+
+    /// A row may say a length to the millisecond (#3014, 1.21.0), one that
+    /// still runs from its start.
+    #[test]
+    fn a_row_says_a_length_to_the_millisecond() {
+        for since in [None, Some("2026-12-15T09:00:00Z".to_owned())] {
+            let mut rows = tree();
+            rows[0].rows[0].quiet[1] = ViewValue::Length { ms: 842, since };
+            assert_eq!(check_rows("the tree", &rows, &[], true), Ok(()));
+        }
     }
 
     #[test]
@@ -491,6 +503,15 @@ mod tests {
                 "not RFC 3339",
                 Box::new(|rows| {
                     rows[0].rows[0].quiet[0] = ViewValue::Instant { at: "noon".into() };
+                }),
+            ),
+            (
+                "counting since \"noon\", not RFC 3339",
+                Box::new(|rows| {
+                    rows[0].rows[0].quiet[1] = ViewValue::Length {
+                        ms: 842,
+                        since: Some("noon".into()),
+                    };
                 }),
             ),
             (

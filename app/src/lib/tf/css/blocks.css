@@ -222,6 +222,8 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-live-off .tf-live-w { color: var(--ink-2); }
 .tf-live-bad .tf-live-left { stroke: var(--warn); }
 .tf-live-bad .tf-live-w { color: var(--warn); font-weight: 600; }
+/* The zone the view says its times in (#3002), where it is another than the reader's: quiet, beside the control. */
+.tf-live-zone { align-self: center; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); white-space: nowrap; }
 /* An answer with no head of its own draws the control above its sections, at the right. */
 .tf-live-bar { justify-content: flex-end; margin: 0 var(--page-inset); }
 /* A page block's box (TfAdapterPage): it draws nothing, so a read can keep the one block that holds unsaved input. */

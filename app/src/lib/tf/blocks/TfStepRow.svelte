@@ -15,13 +15,13 @@
   import { keyHint } from "../../shell/platform";
   import { inSentence } from "../adapter-page/address";
   import type { StepsHost } from "./TfBlocks.svelte";
-  import { isLoop, lengthWords, passHead, stepTimes, timesWords, type StepRow } from "./step-by-step";
+  import { isLoop, lengthWords, passHead, stepTimes, timesWords, type StepRow, type WhenWords } from "./step-by-step";
 
   export { stepHead, stepHeads, stepKeys, when };
 </script>
 
 <!-- `unfolded`: whether the row shows what is under it. `began`: its *Began*, as `whenWords` says it. `now`: the clock *Took* counts to while it runs. -->
-{#snippet stepHead(row: StepRow, unfolded: boolean, window: ViewWindow | undefined, began: { words: string; ms: string } | null, now: number)}
+{#snippet stepHead(row: StepRow, unfolded: boolean, window: ViewWindow | undefined, began: WhenWords | null, now: number)}
   {@const times = stepTimes(row.column)}
   {@const loop = row.pass === null && isLoop(row.column)}
   {@const kind = [row.column.kind, loop ? row.column.loop : undefined].filter((said) => said !== undefined).join(", ")}
@@ -50,7 +50,7 @@
 {/snippet}
 
 <!-- `at` as `said` says it, nothing where it says none. -->
-{#snippet when(at: string | undefined, said: { words: string; ms: string } | null)}{#if said !== null}<time datetime={at}>{said.words}{#if said.ms !== ""}<span class="tf-vbs-ms">{said.ms}</span>{/if}</time>{/if}{/snippet}
+{#snippet when(at: string | undefined, said: WhenWords | null)}{#if said !== null}<time datetime={at} title={said.title}>{said.words}{#if said.ms !== ""}<span class="tf-vbs-ms">{said.ms}</span>{/if}</time>{/if}{/snippet}
 
 {#snippet chevron(unfolded: boolean)}<svg width="10" height="10" viewBox="0 0 10 10"><path d={unfolded ? "M2 3.5 5 6.5 8 3.5" : "M3.5 2 6.5 5 3.5 8"} fill="none" stroke="currentColor" stroke-width="1.5" /></svg>{/snippet}
 

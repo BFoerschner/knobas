@@ -652,3 +652,22 @@ test("a row with below draws the unified state glyph in the mark's one colour (t
   expect(cleared.getAttribute("aria-label")).toBe("Done");
   expect(item("group-1").querySelector(".tf-ctree-below")).toBeNull();
 });
+
+test("a row says a length to the millisecond in a table cell's words, and one that runs the whole seconds it has reached (#3014)", () => {
+  const since = new Date(Date.now() - 2_900).toISOString();
+  const row = (name: string, quiet: CallRow["quiet"]): CallRow => ({ key: name, chip: chip("Orders", name, null), quiet: quiet! });
+  draw(undefined, {
+    type: "call_tree",
+    rows: [{ ...row("create", [{ type: "length", ms: 842 }]), here: true, rows: [row("ship", [{ type: "length", ms: 1_260 }]), row("pack", [{ type: "length", ms: 2_500, since }])] }],
+  });
+  expect(items().map((one) => words(one.querySelector(".tf-ctree-quiet")!))).toEqual(["842 ms", "1.26 s", "2 s"]);
+});
+
+test("a row's start is said in the zone its view names, the reader's clock in its title (#3002)", () => {
+  const block: ViewBlock = { type: "call_tree", rows: [{ key: "a", chip: chip("Orders", "create", null), here: true, quiet: [{ type: "instant", at: "2026-12-16T11:30:00Z" }] }] };
+  draw({ ...hostWith(new TreeKeep()), zone: () => "UTC" }, block);
+  const time = tree().querySelector("time")!;
+  expect([words(time), time.title]).toEqual(["11:30", "today 11:30 UTC · today 12:30 here"]);
+  draw(undefined, block);
+  expect([words(tree().querySelector("time")!), tree().querySelector("time")!.title]).toEqual(["12:30", "today 12:30"]);
+});
