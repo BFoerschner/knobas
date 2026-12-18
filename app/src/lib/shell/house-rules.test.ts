@@ -127,7 +127,7 @@ function offenders(predicate: (text: string, file: string) => boolean): string[]
  * `app.security.csp` is `style-src 'self'` with no `'unsafe-inline'`, which
  * blocks inline style *attributes* in CSP2 and later. Component `<style>`
  * blocks are fine: `vite build` extracts them into `assets/index-*.css`, which
- * `'self'` covers. Dynamic geometry uses a class or a native `<progress>`.
+ * `'self'` covers. Dynamic geometry uses a class, or the element's style object (`TfProgress`).
  *
  * The scan looks at markup only — `<script>` blocks are stripped first, so a
  * TypeScript object with a `style:` key is not an offence.

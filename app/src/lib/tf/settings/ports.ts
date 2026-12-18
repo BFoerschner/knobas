@@ -2,10 +2,9 @@
  * The commands Settings reads and writes, injectable so a component test
  * needs no Tauri bridge: `SettingsPorts` for Sources and a source's page
  * (#830), `SectionPorts` for the other sections (#831). Every one of them
- * already existed, but for `watch_sync`, which #1384 added for the run in
- * flight on a source's page.
+ * already existed. The run in flight on a source's page comes from the
+ * window's one reader (`sync-runs.svelte.ts`).
  */
-import { Channel } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 
 import { appStatus, pagesKeptOpen, setPagesKeptOpen, setSmoothScrolling, smoothScrolling, type AppStatus, type InstalledFont } from "../../ipc/app";
@@ -80,7 +79,6 @@ import {
   syncStatus,
   testSource,
   updateSource,
-  watchSync,
   type ConnectionReport,
   type DbStats,
   type InstalledAdapter,
@@ -99,7 +97,6 @@ import {
   type SourcePatch,
   type SourceSummary,
   type SourceSyncStatus,
-  type SyncProgress,
   type SyncRunRow,
 } from "../../ipc/sources";
 
@@ -118,17 +115,6 @@ export interface SettingsPorts {
   setSourceSecret: (id: string, secret: SecretInput) => Promise<CredentialHealth>;
   testSource: (draft: SourceDraft) => Promise<ConnectionReport>;
   syncNow: (sourceId: string) => Promise<number>;
-  /**
-   * Watch the source's run in flight (#1384): `onmessage` hears its progress
-   * and its ending until `stop` aborts; resolves with its id, or `null` when
-   * none is in flight. The channel is built here, so a component test needs
-   * no Tauri bridge.
-   */
-  watchSync: (
-    sourceId: string,
-    onmessage: (message: SyncProgress) => void,
-    stop: AbortSignal,
-  ) => Promise<number | null>;
   syncAll: () => Promise<number[]>;
   /** *Add a source* (#903): the secret and the row in one call, as the rooms `AddSource` sent it. */
   addSource: (input: NewSource) => Promise<SourceSummary>;
@@ -182,16 +168,6 @@ export const realSettingsPorts: SettingsPorts = {
   setSourceSecret: (id, secret) => setSourceSecret(id, secret),
   testSource: (draft) => testSource(draft),
   syncNow: (sourceId) => syncNow(sourceId),
-  watchSync: (sourceId, onmessage, stop) => {
-    const channel = new Channel<SyncProgress>();
-    channel.onmessage = onmessage;
-    // Tauri keeps a channel's callback registered for as long as the window
-    // lives, so a page that left would otherwise stay reachable through it.
-    // The backend sink stays enrolled until the run ends; what it sends after
-    // this lands nowhere.
-    stop.addEventListener("abort", () => (channel.onmessage = () => {}), { once: true });
-    return watchSync(sourceId, channel);
-  },
   syncAll: () => syncAll(),
   addSource: (input) => addSource(input),
   previewInstallAdapter: (manifest) => previewInstallAdapter(manifest),

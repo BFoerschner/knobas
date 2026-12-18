@@ -40,11 +40,10 @@
   .tf-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* The status bar's healthy line goes once it can't hold its first words beside a failure. */
+/* Beside a failure the status bar's healthy line keeps room for its first words, the failure's giving way to it: at rest as
+   during a run, so a sync's start and end move nothing after it (#3004; F-645 keeps the line through a run). */
 @media (max-width: 1150px) {
-  /* A run in flight stays (F-645), and a failure's words give way to it: the bar and Settings › Sources agree. */
-  .tf-status:has(.tf-bad) > .tf-healthy:not(.tf-syncing) { display: none; }
-  .tf-status > .tf-healthy.tf-syncing { min-width: 130px; }
+  .tf-status:has(.tf-bad) > .tf-healthy { min-width: 130px; }
 }
 
 /* Reduced motion stops everything above: the pulse, the toast's rise, every transition. */

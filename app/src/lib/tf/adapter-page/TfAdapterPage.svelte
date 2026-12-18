@@ -103,6 +103,8 @@
   import TfDialog from "../settings/TfDialog.svelte";
   import TfRailBar from "../TfRailBar.svelte";
   import TfScroller from "../TfScroller.svelte";
+  import TfProgress from "../TfProgress.svelte";
+  import { runWords, syncRuns, walkOfAll, type SyncRuns } from "../sync-runs.svelte";
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
   import { carriedAt, carriedOn, currentWalk, settleWalk, startWalk, stayWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
@@ -123,6 +125,7 @@
     visible = true,
     back = null,
     ports = BRIDGE,
+    syncs = syncRuns,
   }: {
     /** The page's section id. */
     section: string;
@@ -136,6 +139,8 @@
     /** Where `Esc` goes, which the breadcrumb's hint names; `null` where it does nothing (#2228). */
     back?: EscTarget | null;
     ports?: AdapterPagePorts;
+    /** The syncs under way, read once for the window. */
+    syncs?: Pick<SyncRuns, "of">;
   } = $props();
 
   const page = $derived(installedPage(section));
@@ -947,6 +952,16 @@
     own={pace.whose === "view" ? pace.pace : null}
   />{/snippet}
 
+<!-- The source's first sync (#3004), while the page has nothing of it to draw: last on the page, so it moves nothing. It
+     keeps the 400 ms wait, since the blank is mostly a short live read; the rail and the status bar show the sync throughout. -->
+{#snippet firstSync()}
+  {@const run = source === undefined ? undefined : syncs.of(source.id)}
+  {#if source !== undefined && run?.first}
+    {@const said = runWords(run)}
+    <TfProgress {...walkOfAll([run])} label="First sync of {source.display_name}" reading="First sync of {source.display_name}{said === null ? '' : ` · ${said}`}" />
+  {/if}
+{/snippet}
+
 <div class="tf-pv" class:tf-rail-shut={!railOpen} {@attach sideWidth("page-rail")}>
   <TfSideEdge side="page-rail" />
   <TfRailBar label="Scope" value={pickedName} open={railOpen} controls={railId} onpress={() => (railOpen = !railOpen)} onclose={() => (railOpen = false)} />
@@ -960,6 +975,7 @@
         <!-- Nothing drawn and the source silent: the watch still asks again, so its control says when (#2744). -->
         <div class="tf-acts tf-live-bar">{@render live()}</div>
         <p class="tf-cfail">{source?.display_name || sourceId} could not be read: {reads.failed}</p>
+        {@render firstSync()}
       {:else if reads.none}
         <p class="tf-cfail">{source?.display_name || sourceId} has no page {page?.name}.</p>
       {:else if view !== null}
@@ -979,6 +995,8 @@
             {/each}
           </section>
         {/each}
+      {:else}
+        {@render firstSync()}
       {/if}
     </div>
   </TfScroller>

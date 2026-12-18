@@ -119,7 +119,12 @@
 .tf-status .tf-read + .tf-read { margin-left: 16px; }
 .tf-status > .tf-bad { display: inline-flex; align-items: baseline; flex: 0 1 auto; min-width: 0; }
 .tf-status .tf-bad-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.tf-status .tf-healthy > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.tf-status :is(.tf-healthy, .tf-now) > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* While a run goes its words stand over the line's own, which keep the line's width unseen (#3004): what follows the line
+   stays where it is as a sync starts and ends. */
+.tf-status > .tf-healthy.tf-syncing { position: relative; }
+.tf-status .tf-healthy.tf-syncing > span:not(.tf-now) { visibility: hidden; }
+.tf-status .tf-healthy > .tf-now { position: absolute; inset: 0; display: flex; flex-wrap: wrap; }
 .tf-status .tf-bad { color: var(--ink); }
 .tf-status .tf-bad a { flex: none; margin-left: 6px; color: var(--err); font-weight: 600; }
 .tf-status button, .tf-status a {
@@ -127,6 +132,9 @@
 }
 .tf-status a.tf-sources { font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 .tf-status .tf-queue { margin-left: auto; }
+/* The syncs' one bar (#3004): under *Sources*, inside the bar's bottom padding and out of its row, so it takes no room. */
+.tf-status { position: relative; }
+.tf-status > .tf-prog { position: absolute; left: 14px; bottom: 1px; width: 120px; pointer-events: none; }
 /* Queued is the info tone; a write that needs the reader is warn (#1409). */
 .tf-status button.tf-queued { color: var(--info); font-weight: 600; }
 .tf-status .tf-queued .tf-need { color: var(--warn); }
@@ -506,13 +514,18 @@ div.tf-wgap { flex: none; }
 .tf-toast .tf-xicon, .tf-prmk .tf-xicon { stroke-width: 12; }
 .tf-moreicon { display: inline-block; width: 1em; height: 1em; vertical-align: -.15em; fill: currentColor; }
 
-/* A long wait's bar (`TfProgress.svelte`, #2980): the update box's 4 px track, a fill as wide as the share done, and one
-   line of how far under it. With no total the fill is a third of the track walking along it, on the compositor; still
-   at the start where the reader asked for less motion. The style gate refuses another stylesheet that sizes it. */
-.tf-prog-track { position: relative; height: 4px; border-radius: 2px; background: var(--rule-2); overflow: hidden; }
+/* A long wait's bar (`TfProgress.svelte`, #2980, #3004): a 4 px track, a fill as wide as the share done, and one line of
+   how far under it, none in the row form. With no total the fill is a third of the track walking along it, on the
+   compositor; still at the start where the reader asked for less motion. The walking track alone clips: the arrowhead
+   stands past its track's edge. The style gate refuses another stylesheet that sizes it. */
+.tf-prog-track { position: relative; height: 4px; border-radius: 2px; background: var(--rule-2); }
+.tf-prog-any { overflow: hidden; }
 .tf-prog-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 2px; background: var(--info); }
 .tf-prog-any > .tf-prog-fill { width: 33%; animation: tf-prog-walk 1.6s ease-in-out infinite; }
 @keyframes tf-prog-walk { from { transform: translateX(-100%); } to { transform: translateX(303%); } }
 @media (prefers-reduced-motion: reduce) { .tf-prog-any > .tf-prog-fill { animation: none; } }
 .tf-prog-n { margin-top: 6px; height: 18px; font-size: calc(var(--t-sm) * var(--fs)); line-height: 18px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tf-prog + .tf-prog { margin-top: 14px; }
+/* The arrowhead at the update box's track end: somewhere to go, and whole once the track is. */
+.tf-prog-go::after { content: ""; position: absolute; right: -1px; top: -3px; border-left: 6px solid var(--rule); border-top: 5px solid transparent; border-bottom: 5px solid transparent; }
+.tf-prog-go.tf-prog-whole::after { border-left-color: var(--info); }

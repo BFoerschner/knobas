@@ -24,6 +24,7 @@ import { until as waitUntil } from "../test-wait";
 import { dialog } from "../test-dom";
 import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
 import { attach as attachMoves } from "./fake/moves";
+import { attach as attachSources } from "./fake/sources";
 
 /** The fixture's page, as its nav entry addresses it. */
 export const PAGE = "#/wasm-fixture.survey-desk";
@@ -94,8 +95,11 @@ export async function openPage(hash: string = YARD, change: (handlers: Handlers)
   reads.length = 0;
   writes.length = 0;
   bulks.length = 0;
-  // The fake queue tells a write's movement on the bridge, queued to sent, as the dev server attaches it.
-  attachMoves(installFakeTauri(counted(change(withFixture()))));
+  // The fake queue tells a write's movement on the bridge, queued to sent, and the sources their runs (#3004), as the dev
+  // server attaches them.
+  const bridge = installFakeTauri(counted(change(withFixture())));
+  attachMoves(bridge);
+  attachSources(bridge);
   target = document.createElement("div");
   document.body.append(target);
   location.hash = hash;
