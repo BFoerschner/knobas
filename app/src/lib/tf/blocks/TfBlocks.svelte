@@ -438,7 +438,7 @@
 
 <!-- A block as a panel draws it (#2972): facts in columns, a timeline and a file list compact, any other as it is, its box
      the panel's. -->
-{#snippet panelled(block: ViewBlock)}
+{#snippet inPanel(block: ViewBlock)}
   {#if block.type === "facts"}{@render factColumns(block.facts)}
   {:else if block.type === "timeline"}{@render timeline(block, true)}
   {:else if block.type === "file_list"}{@render fileList(block, true)}
@@ -619,8 +619,8 @@
          beside it, a link at its right end), the block, and a quiet foot on the same tint. The box is the block's frame, so
          a table or a list in it draws none of its own. A stack that is the panel's block is its content (#3014): each of
          its blocks stands in the box as it would alone, a rule between two. A quiet line too long to stand beside the
-         heading goes under it and wraps (`.tf-bpanel-line`), the link keeping the heading's row: the link stands before
-         it here for that. A panel with no link of its own around the inline copy of the
+         heading goes under it and wraps (`.tf-bpanel-line`), the link keeping the right end of the heading's row: it
+         stands there over a room of its own words, which the heading and the line flow around. A panel with no link of its own around the inline copy of the
          model's dialog offers *Larger*, which opens the dialog as `M` does. -->
     {@const link = block.link === undefined ? null : host.hrefOfPath(block.link.path, block.link.state ?? {})}
     {@const larger = block.link === undefined && host.model !== undefined && modelCopy(block.block, host.model.key())}
@@ -628,16 +628,18 @@
     {@const foot = block.foot ?? footOf(block.block)}
     <section class="tf-bpanel" aria-label={block.heading}>
       <header>
-        <!-- No space between the parts: the styles set the gap, which a line's end drops. -->
+        <!-- No space between the heading and its line: the heading's margin is the gap. -->
         <div class="tf-bpanel-line">
-          <h3>{block.heading}</h3>{#if link !== null && block.link !== undefined}<a class="tf-bpanel-link" href={link}>{block.link.label}</a
-            >{:else if larger}<button type="button" class="tf-open tf-bpanel-larger" aria-keyshortcuts="M" title="Larger (M)" onclick={() => host.model?.open()}>Larger</button
-            >{/if}{#if block.sub !== undefined}<span class="tf-bpanel-sub">{block.sub}</span>{/if}
+          {#if link !== null && block.link !== undefined}<span class="tf-bpanel-ends tf-bpanel-room" aria-hidden="true"><span class="tf-bpanel-link tf-wordroom" data-words={block.link.label}></span></span>
+          {:else if larger}<span class="tf-bpanel-ends tf-bpanel-room" aria-hidden="true"><span class="tf-open tf-wordroom" data-words="Larger"></span></span>{/if}
+          <h3>{block.heading}</h3>{#if block.sub !== undefined}<span class="tf-bpanel-sub">{block.sub}</span>{/if}
+          {#if link !== null && block.link !== undefined}<span class="tf-bpanel-ends"><a class="tf-bpanel-link" href={link}>{block.link.label}</a></span>
+          {:else if larger}<span class="tf-bpanel-ends"><button type="button" class="tf-open tf-bpanel-larger" aria-keyshortcuts="M" title="Larger (M)" onclick={() => host.model?.open()}>Larger</button></span>{/if}
         </div>
       </header>
       <div class="tf-bpanel-box" data-block="0">
-        {#if block.block.type === "stack"}{#each block.block.blocks as inner, i (i)}<div class="tf-bpanel-box tf-bpanel-part" data-block={i}>{@render panelled(inner)}</div>{/each}
-        {:else}{@render panelled(block.block)}{/if}
+        {#if block.block.type === "stack"}{#each block.block.blocks as inner, i (i)}<div class="tf-bpanel-box tf-bpanel-part" data-block={i}>{@render inPanel(inner)}</div>{/each}
+        {:else}{@render inPanel(block.block)}{/if}
       </div>
       {#if foot !== null}<p class="tf-bpanel-foot">{foot}</p>{/if}
     </section>

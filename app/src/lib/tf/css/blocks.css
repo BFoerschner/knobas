@@ -286,6 +286,9 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-tl-bar { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .tf-tl-count { min-height: 1lh; font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-tl-count :is(a, button) { text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
+/* The room of words not drawn now, so drawing them moves nothing: no text of the page's, only the styles'. */
+.tf-wordroom { visibility: hidden; white-space: nowrap; }
+.tf-wordroom::before { content: attr(data-words); }
 .tf-tl-count button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .tf-tl-list { list-style: none; margin: 0; padding: 4px 0; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-tl-e { display: grid; grid-template-columns: 104px 8px 150px minmax(0, 1fr); gap: 4px 10px; align-items: baseline; padding: 4px 14px; }
@@ -313,7 +316,7 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-tl-err, .tf-tl-err:hover { background: var(--err-bg); box-shadow: inset 3px 0 0 var(--err); }
 .tf-tl-warn { box-shadow: inset 3px 0 0 var(--warn); }
 /* The entry the address leads to (#2810): ringed in ink, as a selection is, drawn over its box so nothing moves; brought
-   to the page's top with room above it. */
+   to the page's top with room above it. The last entry (#2903) comes to its foot with the same room under it. */
 .tf-tl-e { scroll-margin-block: 16px; }
 .tf-tl-e[aria-current="true"] { outline: 2px solid var(--ink); outline-offset: -2px; }
 @media (max-width: 700px) { .tf-tl-e { grid-template-columns: 92px 8px minmax(0, 1fr); } .tf-tl-label { display: none; } .tf-tl-changes { grid-column: 3; } }
@@ -849,7 +852,7 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 
 /* ---------- An item's way in (#2972, `TfBlocks.svelte`) ---------- */
 /* A panel is one box, the one panel whose heading stands in it (design system, *Heading steps*, ruled 2026-12-15): a
-   35 px header band on the table head's tint, the heading small and strong, a quiet line beside it, a link at its right
+   header band, 35 px or taller, on the table head's tint, the heading small and strong, a quiet line beside it, a link at its right
    end; then the block on the sheet; then a quiet foot on the same tint. The box is the block's frame, so a table, a list
    of lives, a timeline, a file list, a call tree or facts in it draws no border, radius or fill of its own. Drawn as `.tf-bpanel`
    alone, never `.tf-panel.tf-headed`, whose heading stands above its box. */
@@ -857,21 +860,27 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 .tf-bpanel > header { display: flex; flex-direction: column; justify-content: center; min-width: 0; min-height: 35px; box-sizing: border-box; padding: 6px 14px; background: var(--sheet-2); border-bottom: 1px solid var(--rule-2); }
 /* The heading's row is lines of text, not a flex row (#3014): a quiet line that fits stands after the heading; one that
    doesn't goes under it whole, across the panel, and wraps, which no flex row does with the link left at its right end.
-   One line height for all of it, so words of two sizes stand centred on each other. */
-.tf-bpanel-line { display: flow-root; min-width: 0; font-size: calc(var(--t-sm) * var(--fs)); line-height: 1.5em; }
+   The link stands at the first line's right end over a room of its words (`.tf-bpanel-room`), which the lines flow
+   around, so it keeps that row under any heading and is still read after it. One line height for all of it, so words of
+   two sizes stand centred on each other. */
+.tf-bpanel-line { position: relative; display: flow-root; min-width: 0; font-size: calc(var(--t-sm) * var(--fs)); line-height: 1.5em; }
 .tf-bpanel > header h3 { display: inline; margin: 0 10px 0 0; overflow-wrap: anywhere; font-size: inherit; line-height: inherit; font-weight: 600; color: var(--ink); }
 .tf-bpanel-sub { display: inline-block; vertical-align: top; max-width: 100%; overflow-wrap: anywhere; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
-.tf-bpanel-link { float: right; margin-left: 10px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
+.tf-bpanel-ends { position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: 10px; height: 1.5em; }
+.tf-bpanel-ends.tf-bpanel-room { position: static; float: right; margin-left: 10px; }
+.tf-bpanel-link { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
 .tf-bpanel-link:hover { color: var(--ink); }
-.tf-bpanel > header .tf-open { float: right; margin: -3px -7px -3px 3px; border: 0; background: none; font: inherit; font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink); cursor: pointer; }
+.tf-bpanel > header .tf-open { margin: -3px -7px; border: 0; background: none; font: inherit; font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink); cursor: pointer; }
 .tf-bpanel-box { min-width: 0; }
 /* A stack that is the panel's block (#3014): a rule between two of its blocks, and no gap. One that draws nothing (the
    picture drawn only as a dialog) parts nothing. */
 .tf-bpanel-part:not(:empty) ~ .tf-bpanel-part:not(:empty) { border-top: 1px solid var(--rule-2); }
 .tf-bpanel-box > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt, .tf-bcols, .tf-bside, .tf-lives, .tf-facts-flow, .tf-filelist, .tf-vbs, .tf-ctree) { margin-block: 0; }
 .tf-bpanel-box > :is(.tf-vt, .tf-lives, .tf-facts-flow, .tf-ctree) { border: 0; border-radius: 0; background: none; }
-/* A filters block has the panel's own inset (#3014). */
+/* A filters block has the panel's own inset (#3014). A panel may be narrower than one group of pills, which then wraps:
+   the panel clips what runs past it, and a pill out of sight can't be pressed. */
 .tf-bpanel-box > .tf-vf { margin: 0; padding: 8px 14px; }
+.tf-bpanel-box > .tf-vf .tf-fchips { flex: 0 1 auto; flex-wrap: wrap; }
 /* A table's own head row stands on the sheet, a rule under it, so two tinted bands never stack. */
 .tf-bpanel-box > .tf-vt .tf-vt-head { background: none; border-bottom-color: var(--rule-2); }
 /* A values by step block draws its lives on the panel's sheet, a row a name on one line: each value with the step that

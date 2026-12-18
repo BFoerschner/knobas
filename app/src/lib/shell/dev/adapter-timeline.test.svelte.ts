@@ -380,7 +380,7 @@ test("a long trace opens at its top, and Go to the last entry draws it whole and
 
 test("with a filter on, Go to the last entry goes to the last entry it keeps, and a filter that keeps few draws no such button", async () => {
   const scrolled = watchScrolls();
-  // Of 490 entries every seventh is a warning: 70 and their headings. The last problem is entry 489, under heading 480.
+  // Of 495 entries every seventh is a warning: 70 and their headings. The last problem is entry 489, under heading 480.
   await openPage(`${YARD}/long`, answering("long", () => traced(Array.from({ length: 495 }, (_, i) => entry(i)))));
   await until(() => toLast() !== undefined, "the button never drew");
   press(timeline.show("Steps"));

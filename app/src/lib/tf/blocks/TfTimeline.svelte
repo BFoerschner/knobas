@@ -121,6 +121,9 @@
     const last = list?.lastElementChild;
     if (last && !wholeInView(last)) last.scrollIntoView?.({ block: "end" });
   }
+  /** The way there: none while the whole list, unfiltered, is in the first frame, or ends short of the whole's end. */
+  const far = $derived(ends && entries.length > FIRST_ENTRIES);
+  const TO_LAST = "Go to the last entry";
   const line = $derived(shownLine(shown.length, entries.length, total, start));
   /** The place in the whole of the first entry. */
   const first = $derived(start ?? 0);
@@ -182,8 +185,10 @@
         <button type="button" aria-pressed={show === mode} onclick={() => pick(mode)}>{words}</button>
       {/each}
     </div>
-    <!-- Holds its room whether or not it says anything, so a press moves nothing under it. -->
-    <span class="tf-tl-count">{line ?? ""}{#each others as other, o (o)}{o === 0 ? " " : " · "}<a href={other.href}>{other.label}</a>{/each}{#if ends && shown.length > FIRST_ENTRIES}{others.length > 0 ? " · " : " "}<button type="button" onclick={toLast}>Go to the last entry</button>{/if}</span>
+    <!-- Holds its room whether or not it says anything, and the way to the last entry's under a filter that has none, so a
+         filter's press never wraps the line and moves nothing under it. -->
+    <span class="tf-tl-count">{line ?? ""}{#each others as other, o (o)}{o === 0 ? " " : " · "}<a href={other.href}>{other.label}</a>{/each}{#if far && shown.length > FIRST_ENTRIES}{others.length > 0 ? " · " : " "}<button type="button" onclick={toLast}>{TO_LAST}</button
+      >{:else if far}{" "}<span class="tf-wordroom" aria-hidden="true" data-words="{others.length > 0 ? '· ' : ''}{TO_LAST}"></span>{/if}</span>
   </div>{/if}
   {#if entries.length === 0}
     <p class="tf-item-meta">Nothing is recorded yet.</p>
