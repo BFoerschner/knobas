@@ -576,9 +576,10 @@ async fn branch_total(pool: &sqlx::PgPool, branch: &corpus::Corpus, text: Option
 /// (`docs/decisions/2026-11-16-a-word-many-rows-hold.md`, ruling 7), and a
 /// ranked one counts all 20,000.
 ///
-/// A search that also asks for an author, a parent, a reach, a name glob or a
-/// ticket key, a Docs search within one space, and a saved list's count are
-/// not pinned: each still reads the mirror's own row of every match.
+/// A search with an author is held beside this
+/// ([`a_word_with_an_author_reads_what_a_word_in_a_source_reads`]). One with a
+/// parent, a reach, a name glob or a ticket key, and a Docs search within one
+/// space, are not: each still reads the mirror's own row of every match.
 ///
 /// # The fixture
 ///
@@ -901,15 +902,16 @@ async fn the_saved_lists_are_read_and_not_counted() {
         .chain(CASES)
         .map(|(_, raw)| *raw)
         .collect();
+    let (asked, spare) = asked.split_at(usize::try_from(saved::MAX_SAVED_LISTS).unwrap());
 
     // Once each to warm the connection: its first calls read the catalog too.
-    let warm = searcher.save_list("Warm", asked[8]).await.unwrap();
+    let warm = searcher.save_list("Warm", spare[0]).await.unwrap();
     searcher.smart_lists().await.unwrap();
     searcher.delete_list(&warm.id).await.unwrap();
 
     let mut reads = Vec::new();
     let mut saves = Vec::new();
-    for (n, raw) in asked[..8].iter().enumerate() {
+    for (n, raw) in asked.iter().enumerate() {
         let before = touched(&one).await;
         let made = searcher.save_list(&format!("List {n}"), raw).await.unwrap();
         saves.push(touched(&one).await - before);
@@ -922,19 +924,20 @@ async fn the_saved_lists_are_read_and_not_counted() {
         assert!(lists.iter().all(|list| !list.needs_attention), "{lists:?}");
     }
     println!("buffers: reading one to eight lists {reads:?}, saving each {saves:?}");
+    let (one_list, every) = (reads[0], *reads.last().expect("a list was saved"));
 
     assert!(
-        reads[7] < 500,
+        every < 500,
         "reading eight saved lists touched {} buffers: it reads more than the \
          table of them",
-        reads[7]
+        every
     );
     assert!(
-        reads[7] - reads[0] <= 20,
+        every - one_list <= 20,
         "eight saved lists touched {} buffers and one {}: each list is asked of \
          something",
-        reads[7],
-        reads[0]
+        every,
+        one_list
     );
     assert!(
         saves.iter().all(|touched| *touched < 500),
