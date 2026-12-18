@@ -121,10 +121,12 @@ async fn a_drawing_call_that_sends_a_request_is_refused() {
 /// here a listing of a blank section.
 #[test]
 fn a_template_whose_listings_break_their_rules_loads_and_breaks_the_rule() {
-    // The section's name where the listings stand, `commits` after it: a
-    // bare `branches` is also inside `page-branches`, an export's name
-    // (#2982), which the patch would break.
-    let blank = knobas_wasm_host::patched_fixture("branchescommits", "        commits");
+    // The section's name where the listings stand, its kind `branch` after
+    // it (`LISTINGS`' first pair): a bare `branches` is also inside
+    // `page-branches`, an export's name (#2982), which the patch would
+    // break. Where rustc lays the literals out moves with the fixture's other
+    // strings: until #3066's fixture the run was `branchescommits`.
+    let blank = knobas_wasm_host::patched_fixture("branchesbranch", "        branch");
     let adapter = WasmAdapter::from_bytes(&blank).expect("it loads");
     let broken = knobas_wasm_host::manifest::broken_rules(&adapter.template());
     assert_eq!(
