@@ -108,6 +108,7 @@
   import { Windowed } from "../../shell/windowed.svelte";
   import { runClock } from "../builds/run-clock.svelte";
   import { thousands } from "../counted";
+  import { toneClass } from "../tone";
   import { clockLabel } from "../../time/format";
   import TfStateChip from "../TfStateChip.svelte";
   import { stateWord } from "../state-word";
@@ -122,6 +123,7 @@
   import { nearEnd } from "../tickets/near-end";
   import { HeldOrder } from "../held-order.svelte";
   import { pageVisible } from "../kept-pages.svelte";
+  import { menuThing, type Thing } from "../context/thing";
   import { layers } from "../layers.svelte";
   import { Picks, picking } from "./picks.svelte";
   import { bulkOffers, leftWords, offerDisabled, offerLabel, type BulkOffer } from "./bulk";
@@ -408,6 +410,22 @@
 
   /** The address a row opens, where it has one and the table stands on a page; else the row is plain. */
   const opens = (row: TableRow) => (row.path !== null && host.openRow !== null && host.hrefOfPath(row.path) !== null ? row.path : null);
+
+  /** What a right-click on `row` is where its item can be read (#3020): the item, with the mark that turns it. Any other row is what its links are. */
+  function itemThing(row: TableRow, path: string | null): Thing | null {
+    const stand = row.entity === undefined ? undefined : host.marks?.of(row.entity);
+    if (row.entity === undefined || stand === undefined) return null;
+    const id = row.entity;
+    return { kind: "item", id, hash: (path === null ? null : host.hrefOfPath(path, row.state ?? {})) ?? host.hrefOf(id), marked: { read: stand === "read", toggle: () => host.marks?.toggle(id) } };
+  }
+
+  /** The items the rows drawn are, those a read left out and kept in view too: what they stand at is asked (#3020). */
+  const items = $derived(host.marks === undefined ? "" : rows.flatMap((row) => row.entity ?? []).join("\n"));
+  $effect(() => {
+    if (items !== "") host.marks?.look(items.split("\n"));
+  });
+  /** The tone of an unread item's dot: its state's, as the row draws it. */
+  const dotTone = (row: TableRow): Tone => row.cells.find((one) => one?.type === "state")?.tone ?? "err";
 
   /**
    * Whether a row opens the address its table stands on (#2972), by its path: it opens there with the view state pressed
@@ -778,7 +796,10 @@
     {onkeydown}
     onanimationend={(event) => played(event, row.key)}
     {@attach attach}
+    {@attach menuThing(() => itemThing(row, path))}
   >
+    <!-- An unread item's dot (#3020), hung in the row's gutter as Builds hangs a run's: marking it moves nothing. -->
+    {#if row.entity !== undefined && host.marks?.of(row.entity) === "unread"}<span class="tf-vt-new {toneClass({ tone: dotTone(row) })}" title="New"><span class="tf-sr">New. </span></span>{/if}
     {#if boxed}
       <!-- A press on the box is the box's: it neither picks the row for the arrows nor opens it. -->
       <div class="tf-vt-cell tf-vt-pick" role="gridcell">

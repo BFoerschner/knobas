@@ -26,12 +26,14 @@
   hands it where the page stands and draws the dialog it opens.
 
   Beside it stands the page's rail (#2735, `rail.svelte.ts`): every source that fills the role a top row, each with the
-  rows its own adapter answered, the row whose address the page stands on picked. Each source's rail is drawn from the
+  rows its own adapter answered, the row whose address the page stands on picked. Where its items can be read (#3020,
+  ADR-0073) its counts are the unread ones; a press on one narrows the list to them (`unread.ts`), and arriving at an
+  item's address reads it (`item-marks.svelte.ts`). Each source's rail is drawn from the
   mirror first (#2739), so after a restart the tree stands before any source answers; a shut source is read nothing of
   and keeps the counts of its last sync. Builds' rail: it drags in width, and under 900 px folds behind its bar.
 -->
 <script module lang="ts">
-  import { submitWrite, submitWrites } from "../../ipc/entity";
+  import { pageUnread, submitWrite, submitWrites, type UnreadList } from "../../ipc/entity";
   import { kindRegistry } from "../../shell/kind-registry.svelte";
   import { kindSingular } from "../../shell/kinds";
   import { directAction, looseBytes, loosePiped, loosePipedSave, pageBranch, pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
@@ -43,7 +45,13 @@
   import type { WritePorts } from "./writes.svelte";
 
   /** The page's reads, and the write queue its actions go through (#2748), injectable so a test needs no bridge. */
-  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts & LoosePorts & DirectPorts & BranchPorts;
+  export type AdapterPagePorts = NarrowedReads & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts & LoosePorts & DirectPorts & BranchPorts;
+
+  /** The page's reads, which take the list an address narrows to its unread items (#3020) as their last part. */
+  interface NarrowedReads extends PageReadPorts {
+    pageView: (...args: [...Parameters<PageReadPorts["pageView"]>, unread?: UnreadList]) => ReturnType<PageReadPorts["pageView"]>;
+    pageHeld: (...args: [...Parameters<PageReadPorts["pageHeld"]>, unread?: UnreadList]) => ReturnType<PageReadPorts["pageHeld"]>;
+  }
 
   /** A call tree's read of a row's children (#2982), on a press. */
   interface BranchPorts {
@@ -62,7 +70,7 @@
     loosePipedSave: typeof loosePipedSave;
   }
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, pageBranch, looseBytes, loosePiped, loosePipedSave, directAction, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageUnread, pageOlder, pageCatchUp, pageRows, pageBranch, looseBytes, loosePiped, loosePipedSave, directAction, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
 </script>
 
 <script lang="ts">
@@ -70,7 +78,7 @@
   import type { LooseAt, PageAddress } from "../../ipc/entity";
   import { everyBlock } from "../blocks/arrange";
   import { NotSent } from "../blocks/form";
-  import TfBlocks, { type BlockHost, type DirectCall, type FileListKeys, type StepKeys } from "../blocks/TfBlocks.svelte";
+  import TfBlocks, { type BlockHost, type DirectCall, type FileListKeys, type ReadsHost, type StepKeys } from "../blocks/TfBlocks.svelte";
   import TfModelDialog, { type ModelKeys } from "../blocks/TfModelDialog.svelte";
   import type { DirectAction } from "../../ipc/entity";
   import type { DirectReply } from "../../ipc/sources";
@@ -99,6 +107,9 @@
   import { TreeKeep } from "../blocks/call-tree.svelte";
   import { mayBeHeld, panelKeys } from "../blocks/panel";
   import { PageRails, pickedLine, railBehind, RailMemory, railTree } from "./rail.svelte";
+  import { countsAsked } from "./counts.svelte";
+  import { itemMarks } from "./item-marks.svelte";
+  import { NEW_KEY, newOf, railNames, unreadList, unreadUnder, withoutNew, type RowMarks } from "./unread";
   import TfPageRail from "./TfPageRail.svelte";
   import TfKeepDialog from "./TfKeepDialog.svelte";
   import TfDialog from "../settings/TfDialog.svelte";
@@ -198,12 +209,44 @@
     return one;
   }
   /**
+   * `ports` with the page's reads told what the address narrows its list to (#3020): knobas' own key goes to no
+   * adapter, and the backend is handed the kind, the tone and the parents of the rail row the address stands on.
+   */
+  let askedUnder = "null";
+  function narrowedPorts(ports: AdapterPagePorts): AdapterPagePorts {
+    const asked = (id: string, address: PageAddress) => {
+      const under = parentsAt(id, address);
+      askedUnder = JSON.stringify(under);
+      return [{ ...address, state: withoutNew(address.state) }, unreadList(address.state, under)] as const;
+    };
+    return {
+      ...ports,
+      pageView: (id, address, behind, signal) => {
+        const [plain, unread] = asked(id, address);
+        return unread === undefined ? ports.pageView(id, plain, behind, signal) : ports.pageView(id, plain, behind, signal, unread);
+      },
+      pageHeld: (id, address) => {
+        const [plain, unread] = asked(id, address);
+        return unread === undefined ? ports.pageHeld(id, plain) : ports.pageHeld(id, plain, unread);
+      },
+    };
+  }
+  /** The rail line an address of source `id` stands on, folded away or not: the scope its list is of. */
+  function lineAt(id: string, path: string, state: ViewState) {
+    const all = tree.map(({ line }) => ({ line, shown: true }));
+    const at = pickedLine(all, { source: id, path, state: withoutNew(state) }) ?? id;
+    const line = all.find((one) => one.line.key === at)?.line;
+    return line?.kind === "row" ? line : null;
+  }
+  /** The parents that scope's items stand under; `null` for a whole source, and where no rail says them. */
+  const parentsAt = (id: string, address: PageAddress): string[] | null => lineAt(id, address.path, address.state)?.marks?.parents ?? null;
+  /**
    * What the page draws, from the held answer and the source (`reads.svelte.ts`). An address a row of the drawn call tree
    * leads to moves the mark at once and keeps the drawn tree across the mirror draw until the source answers (#2982, #3035).
    * An answer kept in memory is read again once the pace its view would be watched at has passed (#3058).
    */
   const reads = new PageReads(
-    untrack(() => ports),
+    untrack(() => narrowedPorts(ports)),
     unsaved,
     {
       keeps: (from, to) => from[0] === to[0] && trees.get(to[0])?.leadsTo(to[1].path) === true,
@@ -464,6 +507,58 @@
     }),
   );
   const tree = $derived(railTree(section, railSources, rails.answers, memory));
+
+  // ---- what the reader has read (#3020, ADR-0073) ----
+  /** The scope the page stands on, which *Mark all as read* marks. */
+  const scopeLine = $derived(source === undefined ? null : lineAt(source.id, place.path, place.state));
+  /** *Mark … as read* on what `marks` covers of source `id`. */
+  function markScope(id: string, marks: RowMarks) {
+    void itemMarks.mark(marks.parents === null ? { type: "source", source_id: id } : { type: "under", source_id: id, entities: marks.parents, of: marks.of });
+  }
+  /** What the address narrows its list to: `null` for the whole list, and for what its source's rail says can't be read. */
+  const narrowedTo = $derived.by(() => {
+    const of = page?.readable === true ? newOf(place.state) : null;
+    const rail = source === undefined ? null : (rails.answers.get(source.id)?.rail ?? null);
+    return of === null || (rail !== null && !railNames(rail, of)) ? null : of;
+  });
+  /** The most records a draw is handed (`PAGE_DRAW_RECORDS`). */
+  const DRAWN_MOST = 1000;
+  // A narrowed address opened before its rail was drawn asked for its whole source's newest. Where those are more than a
+  // draw is handed, its scope's may not be among them: asked again once the rail says the scope.
+  $effect(() => {
+    if (narrowedTo === null || source === undefined || asking === null || reads.drawn !== asking || !visible) return;
+    const under = JSON.stringify(scopeLine?.marks?.parents ?? null);
+    const unread = rails.answers.get(source.id)?.rail?.unread ?? [];
+    if (under === askedUnder || unreadUnder(unread, narrowedTo, null) <= DRAWN_MOST) return;
+    untrack(() => watch.press());
+  });
+  // A mark, a sync and a refresh change the numbers beside every rail: read again alone, which asks the sources nothing.
+  let numbersAsked = untrack(() => countsAsked());
+  $effect(() => {
+    const now = countsAsked();
+    if (page?.readable !== true || !ready || now === numbersAsked) return;
+    numbersAsked = now;
+    const role = page.role;
+    untrack(() => {
+      for (const one of railSources) rails.again(one.id, role);
+    });
+  });
+  /**
+   * Arriving at an item's address reads it, once an arrival (the Fable ruling on #3020): not a tab or a pick on it, a
+   * read behind it, nor a page opened ahead or kept hidden, and the window hidden and shown again is no arrival. One that
+   * fails anew while it is open stays unread until the reader arrives again or marks it.
+   */
+  let arrivedOn: string | null = null;
+  $effect(() => {
+    const at = page?.readable === true && ready && visible && source !== undefined && place.path !== "" ? JSON.stringify([source.id, page.role, place.path]) : null;
+    if (at !== null && !windowShown) return;
+    if (at === arrivedOn) return;
+    arrivedOn = at;
+    if (at === null) return;
+    const [id, role, path] = JSON.parse(at) as [string, string, string];
+    untrack(() => void itemMarks.opened(id, { page: role, path, state: {} }));
+  });
+
   /**
    * The sources silent while this page is shown, by id with the reader's name: the page's own while its watch's reads
    * fail and it shows its last answer (#2744), and each source whose rail read failed (#2737). The status bar names them.
@@ -491,7 +586,7 @@
   const railLines = $derived(tree.filter((entry) => entry.shown).map((entry) => entry.line));
   /** The parent whose *Keep finished…* dialog is open (#2753), from its rail row's menu. */
   let keeping = $state<{ source: string; parent: string; label: string } | null>(null);
-  const picked = $derived(pickedLine(tree, source === undefined ? null : { source: source.id, path: place.path, state: place.state }));
+  const picked = $derived(pickedLine(tree, source === undefined ? null : { source: source.id, path: place.path, state: withoutNew(place.state) }));
   /** What the fold bar names below 900 px: the row picked, else the source. */
   const pickedName = $derived.by(() => {
     const line = railLines.find((one) => one.key === picked);
@@ -642,8 +737,8 @@
   }
 
   // ---- writes (#2748): a press through the page's one write path (`writes.svelte.ts`, #2798) ----
-  /** The address in front, as the page reads it; `null` while it names no source that fills the page. */
-  const here = $derived<PageAddress | null>(page === undefined || source === undefined ? null : { page: page.role, path: place.path, state: place.state });
+  /** The address in front, as its adapter is handed it; `null` while it names no source that fills the page. */
+  const here = $derived<PageAddress | null>(page === undefined || source === undefined ? null : { page: page.role, path: place.path, state: withoutNew(place.state) });
 
   /**
    * A read of a loose file on the address in front (#2842, #2843): `read` asked of the page's source at that address, a
@@ -688,7 +783,39 @@
     formAsk = null;
   }
 
+  /** The reader's marks on the lists drawn (#3020). */
+  const marks: ReadsHost = {
+    look: (entities) => {
+      void countsAsked();
+      const id = source?.id;
+      if (visible && id !== undefined) untrack(() => void itemMarks.look(id, entities));
+    },
+    of: (entity) => itemMarks.of(entity),
+    toggle: (entity) => {
+      if (source === undefined) return;
+      void (itemMarks.of(entity) === "read" ? itemMarks.unmark([entity]) : itemMarks.mark({ type: "items", source_id: source.id, items: [entity] }, true));
+    },
+    narrowed: () => {
+      if (narrowedTo === null || source === undefined) return null;
+      return { tone: narrowedTo.tone, count: unreadUnder(rails.answers.get(source.id)?.rail?.unread ?? [], narrowedTo, scopeLine?.marks?.parents ?? null) };
+    },
+    widen: () => go(withState(place.state, NEW_KEY, []), false),
+    readAll: () => {
+      const [id, line] = [source?.id, scopeLine];
+      const answer = id === undefined ? undefined : rails.answers.get(id);
+      if (id === undefined || line === null || answer === undefined) return { mark: null, said: "Mark all as read: the rail is still being read" };
+      // With no rail, only the source's own first address is known to be the whole source.
+      const told = answer.rail !== null || (place.path === "" && Object.keys(withoutNew(place.state)).length === 0);
+      const scope = told ? line.marks : null;
+      if (scope === null) return { mark: null, said: "Mark all as read: knobas can't tell which items this row holds" };
+      return { mark: () => markScope(id, scope), said: `Mark all as read: every new item in ${line.label}` };
+    },
+  };
+
   const host: BlockHost = {
+    get marks() {
+      return page?.readable === true ? marks : undefined;
+    },
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
     hrefOfPath: (path, state = {}) => (source === undefined ? null : pageHash(section, source.id, path, state)),
     zone: () => zone,
@@ -1031,7 +1158,7 @@
 <div class="tf-pv" class:tf-rail-shut={!railOpen} {@attach sideWidth("page-rail")}>
   <TfSideEdge side="page-rail" />
   <TfRailBar label="Scope" value={pickedName} open={railOpen} controls={railId} onpress={() => (railOpen = !railOpen)} onclose={() => (railOpen = false)} />
-  <TfPageRail id={railId} name={page?.name ?? ""} lines={railLines} {picked} {memory} onpick={() => (railOpen = false)} onkeep={(row) => (keeping = row.entity === null ? null : { source: row.source, parent: row.entity, label: row.label })} />
+  <TfPageRail id={railId} name={page?.name ?? ""} lines={railLines} {picked} {memory} onpick={() => (railOpen = false)} onkeep={(row) => (keeping = row.entity === null ? null : { source: row.source, parent: row.entity, label: row.label })} onmark={(row) => { if (row.marks !== null) markScope(row.source, row.marks); }} />
   <TfScroller class="tf-bmain">
     <div class="tf-full" oninput={typed} onfocusout={left} bind:this={full}>
       {#if !headed}<TfCrumbs parts={pageCrumbs(lead, [], () => null)} {back} />{/if}

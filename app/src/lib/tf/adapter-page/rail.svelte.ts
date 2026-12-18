@@ -10,11 +10,15 @@
  * Every source's rail is first drawn from the mirror (`page_rail_drawn`, #2739), asking the source nothing: after a
  * restart the whole tree stands before any source answers, and a shut source shows the counts of its last sync on its
  * top row. A source that never synced, or whose adapter draws nothing, has its top row alone until it answers.
+ *
+ * A count that names what the reader can read draws the unread ones (#3020, `unread.ts`), from the numbers knobas puts
+ * beside either answer, read again alone after a mark ({@link PageRails.again}).
  */
 import { ipcErrorMessage } from "../../ipc";
-import type { PageRail, RailCount, RailRow, Tone } from "../../ipc/entity";
+import type { PageRail, RailCount, RailRow, Tone, UnreadCount } from "../../ipc/entity";
 import { keptValue, windowStorage, type KeptStorage, type KeptValue } from "../kept-value";
 import { canonicalState, pageHash, type ViewState } from "./address";
+import { countNew, parentsOf, rowMarks, type RowMarks } from "./unread";
 import { backedOff, heldInFlight, PutOff, silentLine, unanswered, type ReadHow } from "./watch.svelte";
 
 /**
@@ -72,6 +76,8 @@ export type RailLine =
       counts: (RailCell | null)[];
       /** The item the row is a scope of (#2753), a parent whose menu offers *Keep finished…*; `null` for none. */
       entity: string | null;
+      /** What its *Mark … as read* marks (#3020); `null` where its counts are the adapter's own. */
+      marks: RowMarks | null;
     }
   | { kind: "note"; key: string; depth: number; text: string };
 
@@ -95,17 +101,21 @@ export function countText(count: number): string {
 /** A tone as Builds' bubbles colour it. */
 export const BUBBLE_OF: Record<Tone, RailCell["bubble"]> = { err: "red", warn: "yellow", ok: "green", muted: "grey", info: "blue" };
 
-/** The columns of `counts` on source `source`'s page `section`: the first {@link RAIL_COUNTS}, each in its own column. */
-export function railCells(section: string, source: string, counts: readonly RailCount[]): (RailCell | null)[] {
+/**
+ * The columns of `counts` on source `source`'s page `section`: the first {@link RAIL_COUNTS}, each in its own column, one
+ * that can be read holding what is unread of `unread` under `parents` (`null`: the whole source).
+ */
+export function railCells(section: string, source: string, counts: readonly RailCount[], unread: readonly UnreadCount[] = [], parents: readonly string[] | null = null): (RailCell | null)[] {
   return Array.from({ length: RAIL_COUNTS }, (_, at) => {
     const count = counts[at];
     if (count === undefined) return null;
+    const drawn = countNew(unread, count, parents);
     return {
-      text: countText(count.count),
+      text: countText(drawn.count),
       bubble: BUBBLE_OF[count.tone],
-      count: count.count,
-      title: count.title,
-      href: pageHash(section, source, count.path, canonicalState(count.state)),
+      count: drawn.count,
+      title: drawn.title,
+      href: pageHash(section, source, count.path, canonicalState(drawn.state)),
     };
   });
 }
@@ -169,6 +179,7 @@ export function railTree(
   for (const source of sources) {
     const answer = answers.get(source.id);
     const rows = answer?.rail?.rows ?? [];
+    const unread = answer?.rail?.unread ?? [];
     const top = source.id;
     const open = !memory.isShut(source.id);
     out.push({
@@ -185,8 +196,9 @@ export function railTree(
         state: {},
         href: pageHash(section, source.id, ""),
         open,
-        counts: railCells(section, source.id, answer?.rail?.counts ?? []),
+        counts: railCells(section, source.id, answer?.rail?.counts ?? [], unread),
         entity: null,
+        marks: rowMarks(unread, answer?.rail?.counts ?? [], null),
       },
       shown: true,
     });
@@ -204,6 +216,7 @@ export function railTree(
         const under = depth < RAIL_DEPTH && row.rows.length > 0;
         const rowOpen = under ? memory.isOpen(key, row.folded) : null;
         const state = canonicalState(row.state);
+        const parents = parentsOf(row);
         out.push({
           line: {
             kind: "row",
@@ -218,8 +231,9 @@ export function railTree(
             state,
             href: pageHash(section, source.id, row.path, state),
             open: rowOpen,
-            counts: railCells(section, source.id, row.counts),
+            counts: railCells(section, source.id, row.counts, unread, parents),
             entity: row.entity ?? null,
+            marks: rowMarks(unread, row.counts, parents),
           },
           shown,
         });
@@ -272,6 +286,8 @@ export interface RailPorts {
   pageRail: (sourceId: string, page: string, behind: boolean, signal?: AbortSignal) => Promise<PageRail | null>;
   /** The rail drawn from the mirror, asking the source nothing (#2739). */
   pageRailDrawn: (sourceId: string, page: string) => Promise<PageRail | null>;
+  /** The unread numbers beside a source's rail, read again alone (#3020). */
+  pageUnread: (sourceId: string, page: string) => Promise<UnreadCount[]>;
 }
 
 /** Each source's rail, read once per {@link PageRails.read}; an answer of an earlier read lands nowhere. */
@@ -283,6 +299,8 @@ export class PageRails {
   #out = new Map<string, number>();
   /** Each silent source: how many of its rail reads failed in a row, and when the latest of them was asked (#2770). */
   #silence = new Map<string, { fails: number; asked: number }>();
+  /** Each source's unread numbers read alone ({@link again}): the turn of the last ask, and what it answered. */
+  #unread = new Map<string, { turn: number; held: UnreadCount[] | null }>();
 
   constructor(ports: RailPorts) {
     this.#ports = ports;
@@ -298,6 +316,7 @@ export class PageRails {
     const asked = Date.now();
     this.#turn.set(sourceId, turn);
     this.#out.set(sourceId, turn);
+    const beside = this.#beside(sourceId);
     /** Land the answer of this turn's read; `false` for one a later read overtook. */
     const land = (answer: (was: RailAnswer | undefined) => RailAnswer): boolean => {
       if (this.#out.get(sourceId) === turn) this.#out.delete(sourceId);
@@ -309,7 +328,7 @@ export class PageRails {
     const send = (sent?: AbortSignal) => this.#ports.pageRail(sourceId, page, behind, sent);
     heldInFlight(sourceId, send, undefined, { tick: behind }).then(
       (rail) => {
-        if (!land(() => ({ rail, failed: null }))) return;
+        if (!land(() => ({ rail: beside(rail), failed: null }))) return;
         unanswered.delete(sourceId);
         this.#silence.delete(sourceId);
       },
@@ -348,13 +367,44 @@ export class PageRails {
    */
   draw(sourceId: string, page: string, over = false): void {
     const turn = this.#turn.get(sourceId) ?? 0;
+    const beside = this.#beside(sourceId);
     this.#ports.pageRailDrawn(sourceId, page).then(
       (rail) => {
         if (rail === null) return;
         const now = this.answers.get(sourceId);
         const read = now !== undefined && now.drawn !== true;
         if (read && !(over && this.#turn.get(sourceId) === turn)) return;
-        this.answers = new Map(this.answers).set(sourceId, { rail, failed: null, drawn: true });
+        this.answers = new Map(this.answers).set(sourceId, { rail: beside(rail), failed: null, drawn: true });
+      },
+      () => {},
+    );
+  }
+
+  /**
+   * A rail asked for now, with the unread numbers that are newest when it lands: its own, or those {@link again} asked
+   * for since, so a read that was out while the reader marked something never draws the old numbers back.
+   */
+  #beside(sourceId: string): (rail: PageRail | null) => PageRail | null {
+    const asked = this.#unread.get(sourceId)?.turn ?? 0;
+    return (rail) => {
+      const now = this.#unread.get(sourceId);
+      if (rail === null || now === undefined || now.turn === asked) return rail;
+      // Asked for and not back yet: what stands stays until it is.
+      return { ...rail, unread: now.held ?? this.answers.get(sourceId)?.rail?.unread ?? rail.unread ?? [] };
+    };
+  }
+
+  /** Read the unread numbers beside source `sourceId`'s rail of page `page` again (#3020): after a mark, or a sync. */
+  again(sourceId: string, page: string): void {
+    const turn = (this.#unread.get(sourceId)?.turn ?? 0) + 1;
+    this.#unread.set(sourceId, { turn, held: null });
+    this.#ports.pageUnread(sourceId, page).then(
+      (unread) => {
+        if (this.#unread.get(sourceId)?.turn !== turn) return;
+        this.#unread.set(sourceId, { turn, held: unread });
+        const was = this.answers.get(sourceId);
+        if (was === undefined || was.rail === null) return;
+        this.answers = new Map(this.answers).set(sourceId, { ...was, rail: { ...was.rail, unread } });
       },
       () => {},
     );

@@ -7,8 +7,9 @@
   its own address, and a press that opens elsewhere folds nothing. Folds and shut sources are kept per page. Up to
   three counts stand in fixed columns at a row's end (#2736), each a bubble that opens its address: the row's scope
   with that state on. A row's right-click menu is the scope's (#2753): one that is a parent of an expiring kind's items
-  offers *Keep finished…*, which the page opens in the shell's dialog. While a source syncs its top row has the sync's bar
-  along its foot (#3004), under the name and the counts and out of the row's line, so nothing in it moves.
+  offers *Keep finished…*, which the page opens in the shell's dialog. One whose counts name what can be read offers
+  *Mark 88 as read* (#3020), the number its bubbles draw. While a source syncs its top row has the sync's bar along its
+  foot (#3004), under the name and the counts and out of the row's line, so nothing in it moves.
 -->
 <script module lang="ts">
   import type { Tone } from "../../ipc/entity";
@@ -41,6 +42,7 @@
     memory,
     onpick,
     onkeep,
+    onmark,
     syncs = syncRuns,
   }: {
     /** The rail's element id, which the fold bar controls below 900 px. */
@@ -57,6 +59,8 @@
     onpick: () => void;
     /** *Keep finished…* on a row that is a parent (#2753): the page opens its dialog. */
     onkeep: (row: Row) => void;
+    /** *Mark … as read* on a row whose counts can be read (#3020). */
+    onmark: (row: Row) => void;
     /** The syncs under way, read once for the window. */
     syncs?: Pick<SyncRuns, "of">;
   } = $props();
@@ -111,7 +115,7 @@
             aria-current={line.key === picked ? "true" : undefined}
             data-key={line.key}
             onclick={(event) => press(line, event)}
-            {@attach menuThing(() => ({ kind: "scope", label: line.label, keep: line.entity === null ? null : () => onkeep(line) }), { claims: true })}
+            {@attach menuThing(() => ({ kind: "scope", label: line.label, keep: line.entity === null ? null : () => onkeep(line), marks: line.marks === null ? null : { count: line.marks.count, mark: () => onmark(line) } }), { claims: true })}
           >
             {#if line.open !== null}
               <button

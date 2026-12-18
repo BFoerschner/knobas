@@ -48,7 +48,7 @@
  * values and each changed message as a new version (`messages.ts`' `fakeRewrite`). A transfer that isn't waiting
  * answers the form's address with a note.
  */
-import type { CallRow, Chip, DirectAction, EarlierLink, EntryChange, FormField, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock, ViewValue } from "../../../../ipc/entity";
+import type { CallRow, Chip, DirectAction, EarlierLink, EntryChange, FormField, ItemMarks, ItemMarkScope, ItemsStand, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, UnreadCount, ValueColumn, ViewAction, ViewBlock, ViewValue } from "../../../../ipc/entity";
 import type { DirectReply, Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
@@ -1751,6 +1751,8 @@ function yardRail(sourceId: string, all: Transfer[]): PageRail {
         title: `${count} ${state} ${noun} in ${lane === null ? "the yard" : lane[1]}`,
         path: "",
         state: lane === null ? { state: [state] } : { scope: [lane[0]], state: [state] },
+        // The failed ones are the reader's to read (#3020).
+        ...(state === "failed" ? { unread: { kind: "transfer", tone: TONE[state] } } : {}),
       };
     });
   const lanes: RailRow[] = LANES.map((name) => {
@@ -1762,6 +1764,76 @@ function yardRail(sourceId: string, all: Transfer[]): PageRail {
   return {
     rows: [{ key: "lanes", label: "Lanes", tone: mark(all), path: "", state: { tab: ["lanes"] }, rows: lanes, folded: false, counts: counts(all, null) }],
     counts: counts(all, null),
+    unread: fakeUnread(sourceId),
+  };
+}
+
+/** The reader's marks on the fake's transfers (#3020), by entity id: the press's instant. */
+const MARKS = new Map<string, string>();
+let presses = 0;
+
+/** Tests only: nothing marked. */
+export function forgetFakeMarks(): void {
+  MARKS.clear();
+  presses = 0;
+}
+
+/** The failed transfers of the fake's mirror of `sourceId`, by entity id with their lane's. */
+function failedOf(sourceId: string): { id: string; lane: string }[] {
+  return mirrored(sourceId)
+    .filter((one) => one.state === "failed")
+    .map((one) => ({ id: `${sourceId}:${one.row.key}`, lane: `${sourceId}:lane-${one.lane}` }));
+}
+
+/** The unread numbers beside the rail, as `page_unread` answers them. */
+export function fakeUnread(sourceId: string): UnreadCount[] {
+  const per = new Map<string, number>();
+  for (const { id, lane } of failedOf(sourceId)) if (!MARKS.has(id)) per.set(lane, (per.get(lane) ?? 0) + 1);
+  return [...per].map(([parent, count]) => ({ kind: "transfer", tone: "err", parent, count }));
+}
+
+/** `mark_items_read` over the fake's failed transfers of `sources`. */
+export function fakeMark(scope: ItemMarkScope, sources: readonly string[]): ItemMarks {
+  const at = new Date(Date.UTC(2026, 11, 1, 12, 0, 0, ++presses)).toISOString();
+  const unread = (scope.type === "page" ? sources : [scope.source_id]).flatMap(failedOf).filter(({ id }) => !MARKS.has(id));
+  const items = unread
+    .filter(({ id, lane }) => (scope.type === "items" ? scope.items.includes(id) : scope.type === "under" ? scope.entities.includes(lane) : true))
+    .map(({ id }) => id);
+  for (const id of items) MARKS.set(id, at);
+  return { items, at };
+}
+
+/** `mark_items_unread`: with `at`, only that press's marks. */
+export function fakeUnmark(items: readonly string[], at: string | undefined): string[] {
+  return items.filter((id) => MARKS.has(id) && (at === undefined || MARKS.get(id) === at) && MARKS.delete(id));
+}
+
+/** `mark_item_opened`: the transfer `address` shows, where it was unread. */
+export function fakeOpened(sourceId: string, address: PageAddress): string | null {
+  const key = /^transfer\/([^/]+)$/.exec(address.path)?.[1];
+  return key === undefined ? null : (fakeMark({ type: "items", source_id: sourceId, items: [`${sourceId}:${key}`] }, []).items[0] ?? null);
+}
+
+/** `items_stand`. */
+export function fakeStand(sourceId: string, items: readonly string[]): ItemsStand {
+  const failed = failedOf(sourceId).filter(({ id }) => items.includes(id));
+  return { unread: failed.filter(({ id }) => !MARKS.has(id)).map(({ id }) => id), read: failed.filter(({ id }) => MARKS.has(id)).map(({ id }) => id) };
+}
+
+/** `view` narrowed to its unread transfers, as `page_view` answers it with the *New* pill on. */
+export function fakeNarrowed<V extends { sections: SourceView["sections"] }>(view: V, sourceId: string): V {
+  const unread = new Set(failedOf(sourceId).filter(({ id }) => !MARKS.has(id)).map(({ id }) => id));
+  return {
+    ...view,
+    sections: view.sections.map((section) => ({
+      ...section,
+      blocks: section.blocks.map((block) => {
+        if (block.type !== "table") return block;
+        // Past the mirror no item has a mark, so nothing older is offered, as the backend answers it.
+        const { older: _older, total: _total, ...rest } = block;
+        return { ...rest, rows: block.rows.filter((row) => row.entity !== undefined && unread.has(row.entity)) };
+      }),
+    })),
   };
 }
 
