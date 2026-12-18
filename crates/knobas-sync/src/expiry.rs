@@ -19,6 +19,14 @@
 //! never expires. An expired item the source hands again in a state that is
 //! kept is written as any item is, and is live again.
 //!
+//! A kind may also declare that its items **leave with their parent**
+//! (#2855): after each run, a live item of such a kind whose parent is
+//! expired or tombstoned expires as well, whatever its own state, unless it
+//! is itself linked or anchors a job's context. Its parent may have gone in
+//! any earlier run. One whose parent key names nothing in the mirror stays,
+//! and a parent that comes back live brings no item under it back: those
+//! are live again only once the source hands them.
+//!
 //! The first sync's data check ([`ExpiryCheck`]) must resolve the finished
 //! instant and the group on the records: a miss turns expiry off for the
 //! kind and the health line names the path ([`misses`]).
@@ -357,17 +365,92 @@ impl Keeps {
     }
 }
 
-/// The expiring kinds of a run whose expiry is on, and the keep times.
+/// The expiring kinds of a run whose expiry is on, with the keep times,
+/// and the kinds whose items leave with their parent.
 #[derive(Debug, Clone, Default)]
 pub struct Enforce {
     kinds: HashMap<String, KindPaths>,
+    /// The kinds that declare `leaves_with_parent` (#2855).
+    following: Vec<Following>,
     keeps: Keeps,
     now: DateTime<Utc>,
 }
 
+/// A kind whose items leave with their parent, and the payload paths its
+/// parent's key may stand at, in the order they are tried.
+#[derive(Debug, Clone)]
+struct Following {
+    kind: String,
+    key_at: Vec<Vec<String>>,
+}
+
+impl Following {
+    /// `None` for a kind that does not declare it. The paths are the parent
+    /// half of what the kind's counts are grouped by.
+    fn of(paths: &KindPaths) -> Option<Self> {
+        paths.leaves_with_parent.then(|| Self {
+            kind: paths.kind.clone(),
+            key_at: crate::kind_count::parent_paths_of(paths),
+        })
+    }
+
+    /// The live items of the kind at `source_id` whose parent's entity is a
+    /// tombstone, expired or not, and which are not exempt themselves.
+    ///
+    /// The parent's key is
+    /// [`resolve_parent_key`](knobas_core::payload::resolve_parent_key)'s:
+    /// the first declared path that holds a non-blank string. Read in the
+    /// database, so no payload leaves it: a kind that leaves with its parent
+    /// is the one with the most items. The exemption is asked last, of the
+    /// few whose parent is gone.
+    async fn orphaned(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        if self.key_at.is_empty() {
+            return Ok(Vec::new());
+        }
+        let key = (0..self.key_at.len())
+            .map(|n| {
+                let at = format!("${}::text[]", n + 3);
+                format!(
+                    "case when jsonb_typeof(i.payload #> {at}) = 'string' \
+                     then nullif(btrim(i.payload #>> {at}), '') end"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            concat!(
+                "with gone as materialized (
+                   select c.entity_id as id
+                     from (select i.entity_id, $1 || ':' || coalesce({key}) as parent
+                             from sync.item i
+                             join knobas.entity live
+                               on live.id = i.entity_id and live.deleted_at is null
+                            where i.source_id = $1 and i.kind = $2) c
+                     join knobas.entity p on p.id = c.parent
+                    where p.deleted_at is not null)
+                 select e.id from gone e where not ",
+                exempt!()
+            ),
+            key = key
+        );
+        let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(source_id)
+            .bind(&self.kind);
+        for at in &self.key_at {
+            query = query.bind(at);
+        }
+        query.fetch_all(conn).await
+    }
+}
+
 impl Enforce {
-    /// What a run of `source_id` enforces: every kind `descriptor` declares
-    /// expiring whose data check has not missed.
+    /// What a run of `source_id` enforces: every kind `descriptor_paths`
+    /// declares expiring whose data check has not missed, and every kind
+    /// they declare to leave with its parent.
     ///
     /// # Errors
     ///
@@ -381,8 +464,12 @@ impl Enforce {
             .iter()
             .filter(|paths| paths.expiry.is_some())
             .collect();
+        let following = descriptor_paths.iter().filter_map(Following::of).collect();
         if expiring.is_empty() {
-            return Ok(Self::default());
+            return Ok(Self {
+                following,
+                ..Self::default()
+            });
         }
         let missed: Vec<String> = sqlx::query_scalar(
             "select kind from sync.expiry_check
@@ -398,6 +485,7 @@ impl Enforce {
             .collect();
         Ok(Self {
             kinds,
+            following,
             keeps: Keeps::new(source_id, settings(&mut *conn, source_id).await?),
             now: now(),
         })
@@ -411,7 +499,7 @@ impl Enforce {
         }
     }
 
-    /// Whether this run expires anything at all.
+    /// Whether no kind of this run has keep times.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.kinds.is_empty()
@@ -477,7 +565,8 @@ impl Enforce {
     }
 
     /// After the run: expire every live item of the source's expiring kinds
-    /// that is past its keep time and not exempt. Answers how many.
+    /// that is past its keep time, then every one that leaves with a parent
+    /// that is gone, none of them exempt. Answers how many.
     ///
     /// # Errors
     ///
@@ -487,8 +576,36 @@ impl Enforce {
         conn: &mut PgConnection,
         source_id: &str,
     ) -> Result<u64, sqlx::Error> {
+        let past = self.rested_out(&mut *conn, source_id).await?;
+        let mut expired = leave(&mut *conn, source_id, &past).await?;
+        // Again while something left: an item that left may be the parent
+        // of another kind's that leaves with it.
+        loop {
+            let mut left = 0;
+            for kind in &self.following {
+                let orphaned = kind.orphaned(&mut *conn, source_id).await?;
+                left += leave(&mut *conn, source_id, &orphaned).await?;
+            }
+            if left == 0 {
+                break;
+            }
+            expired += left;
+        }
+        if expired > 0 {
+            crate::source_changed::stamp(&mut *conn, source_id).await?;
+        }
+        Ok(expired)
+    }
+
+    /// The live items of the source's expiring kinds that are past their
+    /// keep time and not exempt.
+    async fn rested_out(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+    ) -> Result<Vec<String>, sqlx::Error> {
         if self.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         let kinds: Vec<&str> = self.kinds.keys().map(String::as_str).collect();
         let rows: Vec<(String, String, serde_json::Value)> = sqlx::query_as(concat!(
@@ -503,23 +620,28 @@ impl Enforce {
         .bind(&kinds)
         .fetch_all(&mut *conn)
         .await?;
-        let gone: Vec<String> = rows
+        Ok(rows
             .into_iter()
             .filter(|(_, kind, payload)| self.past(kind, payload))
             .map(|(id, _, _)| id)
-            .collect();
-        if gone.is_empty() {
-            return Ok(0);
-        }
-        // The kinds' counts move with what expires (#2828).
-        let shares = crate::kind_count::Shares::before(&mut *conn, source_id, &gone).await?;
-        let expired = expire(&mut *conn, &gone).await?;
-        shares.settle(&mut *conn, source_id, &gone).await?;
-        if expired > 0 {
-            crate::source_changed::stamp(&mut *conn, source_id).await?;
-        }
-        Ok(expired)
+            .collect())
     }
+}
+
+/// Expire `gone` after a run, the kinds' counts moved with them (#2828).
+/// Answers how many were live.
+async fn leave(
+    conn: &mut PgConnection,
+    source_id: &str,
+    gone: &[String],
+) -> Result<u64, sqlx::Error> {
+    if gone.is_empty() {
+        return Ok(0);
+    }
+    let shares = crate::kind_count::Shares::before(&mut *conn, source_id, gone).await?;
+    let expired = expire(&mut *conn, gone).await?;
+    shares.settle(&mut *conn, source_id, gone).await?;
+    Ok(expired)
 }
 
 /// What [`Enforce::arrived`] took out of a batch.

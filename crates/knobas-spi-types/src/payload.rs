@@ -873,6 +873,19 @@ pub struct KindPaths {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(skip)]
     pub expiry: Option<crate::expiry::Expiry>,
+    /// That this kind's items **leave the mirror with their parent**
+    /// (ADR-0068, #2855): once the item their [`parent`](Self::parent) keys
+    /// name is expired or tombstoned, knobas expires them after the next run
+    /// of the source, whatever their own state. For items with no life of
+    /// their own, such as the messages an integration server keeps of a
+    /// process. Independent of [`expiry`](Self::expiry), which a kind may
+    /// declare as well. A parent the mirror never held takes nothing along.
+    /// `false` for every kind whose items stay. Off the wire when `false`,
+    /// so a declaration without it is stored as before; left out of the
+    /// TypeScript mirror, as `expiry` is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(skip)]
+    pub leaves_with_parent: bool,
     /// The tones of this kind's [`state`](Self::state) chip whose items
     /// **count on the nav** (spec #2719, #2741): the entry of the page of the
     /// adapter's custom role shows how many of the kind's live items stand
