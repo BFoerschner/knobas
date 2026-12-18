@@ -1583,9 +1583,9 @@ pub enum WriteOp {
         /// [`WriteOp::source_action_at`] builds such a write. A form's queued
         /// *Save* carries its changed fields' values as read under
         /// [`READ_FIELD`] (#2935), and their labels under [`LABELS_FIELD`],
-        /// which no adapter is handed (#2967). Each in a field and not a
-        /// field of the variant's own, so that Rust code built against an earlier SDK that
-        /// names this variant's fields still builds.
+        /// which no component is handed (#2967). Each in a field and not a
+        /// field of the variant's own, so that Rust code built against an
+        /// earlier SDK that names this variant's fields still builds.
         #[serde(default)]
         fields: std::collections::BTreeMap<String, String>,
     },
@@ -1692,8 +1692,8 @@ pub const READ_FIELD: &str = "knobas:read";
 /// which names each changed value of a held save by it, as the adapter's own
 /// words for the other side do.
 ///
-/// No adapter is ever handed it, whatever version it was built against: the
-/// host drops it before `write`. Absent from a save queued before it was
+/// No component is ever handed it, whatever version it was built against:
+/// the host drops it before `write`. Absent from a save queued before it was
 /// sent, and from every other write. A form's field is never named this: the
 /// `knobas:` prefix is knobas's own (battery clause 46).
 pub const LABELS_FIELD: &str = "knobas:labels";

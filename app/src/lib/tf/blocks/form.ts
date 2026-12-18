@@ -144,7 +144,7 @@ export const READ_FIELD = "knobas:read";
 
 /**
  * The key a queued *Save*'s changed fields' labels go under (#2967, `knobas_source::LABELS_FIELD`): for the held panel
- * alone. The host drops it before any adapter's `write`.
+ * alone. The host drops it before any component's `write`.
  */
 export const LABELS_FIELD = "knobas:labels";
 
@@ -186,11 +186,11 @@ export function queuedValues(fields: readonly FormField[], edits: Edits): Record
   const changed = changedValues(fields, edits);
   if (changed.length === 0) return {};
   const byId = new Map(fields.map((field) => [field.id, field]));
-  const each = (text: (field: FormField) => string): string => JSON.stringify(Object.fromEntries(changed.map(([id]) => [id, text(byId.get(id)!)])));
+  const jsonById = (text: (field: FormField) => string): string => JSON.stringify(Object.fromEntries(changed.map(([id]) => [id, text(byId.get(id)!)])));
   return {
     ...Object.fromEntries(changed),
-    [READ_FIELD]: each((field) => readValue(field.kind)),
-    [LABELS_FIELD]: each((field) => field.label),
+    [READ_FIELD]: jsonById((field) => readValue(field.kind)),
+    [LABELS_FIELD]: jsonById((field) => field.label),
   };
 }
 
