@@ -103,7 +103,7 @@
 .tf-vt-span-piece { fill: var(--ink-2); }
 /* An unread item (#3020): Builds' dot in its state's tone, hung in the row's own gutter (a cell's 10 px), so a mark moves
    nothing. */
-.tf-vt-new { position: absolute; left: 3px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--muted); }
+.tf-vt-new { position: absolute; left: 1px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--muted); }
 .tf-vt-new.tf-err { background: var(--err); } .tf-vt-new.tf-warn { background: var(--warn); }
 .tf-vt-new.tf-ok { background: var(--ok); } .tf-vt-new.tf-info { background: var(--info); }
 /* A row's tone (#2972), as *Step by step* draws a step's row: `err` and `warn` a rule at its start, its first words and
@@ -160,8 +160,10 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
    number the room of *999+*. */
 .tf-vf .tf-vf-new { margin-left: auto; }
 .tf-vf .tf-vf-new.tf-unseen { visibility: hidden; }
-.tf-vf .tf-vf-new .tf-vf-n { display: inline-block; min-width: 4ch; text-align: right; }
+.tf-vf .tf-vf-new .tf-vf-n { display: inline-block; min-width: 4ch; text-align: left; }
 .tf-vf-note { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+/* Beside them the note takes the room that is left and is cut there, its words its tip: the bar keeps the line it had. */
+.tf-vf-note.tf-vf-cut { flex: 1 1 0; width: 0; min-width: 8ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- An adapter page's rail (#2735, `TfPageRail.svelte`): Builds' rail beside the page's own column ---------- */
 /* The rail's column is the reader's width (`--side-page-rail`, `side-width.svelte.ts`), as Builds' is; under 900 px it

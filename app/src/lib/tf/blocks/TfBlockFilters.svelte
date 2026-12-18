@@ -212,7 +212,7 @@
           </select>
         </label>
       {/if}
-      {#if block.note !== null}<span class="tf-vf-note">{block.note}</span>{/if}
+      {#if block.note !== null}<span class="tf-vf-note" class:tf-vf-cut={marks !== undefined} title={marks === undefined ? undefined : block.note}>{block.note}</span>{/if}
       {#if marks !== undefined}
         {@const now = marks.narrowed()}
         <div class="tf-fchips tf-vf-new" class:tf-unseen={now === null} role="group" aria-label="Show only" aria-hidden={now === null ? "true" : undefined}>

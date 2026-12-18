@@ -1793,7 +1793,12 @@ export function fakeNarrowed<V extends { sections: SourceView["sections"] }>(vie
     ...view,
     sections: view.sections.map((section) => ({
       ...section,
-      blocks: section.blocks.map((block) => (block.type === "table" ? { ...block, rows: block.rows.filter((row) => row.entity !== undefined && unread.has(row.entity)) } : block)),
+      blocks: section.blocks.map((block) => {
+        if (block.type !== "table") return block;
+        // Past the mirror no item has a mark, so nothing older is offered, as the backend answers it.
+        const { older: _older, total: _total, ...rest } = block;
+        return { ...rest, rows: block.rows.filter((row) => row.entity !== undefined && unread.has(row.entity)) };
+      }),
     })),
   };
 }
