@@ -177,7 +177,7 @@
       <p class="boot-line">{detail ?? ""}</p>
       <div class="boot-prog">
         {#if barred}
-          <TfProgress done={progress?.done} total={progress?.total} label={detail ?? "Starting"} {reading} {long} {since} />
+          <TfProgress done={progress?.done ?? null} total={progress?.total ?? null} label={detail ?? "Starting"} {reading} {long} {since} />
         {/if}
       </div>
     {/if}
