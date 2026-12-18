@@ -71,6 +71,8 @@ it. Story 26 (a strong body match beats a weak title match) was written for that
     yet. Not built; *Left* says what it would take.
 11. **Untouched:** a query with an author, a parent, a reach, a name glob or a ticket key, which reads the mirror's
     own rows and usually holds few; a browse with no words; the Docs search, which reads pages alone.
+    *Amended 2026-12-18 (`2026-12-18-a-word-with-an-author.md`): a query with an author is counted and answered by
+    this ruling too.*
 
 What moves: nothing. One answer is drawn. The count is made before anything of it is drawn.
 

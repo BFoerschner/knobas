@@ -477,6 +477,12 @@ const BY_MARA: &[&str] = &[
     "by:mara p",
     "by:mara",
     "by:nobody payout",
+    // Beside what the copy does not hold, the mirror's own row still.
+    "by:mara name:*payout* payout",
+    "by:mara status:open payout",
+    "by:mara -status:open payout",
+    "by:mara under:nothing payout",
+    "by:mara reach:PAY-1 payout",
 ];
 
 /// Every third row is Mara's, every third Jonas's, and the last third nobody's.

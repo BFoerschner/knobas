@@ -11,6 +11,9 @@
 //! Until every row is filled the launcher matches through the mirror's own
 //! rows, as before the migration, and gives the same answer
 //! (`knobas_search::corpus::mirror`).
+//!
+//! And of its seventh, the author (migration `0122`), in a walk of its own
+//! with a mark: a null author is also an item nobody is named on.
 
 use sqlx::PgPool;
 
