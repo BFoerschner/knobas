@@ -6,7 +6,8 @@
  * One walk at a time: the rows that have an address, as the table drew them when one was opened, and which of them
  * stands open. The walk holds while the reader moves along it: its own steps, a step through history (`⌘[`, `⌘]`,
  * `Esc`) to its rows or its list, and a press on the row it stands at that changes only its view state, a tab or a pick
- * (#2846). Any other arrival ends it ({@link settleWalk}): an address reached another way (the launcher, a nav entry, a
+ * (#2846). Until the page has heard of the walk's own step the row drawn is still the one it left, so a press there moves
+ * the walk back to that row (#2953). Any other arrival ends it ({@link settleWalk}): an address reached another way (the launcher, a nav entry, a
  * link to another row, a typed address) is not on the walk, even a row's, and there `J` and `K` do nothing. The keys
  * are the shell's: nothing here comes from an adapter's answer.
  *
@@ -69,6 +70,8 @@ let walk = $state.raw<Walk | null>(null);
 let going: string | null = null;
 /** The walk as it stood before that step, which *Stay* puts back (#2873): the step never came. */
 let before: Walk | null = null;
+/** The row whose page is still drawn while the walk's own steps are under way: the one the first of them left (#2953). */
+let left: number | null = null;
 
 /** The walk, or `null` while no row was opened from a list. */
 export function currentWalk(): Walk | null {
@@ -86,13 +89,15 @@ function go(hash: string, from: Walk | null): void {
 export function stayWalk(): void {
   if (going === null || going === location.hash) return;
   walk = before;
-  going = before = null;
+  going = before = left = null;
 }
 
 /** A row of a list is opened: the walk is that list, at that row, and the page goes to `hash`, the row's address. */
 export function startWalk(next: Walk, hash: string): void {
   const from = walk;
   walk = next;
+  // The page drawn is the list, or a page off it: no row of this walk is left.
+  left = null;
   go(hash, from);
 }
 
@@ -118,12 +123,14 @@ export function walkOn(section: string, source: string, path: string): Walk | nu
 /**
  * The page arrived at the address `hash`, on `section` and `source` at `path` with view state `state`: the walk follows
  * it there when the walk took the step, or history stepped back or forth to one of its rows or its list, and ends on
- * any other arrival.
+ * any other arrival. A press on the page a step under way had yet to leave (#2953) arrives at the row left: the walk goes
+ * back to stand there, without the path the step carried.
  */
 export function settleWalk(section: string, source: string, path: string, hash: string, state?: ViewState): void {
   const at = walk;
   const own = going === hash;
-  going = before = null;
+  const stood = left;
+  going = before = left = null;
   if (at === null) return;
   const arrival = arrivalAt(hash);
   const returned = arrival !== null && (arrival.returning || arrival.how === "back");
@@ -131,13 +138,27 @@ export function settleWalk(section: string, source: string, path: string, hash: 
     if (!returned) walk = null;
     return;
   }
-  const index = at.section === section && at.source === source ? rowAt(at, path, state) : -1;
+  const here = at.section === section && at.source === source;
+  const index = here ? rowAt(at, path, state) : -1;
   // A press on the row it stands at for another tab or pick stays on that row (#2846): the walk holds. The launcher and
   // a nav entry come from outside, to that row as to any (as Docs' rail tells them apart).
   const outside = arrival?.how === "launched" || arrival?.how === "unopened";
+  if (here && !own && !outside && stood !== null && at.rows[stood]?.path === path) {
+    const { carried: _dropped, ...rest } = at;
+    walk = { ...rest, at: stood };
+    return;
+  }
   if (index === at.at && !outside) return;
   if (index < 0 || !(own || returned)) walk = null;
   else walk = { ...at, at: index };
+}
+
+/**
+ * The address changed and is the one the page already stood at, so nothing arrives: a step under way was taken back, by a
+ * press on the tab already open (#2953) or by `K` after `J`. Settled as an arrival is; with no step under way, nothing.
+ */
+export function settleStep(section: string, source: string, path: string, hash: string, state?: ViewState): void {
+  if (going !== null) settleWalk(section, source, path, hash, state);
 }
 
 /**
@@ -165,6 +186,8 @@ export function stepWalk(by: 1 | -1, hashOf: (row: WalkRow) => string, carry: st
   const row = at.rows[to];
   if (row === undefined) return false;
   const { carried: _left, ...rest } = at;
+  // Steps taken before the page heard of the first count as one: the row drawn is the one the first left.
+  if (going === null) left = at.at;
   walk = carry === null ? { ...rest, at: to } : { ...rest, at: to, carried: { at: to, path: carry } };
   go(hashOf(row), at);
   return true;
@@ -173,5 +196,5 @@ export function stepWalk(by: 1 | -1, hashOf: (row: WalkRow) => string, carry: st
 /** For tests: no walk. */
 export function forgetWalk(): void {
   walk = null;
-  going = before = null;
+  going = before = left = null;
 }
