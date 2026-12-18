@@ -911,8 +911,8 @@ never kept and never runs out. Their lines are the yard's keys'.
 
 **A form's key** (spec #2870, #2878): `adapter-form-letter` types a letter into *Bay 20* of a lane's *Settings* form of
 40 fields on the fixture's yard (`fixture-page.mjs` sets `"form_fields": 40`, so the form holds the lane's own fields
-and a text field a bay after them). Each press starts from a field holding an edit, and is ready once the field's mark
-says what it now holds (`was crane … → is …`). The key reads nothing, and the mark is drawn in the first frame after
+and a text field a bay after them). Each press starts from a field holding an edit, and is ready once the title of the
+field's mark says what it now holds (`was crane … → is …`). The key reads nothing, and the mark is drawn in the first frame after
 it. A form's fields (`.tf-bform-f`) count as rows, so `moved` holds no field moving after the key. Its lines are
 Björn's key targets, 100, 200 and 200 ms. The watch read landing under the edit is the frame budget's `adapter-form`.
 
