@@ -3240,6 +3240,147 @@ async fn a_sync_request_standing_aside_keeps_its_budget() {
     assert_eq!(synced.load(Ordering::SeqCst), 1, "it reached the server");
 }
 
+/// A server whose answers to `/sync` wait until the test lets them go, and
+/// whose answers to anything else do not wait: what it was sent, and how many
+/// of the sync's it ever had unanswered at once.
+struct HeldServer {
+    port: u16,
+    /// One permit answers one of the sync's requests.
+    answers: Arc<tokio::sync::Semaphore>,
+    /// The sync's requests: arrived, unanswered now, and the most there were.
+    synced: tokio::sync::watch::Receiver<(usize, usize, usize)>,
+}
+
+impl HeldServer {
+    fn start() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        // Held for the rest of the process, as [`CountingServer`]'s is.
+        std::mem::forget(listener.try_clone().expect("hold the port"));
+        listener.set_nonblocking(true).expect("nonblocking");
+        let listener = tokio::net::TcpListener::from_std(listener).expect("tokio listener");
+        let answers = Arc::new(tokio::sync::Semaphore::new(0));
+        let (seen, synced) = tokio::sync::watch::channel((0, 0, 0));
+        let (seen, gate) = (Arc::new(seen), Arc::clone(&answers));
+        tauri_free_spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (seen, gate) = (Arc::clone(&seen), Arc::clone(&gate));
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buffer = [0u8; 2048];
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    if buffer[..read].starts_with(b"GET /sync ") {
+                        seen.send_modify(|(arrived, now, most)| {
+                            *arrived += 1;
+                            *now += 1;
+                            *most = (*most).max(*now);
+                        });
+                        gate.acquire().await.expect("never closed").forget();
+                        seen.send_modify(|(_, now, _)| *now -= 1);
+                    }
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        Self {
+            port,
+            answers,
+            synced,
+        }
+    }
+
+    fn client(&self) -> Arc<HttpClient> {
+        Arc::new(
+            HttpClient::new(HttpConfig {
+                requests_per_second: 100,
+                burst: 100,
+                ..config(format!("http://127.0.0.1:{}", self.port))
+            })
+            .expect("client"),
+        )
+    }
+
+    /// Wait until `arrived` of the sync's requests have come and `now` of
+    /// them are unanswered.
+    async fn sees(&self, arrived: usize, now: usize) {
+        let mut synced = self.synced.clone();
+        let what = format!("{arrived} of the sync's requests, {now} unanswered");
+        real_backstop(&what, async {
+            synced
+                .wait_for(|seen| (seen.0, seen.1) == (arrived, now))
+                .await
+                .expect("the server outlives its handle");
+        })
+        .await;
+    }
+}
+
+/// **A sync has up to eight requests on a server nobody reads, and two once
+/// somebody does** (#2926), through the client and over sockets, on a server
+/// that answers slowly.
+///
+/// Fourteen of a sync's requests: eight arrive. A person's read is answered
+/// with the eight still out, so it waits for none of them. Six answers leave
+/// two out, and nothing follows them, nor past the linger; the seventh lets
+/// one go. Once the quiet period has passed the last five go too, and the
+/// server never had more than eight.
+#[tokio::test(start_paused = true)]
+async fn a_sync_has_eight_requests_out_until_a_person_reads() {
+    let server = HeldServer::start();
+    let clock = HeldClock::hold();
+    let (person, sync) = (server.client(), server.client());
+    let mut synced = tokio::task::JoinSet::new();
+    for _ in 0..14 {
+        let sync = Arc::clone(&sync);
+        synced.spawn(knobas_http::on_lane(
+            knobas_http::Lane::Background,
+            async move {
+                sync.send(sync.request(Method::GET, "/sync"))
+                    .await
+                    .map(|_| ())
+            },
+        ));
+    }
+    server.sees(8, 8).await;
+
+    real_backstop("the person's answer", async {
+        person.send(person.request(Method::GET, "/page")).await
+    })
+    .await
+    .expect("the person's read");
+    server.sees(8, 8).await;
+
+    server.answers.add_permits(6);
+    server.sees(8, 2).await;
+    // Past the linger, well inside the quiet period.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    // A round trip of the person's: whatever the advance let go has had the
+    // time to arrive before its answer is back.
+    person
+        .send(person.request(Method::GET, "/page"))
+        .await
+        .expect("the person's second read");
+    server.sees(8, 2).await;
+
+    server.answers.add_permits(1);
+    server.sees(8, 1).await;
+    tokio::time::advance(knobas_http::INTERACTIVE_LINGER).await;
+    server.sees(9, 2).await;
+
+    tokio::time::advance(knobas_http::QUIET_PERIOD).await;
+    server.sees(14, 7).await;
+    server.answers.add_permits(7);
+    for sent in real_backstop("the sync's end", synced.join_all()).await {
+        sent.expect("every one of the sync's requests is answered");
+    }
+    assert_eq!(server.synced.borrow().2, 8, "the most at once");
+    drop(clock);
+}
+
 /// **A send on a task of its own marks the watch of the call it belongs
 /// to** (#2657): the wasm host sends a component's requests on tasks
 /// `wasi:http` spawns, which do not inherit the watch's task-local. A

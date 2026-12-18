@@ -643,17 +643,17 @@ struct Busy {
 }
 
 impl Busy {
-    /// When the origin has been quiet for [`QUIET_PERIOD`], if nobody reads
-    /// it before then: `None` once it has, or while a person's request holds
-    /// it and there is nothing to count from yet.
-    fn quiet_at(&self) -> Option<Instant> {
+    /// When the cap rises to [`BACKGROUND_IN_FLIGHT_QUIET`] with nobody
+    /// coming meanwhile, if that is after `now`: `None` once it has, and
+    /// while a person's request holds the origin, with no end to count from.
+    fn quiet_at(&self, now: Instant) -> Option<Instant> {
         let quiet_at = self.ended? + QUIET_PERIOD;
-        (self.since.is_none() && Instant::now() < quiet_at).then_some(quiet_at)
+        (self.since.is_none() && now < quiet_at).then_some(quiet_at)
     }
 
-    /// The most background requests that may hold a place now.
-    fn cap(&self) -> usize {
-        if self.since.is_some() || self.quiet_at().is_some() {
+    /// The most background requests that may hold a place at `now`.
+    fn cap(&self, now: Instant) -> usize {
+        if self.since.is_some() || self.quiet_at(now).is_some() {
             BACKGROUND_IN_FLIGHT
         } else {
             BACKGROUND_IN_FLIGHT_QUIET
@@ -790,7 +790,10 @@ impl Flight {
             gone.as_mut().enable();
             let quiet_at = {
                 let mut busy = slot.busy();
-                if busy.places < busy.cap() && busy.waiting() < BACKGROUND_IN_FLIGHT {
+                // One reading of the clock for both: refused by the lower
+                // cap, a request always has the instant it rises to wake at.
+                let now = Instant::now();
+                if busy.places < busy.cap(now) && busy.waiting() < BACKGROUND_IN_FLIGHT {
                     if busy.waiting() == 0 {
                         slot.queued_since
                             .store(slot.since_born(), Ordering::Relaxed);
@@ -801,7 +804,7 @@ impl Flight {
                         stage: Stage::Waiting,
                     };
                 }
-                busy.quiet_at()
+                busy.quiet_at(now)
             };
             // A person gone starts the quiet period, whose end raises the
             // cap with no one to tell of it: both are looked at again.
@@ -819,7 +822,7 @@ impl Flight {
     /// origin has: a person came while this one waited.
     fn leave(mut self, paced: &Paced, reserve: u32) -> Leave {
         let mut busy = self.slot.busy();
-        if busy.places > busy.cap() {
+        if busy.places > busy.cap(Instant::now()) {
             // Under the lock the count was read in, so that of two waiting
             // with one place too many, one gives way and not both.
             busy.places -= 1;
@@ -830,9 +833,9 @@ impl Flight {
         match paced.take(1, reserve) {
             Ok(()) => {
                 busy.out += 1;
+                self.slot.background_granted();
                 drop(busy);
                 self.stage = Stage::Out;
-                self.slot.background_granted();
                 self.slot.flight_room.notify_waiters();
                 Leave::Out(self)
             }
@@ -991,9 +994,7 @@ impl Slot {
     /// person's request does not wait for one that cannot.
     fn overdue(&self) -> bool {
         let busy = self.busy();
-        let may_leave = busy.waiting() > 0 && busy.out < BACKGROUND_IN_FLIGHT;
-        drop(busy);
-        may_leave && Instant::now() >= self.floor()
+        busy.waiting() > 0 && busy.out < BACKGROUND_IN_FLIGHT && Instant::now() >= self.floor()
     }
 
     /// Return once no interactive request waits on this origin and the last
@@ -2149,6 +2150,30 @@ mod tests {
             let went = went(&flights);
             assert_eq!(went[..6], [0, 0, 0, 0, 0, 100].map(ms));
             assert_eq!(went[6..], [ms(160) + QUIET_PERIOD; 2]);
+        }
+
+        /// A sync's requests that come while a person reads, with two out
+        /// already, find no place until the server has been quiet for
+        /// [`QUIET_PERIOD`], and then go without anything else having to
+        /// happen on it (#2926): the read's end sets the instant they wake.
+        #[tokio::test(start_paused = true)]
+        async fn a_sync_request_that_came_during_a_read_goes_once_the_server_is_quiet() {
+            let url = url::Url::parse("http://during.invalid:2926").expect("url");
+            let limiter = InstanceLimiter::for_origin(&url, Rate::new(100, 100));
+            let start = Instant::now();
+            let flights = Flights::default();
+            let mut sync = fly(&limiter, start, 2, ms(60_000), |_| ms(20_000), &flights);
+            let reading = {
+                let limiter = limiter.clone();
+                tokio::spawn(async move { read(&limiter, start, ms(10), ms(500)).await })
+            };
+            tokio::time::sleep(ms(20)).await;
+            sync.extend(fly(&limiter, start, 6, ms(60_000), |_| ms(1_000), &flights));
+            assert_eq!(reading.await.expect("the read"), ms(10));
+            all(sync).await;
+            let went = went(&flights);
+            assert_eq!(went[..2], [ms(0); 2]);
+            assert_eq!(went[2..], [ms(510) + QUIET_PERIOD; 6]);
         }
 
         /// A person's request never waits for a turn of the sync's that the
