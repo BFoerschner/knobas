@@ -376,74 +376,99 @@ pub struct Enforce {
     now: DateTime<Utc>,
 }
 
-/// A kind whose items leave with their parent, and the payload paths its
-/// parent's key may stand at, in the order they are tried.
+/// A kind whose items leave with their parent.
 #[derive(Debug, Clone)]
 struct Following {
     kind: String,
-    key_at: Vec<Vec<String>>,
+    /// Where its items name their parent, keyed by source and kind as
+    /// [`declared_parent_key!`](knobas_core::declared_parent_key) reads it.
+    declared: serde_json::Value,
 }
 
+/// Read the parent of each live item of a kind that has not been read since
+/// the item last changed, or was read by another declaration, into
+/// `sync.item_leaves_with` (migration `0120`). `$1` the declaration, `$2` the
+/// source, `$3` the kind. The only read of these items' payloads: each once,
+/// and again when it changes.
+const READ_PARENTS: &str = concat!(
+    "with by as materialized (select hashtextextended(($1::jsonb)::text, 0) as hash)
+     insert into sync.item_leaves_with
+            (entity_id, source_id, kind, parent_id, read_at, declared)
+     select i.entity_id, i.source_id, i.kind, i.source_id || ':' || ",
+    knobas_core::declared_parent_key!("$1"),
+    ", i.changed_at, by.hash
+       from sync.item i
+      cross join by
+       join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
+       left join sync.item_leaves_with l on l.entity_id = i.entity_id
+      where i.source_id = $2 and i.kind = $3
+        and (l.entity_id is null or l.read_at <> i.changed_at or l.declared <> by.hash)
+     on conflict (entity_id) do update
+        set source_id = excluded.source_id, kind = excluded.kind,
+            parent_id = excluded.parent_id, read_at = excluded.read_at,
+            declared = excluded.declared"
+);
+
+/// The live items of kind `$2` at source `$1` whose parent's entity is a
+/// tombstone, expired or not, and which are not exempt themselves, from what
+/// [`READ_PARENTS`] stored. The item is joined, and the exemption asked, for
+/// the few whose parent is gone alone.
+const ORPHANED: &str = concat!(
+    "with gone as materialized (
+       select l.entity_id as id, l.read_at
+         from sync.item_leaves_with l
+         join knobas.entity p on p.id = l.parent_id and p.deleted_at is not null
+         join knobas.entity live on live.id = l.entity_id and live.deleted_at is null
+        where l.source_id = $1 and l.kind = $2)
+     select e.id
+       from gone e
+       join sync.item i on i.entity_id = e.id and i.source_id = $1 and i.kind = $2
+                       and i.changed_at = e.read_at
+      where not ",
+    exempt!()
+);
+
 impl Following {
-    /// `None` for a kind that does not declare it. The paths are the parent
-    /// half of what the kind's counts are grouped by.
-    fn of(paths: &KindPaths) -> Option<Self> {
+    /// `None` for a kind that does not declare it.
+    fn of(source_id: &str, paths: &KindPaths) -> Option<Self> {
         paths.leaves_with_parent.then(|| Self {
             kind: paths.kind.clone(),
-            key_at: crate::kind_count::parent_paths_of(paths),
+            declared: serde_json::json!({
+                source_id: { paths.kind.as_str(): { "parent": paths.parent } }
+            }),
         })
     }
 
-    /// The live items of the kind at `source_id` whose parent's entity is a
-    /// tombstone, expired or not, and which are not exempt themselves.
-    ///
-    /// The parent's key is
-    /// [`resolve_parent_key`](knobas_core::payload::resolve_parent_key)'s:
-    /// the first declared path that holds a non-blank string. Read in the
-    /// database, so no payload leaves it: a kind that leaves with its parent
-    /// is the one with the most items. The exemption is asked last, of the
-    /// few whose parent is gone.
-    async fn orphaned(
+    async fn read_parents(
         &self,
         conn: &mut PgConnection,
         source_id: &str,
-    ) -> Result<Vec<String>, sqlx::Error> {
-        if self.key_at.is_empty() {
-            return Ok(Vec::new());
-        }
-        let key = (0..self.key_at.len())
-            .map(|n| {
-                let at = format!("${}::text[]", n + 3);
-                format!(
-                    "case when jsonb_typeof(i.payload #> {at}) = 'string' \
-                     then nullif(btrim(i.payload #>> {at}), '') end"
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            concat!(
-                "with gone as materialized (
-                   select c.entity_id as id
-                     from (select i.entity_id, $1 || ':' || coalesce({key}) as parent
-                             from sync.item i
-                             join knobas.entity live
-                               on live.id = i.entity_id and live.deleted_at is null
-                            where i.source_id = $1 and i.kind = $2) c
-                     join knobas.entity p on p.id = c.parent
-                    where p.deleted_at is not null)
-                 select e.id from gone e where not ",
-                exempt!()
-            ),
-            key = key
-        );
-        let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(READ_PARENTS)
+            .bind(&self.declared)
             .bind(source_id)
-            .bind(&self.kind);
-        for at in &self.key_at {
-            query = query.bind(at);
+            .bind(&self.kind)
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Expire the items of the kind whose parent is gone, and drop what was
+    /// stored of them. Answers how many.
+    async fn leave(&self, conn: &mut PgConnection, source_id: &str) -> Result<u64, sqlx::Error> {
+        let orphaned: Vec<String> = sqlx::query_scalar(ORPHANED)
+            .bind(source_id)
+            .bind(&self.kind)
+            .fetch_all(&mut *conn)
+            .await?;
+        let left = leave(&mut *conn, source_id, &orphaned).await?;
+        if left > 0 {
+            sqlx::query("delete from sync.item_leaves_with where entity_id = any($1)")
+                .bind(&orphaned)
+                .execute(&mut *conn)
+                .await?;
         }
-        query.fetch_all(conn).await
+        Ok(left)
     }
 }
 
@@ -464,7 +489,10 @@ impl Enforce {
             .iter()
             .filter(|paths| paths.expiry.is_some())
             .collect();
-        let following = descriptor_paths.iter().filter_map(Following::of).collect();
+        let following = descriptor_paths
+            .iter()
+            .filter_map(|paths| Following::of(source_id, paths))
+            .collect();
         if expiring.is_empty() {
             return Ok(Self {
                 following,
@@ -578,13 +606,15 @@ impl Enforce {
     ) -> Result<u64, sqlx::Error> {
         let past = self.rested_out(&mut *conn, source_id).await?;
         let mut expired = leave(&mut *conn, source_id, &past).await?;
+        for kind in &self.following {
+            kind.read_parents(&mut *conn, source_id).await?;
+        }
         // Again while something left: an item that left may be the parent
-        // of another kind's that leaves with it.
+        // of another that leaves with it.
         loop {
             let mut left = 0;
             for kind in &self.following {
-                let orphaned = kind.orphaned(&mut *conn, source_id).await?;
-                left += leave(&mut *conn, source_id, &orphaned).await?;
+                left += kind.leave(&mut *conn, source_id).await?;
             }
             if left == 0 {
                 break;

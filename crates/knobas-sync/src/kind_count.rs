@@ -39,17 +39,7 @@ pub fn paths_of(paths: Option<&KindPaths>) -> Vec<Vec<String>> {
         return Vec::new();
     };
     let state = paths.state.iter().map(|c| c.at.segments().to_vec());
-    state.chain(parent_paths_of(paths)).collect()
-}
-
-/// Where `paths`' items may hold their parent's key: for each key path of
-/// each parent candidate with a non-empty `at`, the key where `at` leads to
-/// an object and where it leads to an array (its last element, the direct
-/// parent). In the order
-/// [`resolve_parent_key`](knobas_core::payload::resolve_parent_key) tries
-/// them, and an item holds a key at one of a pair at most.
-pub(crate) fn parent_paths_of(paths: &KindPaths) -> Vec<Vec<String>> {
-    paths
+    let parents = paths
         .parent
         .iter()
         .filter(|parent| !parent.at.segments().is_empty())
@@ -60,8 +50,8 @@ pub(crate) fn parent_paths_of(paths: &KindPaths) -> Vec<Vec<String>> {
                 let array = [at, &["-1".to_owned()], key.segments()].concat();
                 [object, array]
             })
-        })
-        .collect()
+        });
+    state.chain(parents).collect()
 }
 
 /// One stored row: the values at the kind's paths ([`paths_of`]'s order),

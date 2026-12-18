@@ -82,6 +82,8 @@ struct Runs {
     slips: Arc<Mutex<Vec<Slip>>>,
     /// Declares that a slip leaves with its run.
     slips_leave: bool,
+    /// Declares a lane as a slip's only parent.
+    slips_under_lanes_only: bool,
     /// Declares the finished instant where no record has it.
     wrong_finished: bool,
     /// Declares the group where no record has it.
@@ -192,12 +194,16 @@ impl Source for Runs {
         };
         d.payload_paths.push(KindPaths {
             kind: "slip".into(),
-            parent: vec![
-                under("run", "run"),
-                under("run", "runs"),
-                under("lane", "lane"),
-                under("slip", "slip"),
-            ],
+            parent: if self.slips_under_lanes_only {
+                vec![under("lane", "lane")]
+            } else {
+                vec![
+                    under("run", "run"),
+                    under("run", "runs"),
+                    under("lane", "lane"),
+                    under("slip", "slip"),
+                ]
+            },
             leaves_with_parent: self.slips_leave,
             ..KindPaths::default()
         });
@@ -344,6 +350,7 @@ impl Fixture {
                 lanes: Arc::new(Mutex::new(Vec::new())),
                 slips: Arc::new(Mutex::new(Vec::new())),
                 slips_leave: false,
+                slips_under_lanes_only: false,
                 wrong_finished: false,
                 wrong_group: false,
             },
@@ -1319,4 +1326,106 @@ async fn a_parent_that_comes_back_brings_no_item_back() {
     f.hands_slips(vec![slip("b", "done")]);
     f.run_at(later).await.unwrap();
     assert_eq!(f.slips().await, [left("a"), stays("b")]);
+}
+
+/// What a run stored of the slips' parents, by key: the parent's key, or
+/// `None` for a slip that names none.
+async fn stored_parents(f: &Fixture) -> Vec<(String, Option<String>)> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "select entity_id, parent_id from sync.item_leaves_with
+          where source_id = $1 order by entity_id",
+    )
+    .bind(&f.source.id)
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    let prefix = format!("{}:", f.source.id);
+    rows.into_iter()
+        .map(|(id, parent)| {
+            (
+                id.replacen(&prefix, "", 1),
+                parent.map(|p| p.replacen(&prefix, "", 1)),
+            )
+        })
+        .collect()
+}
+
+/// **The parents are stored, and follow what changes them** (migration
+/// `0120`): a slip handed again under another run leaves with that run and
+/// not with the one it stood under; one a writer past the engine moved does
+/// as well; and a slip that left takes its row along, as deleting the source
+/// takes them all.
+#[tokio::test]
+async fn an_item_moved_to_another_parent_leaves_with_that_one() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.hands(vec![
+        run("done", "done", Some(noon())),
+        run("live", "running", None),
+    ]);
+    f.hands_slips(vec![
+        slip("a", "done"),
+        slip("b", "live"),
+        slip("c", "done"),
+        slip("d", " "),
+    ]);
+    f.run_at(noon()).await.unwrap();
+    let under = |key: &str, run: &str| (key.to_owned(), Some(run.to_owned()));
+    assert_eq!(
+        stored_parents(&f).await,
+        [
+            under("a", "done"),
+            under("b", "live"),
+            under("c", "done"),
+            ("d".to_owned(), None)
+        ]
+    );
+
+    f.hands(Vec::new());
+    f.hands_slips(vec![slip("a", "live"), slip("b", "done")]);
+    sqlx::query("update sync.item set payload = $2 where entity_id = $1")
+        .bind(f.id("c"))
+        .bind(serde_json::json!({ "run": { "key": "live" } }))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.run_at(noon() + Duration::days(2)).await.unwrap();
+    assert_eq!(
+        f.slips().await,
+        [stays("a"), left("b"), stays("c"), stays("d")]
+    );
+    assert_eq!(
+        stored_parents(&f).await,
+        [
+            under("a", "live"),
+            under("c", "live"),
+            ("d".to_owned(), None)
+        ]
+    );
+
+    config::delete(&f.pool, &f.source.id, true).await.unwrap();
+    assert_eq!(stored_parents(&f).await, []);
+}
+
+/// A new version of the adapter that names the parent elsewhere has every
+/// item read again: the slip leaves with the parent the new declaration
+/// finds, though the slip itself has not changed.
+#[tokio::test]
+async fn a_changed_declaration_reads_every_parent_again() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.source.slips_under_lanes_only = true;
+    f.hands(vec![run("done", "done", Some(noon()))]);
+    f.hands_slips(vec![slip("a", "done")]);
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    f.hands_slips(Vec::new());
+    let later = noon() + Duration::days(2);
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.slips().await, [stays("a")]);
+    assert_eq!(stored_parents(&f).await, [("a".to_owned(), None)]);
+
+    f.source.slips_under_lanes_only = false;
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.slips().await, [left("a")]);
 }

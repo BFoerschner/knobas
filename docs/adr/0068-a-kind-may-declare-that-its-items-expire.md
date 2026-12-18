@@ -41,7 +41,7 @@ An integration server runs a great many short-lived items, and its source keeps 
 - **After each run, a live item of such a kind expires once its parent has expired or is a tombstone**, whoever tombstoned the parent and in whichever run. It leaves as any expired item does: marked as expired, not counted by the tombstone hold, and counted in what the run removed. An item under one that just left leaves in the same run.
 - **What keeps such an item is the same exemption, asked of the item itself**: it is linked, or sits in a job. A linked parent never expires, so its items stay with it. An item whose parent the mirror never held stays, because a parent need not be mirrored. That includes a parent that arrived past its keep time and was never written.
 - **A parent that comes back live brings no item back.** Each is live again only when its source hands it again. An adapter that hands an item once does not get it back.
-- **The parent is found by the key the kind declares**, as its keep time finds it, and never by a name.
+- **The parent is found by the key the kind declares**, as its keep time finds it, and never by a name. knobas stores it per item (`sync.item_leaves_with`, migration `0120`), so a run reads an item's record again only when the item or the declaration changed.
 
 ## Rejected
 
@@ -49,6 +49,7 @@ An integration server runs a great many short-lived items, and its source keeps 
 - **The adapter tombstoning its finished items.** It has no view of the mirror and none of the reader's keep times, and its tombstones count toward the hold, so a busy hour would hold its own sync.
 - **Leaving it to what the sync keeps.** An item the sync stops emitting is swept only on an exhaustive kind, and the sweep then counts toward the hold as well.
 - **Exempting a whole kind from the hold.** The hold guards against a credential the product now answers as an anonymous guest, and such an answer can empty any kind. Expiry removes by a finished instant and a keep time only, which a guest's answer cannot cause.
+  *Amended 2026-12-18 (#2855): an item that leaves with its parent is the exception. A run that tombstones too few parents for the hold to stop it takes their items along, uncounted. The hold still judges the parents first, and a run it stops expires nothing.*
 - **One keep time for every state**, which could not keep failures longer than successes. **A keep time per source only**, where a noisy scenario would decide for a quiet one.
 
 ## Where this differs from the mockup's README

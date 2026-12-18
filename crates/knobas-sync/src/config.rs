@@ -478,6 +478,16 @@ const FORGET_COUNTS: &str = r#"with paths as (
             where source_id = $1 for update skip locked) t
     where c.ctid = t.ctid"#;
 
+/// Drop what is stored of the parents one source's items leave with (#2855,
+/// migration `0120`). Only the rows nobody holds, for [`FORGET_COUNTS`]'
+/// reason: a run writes them in its transaction, for items it did not write
+/// itself too. What it skips is taken when that run settles
+/// ([`purge_items`]).
+const FORGET_PARENTS: &str = "delete from sync.item_leaves_with l
+    using (select entity_id from sync.item_leaves_with
+            where source_id = $1 for update skip locked) t
+    where l.entity_id = t.entity_id";
+
 /// Apply [`PURGE_ITEMS`] on its own, outside any transaction of the caller's.
 ///
 /// The scheduler's half of #127: `delete_source` purged already, but the run
@@ -490,6 +500,8 @@ pub async fn purge_items(pool: &PgPool, id: &str) -> Result<(), sqlx::Error> {
     sqlx::query(PURGE_ITEMS).bind(id).execute(pool).await?;
     // The counts a run in flight at the delete still held (#2828).
     sqlx::query(FORGET_COUNTS).bind(id).execute(pool).await?;
+    // And the parents it stored (#2855).
+    sqlx::query(FORGET_PARENTS).bind(id).execute(pool).await?;
     Ok(())
 }
 
@@ -553,6 +565,10 @@ pub async fn delete(pool: &PgPool, id: &str, purge_items: bool) -> Result<bool, 
     }
     // Its kept counts (#2828): no foreign key drops them with the row.
     sqlx::query(FORGET_COUNTS)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(FORGET_PARENTS)
         .bind(id)
         .execute(&mut *tx)
         .await?;

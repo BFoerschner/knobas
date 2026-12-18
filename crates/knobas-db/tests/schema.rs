@@ -1724,7 +1724,7 @@ async fn the_fill_steps_past_an_item_a_sync_holds() {
 
 /// The columns that hold an entity id and reach `knobas.entity` by no foreign
 /// key, spelled out: the catalog cannot tell an id from any other text.
-const UNKEYED_ENTITY_IDS: [&str; 18] = [
+const UNKEYED_ENTITY_IDS: [&str; 20] = [
     "knobas.activity.entity_id",
     "knobas.block.context_id",
     "knobas.block.entity_id",
@@ -1740,6 +1740,8 @@ const UNKEYED_ENTITY_IDS: [&str; 18] = [
     "knobas.worklog.entity_id",
     "knobas.write_queue.entity_id",
     "knobas.write_queue.link_to",
+    "sync.item_leaves_with.entity_id",
+    "sync.item_leaves_with.parent_id",
     "sync.saved_view_member.entity_id",
     "sync.similar_text_counted.entity_id",
     "sync.similar_text_top.other_id",
