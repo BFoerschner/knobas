@@ -1300,7 +1300,7 @@ impl Searcher {
     /// ([`sql::fetch_matched_by_a_letter`]), as the planner chooses for a
     /// browse. A single character reaches it from the Docs search, and from
     /// the launcher only where no name holds it, it is a finished word, or an
-    /// author is asked with it ([`Self::rows_by_name`]).
+    /// author or a ticket key is asked with it ([`Self::rows_by_name`]).
     async fn rows_of(
         &self,
         built: sql::SearchSql,
