@@ -1133,7 +1133,11 @@ mod tests {
         use knobas_source::page::{Beside, KeyPart};
         let beside = || {
             let mut descriptor = handing();
-            descriptor.payload_paths[0].opens_at.as_mut().unwrap().beside = vec![Beside {
+            descriptor.payload_paths[0]
+                .opens_at
+                .as_mut()
+                .unwrap()
+                .beside = vec![Beside {
                 kind: "channel".into(),
                 key: vec![KeyPart::At(vec![knobas_source::PayloadPath::of(["on"])])],
             }];

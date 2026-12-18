@@ -262,7 +262,10 @@ async fn a_container_is_found_in_the_launcher_with_the_path_that_tells_it_apart(
         vec![(CONTAINER.to_owned(), Some(CONTAINER_PATH.to_owned()))],
         "the container is found, with the path it sits at, and nothing else of its name"
     );
-    let ids: Vec<&str> = assets.iter().map(|hit| hit.row.entity_id.as_str()).collect();
+    let ids: Vec<&str> = assets
+        .iter()
+        .map(|hit| hit.row.entity_id.as_str())
+        .collect();
     assert_eq!(
         ids,
         [CONTAINER, "asset:knobas-teamcity-agent"],

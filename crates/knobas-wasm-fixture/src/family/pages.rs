@@ -630,19 +630,24 @@ pub(crate) const HANDED: &str = "handed";
 /// config says `"draw_handed": true` (#3066): what a test reads a read's
 /// handed items from.
 #[cfg(since_1_20)]
-pub(crate) fn read_handed(fixture: &Fixture, mut view: SourceView, items: &[PageRecord]) -> SourceView {
+pub(crate) fn read_handed(
+    fixture: &Fixture,
+    mut view: SourceView,
+    items: &[PageRecord],
+) -> SourceView {
     if fixture.draw_handed {
         let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
-        view.sections.push(knobas_adapter_sdk::spi::view::ViewSection {
-            id: HANDED.into(),
-            title: "Handed".into(),
-            count: None,
-            deferred: false,
-            blocks: vec![knobas_adapter_sdk::spi::view::Block::Text {
-                text: ids.join("\n"),
-                markdown: false,
-            }],
-        });
+        view.sections
+            .push(knobas_adapter_sdk::spi::view::ViewSection {
+                id: HANDED.into(),
+                title: "Handed".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![knobas_adapter_sdk::spi::view::Block::Text {
+                    text: ids.join("\n"),
+                    markdown: false,
+                }],
+            });
     }
     view
 }

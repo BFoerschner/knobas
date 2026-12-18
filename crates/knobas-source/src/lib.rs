@@ -3880,7 +3880,11 @@ pub(crate) mod tests {
         assert_eq!(serde_json::to_value(&back).unwrap(), wire);
         let mut older = wire;
         older.as_object_mut().unwrap().remove("searchable");
-        assert!(serde_json::from_value::<KindInfo>(older).unwrap().searchable);
+        assert!(
+            serde_json::from_value::<KindInfo>(older)
+                .unwrap()
+                .searchable
+        );
     }
 
     /// The descriptor is what the UI reads, so it has to survive the IPC hop

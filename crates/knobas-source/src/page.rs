@@ -472,8 +472,7 @@ fn check_beside(
         let mut read = false;
         for part in &item.key {
             if let KeyPart::At(candidates) = part {
-                if candidates.is_empty()
-                    || candidates.iter().any(|path| path.segments().is_empty())
+                if candidates.is_empty() || candidates.iter().any(|path| path.segments().is_empty())
                 {
                     return Err(format!(
                         "kind {kind:?} builds the key of the {other:?} beside its items from a \
@@ -888,7 +887,10 @@ mod tests {
             "reads nowhere",
         );
         refused(
-            beside("trace", vec![KeyPart::At(vec![PayloadPath::of(Vec::<String>::new())])]),
+            beside(
+                "trace",
+                vec![KeyPart::At(vec![PayloadPath::of(Vec::<String>::new())])],
+            ),
             "reads nowhere",
         );
     }

@@ -2809,7 +2809,12 @@ mod tests {
         let opens: OpensAt =
             serde_json::from_value(serde_json::json!({ "page": "p", "path": "x/{key}" })).unwrap();
         assert!(opens.beside.is_empty());
-        assert!(serde_json::to_value(&opens).unwrap().get("beside").is_none());
+        assert!(
+            serde_json::to_value(&opens)
+                .unwrap()
+                .get("beside")
+                .is_none()
+        );
     }
 
     fn jira_issue() -> serde_json::Value {
