@@ -269,6 +269,13 @@ impl Source for Fake {
                 }
                 None => {}
             }
+            // A form's *Save* stores its value: what the next one is compared
+            // against (#2966).
+            if let (Some(_), WriteOp::SourceAction { fields, .. }) = (op.values_as_read(), &op)
+                && let Some(speed) = fields.get("speed")
+            {
+                *self.file_at.lock().unwrap() = Some(speed.clone());
+            }
             self.written.lock().unwrap().push(op);
             let receipt = self.receipt.lock().unwrap().clone();
             return Ok(match receipt {
@@ -1771,6 +1778,114 @@ async fn a_queued_save_over_a_field_that_moved_is_held_and_sent_against_what_was
         serde_json::json!({ "speed": "30", "knobas:read": r#"{"speed":"40"}"# })
     );
     assert_eq!(h.delivered(), ["save_lane_settings: "]);
+}
+
+/// The lane's *Save* with its speed limit changed from `read` to `speed`,
+/// as the form queues it.
+fn save_speed(lane: &EntityRef, read: &str, speed: &str) -> WriteOp {
+    WriteOp::SourceAction {
+        entity: lane.to_string(),
+        id: "save_lane_settings".to_owned(),
+        fields: [
+            ("speed".to_owned(), speed.to_owned()),
+            (
+                knobas_source::READ_FIELD.to_owned(),
+                format!(r#"{{"speed":"{read}"}}"#),
+            ),
+            (
+                knobas_source::LABELS_FIELD.to_owned(),
+                r#"{"speed":"Speed limit"}"#.to_owned(),
+            ),
+        ]
+        .into(),
+    }
+}
+
+/// #2966: a second *Save* of a field, queued behind the reader's own first,
+/// is made against what the first stores. The form read 25 for both; the
+/// first stores 30, so the second says it read 30 and lands.
+#[tokio::test]
+async fn a_second_save_queued_behind_the_first_lands_once_the_first_has() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-a", "Feeder lane").await;
+    h.file_at("25");
+    let mut saves = Vec::new();
+    for speed in ["30", "35"] {
+        let op = save_speed(&lane, "25", speed);
+        saves.push(flusher::queue(&h.deps, &h.source, op).await.unwrap().id);
+    }
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+
+    assert_eq!(h.reload(saves[0]).await.state, WriteState::Sent);
+    let second = h.reload(saves[1]).await;
+    assert_eq!(second.state, WriteState::Sent, "{second:?}");
+    let handed = h.written.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        handed.values_as_read(),
+        Some([("speed".to_owned(), "30".to_owned())].into()),
+        "the adapter is told the first's value was read"
+    );
+}
+
+/// #2966: the first *Save* withdrawn, the second was made against a value
+/// the source never took, so it is held with both sides.
+#[tokio::test]
+async fn a_second_save_whose_first_was_discarded_is_held_with_both_sides() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-b", "Feeder lane").await;
+    h.file_at("25");
+    let first = flusher::queue(&h.deps, &h.source, save_speed(&lane, "25", "30"))
+        .await
+        .unwrap();
+    let second = flusher::queue(&h.deps, &h.source, save_speed(&lane, "25", "35"))
+        .await
+        .unwrap();
+    flusher::discard(&h.deps, first.id).await.unwrap().unwrap();
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+
+    let held = h.reload(second.id).await;
+    assert_eq!(held.state, WriteState::Held, "{held:?}");
+    assert_eq!(held.payload["SourceAction"]["fields"]["speed"], "35");
+    let theirs = held.held_snapshot.expect("the held side");
+    assert_eq!(theirs["text"], "Speed limit: 25");
+    assert!(h.delivered().is_empty());
+}
+
+/// #2966: a change the mirror sees to the record doesn't hold a *Save* whose
+/// adapter compares the values as read.
+#[tokio::test]
+async fn a_declared_save_is_sent_though_the_mirrored_record_changed() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-c", "Feeder lane").await;
+    h.file_at("25");
+    let save = flusher::queue(&h.deps, &h.source, save_speed(&lane, "25", "30"))
+        .await
+        .unwrap();
+    h.mirror("lane-2966-c", "Feeder lane, resurfaced").await;
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+    let sent = h.reload(save.id).await;
+    assert_eq!(sent.state, WriteState::Sent, "{sent:?}");
+}
+
+/// #2966: a *Save* the source held as moved, sent again with *Send mine
+/// anyway* after the mirror caught up with the source's change, is sent: the
+/// reader already agreed to overwrite it.
+#[tokio::test]
+async fn a_declared_save_sent_anyway_is_not_held_again_by_the_mirror_catching_up() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-d", "Feeder lane").await;
+    h.file_at("35");
+    let save = flusher::submit(&h.deps, &h.source, save_speed(&lane, "25", "30"))
+        .await
+        .unwrap();
+    assert_eq!(h.reload(save.id).await.state, WriteState::Held);
+    h.mirror("lane-2966-d", "Feeder lane at 35").await;
+    flusher::apply_anyway(&h.deps, save.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let sent = h.reload(save.id).await;
+    assert_eq!(sent.state, WriteState::Sent, "{sent:?}");
 }
 
 /// #2935: *Apply anyway* writes the source's `base` into a source action's
