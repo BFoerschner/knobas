@@ -30,7 +30,8 @@ pub enum ItemMarkScope {
         items: Vec<String>,
     },
     /// The unread items under some parents of a source: a rail row's, or a
-    /// group's, which is the rows under it. Only what its counts name.
+    /// group's, which is the rows under it. Only what its counts name, or
+    /// everything that can be read where they name nothing.
     Under {
         source_id: String,
         entities: Vec<String>,
@@ -150,7 +151,7 @@ pub async fn mark(
     for source_id in &sources {
         for paths in readable_of(pool, registry, source_id).await? {
             let tones = match scope {
-                ItemMarkScope::Under { of, .. } => of
+                ItemMarkScope::Under { of, .. } if !of.is_empty() => of
                     .iter()
                     .filter(|of| of.kind == paths.kind)
                     .map(|of| of.tone)
