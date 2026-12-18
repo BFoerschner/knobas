@@ -825,7 +825,7 @@ impl Searcher {
                     // holds its item's (migration `0122`). A word's first
                     // characters with one are ranked whole still: the names'
                     // index holds no author (ruling 11 of 2026-11-16).
-                    let authors = !filters.filters_by_author()
+                    let author_bounded = !filters.filters_by_author()
                         || (stored.authors
                             && !text.is_some_and(|typed| prefix_last && named_by_its_start(typed)));
                     let rows = self
@@ -835,7 +835,7 @@ impl Searcher {
                             prefix_last,
                             &filters,
                             query.limit,
-                            by_name && stored.whole() && authors,
+                            by_name && stored.whole() && author_bounded,
                         )
                         .await?;
                     match words {
@@ -1299,8 +1299,8 @@ impl Searcher {
     /// read whole for a single character
     /// ([`sql::fetch_matched_by_a_letter`]), as the planner chooses for a
     /// browse. A single character reaches it from the Docs search, and from
-    /// the launcher only where no name holds it or it is a finished word
-    /// ([`Self::rows_by_name`]).
+    /// the launcher only where no name holds it, it is a finished word, or an
+    /// author is asked with it ([`Self::rows_by_name`]).
     async fn rows_of(
         &self,
         built: sql::SearchSql,

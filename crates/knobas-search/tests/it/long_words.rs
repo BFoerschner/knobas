@@ -413,6 +413,12 @@ async fn an_author_is_counted_and_answered_as_a_source_is() {
             }
         }
     }
+    // Few rows hold it: the read that ranks every match, whatever the bound.
+    for titles in [false, true] {
+        let few = bounded(&pool, &both, "by:mara payout", titles, (24, 500), 200).await;
+        let every = ranked(&pool, &both, "by:mara payout", titles).await;
+        assert_eq!(said(&few), said(&every), "titles: {titles}");
+    }
     // A word's first characters with an author are ranked whole still.
     for word in ["p", "pa", "pay"] {
         let by = format!("by:mara {word}");

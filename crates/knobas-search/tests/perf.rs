@@ -28,9 +28,10 @@
 //! # Take it on a machine that is doing nothing else
 //!
 //! Every budget in this file is wall-clock. Load changes none of what
-//! [`the_match_set_is_not_joined_row_by_row`] and
-//! [`the_saved_lists_are_read_and_not_counted`] count, buffers and rows, and
-//! all of the rest. On a machine carrying another agent's
+//! [`the_match_set_is_not_joined_row_by_row`],
+//! [`the_saved_lists_are_read_and_not_counted`] and
+//! [`a_word_with_an_author_reads_what_a_word_in_a_source_reads`] count, buffers
+//! and rows, and all of the rest. On a machine carrying another agent's
 //! `just check` this file fails on cases that have never been near the budget:
 //! `browse, no text` was measured at 27 ms and at **429 ms** on the same tree
 //! within an hour of each other on 2026-09-08.

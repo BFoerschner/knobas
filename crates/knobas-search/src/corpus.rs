@@ -1226,8 +1226,8 @@ pub const LIVE_ITEM_MATCH: Corpus = Corpus {
 /// (`knobas_core::live_by_key!`) and no set built for the statement.
 ///
 /// **What it cannot answer.** It holds a row's kind, source and date and no
-/// more, as [`LIVE_ITEM_MATCH`] does: a query with `by:`, `name:`, `under:`,
-/// `reach:` or a ticket key is not asked of it.
+/// more, not the author [`LIVE_ITEM_MATCH`] has: a query with `by:`, `name:`,
+/// `under:`, `reach:` or a ticket key is not asked of it.
 pub const LIVE_ITEM_INITIAL: Corpus = Corpus {
     relation: "sync.item_initial sx",
     // The stored characters hold none.
@@ -1261,7 +1261,8 @@ pub(crate) const LIVE_ITEM_PICKED: Corpus = Corpus {
 
 /// [`LIVE_ITEM`] on a mirror whose every search copy holds its six columns
 /// (migration `0084`): the same rows, its match stage read off the copy alone
-/// ([`LIVE_ITEM_MATCH`]). What [`mirror`] hands out once the fill is done.
+/// ([`LIVE_ITEM_MATCH`]). What [`mirror`] hands out once every copy holds its
+/// author too (`0122`).
 pub const LIVE_ITEM_FILLED: Corpus = Corpus {
     matched: Some(&LIVE_ITEM_MATCH),
     ..LIVE_ITEM
@@ -1282,14 +1283,15 @@ const LIVE_ITEM_MATCH_UNAUTHORED: Corpus = Corpus {
 };
 
 /// The mirror as a search reads it on this database now: [`LIVE_ITEM_FILLED`]
-/// where every row of `sync.item_search` holds its six columns, and
-/// [`LIVE_ITEM`], the read before `0084`, while one written before that
-/// migration is still unfilled (bring-up fills them in the background,
+/// where every row of `sync.item_search` holds its six columns and its author,
+/// [`LIVE_ITEM_FILLED_UNAUTHORED`] while the authors are still to fill, and
+/// [`LIVE_ITEM`], the read before `0084`, while a row written before that
+/// migration is still unfilled (bring-up fills both in the background,
 /// `knobas_core::item_search::fill`).
 ///
 /// One probe of `item_search_unfilled_idx`, which holds the unfilled rows
-/// and so, on a filled mirror, nothing. **A row never goes back**: the
-/// triggers write the six columns with every copy they write, so a mirror
+/// and so, on a filled mirror, nothing, and one of the authors' mark. **A row
+/// never goes back**: the triggers write all seven with every copy they write, so a mirror
 /// found filled stays filled, and a statement built on this answer reads a
 /// mirror at least as filled as the one asked.
 ///
