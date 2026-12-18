@@ -987,6 +987,125 @@ async fn a_word_with_an_author_reads_what_a_word_in_a_source_reads() {
     );
 }
 
+/// The paths Jira declares a ticket's fields at and Confluence a page's space,
+/// for each of the seed's three sources, which spread both kinds.
+fn declared() -> Vec<knobas_source::SourceDescriptor> {
+    let jira = knobas_source_jira::descriptor_template();
+    let mut paths = jira.payload_paths.clone();
+    paths.extend(knobas_source_confluence::descriptor_template().payload_paths);
+    ["jira", "gitea", "teamcity"]
+        .map(|adapter| knobas_source::SourceDescriptor {
+            adapter_kind: adapter.to_owned(),
+            payload_paths: paths.clone(),
+            ..jira.clone()
+        })
+        .to_vec()
+}
+
+/// A word with a ticket key, and a Docs search in one space, are matched in the
+/// search copy (#3110).
+///
+/// Until then each row that held the word cost its row of `sync.item` and of
+/// `knobas.entity`, and a rare word read the whole copy through its key: 67,182
+/// buffers for `status:open payout`, 353,954 with a word every row holds and
+/// 27,982 with one a hundred do. Two buffers a row of the word and 3,000 beside
+/// them leave room for the word's own rows and for the stored values of the
+/// key, read once; past 20,000 something is read for each row again.
+///
+/// The fixture is one of its own: these declarations would change what every
+/// other test of this file reads.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe a match to show"]
+async fn a_word_with_a_key_is_matched_in_the_search_copy() {
+    let pool = knobas_db::test_util::scratch_database("perf_keys")
+        .await
+        .pool(5)
+        .await
+        .expect("a pool on the scratch database");
+    testing::seed_sources(&pool).await.unwrap();
+    // Declared first, so each row is written with its stored values, as a sync
+    // writes it.
+    Searcher::declaring(pool.clone(), declared()).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone()).with_payload_paths(declared());
+    let mut over = Vec::new();
+
+    for word in ["ledger", "payout", "settlement", "tombstone"] {
+        let matches = testing::match_count(&pool, word).await.unwrap();
+        let most = (2 * matches + 3_000).min(20_000);
+        for key in ["status:open", "project:PAY", "-status:done"] {
+            let raw = format!("{key} {word}");
+            searcher.search(q(&raw)).await.unwrap();
+            let before = touched(&one).await;
+            let found = searcher.search(q(&raw)).await.unwrap();
+            let buffers = touched(&one).await - before;
+            println!(
+                "{raw:<28} {buffers:>7} buffers of {most:>6}, {} rows",
+                found.total
+            );
+            assert!(found.total > 0, "{raw} found nothing: the fixture moved");
+            if buffers > most {
+                over.push(format!("{raw}: {buffers} buffers, {most} allowed"));
+            }
+        }
+    }
+    // `payout`, `settlement` and `tombstone` are in tickets alone; `w101` is a
+    // filler word pages hold.
+    for word in ["ledger", "w101", "payout", "settlement", "tombstone"] {
+        let mut read = Vec::new();
+        for space in [None, Some(("jira", "PAY"))] {
+            searcher.page_search(word, space, 50).await.unwrap();
+            let before = touched(&one).await;
+            let found = searcher
+                .page_search(word, space, 50)
+                .await
+                .unwrap()
+                .unwrap();
+            read.push(touched(&one).await - before);
+            assert_eq!(
+                found.total > 0,
+                matches!(word, "ledger" | "w101"),
+                "{word} in {space:?}: the fixture moved"
+            );
+        }
+        println!(
+            "docs {word:<23} {:>7} in one space, {} in all",
+            read[1], read[0]
+        );
+        if read[1] > read[0] + 3_000 {
+            over.push(format!(
+                "docs {word}: {} in one space, {} in all",
+                read[1], read[0]
+            ));
+        }
+    }
+    assert!(over.is_empty(), "read past what the copy holds: {over:#?}");
+}
+
+/// A key no source declares opens no row (#3110): `status:` over a mirror whose
+/// declarations were never stored read every row of the word in `sync.item`, to
+/// find no path to read there.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe a match to show"]
+async fn an_undeclared_key_opens_no_row() {
+    let pool = pool().await;
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    searcher.search(q("status:open payout")).await.unwrap();
+    let before = touched(&one).await;
+    let found = searcher.search(q("status:open payout")).await.unwrap();
+    let buffers = touched(&one).await - before;
+    println!("status:open payout, undeclared: {buffers} buffers");
+    assert_eq!(found.total, 0, "nothing declares where a status is");
+    assert!(
+        buffers < 13_000,
+        "{buffers} buffers for a key nobody declares"
+    );
+}
+
 /// How many repositories [`under_is_under_the_same_budget_beside_a_hundred_thousand_items`]
 /// spreads the Gitea pull requests across.
 ///
