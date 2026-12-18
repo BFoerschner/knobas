@@ -166,6 +166,11 @@ function splitTop(text: string, sep: RegExp): string[] {
   return parts;
 }
 
+/** The values a declaration lists, a `calc(…)` whole and `!important` dropped. */
+function valueParts(value: string): string[] {
+  return splitTop(value.replace(/\s*!\s*important$/i, ""), /\s/).filter((part) => part !== "");
+}
+
 /** A selector's compounds, combinators dropped. */
 function compounds(selector: string): string[] {
   return splitTop(selector.replace(/\s*([>+~])\s*/g, " "), /\s/).filter((part) => part !== "");
@@ -248,9 +253,9 @@ function fieldSizing(decls: [string, string][]): string[] {
   const zero = (v: string | undefined) => v === undefined || /^0(px)?$/.test(v);
   return decls.flatMap(([prop, value]) => {
     if (/^(?:min-)?height$/.test(prop)) return value.startsWith("var(--control-h") ? [] : [`${prop}: ${value}`];
-    if (/^padding-(?:top|bottom|block(?:-start|-end)?)$/.test(prop)) return zero(value.split(/\s+/)[0]) ? [] : [`${prop}: ${value}`];
+    if (/^padding-(?:top|bottom|block(?:-start|-end)?)$/.test(prop)) return valueParts(value).every(zero) ? [] : [`${prop}: ${value}`];
     if (prop === "padding") {
-      const parts = value.split(/\s+/);
+      const parts = valueParts(value);
       return zero(parts[0]) && zero(parts[2] ?? parts[0]) ? [] : [`${prop}: ${value}`];
     }
     return [];
@@ -922,6 +927,9 @@ test("(f) a field in a row of buttons sized by padding or a literal height fails
     ".tf-acts input { min-height: 30px; }",
     ".tf-dl-head .tf-fsearch { padding: 6px 9px; }",
     ".tf-trail select { padding-top: 3px; }",
+    ".tf-acts select { padding-block: 0 4px; }",
+    ".tf-acts select { padding-block: 4px 0; }",
+    ".tf-acts select { padding-block: 0 calc(1px + 2px); }",
   ]) {
     const failures = planted({ "lib/tf/css/view.css": css });
     expect(failures, css).toHaveLength(1);
@@ -937,6 +945,11 @@ test("(f) a field in a row of buttons sized by padding or a literal height fails
         ".tf-formgrid input { padding: 5px 8px; }",
         ".tf-fsearch.tf-wide { padding-left: 4px; max-width: none; }",
         ".tf-acts select { height: var(--control-h); }",
+        ".tf-acts select { padding-block: 0; }",
+        ".tf-acts select { padding-block: 0 0px; }",
+        ".tf-acts select { padding-block: 0 !important; }",
+        ".tf-acts select { padding: 0 8px !important; }",
+        ".tf-acts select { padding: 0 calc(4px + 2px); }",
       ].join("\n"),
     }),
   ).toEqual([]);
