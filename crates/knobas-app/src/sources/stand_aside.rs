@@ -73,9 +73,11 @@ fn start_again(
     });
 }
 
-/// Stop the run of `source_id` that `write`'s ask for the lock waits behind,
+/// Stop the run of `source_id` once somebody waits for the lock it holds,
 /// where it may stand aside ([`Scheduler::stand_aside`]); answers whether it
-/// did, once that is done or [`ASIDE_PATIENCE`] is over. It looks for all of
+/// did, once that is done or [`ASIDE_PATIENCE`] is over. Who waits is not
+/// asked: but for a count ahead of a run, it is this write or another one,
+/// and the run is in the way of both. It looks for all of
 /// that time, since a run can take the lock at any moment before the write
 /// asks for it (#3075), and asks the database only while such a run is in
 /// flight.

@@ -1226,6 +1226,17 @@ fn saving(f: &Arc<Fixture>) -> tokio::task::JoinHandle<knobas_app::sources::crud
     tokio::spawn(async move { retitled(&f).await })
 }
 
+/// A *Save* whose read-back is held before it asks for the run lock: its
+/// work has begun.
+async fn a_held_save(
+    f: &Arc<Fixture>,
+) -> tokio::task::JoinHandle<knobas_app::sources::crud::DirectReply> {
+    f.hold_the_next_read_back();
+    let save = saving(f);
+    f.read_back_is_held().await;
+    save
+}
+
 /// Room for a stop, which comes within milliseconds of the wait it is for.
 async fn room_for_a_stop() {
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1277,9 +1288,7 @@ async fn a_run_that_starts_after_a_read_back_began_is_stopped_for_it() {
 async fn a_run_that_starts_after_a_direct_write_landed_is_stopped_and_started_again() {
     let f = Arc::new(fixture("aside_direct_later_run").await);
     mirrored(&f).await;
-    f.hold_the_next_read_back();
-    let save = saving(&f);
-    f.read_back_is_held().await;
+    let save = a_held_save(&f).await;
     f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
         .await;
     let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
@@ -1333,9 +1342,7 @@ async fn a_second_direct_write_stops_the_run_the_first_started_again() {
     })
     .await;
     // The second begins now, and is held before it asks for the lock.
-    f.hold_the_next_read_back();
-    let second = saving(&f);
-    f.read_back_is_held().await;
+    let second = a_held_save(&f).await;
 
     f.remote.read_door.add_permits(1);
     tokio::time::timeout(PATIENCE, first)
@@ -1453,11 +1460,9 @@ async fn a_wait_for_another_sources_lock_stops_no_run() {
         lock_awaited(&f.state.pool)
     })
     .await;
-    f.hold_the_next_read_back();
-    let save = saving(&f);
-    f.read_back_is_held().await;
     f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
         .await;
+    let save = a_held_save(&f).await;
     room_for_a_stop().await;
     assert_eq!(
         stood_aside(&f.state.pool, SOURCE).await,
@@ -1495,9 +1500,7 @@ async fn a_wait_for_another_sources_lock_stops_no_run() {
 async fn a_run_that_begins_past_the_writes_patience_is_not_stopped() {
     let f = Arc::new(fixture("aside_past_patience").await);
     mirrored(&f).await;
-    f.hold_the_next_read_back();
-    let save = saving(&f);
-    f.read_back_is_held().await;
+    let save = a_held_save(&f).await;
     tokio::time::sleep(Duration::from_millis(3_200)).await;
     f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
         .await;
@@ -1537,9 +1540,7 @@ async fn not_stopped_for(
 async fn a_run_a_person_pressed_after_the_write_began_is_not_stopped() {
     let f = Arc::new(fixture("aside_pressed_later").await);
     mirrored(&f).await;
-    f.hold_the_next_read_back();
-    let save = saving(&f);
-    f.read_back_is_held().await;
+    let save = a_held_save(&f).await;
     f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Manual)
         .await;
     not_stopped_for(&f, save).await;
@@ -1550,9 +1551,7 @@ async fn a_run_a_person_pressed_after_the_write_began_is_not_stopped() {
 async fn a_run_a_person_joined_after_the_write_began_is_not_stopped() {
     let f = Arc::new(fixture("aside_joined_later").await);
     mirrored(&f).await;
-    f.hold_the_next_read_back();
-    let save = saving(&f);
-    f.read_back_is_held().await;
+    let save = a_held_save(&f).await;
     f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
         .await;
     let before = runs(&f.state.pool).await.len();
@@ -1585,9 +1584,7 @@ async fn the_look_for_a_run_costs_no_query_while_none_is_in_flight() {
         .await
         .unwrap()
     };
-    f.hold_the_next_read_back();
-    let save = saving(&f);
-    f.read_back_is_held().await;
+    let save = a_held_save(&f).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!asked().await, "asked with no run in flight");
 
@@ -1607,10 +1604,10 @@ async fn the_look_for_a_run_costs_no_query_while_none_is_in_flight() {
 }
 
 /// A run that may not stand aside for its source's sake (here: no position is
-/// stored, so it owes a full sync) is asked about once: the refusal takes its
-/// leave away, and the look goes back to costing nothing.
+/// stored, so it owes a full sync) loses its leave as the write's wait is
+/// first refused, so the look asks the database nothing more about it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_of_a_source_with_no_position_is_asked_about_once() {
+async fn a_run_refused_for_its_sources_sake_loses_its_leave() {
     let f = Arc::new(fixture("aside_no_position").await);
     mirrored(&f).await;
     sqlx::query("update knobas.source_config set cursor = null where id = $1")
@@ -1618,11 +1615,9 @@ async fn a_run_of_a_source_with_no_position_is_asked_about_once() {
         .execute(&f.state.pool)
         .await
         .unwrap();
-    f.hold_the_next_read_back();
-    let save = saving(&f);
-    f.read_back_is_held().await;
     f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
         .await;
+    let save = a_held_save(&f).await;
     assert!(f.state.scheduler.may_stand_aside(SOURCE).await);
     f.let_the_read_back_on();
     until("the run lost its leave", || async {
