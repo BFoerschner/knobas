@@ -2,20 +2,23 @@
 //! ADR-0063, `knobas_core::run_read`): the set the shell holds, the marks by
 //! scope, the mark opening a run writes, and the counts by bubble the top
 //! bar, the rail and the rows draw, with the instants green counts from
-//! (#2568).
+//! (#2568). At its foot, the marks an adapter page's items carry (#3020,
+//! ADR-0073, `crate::sources::item_read`).
 
 use super::*;
 
 pub use knobas_core::run_read::{MarkScope, RunCounts, RunMarks, SeenMove};
 
-/// The activity line a mark writes: one per press, so the Inbox and the top
+/// The activity line a mark on `marked`, the `what` (`runs`, or an adapter
+/// page's `items`), writes: one per press, so the Inbox and the top
 /// bar re-read on its `activity:new`, and the log says what happened.
 async fn record_mark(
     pool: &PgPool,
     verb: &str,
-    runs: &[String],
+    what: &str,
+    marked: &[String],
 ) -> Result<knobas_core::activity::ActivityRow, IpcError> {
-    let entity = match runs {
+    let entity = match marked {
         [one] => EntityRef::parse(one).ok(),
         _ => None,
     };
@@ -24,7 +27,7 @@ async fn record_mark(
         "user",
         verb,
         entity.as_ref(),
-        serde_json::json!({ "runs": runs.len() }),
+        serde_json::json!({ what: marked.len() }),
     )
     .await
     .map_err(IpcError::internal)
@@ -72,7 +75,7 @@ pub async fn mark_runs_read_inner(
     let line = if ids.is_empty() {
         None
     } else {
-        Some(record_mark(pool, "marked read", &ids).await?)
+        Some(record_mark(pool, "marked read", "runs", &ids).await?)
     };
     Ok((written, line))
 }
@@ -120,7 +123,7 @@ pub async fn mark_run_opened_inner(
     let declarations = declared_paths(pool, registry).await?;
     let wrote = knobas_core::run_read::mark_opened(pool, &declarations, run).await?;
     let line = if wrote && OPENING_WRITES_A_LINE {
-        Some(record_mark(pool, "opened", &[run.to_owned()]).await?)
+        Some(record_mark(pool, "opened", "runs", &[run.to_owned()]).await?)
     } else {
         None
     };
@@ -164,7 +167,7 @@ pub async fn mark_runs_unread_inner(
     let line = if gone.is_empty() {
         None
     } else {
-        Some(record_mark(pool, "marked unread", &gone).await?)
+        Some(record_mark(pool, "marked unread", "runs", &gone).await?)
     };
     Ok((gone, line))
 }
@@ -322,27 +325,6 @@ pub fn leave_builds_at_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 
 use crate::sources::item_read::{self, ItemMarkScope, ItemMarks};
 
-/// The activity line a mark on an adapter's items writes: one a press.
-async fn record_item_mark(
-    pool: &PgPool,
-    verb: &str,
-    items: &[String],
-) -> Result<knobas_core::activity::ActivityRow, IpcError> {
-    let entity = match items {
-        [one] => EntityRef::parse(one).ok(),
-        _ => None,
-    };
-    knobas_core::activity::record(
-        pool,
-        "user",
-        verb,
-        entity.as_ref(),
-        serde_json::json!({ "items": items.len() }),
-    )
-    .await
-    .map_err(IpcError::internal)
-}
-
 /// [`mark_items_read`] without the app handle: the write and its line.
 ///
 /// # Errors
@@ -359,7 +341,7 @@ pub async fn mark_items_read_inner(
     let line = if written.items.is_empty() {
         None
     } else {
-        Some(record_item_mark(pool, "marked read", &written.items).await?)
+        Some(record_mark(pool, "marked read", "items", &written.items).await?)
     };
     Ok((written, line))
 }
@@ -404,7 +386,7 @@ pub async fn mark_items_unread_inner(
     let line = if gone.is_empty() {
         None
     } else {
-        Some(record_item_mark(pool, "marked unread", &gone).await?)
+        Some(record_mark(pool, "marked unread", "items", &gone).await?)
     };
     Ok((gone, line))
 }

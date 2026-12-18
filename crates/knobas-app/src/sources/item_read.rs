@@ -3,9 +3,10 @@
 //! list narrowed to the unread ones. The marks themselves and what an item
 //! is unread by are the engine's ([`knobas_sync::item_read`]).
 //!
-//! Every number and every list here is the mirror's. The source is neither
-//! asked nor told: a count that led the mirror would be one the reader could
-//! neither open nor clear.
+//! Every number here is the mirror's: a count that led it would be one the
+//! reader could neither open nor clear. A narrowed list is the mirror's too,
+//! each row as the source answered it where it did. No source is told of a
+//! mark.
 
 use std::collections::HashSet;
 
@@ -137,7 +138,13 @@ pub async fn mark(
         ItemMarkScope::Items { source_id, .. }
         | ItemMarkScope::Under { source_id, .. }
         | ItemMarkScope::Source { source_id } => vec![source_id.clone()],
-        ItemMarkScope::Page { page } => super::crud::fillers(pool, registry, page).await?,
+        // The enabled ones, whose items the page and its nav entry show.
+        ItemMarkScope::Page { page } => super::crud::installed_pages(pool, registry)
+            .await?
+            .into_iter()
+            .filter(|one| one.role == *page)
+            .flat_map(|one| one.sources.into_iter().map(|source| source.id))
+            .collect(),
     };
     let mut kinds = Vec::new();
     for source_id in &sources {
@@ -226,11 +233,13 @@ pub async fn stand(
             tones: &paths.unread,
             of: Of::Items(items),
         };
-        let mut unread = knobas_sync::item_read::unread_ids(pool, &ask).await?;
+        let (mut unread, mut read) = tokio::try_join!(
+            knobas_sync::item_read::unread_ids(pool, &ask),
+            knobas_sync::item_read::read_ids(pool, &ask)
+        )?;
         stand.unread.append(&mut unread);
+        stand.read.append(&mut read);
     }
-    stand.read = knobas_sync::item_read::marked(pool, source_id, items).await?;
-    stand.read.retain(|item| !stand.unread.contains(item));
     Ok(stand)
 }
 
@@ -393,7 +402,9 @@ pub(crate) async fn records(
 /// means: each table whose rows name items holds the rows `drawn` has of it,
 /// from the mirror, each as the source answered it where it did, and no row
 /// whose item is read. So an unread item the source did not send first is
-/// listed, and one it sent that was read is not. `drawn` is `None` where the
+/// listed, and one it sent that was read is not. The parents of `list` bound
+/// what `drawn` was drawn from; the rows the source answers are those of the
+/// address already. `drawn` is `None` where the
 /// adapter draws nothing from the mirror.
 pub(crate) async fn narrow(
     pool: &PgPool,
@@ -421,35 +432,31 @@ pub(crate) async fn narrow(
         .await?
         .into_iter()
         .collect();
-    for section in &mut answer.sections {
-        for block in &mut section.blocks {
-            block.each_block_mut(&mut |block| {
-                let Block::Table {
-                    id,
-                    rows,
-                    older,
-                    total,
-                    ..
-                } = block
-                else {
-                    return;
-                };
-                let mirrored = drawn.iter().flat_map(SourceView::every_block);
-                let mirrored = mirrored
-                    .filter_map(table)
-                    .find(|(other, _)| *other == id.as_str())
-                    .map(|(_, rows)| rows);
-                if !names_items(rows) && !mirrored.is_some_and(names_items) {
-                    return;
-                }
-                let answered = std::mem::take(rows);
-                *rows = unread_rows(answered, mirrored, &unread);
-                // Past the mirror no item has a mark, nor a number of them.
-                *older = None;
-                *total = None;
-            });
+    answer.each_block_mut(|block| {
+        let Block::Table {
+            id,
+            rows,
+            older,
+            total,
+            ..
+        } = block
+        else {
+            return;
+        };
+        let mirrored = drawn.iter().flat_map(SourceView::every_block);
+        let mirrored = mirrored
+            .filter_map(table)
+            .find(|(other, _)| *other == id.as_str())
+            .map(|(_, rows)| rows);
+        if !names_items(rows) && !mirrored.is_some_and(names_items) {
+            return;
         }
-    }
+        let answered = std::mem::take(rows);
+        *rows = unread_rows(answered, mirrored, &unread);
+        // Past the mirror no item has a mark, nor a number of them.
+        *older = None;
+        *total = None;
+    });
     Ok(answer)
 }
 

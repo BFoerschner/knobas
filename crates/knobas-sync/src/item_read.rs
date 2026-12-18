@@ -20,8 +20,8 @@
 //!   10.6(c)) and holds no mark until then, so a press during it answers at
 //!   once.
 //! - **A count** ([`unread_counts`]) is a kind's kept count less the marks of
-//!   the same values. No read here that a page or the nav draws from reads a
-//!   payload, save the records a list is drawn of ([`newest_unread`]).
+//!   the same values. It reads no payload and no item, but once where a kind was
+//!   never read, or by other paths.
 
 use chrono::{DateTime, Utc};
 use knobas_source::{KindPaths, Tone};
@@ -38,7 +38,8 @@ pub struct Readable {
     /// The paths its count is grouped by ([`kind_count::paths_of`]); the
     /// first [`states`](Self::states) are its state candidates'.
     by: Vec<Vec<String>>,
-    states: usize,
+    /// Each state candidate's words, none for an open one, which takes any.
+    states: Vec<Vec<String>>,
     /// Where its finished instant is, the first that reads.
     finished: Vec<Vec<String>>,
 }
@@ -50,7 +51,7 @@ impl Readable {
     pub fn of(paths: &KindPaths) -> Option<Self> {
         (!paths.unread.is_empty() && !paths.state.is_empty()).then(|| Self {
             by: kind_count::paths_of(Some(paths)),
-            states: paths.state.len(),
+            states: paths.state.iter().map(words).collect(),
             finished: paths
                 .expiry
                 .iter()
@@ -60,20 +61,42 @@ impl Readable {
         })
     }
 
-    /// Its rows read from the mirror, as `sync.item_readable` holds them:
+    /// Its rows read from the mirror, the state as its chip's candidate holds
+    /// it, as `sync.item_readable` holds them:
     /// `$1` the kind, `$2` the source, then [`Self::paths`], then with
     /// `by_ids` the ids.
     fn from_mirror(&self, by_ids: bool) -> String {
         let path = |n: usize| format!("${}::text[]", n + 3);
-        let state = (0..self.states)
-            .map(|n| {
-                let at = path(n);
-                format!(
-                    "case jsonb_typeof(i.payload #> {at}) \
-                       when 'string' then nullif(btrim(i.payload #>> {at}), '') \
-                       when 'boolean' then i.payload #>> {at} end"
-                )
+        let held = |n: usize| {
+            let at = path(n);
+            format!(
+                "case jsonb_typeof(i.payload #> {at}) \
+                   when 'string' then nullif(btrim(i.payload #>> {at}), '') \
+                   when 'boolean' then i.payload #>> {at} end"
+            )
+        };
+        // The first candidate that holds one of its words, as the chip reads
+        // it. A record no candidate reads is kept as all of them hold it.
+        let words_from = self.by.len() + self.finished.len();
+        let state = self
+            .states
+            .iter()
+            .enumerate()
+            .map(|(n, words)| {
+                let (held, words_at) = (held(n), path(words_from + n));
+                if words.is_empty() {
+                    format!("case when cardinality({words_at}) = 0 then {held} end")
+                } else {
+                    format!("case when {held} = any({words_at}) then {held} end")
+                }
             })
+            .chain([format!(
+                "concat_ws(chr(31), {})",
+                (0..self.states.len())
+                    .map(held)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )])
             .collect::<Vec<_>>()
             .join(", ");
         let finished = (0..self.finished.len())
@@ -93,7 +116,7 @@ impl Readable {
         };
         format!(
             "select i.entity_id, i.source_id, i.kind, \
-                    concat_ws(chr(31), {state}) as state, \
+                    coalesce({state}) as state, \
                     coalesce({finished}) as finished, \
                     {} as vals \
                from sync.item i \
@@ -105,13 +128,25 @@ impl Readable {
 
     /// The paths [`Self::from_mirror`] binds, in order.
     fn paths(&self) -> impl Iterator<Item = &Vec<String>> {
-        self.by.iter().chain(&self.finished)
+        self.by.iter().chain(&self.finished).chain(&self.states)
     }
 
     /// The first parameter after [`Self::paths`].
     fn params(&self) -> usize {
-        3 + self.by.len() + self.finished.len()
+        3 + self.by.len() + self.finished.len() + self.states.len()
     }
+}
+
+/// The words `candidate`'s map names, as text; none for an open one.
+fn words(candidate: &knobas_source::StatePath) -> Vec<String> {
+    if candidate.open {
+        return Vec::new();
+    }
+    let words = candidate.values.iter().map(|entry| match &entry.value {
+        serde_json::Value::String(word) => word.trim().to_owned(),
+        other => other.to_string(),
+    });
+    words.collect()
 }
 
 /// How each of `paths`' kinds whose items can be read is read, by kind.
@@ -134,6 +169,16 @@ async fn lock(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Erro
     Ok(())
 }
 
+/// [`lock`] if no one holds it, and whether it was taken.
+async fn try_lock(conn: &mut PgConnection, source_id: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "select pg_try_advisory_xact_lock(hashtext('knobas.item_read'), hashtext($1))",
+    )
+    .bind(source_id)
+    .fetch_one(conn)
+    .await
+}
+
 /// The kinds of `source_id` whose items are kept, each with how.
 async fn kept(
     conn: &mut PgConnection,
@@ -148,6 +193,37 @@ async fn kept(
         .into_iter()
         .filter_map(|(kind, declared)| Some((kind, serde_json::from_value(declared).ok()?)))
         .collect())
+}
+
+/// Read `kind`'s live items, only `ids` where given, into
+/// `sync.item_readable`; a row that holds the same already is not written.
+async fn keep(
+    conn: &mut PgConnection,
+    source_id: &str,
+    kind: &str,
+    readable: &Readable,
+    ids: Option<&[String]>,
+) -> Result<(), sqlx::Error> {
+    let sql = format!(
+        "insert into sync.item_readable (entity_id, source_id, kind, state, finished, vals) {} \
+         on conflict (entity_id) do update \
+            set source_id = excluded.source_id, kind = excluded.kind, state = excluded.state, \
+                finished = excluded.finished, vals = excluded.vals \
+          where (item_readable.kind, item_readable.state, item_readable.finished, item_readable.vals) \
+             is distinct from (excluded.kind, excluded.state, excluded.finished, excluded.vals)",
+        readable.from_mirror(ids.is_some())
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(kind)
+        .bind(source_id);
+    for path in readable.paths() {
+        query = query.bind(path);
+    }
+    if let Some(ids) = ids {
+        query = query.bind(ids);
+    }
+    query.execute(conn).await?;
+    Ok(())
 }
 
 /// Read every item of `kind` once into `sync.item_readable`, in place of the
@@ -174,20 +250,7 @@ async fn fill(
         .bind(kind)
         .execute(&mut *conn)
         .await?;
-    let sql = format!(
-        "insert into sync.item_readable (entity_id, source_id, kind, state, finished, vals) {} \
-         on conflict (entity_id) do update \
-            set source_id = excluded.source_id, kind = excluded.kind, state = excluded.state, \
-                finished = excluded.finished, vals = excluded.vals",
-        readable.from_mirror(false)
-    );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(kind)
-        .bind(source_id);
-    for path in readable.paths() {
-        query = query.bind(path);
-    }
-    query.execute(&mut *conn).await?;
+    keep(&mut *conn, source_id, kind, readable, None).await?;
     sqlx::query(
         "insert into sync.item_readable_paths (source_id, kind, declared) values ($1, $2, $3)
          on conflict (source_id, kind) do update set declared = excluded.declared",
@@ -297,22 +360,7 @@ pub(crate) async fn moved(
         return Ok(());
     }
     for (kind, readable) in &kinds {
-        let sql = format!(
-            "insert into sync.item_readable (entity_id, source_id, kind, state, finished, vals) {} \
-             on conflict (entity_id) do update \
-                set source_id = excluded.source_id, kind = excluded.kind, state = excluded.state, \
-                    finished = excluded.finished, vals = excluded.vals \
-              where (item_readable.kind, item_readable.state, item_readable.finished, item_readable.vals) \
-                 is distinct from (excluded.kind, excluded.state, excluded.finished, excluded.vals)",
-            readable.from_mirror(true)
-        );
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(kind)
-            .bind(source_id);
-        for path in readable.paths() {
-            query = query.bind(path);
-        }
-        query.bind(ids).execute(&mut *conn).await?;
+        keep(&mut *conn, source_id, kind, readable, Some(ids)).await?;
     }
     sqlx::query(
         "delete from sync.item_readable r
@@ -366,8 +414,8 @@ pub(crate) enum Wrote<'a> {
 }
 
 /// Drop the marks of `source_id` that no longer hold: of an item that holds
-/// another state or finished instant than the reader saw, of a tombstone, and
-/// after a full run of one the mirror holds nothing of. A mark that holds is
+/// another state or finished instant than the reader saw, or became another
+/// kind, of a tombstone, and after a full run of one the mirror holds nothing of. A mark that holds is
 /// counted under what its item holds now, such as another parent.
 ///
 /// **The last thing a writer does before its closing statement.** It takes
@@ -394,7 +442,11 @@ pub(crate) async fn settle(
                           where e.id = m.entity_id and e.deleted_at is not null)
                  or exists (select 1 from sync.item_readable r
                              where r.entity_id = m.entity_id
-                               and (r.state, r.finished) is distinct from (m.state, m.finished)))",
+                               and (r.state, r.finished) is distinct from (m.state, m.finished))
+                 or (not exists (select 1 from sync.item_readable r
+                                  where r.entity_id = m.entity_id and r.kind = m.kind)
+                     and exists (select 1 from sync.item i
+                                  where i.entity_id = m.entity_id and i.kind <> m.kind)))",
     )
     .bind(source_id)
     .bind(one)
@@ -411,10 +463,10 @@ pub(crate) async fn settle(
         .await?;
     }
     sqlx::query(
-        "update knobas.item_read m set vals = r.vals, kind = r.kind
+        "update knobas.item_read m set vals = r.vals
            from sync.item_readable r
           where m.source_id = $1 and ($2::text is null or m.entity_id = $2)
-            and r.entity_id = m.entity_id and (m.vals, m.kind) is distinct from (r.vals, r.kind)",
+            and r.entity_id = m.entity_id and m.vals <> r.vals",
     )
     .bind(source_id)
     .bind(one)
@@ -493,8 +545,8 @@ impl Ask<'_> {
     }
 }
 
-/// A statement over an [`Ask`]'s unread items, with its parameters bound in
-/// the order [`Ready::statement`] numbers them.
+/// A statement over an [`Ask`]'s items, with its parameters bound in the
+/// order [`Ready::meant`] numbers them.
 macro_rules! bind_ready {
     ($query:expr, $ask:expr, $ready:expr) => {{
         let mut query = $query.bind(&$ask.paths.kind).bind($ask.source_id);
@@ -512,9 +564,21 @@ macro_rules! bind_ready {
 }
 
 impl Ready {
-    /// The unread items as a relation of `sync.item_readable`'s columns, and
-    /// the number of the first parameter after its own.
+    /// The items meant that have no mark, as [`Self::meant`] answers them.
     fn unread(&self, ask: &Ask<'_>) -> (String, usize) {
+        let (meant, next) = self.meant(ask);
+        let unread = format!(
+            "select q.* from ({meant}) q \
+              where not exists (select 1 from knobas.item_read m \
+                                 where m.entity_id = q.entity_id \
+                                   and (m.state, m.finished) is not distinct from (q.state, q.finished))"
+        );
+        (unread, next)
+    }
+
+    /// The items meant, read or not, as a relation of `sync.item_readable`'s
+    /// columns, and the number of the first parameter after its own.
+    fn meant(&self, ask: &Ask<'_>) -> (String, usize) {
         let (rows, vals) = if self.kept {
             (
                 "select * from sync.item_readable where kind = $1 and source_id = $2".to_owned(),
@@ -533,10 +597,7 @@ impl Ready {
         (
             format!(
                 "select r.* from ({rows}) r \
-                  where r.vals in (select {} from unnest(${vals}::jsonb[]) v){ids} \
-                    and not exists (select 1 from knobas.item_read m \
-                                     where m.entity_id = r.entity_id \
-                                       and (m.state, m.finished) is not distinct from (r.state, r.finished))",
+                  where r.vals in (select {} from unnest(${vals}::jsonb[]) v){ids}",
                 kind_count::hash_of("v")
             ),
             next,
@@ -547,7 +608,8 @@ impl Ready {
 /// Mark the unread items each of `asks` means as read at `at`, all of them in
 /// one transaction, and answer the ids of the marks it wrote: *Undo* takes
 /// back exactly those ([`unmark`] with the same `at`). It waits for another
-/// press, and for a run's last step ([`settle`]), never for a run.
+/// press, for a writer's last step ([`settle`]), and once for a kind's first
+/// [`fill`], never for a run's network work.
 ///
 /// # Errors
 ///
@@ -574,12 +636,36 @@ pub async fn mark(
     let mut tx = pool.begin().await?;
     let mut written = Vec::new();
     for (ask, ready) in &ready {
-        lock(&mut tx, ask.source_id).await?;
         let (unread, at_param) = ready.unread(ask);
+        // Where a writer is at its last step, what is unread now is what the
+        // reader saw, and not what it is about to commit: an item that is
+        // something else once the lock is ours stays unread.
+        let seen = if try_lock(&mut tx, ask.source_id).await? {
+            None
+        } else {
+            let sql = format!("select u.entity_id, u.state, u.finished from ({unread}) u");
+            let query: QueryAs<'_, Postgres, (String, String, Option<String>), PgArguments> =
+                sqlx::query_as(sqlx::AssertSqlSafe(sql));
+            let rows = bind_ready!(query, ask, ready).fetch_all(&mut *tx).await?;
+            lock(&mut tx, ask.source_id).await?;
+            Some(rows)
+        };
+        let from_seen = if seen.is_some() {
+            let ids = at_param + 1;
+            format!(
+                " join unnest(${ids}::text[], ${}::text[], ${}::text[]) s(id, state, finished) \
+                    on s.id = u.entity_id \
+                   and (s.state, s.finished) is not distinct from (u.state, u.finished)",
+                ids + 1,
+                ids + 2
+            )
+        } else {
+            String::new()
+        };
         let sql = format!(
             "insert into knobas.item_read (entity_id, source_id, kind, read_at, state, finished, vals) \
              select u.entity_id, u.source_id, u.kind, ${at_param}, u.state, u.finished, u.vals \
-               from ({unread}) u \
+               from ({unread}) u{from_seen} \
              on conflict (entity_id) do update \
                 set source_id = excluded.source_id, kind = excluded.kind, read_at = excluded.read_at, \
                     state = excluded.state, finished = excluded.finished, vals = excluded.vals \
@@ -587,10 +673,17 @@ pub async fn mark(
         );
         let query: QueryScalar<'_, Postgres, String, PgArguments> =
             sqlx::query_scalar(sqlx::AssertSqlSafe(sql));
-        let mut ids = bind_ready!(query, ask, ready)
-            .bind(at)
-            .fetch_all(&mut *tx)
-            .await?;
+        let mut query = bind_ready!(query, ask, ready).bind(at);
+        if let Some(rows) = seen {
+            let (mut ids, mut states, mut finishes) = (Vec::new(), Vec::new(), Vec::new());
+            for (id, state, finished) in rows {
+                ids.push(id);
+                states.push(state);
+                finishes.push(finished);
+            }
+            query = query.bind(ids).bind(states).bind(finishes);
+        }
+        let mut ids = query.fetch_all(&mut *tx).await?;
         written.append(&mut ids);
     }
     tx.commit().await?;
@@ -609,17 +702,30 @@ pub async fn unmark(
     ids: &[String],
     at: Option<DateTime<Utc>>,
 ) -> Result<Vec<String>, sqlx::Error> {
-    // No lock: taking a row back never depends on what the item holds. It
-    // waits for a run's last step alone, on the rows that step drops.
-    sqlx::query_scalar(
+    let mut tx = pool.begin().await?;
+    // The locks of a press, in its order: a writer's last step and this never
+    // hold some of each other's rows.
+    let sources: Vec<String> = sqlx::query_scalar(
+        "select distinct source_id from knobas.item_read where entity_id = any($1)
+          order by source_id",
+    )
+    .bind(ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    for source_id in &sources {
+        lock(&mut tx, source_id).await?;
+    }
+    let gone = sqlx::query_scalar(
         "delete from knobas.item_read
           where entity_id = any($1) and ($2::timestamptz is null or read_at = $2)
          returning entity_id",
     )
     .bind(ids)
     .bind(at)
-    .fetch_all(pool)
-    .await
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(gone)
 }
 
 /// The ids of the unread items `ask` means.
@@ -638,23 +744,23 @@ pub async fn unread_ids(pool: &PgPool, ask: &Ask<'_>) -> Result<Vec<String>, sql
     bind_ready!(query, ask, ready).fetch_all(pool).await
 }
 
-/// Which of `ids` of `source_id` carry a mark.
+/// Which of the items `ask` means the reader has read: in one of its tones,
+/// with a mark.
 ///
 /// # Errors
 ///
 /// The database's.
-pub async fn marked(
-    pool: &PgPool,
-    source_id: &str,
-    ids: &[String],
-) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "select entity_id from knobas.item_read where source_id = $1 and entity_id = any($2)",
-    )
-    .bind(source_id)
-    .bind(ids)
-    .fetch_all(pool)
-    .await
+pub async fn read_ids(pool: &PgPool, ask: &Ask<'_>) -> Result<Vec<String>, sqlx::Error> {
+    let Some(ready) = ask.ready(pool).await? else {
+        return Ok(Vec::new());
+    };
+    let (meant, _) = ready.meant(ask);
+    let sql = format!(
+        "select u.entity_id from ({meant}) u join knobas.item_read m on m.entity_id = u.entity_id"
+    );
+    let query: QueryScalar<'_, Postgres, String, PgArguments> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql));
+    bind_ready!(query, ask, ready).fetch_all(pool).await
 }
 
 /// One record of [`newest_unread`]: its entity id, its payload and the
@@ -728,7 +834,8 @@ pub struct UnreadCount {
 /// tone and parent they share: each kept count ([`kind_count::read`]) in a
 /// tone the kind declares, less the marks on its items. `paths` with the
 /// reader's tones merged in. Reads the kept counts and an index of the marks,
-/// no payload and no item.
+/// no payload and no item; a kind counted or read by other paths is read anew
+/// first, once.
 ///
 /// # Errors
 ///

@@ -24,7 +24,7 @@ Beside [ADR-0063](0063-a-run-is-unread-until-opened-or-marked-and-counts-in-one-
 
 ## A run and a press
 
-A run's transaction stays open across its network work (`docs/contract.md` section 10.6(c)). A run that dropped marks as it wrote its batches would make the reader's next mark of those items wait for the whole run (#632's shape). So a run settles the marks once, as its last step before it commits, under a lock every press takes too. A press during the run sees the mirror as committed and marks what the reader sees. The run's last step then compares that mark with what it wrote.
+A run's transaction stays open across its network work (`docs/contract.md` section 10.6(c)). A run that dropped marks as it wrote its batches would make the reader's next mark of those items wait for the whole run (#632's shape). So a run settles the marks once, as its last step before it commits, under a lock every press takes too. A press during the run sees the mirror as committed and marks what the reader sees. The run's last step then compares that mark with what it wrote. A press that meets that step waits for it, a moment, and marks only what was unread before it and still is the same.
 
 ## When a mark goes
 

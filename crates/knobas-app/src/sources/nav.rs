@@ -190,7 +190,8 @@ async fn uncounted(pool: &PgPool) -> Result<HashSet<String>, sqlx::Error> {
 }
 
 /// One page's counts: for each tone a kind of its adapter counts on the
-/// nav, the live items in that tone.
+/// nav, the live items in that tone, the unread ones where the kind says
+/// they can be read (#3020).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 #[ts(export_to = "sources.ts")]
 pub struct PageCounts {
@@ -201,13 +202,14 @@ pub struct PageCounts {
     pub counts: Vec<ToneCount>,
 }
 
-/// The live items in one tone.
+/// The live items in one tone, or the unread ones of them (#3020).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 #[ts(export_to = "sources.ts")]
 pub struct ToneCount {
     /// The tone the items' state chips draw.
     pub tone: knobas_source::Tone,
-    /// How many live items draw it.
+    /// How many live items draw it, unread ones alone in a tone their kind
+    /// says can be read.
     pub count: u32,
 }
 

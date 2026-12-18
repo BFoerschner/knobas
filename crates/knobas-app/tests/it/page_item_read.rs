@@ -281,6 +281,12 @@ async fn a_mark_clears_the_rail_and_the_nav_and_undo_brings_both_back() {
     .await;
     assert_eq!((yard.unread(None).await, yard.on_nav().await), (0, 0));
 
+    let sent: i64 = sqlx::query_scalar("select count(*) from knobas.write_queue")
+        .fetch_one(&yard.pool)
+        .await
+        .unwrap();
+    assert_eq!(sent, 0, "no mark was queued for the source");
+
     // A full sync that changes nothing of them, as after a restart.
     yard.full_sync().await;
     assert_eq!((yard.unread(None).await, yard.on_nav().await), (0, 0));
@@ -362,7 +368,7 @@ async fn the_reader_s_tone_says_what_is_unread() {
 }
 
 /// With *New* on, a list holds its unread items alone, and one that stands
-/// behind 1,000 newer failed ones the reader has read is among them, drawn
+/// behind 1,200 newer failed ones the reader has read is among them, drawn
 /// from the mirror and still there once the source answered without it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_list_narrowed_to_the_unread_holds_one_the_source_does_not_send() {

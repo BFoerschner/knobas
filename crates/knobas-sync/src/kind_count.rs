@@ -487,7 +487,7 @@ pub async fn read_marked(
         return Ok(Vec::new());
     }
     let want = serde_json::json!(paths);
-    let marked: Vec<String> = sqlx::query_scalar(
+    let counted_for: Vec<String> = sqlx::query_scalar(
         "select source_id from sync.kind_count_paths
           where kind = $1 and source_id = any($2) and paths = $3",
     )
@@ -499,7 +499,7 @@ pub async fn read_marked(
     let mut stored_for: Vec<&str> = Vec::with_capacity(sources.len());
     let mut answer = Vec::new();
     for source_id in sources.iter().copied() {
-        if marked.iter().any(|m| m == source_id) {
+        if counted_for.iter().any(|m| m == source_id) {
             stored_for.push(source_id);
             continue;
         }
