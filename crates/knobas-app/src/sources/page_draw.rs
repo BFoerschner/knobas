@@ -543,11 +543,11 @@ impl DrawReads {
     /// [`records`] and [`synced_at`] of `kinds` of source `source_id`, from
     /// the read under way for them where there is one.
     pub(crate) async fn newest(&self, pool: &PgPool, source_id: &str, kinds: &[String]) -> Newest {
-        let (pool, source, kinds) = (pool.clone(), source_id.to_owned(), kinds.to_vec());
+        let (pool, source, owned) = (pool.clone(), source_id.to_owned(), kinds.to_vec());
         self.newest
-            .read(source_id, &kinds.clone(), async move {
+            .read(source_id, kinds, async move {
                 let (records, synced) =
-                    tokio::join!(records(&pool, &source, &kinds), synced_at(&pool, &source));
+                    tokio::join!(records(&pool, &source, &owned), synced_at(&pool, &source));
                 (Arc::new(records), synced)
             })
             .await

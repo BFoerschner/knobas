@@ -667,11 +667,14 @@ impl Yard {
         taken
     }
 
-    /// How many sessions wait for the counts tables, asked on `on`.
+    /// How many sessions wait for the counts tables, asked on `on`: of this
+    /// test's database only, as a scratch database's tables can share their
+    /// ids with another test's, which may take its own at the same moment.
     async fn waiting_for_counts(on: &mut sqlx::PgConnection) -> i64 {
         sqlx::query_scalar(
             "select count(distinct pid) from pg_locks
               where not granted
+                and database = (select oid from pg_database where datname = current_database())
                 and relation in ('sync.kind_count_paths'::regclass, 'sync.kind_count'::regclass)",
         )
         .fetch_one(on)
@@ -852,10 +855,14 @@ impl Yard {
         taken
     }
 
-    /// How many sessions wait for table `table`, asked on `on`.
+    /// How many sessions wait for table `table`, asked on `on`, in this
+    /// test's database only (as [`Yard::waiting_for_counts`]).
     async fn waiting_on(on: &mut sqlx::PgConnection, table: &str) -> i64 {
         sqlx::query_scalar(
-            "select count(distinct pid) from pg_locks where not granted and relation = $1::regclass",
+            "select count(distinct pid) from pg_locks
+              where not granted
+                and database = (select oid from pg_database where datname = current_database())
+                and relation = $1::regclass",
         )
         .bind(table)
         .fetch_one(on)

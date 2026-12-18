@@ -4595,9 +4595,9 @@ mod tests {
             )
         }
 
-        /// The list of page `page` of the adapters that draw theirs (#3060):
-        /// one line saying `n` tickets; `None` for every other adapter or
-        /// page, and for an address with a path.
+        /// The list address of page `test:thing` of the adapters that draw
+        /// their rail (#3060): one line saying `n` tickets; `None` for every
+        /// other adapter, page or address with a path.
         fn ticket_list(
             &self,
             address: &crate::page::PageAddress,
