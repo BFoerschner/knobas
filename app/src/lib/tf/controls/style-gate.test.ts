@@ -148,11 +148,19 @@ function isRound(radius: string): boolean {
   return px === undefined || size * px >= 9;
 }
 
+/** The corners in the order `border-radius` lists them, by their own properties' names. */
+const CORNERS = [/^border-(?:top-left|start-start)-radius$/, /^border-(?:top-right|start-end)-radius$/, /^border-(?:bottom-right|end-end)-radius$/, /^border-(?:bottom-left|end-start)-radius$/];
+
 /** Is the rule's radius a pill's: round at every corner, said at once or corner by corner? */
 function roundRadius(decls: [string, string][]): boolean {
-  const round = (value: string) => valueParts(value.replace("/", " ")).every(isRound);
-  const corners = decls.filter(([prop, value]) => /^border-[a-z]+-[a-z]+-radius$/.test(prop) && round(value)).map(([prop]) => prop);
-  return new Set(corners).size === 4 || decls.some(([prop, value]) => prop === "border-radius" && round(value));
+  return CORNERS.every((corner, at) =>
+    decls.some(([prop, value]) => {
+      if (corner.test(prop)) return valueParts(value).every(isRound);
+      if (prop !== "border-radius") return false;
+      // Across and down, each of one to four values: a corner with none takes the one opposite it, then the first.
+      return splitTop(value, /\//).map(valueParts).every((parts) => isRound(parts[at] ?? parts[at - 2] ?? parts[0] ?? ""));
+    }),
+  );
 }
 
 /** Every `.css` and `.svelte` file under `root`, relative, sorted. */
@@ -209,7 +217,10 @@ function closingBrace(text: string, open: number): number {
 
 /** Every style rule in `css` as [selectors, declarations]; at-rule groups are entered, comments dropped. */
 function rules(css: string): { selectors: string[]; decls: [string, string][] }[] {
-  const text = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const text = css
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    // A brace or a semicolon in a string is text: blanked, so it opens and ends nothing.
+    .replace(/(["'])(?:\\.|(?!\1)[^\\\n])*\1/g, (string) => string.replace(/[{};]/g, "_"));
   const found: { selectors: string[]; decls: [string, string][] }[] = [];
   let start = 0;
   for (let i = 0; i < text.length; i++) {
@@ -220,7 +231,7 @@ function rules(css: string): { selectors: string[]; decls: [string, string][] }[
       start = i + 1;
       if (prelude.startsWith("@")) {
         // A group (`@media`, `@supports`) holds rules; `@keyframes` and `@font-face` hold no controls.
-        if (/^@(?:-[a-z]+-)?(?:keyframes|font-face)(?![\w-])/.test(prelude)) {
+        if (/^@(?:-[a-z]+-)?(?:keyframes|font-face)(?![\w-])/i.test(prelude)) {
           i = closingBrace(text, i);
           start = i + 1;
         }
@@ -610,6 +621,10 @@ test("the rule after a block that holds no controls is read, and no step of an a
   expect(selectors("@keyframes a { to { top: 0; } } .tf-x { color: red; }")).toEqual([".tf-x"]);
   expect(selectors("@keyframes a {} .tf-x { color: red; }")).toEqual([".tf-x"]);
   expect(selectors("@media print { @keyframes a { from { top: 0; } 50% { top: 1px; } to { top: 2px; } } .tf-x { color: red; } } .tf-y { color: red; }")).toEqual([".tf-x", ".tf-y"]);
+  expect(selectors("@KEYFRAMES a { 0% { top: 0; } 50% { top: 1px; } 100% { top: 2px; } } .tf-x { color: red; }")).toEqual([".tf-x"]);
+  // A brace or a semicolon in a string opens and ends nothing.
+  expect(selectors('@keyframes a { from { top: 0; } to { content: "{"; } } .tf-x { color: red; }')).toEqual([".tf-x"]);
+  expect(selectors("@font-face { src: url('a{b'); } .tf-x { content: '}'; } .tf-y { color: red; }")).toEqual([".tf-x", ".tf-y"]);
   // Through the gate: a breach behind a face is found, and a step's size is no rule's.
   expect(rulesFor("lib/tf/css/view.css", '@font-face { font-family: "A"; }\n.tf-x > * { overflow: hidden; }')).toEqual(["k"]);
   expect(rulesFor("lib/tf/css/view.css", "@keyframes a { 0% { top: 0; } 50% { top: 1px; } 100% { font-size: 12px; } }")).toEqual([]);
@@ -861,6 +876,8 @@ test("(i) a round radius is known in every form it takes, and one the gate can't
   expect(pill(corners.map((corner) => `border-${corner}-radius: 12px;`).join(" ")), "corner by corner").toEqual(["i"]);
   const square = ["0", "0px", "0em", "8px", "8.9px", ".5rem", "6pt", "49%", "9px 4px", "9px 9px 0 0", "12px / 4px", "4px !important"];
   expect(square.filter((value) => pill(`border-radius: ${value};`).length > 0), "taken for a pill").toEqual([]);
+  expect(pill("border-radius: 12px 12px 0 0; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;"), "half at once, half by corner").toEqual(["i"]);
+  expect(pill("border-start-start-radius: 1em; border-start-end-radius: 1em; border-end-end-radius: 1em; border-end-start-radius: 1em;"), "by the text's direction").toEqual(["i"]);
   expect(pill("border-top-left-radius: 12px; border-bottom-left-radius: 12px;"), "one end of a row").toEqual([]);
 });
 
