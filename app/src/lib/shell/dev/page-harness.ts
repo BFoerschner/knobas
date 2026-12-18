@@ -258,7 +258,7 @@ export { dialog };
 /** The open dialog's paragraphs: what it says. */
 export const dialogLines = (): string[] => [...(dialog()?.querySelectorAll("p") ?? [])].map(text);
 /** The filter bar's pill buttons. */
-const pillButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HTMLButtonElement>(".tf-vf .tf-fchips button") ?? [])];
+const pillButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HTMLButtonElement>(".tf-vf .tf-fchips button") ?? [])].filter((b) => b.closest("[aria-hidden=true]") === null);
 /** The filter bar's pills, as their words and counts, a pressed one marked `*`. */
 export const pills = (): string[] =>
   pillButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);

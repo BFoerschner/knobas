@@ -11,11 +11,11 @@ import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
-import type { DirectAction, LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
+import type { DirectAction, ItemMarkScope, LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
 import { fakeLaneDirect, widenLaneChoices, widenLaneForms } from "./views/lane-settings";
 import { fakeLooseBytes, fakeLoosePiped, lengthenInvoices } from "./views/messages";
 import { drawPicturesAs, fakePictureBytes } from "./views/pictures";
-import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, RECOVER_WITH_CHANGES, fakeYardCounts, fakeYardDirect, fakeKeeps, fakePageBranch, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces, passOnFailures } from "./views/adapter-page";
+import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, RECOVER_WITH_CHANGES, fakeMark, fakeNarrowed, fakeOpened, fakeStand, fakeUnmark, fakeUnread, fakeYardCounts, fakeYardDirect, fakeKeeps, fakePageBranch, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces, passOnFailures } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -661,6 +661,7 @@ function installedPages(hidden: ReadonlySet<string>): InstalledPage[] {
               item_paths: claim.role === FIXTURE_PAGE_ROLE ? { ...FIXTURE_ITEM_PATHS } : {},
               // What its adapter declares direct only (#2882): a waiting transfer's recovery with changes.
               direct_only: claim.role === FIXTURE_PAGE_ROLE ? [RECOVER_WITH_CHANGES] : [],
+              readable: claim.role === FIXTURE_PAGE_ROLE,
               hidden: hidden.has(claim.role),
             },
           ]
@@ -1010,10 +1011,17 @@ export function handlers(): Handlers {
           role: page.role,
           counts: [
             { tone: "warn" as const, count: per.warn * yards.length },
-            { tone: "err" as const, count: per.err * yards.length },
+            // The failed ones can be read (#3020): the nav counts the unread.
+            { tone: "err" as const, count: yards.reduce((sum, yard) => sum + fakeUnread(yard.id).reduce((all, one) => all + one.count, 0), 0) },
           ],
         };
       }),
+    // The reader's marks (#3020), kept by the fake as the backend keeps them: local, for the transfers of its mirror.
+    mark_items_read: (args) => fakeMark(args["scope"] as ItemMarkScope, answeredSources().filter((one) => one.adapter_kind === "wasm-fixture").map((one) => one.id)),
+    mark_items_unread: (args) => fakeUnmark(args["items"] as string[], args["at"] as string | undefined),
+    mark_item_opened: (args) => fakeOpened(String(args["sourceId"] ?? ""), args["address"] as PageAddress),
+    items_stand: (args) => fakeStand(String(args["sourceId"] ?? ""), args["items"] as string[]),
+    page_unread: (args) => fakeUnread(String(args["sourceId"] ?? "")),
     counted_on_nav: (args) => !uncounted.has(String(args["id"] ?? "")),
     set_counted_on_nav: (args) => {
       const id = String(args["id"] ?? "");
@@ -1032,6 +1040,8 @@ export function handlers(): Handlers {
     page_view: (args) => {
       const id = String(args["sourceId"] ?? "");
       const view = fakePageView(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress);
+      // A list narrowed to its unread items (#3020) is the mirror's and held nowhere.
+      if (args["unread"] !== undefined) return view === null ? null : fakeNarrowed(view, id);
       if (view !== null) heldPages.set(heldPageKey(id, args["address"] as PageAddress), { ...view, held_at: new Date().toISOString() });
       return view;
     },
@@ -1125,6 +1135,10 @@ export function handlers(): Handlers {
     page_held: (args) => {
       const id = String(args["sourceId"] ?? "");
       const address = args["address"] as PageAddress;
+      if (args["unread"] !== undefined) {
+        const whole = fakePageDraw(answeredSources().find((source) => source.id === id), address);
+        return whole === null ? null : { ...fakeNarrowed(whole, id), held_at: pageSyncedAt, drawn: true };
+      }
       const held = heldPages.get(heldPageKey(id, address));
       if (held !== undefined) return held;
       const drawn = fakePageDraw(answeredSources().find((source) => source.id === id), address);

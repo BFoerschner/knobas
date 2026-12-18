@@ -25,8 +25,8 @@ import { commandFor, joinInside, menuOrder, objectMenu, repoName } from "../open
 import { compareHash, fileHash, folderRenderHash, lineHash, renderedHash, repoHash } from "../repo/repo";
 import { tabHash } from "../builds/pipeline";
 import { runTabHash } from "../builds/run";
-import { counted } from "../counted";
-import type { Thing } from "./thing";
+import { counted, thousands } from "../counted";
+import type { ItemMarked, ScopeMarks, Thing } from "./thing";
 import type { OneOff } from "../../ipc/oneoff";
 import { takesCommit, takesFile, takesFolder, takesMadeFile, takesMadeFolder, takesRepository } from "../../render/oneoff";
 import { commandPageHash } from "../settings/command-page";
@@ -370,6 +370,16 @@ function grouped(...groups: Entry[][]): Entry[] {
   return out;
 }
 
+/** *Mark 88 as read* on a scope of an adapter page's rail (#3020), its number the row's own; nothing at none. */
+function readScope(marks: ScopeMarks | null): Item[] {
+  return marks === null || marks.count === 0 ? [] : [{ id: "read-scope", label: `Mark ${thousands(marks.count)} as read`, act: { do: "run", run: () => marks.mark() } }];
+}
+
+/** *Mark as read* or *Mark as unread* on an item of an adapter page's list (#3020); nothing on one that can't be read. */
+function readItem(marked: ItemMarked | undefined): Item[] {
+  return marked === undefined ? [] : [{ id: marked.read ? "unread" : "read", label: marked.read ? "Mark as unread" : "Mark as read", act: { do: "run", run: () => marked.turn() } }];
+}
+
 /** *Mark 3 runs as read*, *Mark 1 run as read*: N the red and blue of `pipelines`; nothing at none (#2527, #2543, #2575). */
 function readRuns(unread: number, pipelines: readonly string[]): Item[] {
   return unread === 0 ? [] : [{ id: "read-runs", label: `Mark ${counted(unread, "run", "runs")} as read`, act: { do: "runs-read", pipelines } }];
@@ -522,7 +532,7 @@ function thingEntries(thing: Thing, ctx: MenuContext, facts: MenuFacts): Entry[]
         ...(web.length > 0 ? [copyLink()] : []),
       ];
       const home = thing.kind === "page" ? docsHome("page", thing.id, { read: "title" }, ctx) : [];
-      return grouped([...open(thing.hash, ctx), ...own, ...ack, ...home], web, copies);
+      return grouped([...open(thing.hash, ctx), ...own, ...ack, ...home, ...("marked" in thing ? readItem(thing.marked) : [])], web, copies);
     }
     case "space": {
       const hidden = ctx.docs?.hidden.has(thing.id) ?? false;
@@ -644,10 +654,12 @@ function thingEntries(thing: Thing, ctx: MenuContext, facts: MenuFacts): Entry[]
     case "scope": {
       // A rail scope that is a parent (#2753): how long its finished items stay, set in the shell's dialog.
       const keep = thing.keep;
-      return grouped(keep === null ? [] : [{ id: "keep", label: "Keep finished…", act: { do: "run", run: () => keep() } }], [
+      return grouped(readScope(thing.marks ?? null), keep === null ? [] : [{ id: "keep", label: "Keep finished…", act: { do: "run", run: () => keep() } }], [
         { id: "copy-name", label: "Copy name", act: { do: "copy", text: thing.label, said: "Copied the name" } },
       ]);
     }
+    case "page-entry":
+      return grouped(open(thing.hash, ctx), [{ id: "read-all", label: "Mark all as read", act: { do: "run", run: () => thing.mark() } }]);
     case "test":
       return [{ id: "copy-name", label: "Copy name", hint: thing.name, act: { do: "copy", text: thing.name, said: "Copied the test's name" } }];
     case "web": {

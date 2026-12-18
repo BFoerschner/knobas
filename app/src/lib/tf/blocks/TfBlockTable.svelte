@@ -120,6 +120,7 @@
   import { nearEnd } from "../tickets/near-end";
   import { HeldOrder } from "../held-order.svelte";
   import { pageVisible } from "../kept-pages.svelte";
+  import { menuThing, type Thing } from "../context/thing";
   import { layers } from "../layers.svelte";
   import { Picks, picking } from "./picks.svelte";
   import { bulkOffers, leftWords, offerDisabled, offerLabel, type BulkOffer } from "./bulk";
@@ -332,6 +333,14 @@
   const win = new Windowed({ count: () => rows.length, key: (i) => rows[i]!.key, ...tableWindow(twoLines) });
 
   /** The address a row opens, where it has one and the table stands on a page; else the row is plain. */
+  /** What a right-click on `row` is where its item can be read (#3020): the item, with the mark that turns it. Any other row is what its links are. */
+  function itemThing(row: TableRow, path: string | null): Thing | null {
+    const stand = row.entity === undefined ? undefined : host.marks?.of(row.entity);
+    if (row.entity === undefined || stand === undefined) return null;
+    const id = row.entity;
+    return { kind: "item", id, hash: (path === null ? null : host.hrefOfPath(path, row.state ?? {})) ?? host.hrefOf(id), marked: { read: stand === "read", turn: () => host.marks?.turn(id) } };
+  }
+
   const opens = (row: TableRow) => (row.path !== null && host.openRow !== null && host.hrefOfPath(row.path) !== null ? row.path : null);
 
   /**
@@ -718,7 +727,10 @@
     {onkeydown}
     onanimationend={(event) => played(event, row.key)}
     {@attach attach}
+    {@attach menuThing(() => itemThing(row, path))}
   >
+    <!-- An unread item's dot (#3020), hung in the row's gutter as Builds hangs a run's: marking it moves nothing. -->
+    {#if row.entity !== undefined && host.marks?.of(row.entity) === "unread"}<span class="tf-vt-new" title="New"><span class="tf-sr">New. </span></span>{/if}
     {#if bulking}
       <!-- A press on the box is the box's: it neither picks the row for the arrows nor opens it. -->
       <div class="tf-vt-cell tf-vt-pick" role="gridcell">

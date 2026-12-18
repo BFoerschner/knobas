@@ -76,7 +76,7 @@ function mountRail(kept: KeptStorage) {
       },
       memory,
       onpick: () => {},
-      onkeep: () => {},
+      onmark: () => {}, onkeep: () => {},
     },
   });
   flushSync();

@@ -18,7 +18,7 @@
 -->
 <script module lang="ts">
   import type { Snippet } from "svelte";
-  import type { FileListEntry, TableRow, ViewAction } from "../../ipc/entity";
+  import type { Tone, FileListEntry, TableRow, ViewAction } from "../../ipc/entity";
   import type { ViewState } from "../adapter-page/address";
   import type { EscTarget } from "../escape";
   import type { OlderState } from "../adapter-page/older.svelte";
@@ -85,7 +85,23 @@
   }
 
   /** What a block may ask of where it stands. */
+  /** What a list on a page whose items can be read does with the reader's marks (#3020, ADR-0073). */
+  export interface ReadsHost {
+    /** Whether item `entity` is unread or read; `undefined` for one that can't be read. */
+    of: (entity: string) => "unread" | "read" | undefined;
+    /** Mark one item read, or unread. */
+    turn: (entity: string) => void;
+    /** What the list is narrowed to, its tone and how many are unread; `null` for the whole list. */
+    fresh: () => { tone: Tone; count: number } | null;
+    /** Take the narrowing off. */
+    whole: () => void;
+    /** *Mark all as read* over the scope the page stands on, `null` while it can't act, and its tip. */
+    all: () => { mark: (() => void) | null; said: string };
+  }
+
   export interface BlockHost {
+    /** The reader's marks, on a page whose items can be read (#3020); absent, nothing of them is drawn. */
+    marks?: ReadsHost | undefined;
     /** The address an entity row opens, as its link's `href`. */
     hrefOf: (entityId: string) => string;
     /**
@@ -509,7 +525,7 @@
     <TfBlockTable {block} {host} />
   {:else if block.type === "filters"}
     <!-- Its pills, search and range are keys of the address's view state (#2734): a detail, which has none, says so (#2770). -->
-    {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} words={host.words} />{:else}<p class="tf-item-meta">A filters block is drawn on an adapter's page, not here.</p>{/if}
+    {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} words={host.words} marks={host.marks} />{:else}<p class="tf-item-meta">A filters block is drawn on an adapter's page, not here.</p>{/if}
   {:else if block.type === "note"}
     <!-- A line with a tone and the writes that answer it (#2731), as the app's banners are; its actions press as an actions block's do. -->
     <div class={["tf-banner tf-bnote", toneClass(block)]}>

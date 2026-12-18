@@ -17,6 +17,10 @@
   `Enter`, and the page reads nothing for them. `Enter` opens the one match or picks the first once the ranking has
   answered. The field's choice is not in the box then: the table's foot draws it beside the way to the server's own
   search (`search.ask`).
+
+  On a page whose items can be read (#3020, ADR-0073) the bar ends in *Mark all as read*, Builds' control, over the scope
+  the page stands on. Before it stands the *New* pill while the list is narrowed to its unread items, with how many
+  they are; a press takes it off. Its room is kept while it is off, so neither moves anything.
 -->
 <script module lang="ts">
   /** How long the search waits after the last key before it changes the address. */
@@ -33,10 +37,10 @@
   import { filterKeys } from "../filter-keys";
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
-  import type { ViewStateHost } from "./TfBlocks.svelte";
+  import type { ReadsHost, ViewStateHost } from "./TfBlocks.svelte";
   import type { ListWords } from "./list-words.svelte";
 
-  let { block, place, words }: { block: Extract<ViewBlock, { type: "filters" }>; place: ViewStateHost; words?: ListWords | undefined } = $props();
+  let { block, place, words, marks }: { block: Extract<ViewBlock, { type: "filters" }>; place: ViewStateHost; words?: ListWords | undefined; marks?: ReadsHost | undefined } = $props();
 
   /** The pills by key, in the order the adapter gave them: one group a key. */
   const groups = $derived.by(() => {
@@ -189,7 +193,7 @@
       {/each}
     </div>
   {/each}
-  {#if range !== null || block.note !== null}
+  {#if range !== null || block.note !== null || marks !== undefined}
     <div class="tf-ftail">
       {#if range !== null}
         <label class="tf-fsel">
@@ -207,6 +211,26 @@
         </label>
       {/if}
       {#if block.note !== null}<span class="tf-vf-note">{block.note}</span>{/if}
+      {#if marks !== undefined}
+        {@const fresh = marks.fresh()}
+        {@const all = marks.all()}
+        <div class="tf-fchips tf-vf-new" class:tf-unseen={fresh === null} role="group" aria-label="Show only" aria-hidden={fresh === null ? "true" : undefined}>
+          <button type="button" aria-pressed="true" tabindex={fresh === null ? -1 : undefined} title="Show every item, read ones too" onclick={() => marks.whole()}
+            >New {" "}<span class="tf-vf-n {fresh === null ? '' : toneClass(fresh)}">{fresh === null || fresh.count === 0 ? "" : fresh.count > 999 ? "999+" : fresh.count}</span></button
+          >
+        </div>
+        <button
+          type="button"
+          class="tf-iconbtn tf-sm tf-readall"
+          aria-label="Mark all as read"
+          aria-disabled={all.mark === null ? "true" : undefined}
+          title={all.said}
+          onclick={() => all.mark?.()}
+          ><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+            ><path d="M1.5 8.5l3 3 6-7M7.5 11.5l1 0.5 6-7.5" /></svg
+          ></button
+        >
+      {/if}
     </div>
   {/if}
 </div>

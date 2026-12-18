@@ -22,6 +22,13 @@ let held = $state.raw<ReadonlyMap<string, NavCounts>>(new Map());
 let read: (() => Promise<PageCounts[]>) | null = null;
 let reading = false;
 let again = false;
+/** Moves with each ask: what changed the nav's counts changed the unread numbers beside a page's rail too (#3020). */
+let asks = $state(0);
+
+/** How often the counts were asked, for a page to follow. */
+export function countsAsked(): number {
+  return asks;
+}
 
 /** The read the shell has: `page_counts`, once the database answers. */
 export function useCountsRead(next: (() => Promise<PageCounts[]>) | null): void {
@@ -30,6 +37,7 @@ export function useCountsRead(next: (() => Promise<PageCounts[]>) | null): void 
 
 /** Read the counts again, now or once the read in flight is back. Nothing happens before the shell hands the read. */
 export function askCounts(): void {
+  asks += 1;
   const now = read;
   if (now === null) return;
   if (reading) {
@@ -76,4 +84,5 @@ export function forgetCounts(): void {
   read = null;
   reading = false;
   again = false;
+  asks = 0;
 }

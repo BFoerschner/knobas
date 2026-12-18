@@ -26,6 +26,9 @@
   import { sectionHash, type Section } from "./route";
   import { navSections, sectionName } from "./sections.svelte";
   import { countsWords, navCounts } from "./adapter-page/counts.svelte";
+  import { itemMarks } from "./adapter-page/item-marks.svelte";
+  import { installedPage } from "./adapter-page/pages.svelte";
+  import { menuThing, type Thing } from "./context/thing";
   import { updates as sharedUpdates, type Updates } from "./update.svelte";
   import { cogTitle, marked } from "./settings/updates";
 
@@ -104,6 +107,16 @@
       clearTimeout(later);
     };
   }
+
+  /**
+   * What a right-click on section `section`'s entry is (#3020): an adapter page whose items can be read, whose *Mark all
+   * as read* marks them in every source of the page. Any other entry is the link it is.
+   */
+  function entryThing(section: NavSection): Thing | null {
+    const page = installedPage(section);
+    if (page?.readable !== true) return null;
+    return { kind: "page-entry", label: page.name, hash: sectionHash(section), mark: () => void itemMarks.mark({ type: "page", page: page.role }) };
+  }
 </script>
 
 <header class="tf-top">
@@ -113,7 +126,7 @@
       {@const count = badge(section)}
       {@const tally = navCounts(section)}
       <!-- `data-section` names the entry whatever place its link holds: what the speed checks press. -->
-      <a href={navHref(section)} data-section={section} aria-current={section === current ? "page" : undefined} onclick={(event) => press(event, section)}>
+      <a href={navHref(section)} data-section={section} aria-current={section === current ? "page" : undefined} onclick={(event) => press(event, section)} {@attach menuThing(() => entryThing(section))}>
         {sectionName(section)}
         {#if count}
           <span class="tf-count {count.err ? 'tf-err' : ''}">{count.n}</span>

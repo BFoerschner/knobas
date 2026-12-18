@@ -147,7 +147,7 @@ test("at a tick, the page's own read takes the tick slot and its rail's waits be
       cancel_read: () => Promise.resolve(true),
     });
     const page = reads();
-    const rail = new PageRails({ pageRail, pageRailDrawn });
+    const rail = new PageRails({ pageRail, pageRailDrawn, pageUnread: () => Promise.resolve([]) });
     const watch = new PageWatch({ read: (how) => page.read("y", at("transfer/1"), how) });
     // The page's source is one of its rail's, as every source of the page is (`TfAdapterPage`'s join).
     watch.join((how) => {
@@ -218,7 +218,7 @@ test("the rail's tick is named, and a person's read beside three others calls it
       return Promise.resolve(true);
     },
   });
-  const rail = new PageRails({ pageRail, pageRailDrawn });
+  const rail = new PageRails({ pageRail, pageRailDrawn, pageUnread: () => Promise.resolve([]) });
   rail.read("y", "transfers", true);
   for (const path of ["rail-a", "rail-b", "rail-c"]) void reads().read("y", at(path));
   await settled();
