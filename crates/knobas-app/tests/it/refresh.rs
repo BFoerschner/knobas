@@ -138,10 +138,11 @@ impl BuildDoor {
         }
         let mut held = self.held.lock().unwrap();
         *held = true;
-        let _ = self
+        let (held, _) = self
             .opened
             .wait_timeout_while(held, PATIENCE, |held| *held)
             .unwrap();
+        drop(held);
     }
 
     fn open(&self) {
