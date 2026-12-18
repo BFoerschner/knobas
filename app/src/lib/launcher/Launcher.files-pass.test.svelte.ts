@@ -104,7 +104,7 @@ test("the line stands through the next key's answer, in every frame", async () =
   for (let ms = 0; ms < 300; ms += 4) {
     await vi.advanceTimersByTimeAsync(4);
     flushSync();
-    expect(foot()?.querySelector(".tf-prog"), `${ms} ms after the key`).not.toBeNull();
+    expect(list().querySelector(".tf-ln-pass .tf-prog"), `${ms} ms after the key`).not.toBeNull();
   }
   expect(calls.filter((call) => call === "search").length).toBeGreaterThan(1);
 });
