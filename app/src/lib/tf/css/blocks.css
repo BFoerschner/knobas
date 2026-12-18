@@ -509,9 +509,9 @@ button.tf-tl-name:hover { text-decoration: underline; text-underline-offset: 2px
 .tf-chg-writes :is(th, td) { height: auto; padding: 4px 8px; border-bottom: 1px solid var(--rule-2); vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
 .tf-chg-writes thead th { background: none; color: var(--ink-2); font-weight: 600; }
 .tf-chg-writes th:nth-child(2) { width: 110px; } .tf-chg-writes th:nth-child(3) { width: var(--vbs-name, 180px); } .tf-chg-writes th:nth-child(5) { width: var(--vbs-was, 160px); }
-/* Inside *Step by step*'s table, whose cell rule would set them left. */
-.tf-chg-writes .tf-chg-at { width: 104px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* A pass begins minutes into a run: *+1 min 10 s* is wider than a step's *+10 s*. */
+/* Inside *Step by step*'s table, whose cell rule would set them left. *At* says what *Began* does, on the clock too, so
+   it has that column's room (#2992). */
+.tf-chg-writes .tf-chg-at { width: max(116px, var(--sbs-t)); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tf-chg-w { cursor: pointer; }
 .tf-chg-w.tf-chg-in > td { background: var(--info-bg); }
 .tf-chg-w.tf-chg-out > td { background: var(--warn-bg); }
