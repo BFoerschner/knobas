@@ -510,27 +510,33 @@ async fn an_author_who_wrote_little_answers_the_same() {
         assert_eq!((none.total, none.groups.len()), (0, 0), "{raw:?}");
         assert_eq!(none.interpreted.filters.authors, ["nobody-at-all"]);
     }
-    // The Docs search, her six pages, and nobody's.
+    // The Docs search: her six pages, off her items and off the copy, as through
+    // the mirror's own rows.
     let docs = async |raw: &str, bound: u32| {
-        Searcher::new(pool.clone())
+        let found = Searcher::new(pool.clone())
             .bounded_at(bound, 500)
             .page_search(raw, None, 50)
             .await
             .unwrap()
-            .expect("a filter")
-    };
-    let pages = async |bound: u32| -> Vec<String> {
-        docs(&format!("by:{name} plain"), bound)
-            .await
+            .expect("a filter");
+        let ids: Vec<String> = found
             .hits
             .into_iter()
             .map(|hit| hit.row.entity_id)
-            .collect()
+            .collect();
+        (found.total, ids)
     };
-    assert_eq!(pages(12).await.len(), 6);
-    assert_eq!(pages(12).await, pages(11).await, "her items, and the copy");
-    let none = docs("by:nobody-at-all payout", 12).await;
-    assert_eq!((none.total, none.hits.len()), (0, 0));
+    let by = format!("by:{name} plain");
+    let expected: Vec<String> = reference(&format!("kind:page {by}"))
+        .await
+        .into_iter()
+        .flat_map(|(_, _, hits)| hits.into_iter().map(|(id, _)| id))
+        .collect();
+    assert_eq!(expected.len(), 6);
+    for bound in [12, 11] {
+        assert_eq!(docs(&by, bound).await, (6, expected.clone()), "at {bound}");
+    }
+    assert_eq!(docs("by:nobody-at-all payout", 12).await, (0, Vec::new()));
 }
 
 /// **The page is dealt a row a kind at a time, at every length.** Five kinds

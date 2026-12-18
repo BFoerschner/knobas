@@ -1015,8 +1015,11 @@ async fn a_word_with_an_author_reads_what_a_word_in_a_source_reads() {
 /// * **A name nobody has** reads no more than it did then, 2,215 for the cheapest
 ///   of the words. No search is sent for it.
 /// * **An author of a hundred items** reads what the mirror's own rows take, and 8
-///   buffers for the count and the authors' mark. That reading is made here, with
-///   the mark taken away: no copy is then asked for an author.
+///   buffers for the count. That reading is made here, with the authors' mark taken
+///   away: no copy is then asked for an author, and nothing counted.
+///
+/// The Docs search is held to the same two. It makes no coverage read, so a name
+/// nobody has is the count and what every Docs search reads beside its words.
 #[tokio::test]
 #[ignore = "needs a mirror large enough for a probe a match to show"]
 async fn a_rare_author_reads_their_own_items() {
@@ -1028,11 +1031,12 @@ async fn a_rare_author_reads_their_own_items() {
         .expect("a pool on the scratch database");
     testing::seed_sources(&pool).await.unwrap();
     testing::seed_corpus(&pool, 100_000).await.unwrap();
-    // A hundred items of one person's, spread over the mirror: every one holds
-    // `payout`, and some each of the other words.
+    // A hundred tickets of one person's, spread over the mirror, every one holding
+    // `payout` and some each of the other words, and two pages.
     sqlx::query(
         "update sync.item set author = 'rare.person'
-          where entity_id in (select 'bench:' || g * 200 from generate_series(1, 100) g)",
+          where entity_id in (select 'bench:' || g * 200 from generate_series(1, 100) g)
+             or entity_id in ('bench:3', 'bench:8')",
     )
     .execute(&pool)
     .await
@@ -1050,17 +1054,32 @@ async fn a_rare_author_reads_their_own_items() {
         assert_eq!(found.total > 0, author != "nobody", "{raw}");
         buffers
     };
+    let docs = async |author: &str| {
+        let raw = format!("by:{author} ledger");
+        searcher.page_search(&raw, None, 50).await.unwrap();
+        let before = touched(&one).await;
+        let found = searcher.page_search(&raw, None, 50).await.unwrap().unwrap();
+        let buffers = touched(&one).await - before;
+        assert_eq!(found.total, if author == "nobody" { 0 } else { 2 }, "{raw}");
+        buffers
+    };
     let mut nobody = Vec::new();
     let mut rare = Vec::new();
     for word in words {
         nobody.push(read("nobody", word).await);
         rare.push(read("rare.person", word).await);
     }
+    let (no_pages, her_pages) = (docs("nobody").await, docs("rare.person").await);
     sqlx::query("delete from sync.item_search_author_whole")
         .execute(&pool)
         .await
         .unwrap();
     let mut over = Vec::new();
+    let most = docs("rare.person").await + 8;
+    println!("docs: {her_pages} buffers of {most} for her, {no_pages} for nobody");
+    if her_pages > most || no_pages > 100 {
+        over.push(format!("docs: {her_pages} for her, {no_pages} for nobody"));
+    }
     for (n, word) in words.into_iter().enumerate() {
         let mirror = read("rare.person", word).await;
         for (raw, buffers, most) in [
@@ -1098,8 +1117,7 @@ async fn a_rare_author_reads_their_own_items() {
 }
 
 /// A date that moves is a heap-only update of the search copy, where its page has
-/// room (`0084`'s `fillfactor`): no index of the copy holds a column a sync's write
-/// changes, the author's among them (#3110).
+/// room (`0084`'s `fillfactor`): no index of the copy holds the date (#3110).
 ///
 /// A thousand items, no two of which share a page of the copy: rows beside each
 /// other fill the page's free space between them, and then the count measures how

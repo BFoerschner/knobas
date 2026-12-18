@@ -398,22 +398,23 @@ impl Searcher {
         self
     }
 
-    /// `stored` as a search with these filters reads it, and whether its authors
-    /// wrote nothing at all ([`corpus::written`]). One read more, of a query with
-    /// an author alone.
-    async fn by_author(
+    /// `stored` as a search with these filters reads it, or `None` where its authors
+    /// wrote nothing, so that nothing can answer. How much they wrote is counted
+    /// first ([`corpus::written`]), and only where the copy would be asked for them:
+    /// it holds the author and no index of it, so it is the read for many items.
+    async fn read_for_authors(
         &self,
         stored: corpus::Stored,
         filters: &EffectiveFilters,
-    ) -> Result<(corpus::Stored, bool), sqlx::Error> {
-        if !filters.filters_by_author() {
-            return Ok((stored, false));
+    ) -> Result<Option<corpus::Stored>, sqlx::Error> {
+        if !filters.filters_by_author() || !stored.authors {
+            return Ok(Some(stored));
         }
         let wrote = corpus::written(&self.pool, &filters.authors(), self.bounds.0).await?;
         Ok(match wrote {
-            corpus::Written::Nothing => (stored, true),
-            corpus::Written::Few => (stored.by_their_items(), false),
-            corpus::Written::Many => (stored, false),
+            corpus::Written::Nothing => None,
+            corpus::Written::Few => Some(stored.by_their_items()),
+            corpus::Written::Many => Some(stored),
         })
     }
 
@@ -770,10 +771,11 @@ impl Searcher {
         };
 
         // What the authors asked for wrote decides how they are read (#3110).
-        let (stored, nobody) = self.by_author(stored, &filters).await?;
+        let read = self.read_for_authors(stored, &filters).await?;
         // Nothing can answer: a parent with nothing admitted beneath it, or a
         // name no item carries.
-        let admits_nothing = known_under.admits_nothing || nobody;
+        let admits_nothing = known_under.admits_nothing || read.is_none();
+        let stored = read.unwrap_or(stored);
 
         let text = (!parsed.query.text.is_empty()).then_some(parsed.query.text.as_str());
 
@@ -846,8 +848,8 @@ impl Searcher {
                         corpus::searched(self.corpora(), filters.titles, !filters.no_logs),
                         stored.mirror,
                     );
-                    // An author is a filter the copy answers once every copy
-                    // holds its item's (migration `0122`). A word's first
+                    // An author who wrote much is a filter of the copy, once every
+                    // copy holds its item's (migration `0122`). A word's first
                     // characters with one are ranked whole still: the names'
                     // index holds no author (ruling 11 of 2026-11-16).
                     let author_bounded = !filters.filters_by_author()
@@ -1490,12 +1492,10 @@ impl Searcher {
                 me: Vec::new(),
             });
         }
-        let (stored, nobody) = self
-            .by_author(corpus::stored(&self.pool).await?, &filters)
-            .await?;
-        if nobody {
+        let stored = corpus::stored(&self.pool).await?;
+        let Some(stored) = self.read_for_authors(stored, &filters).await? else {
             return Ok(Some(answer(Vec::new(), 0)));
-        }
+        };
         let whole = || {
             sql::search_sql(
                 &[stored.mirror],
