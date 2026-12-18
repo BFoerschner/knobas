@@ -36,7 +36,7 @@ while [ $# -gt 0 ]; do
     --hold) hold=$2; shift 2 ;;
     --backend) backend=$2; shift 2 ;;
     --up) up=1; shift ;;
-    *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 standin_port=${KNOBAS_ORCHESTRA_STANDIN_PORT:-3911}

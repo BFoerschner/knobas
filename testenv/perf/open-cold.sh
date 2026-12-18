@@ -29,10 +29,10 @@ while [ $# -gt 0 ]; do
     --out) out=$2; shift 2 ;;
     --live) live=1; shift ;;
     --after) after=$2; shift 2 ;;
-    *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
-[ -x "$backend" ] && [ -d "$home" ] || { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ -x "$backend" ] && [ -d "$home" ] || { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 out=${out:-$(mktemp -d "${TMPDIR:-/tmp}/knobas-open-cold.XXXXXX")}
 mkdir -p "$out"
 app_port=${KNOBAS_PERF_PORT:-5362}

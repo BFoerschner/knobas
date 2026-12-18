@@ -132,7 +132,7 @@ const SCROLL = [
   { name: "pipeline-history", setup: `await __s.go("#/builds/live-teamcity%3AbuildType%3AScale_Platform_Terraform_Build", 2500); return ".tf-bmain";` },
   { name: "monitors", setup: `await __s.go("#/monitors", 2000); return null;` },
   // A column of the asset tree with hundreds of rows (2026-11-19, Assets back in the nav; the perf estate's first VM holds
-  // 300 containers, `perf-estate.py` in the decision note), scrolled as any list; skipped where the estate has no such column.
+  // 300 containers, imported by `perf-estate.mjs`), scrolled as any list; skipped where the estate has no such column.
   { name: "assets-column", setup: `await __s.go("#/asset/asset%3Aperf-hv01-vm001", 2500); return 'ol.col[data-col="3"]';` },
 ];
 // The extremes (the extremes pass, 2026-11-13; testenv/README.md, *The extremes*): the worst shapes a real team's
