@@ -4783,7 +4783,9 @@ async fn a_transfer_s_overview_is_its_way_in() {
         (step.kind, step.align.as_deref()),
         (knobas_source::table::ColumnKind::Text, Some("end"))
     );
-    assert_eq!(view.check_table_cells(&["tab".to_owned()]), Ok(()));
+    let page = source.descriptor().roles[0].page.clone();
+    let keys = page.expect("the fixture has the page").state_keys;
+    assert_eq!(view.check_table_cells(&keys), Ok(()));
     assert!(!lane.is_empty(), "other transfers of the lane");
     for row in &lane {
         assert_ne!(
