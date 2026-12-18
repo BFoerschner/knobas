@@ -28,7 +28,7 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 use crate::scheduler::SchedulerDeps;
 use crate::{
-    Declared, PerItem, PgSink, SyncError, check_source_id, hold_accepted,
+    Before, Declared, HOLD_AT_LEAST, PerItem, PgSink, SyncError, check_source_id, hold_accepted,
     item_read::{self, Compare},
     keep_hold,
     kind_count::Shares,
@@ -359,10 +359,14 @@ async fn refresh_locked(
             // 1): counted against what was live before it, rolled back past
             // the threshold unless the reader accepted. Only a run spends
             // the accept, so the hold is still there for the run's own
-            // tombstones.
-            let tombstones = items.iter().any(|item| item.deleted);
-            let live_before = if tombstones {
-                Some(live_per_kind(tx, source_id).await?)
+            // tombstones. A walk that hands fewer than the hold's floor is
+            // never held, and counts nothing (#3112).
+            let tombstones = || items.iter().filter(|item| item.deleted);
+            let live_before = if tombstones().count() as u64 >= HOLD_AT_LEAST {
+                let mut kinds: Vec<String> = tombstones().map(|item| item.kind.clone()).collect();
+                kinds.sort();
+                kinds.dedup();
+                Some(live_per_kind(&mut **tx, source_id, &kinds).await?)
             } else {
                 None
             };
@@ -378,7 +382,8 @@ async fn refresh_locked(
             .await?;
             if let Some(live_before) = live_before
                 && !hold_accepted(tx, source_id).await?
-                && let Some(hold) = would_hold(tx, source_id, &live_before, &plurals).await?
+                && let Some(hold) =
+                    would_hold(tx, source_id, Before::Counted(&live_before), &plurals).await?
             {
                 return Err(SyncError::Held(hold));
             }
