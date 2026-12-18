@@ -8,7 +8,7 @@
  * ahead for the addresses `J` and `K` lead to, which is never fresh and is read behind when opened. One store for the
  * window, so a page mounted again, or another page's reads, find what an earlier one read.
  */
-import type { SourceView } from "../../ipc/entity";
+import type { PageAddress, SourceView } from "../../ipc/entity";
 
 /** How many addresses are kept: the 33rd pushes out the one least recently shown. */
 export const REMEMBERED_MOST = 32;
@@ -27,7 +27,15 @@ export interface Remembered {
   synced: boolean;
 }
 
-/** By address (`[source, address]` in one string, as `PageReads` keys a read), least recently shown first. */
+/**
+ * The key an address's answer is kept and drawn under: `[source, address]` in one string. The one place it is built, so
+ * `PageReads.drawn` and the page's checks against it agree, and {@link unfresh} can tell a source's keys by their start.
+ */
+export function addressKey(sourceId: string, address: PageAddress): string {
+  return JSON.stringify([sourceId, address]);
+}
+
+/** By address ({@link addressKey}), least recently shown first. */
 const remembered = new Map<string, Remembered>();
 
 /** The answer kept for `at`, which now counts as the one most recently shown; `undefined` for none. */
@@ -65,8 +73,10 @@ export function forget(at: string): void {
  * drawn but read behind when opened.
  */
 export function unfresh(sourceId: string): void {
+  // Every key of the source starts with its id as the array's first element ({@link addressKey}).
+  const start = `[${JSON.stringify(sourceId)},`;
   for (const [at, one] of remembered) {
-    if (one.readAt !== null && (JSON.parse(at) as [string, unknown])[0] === sourceId) remembered.set(at, { ...one, readAt: null });
+    if (one.readAt !== null && at.startsWith(start)) remembered.set(at, { ...one, readAt: null });
   }
 }
 

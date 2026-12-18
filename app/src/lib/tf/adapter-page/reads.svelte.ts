@@ -34,7 +34,7 @@ import { ipcErrorMessage } from "../../ipc";
 import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
 import { arrangedIn, mapBlocks, rearranged } from "../blocks/arrange";
 import { fromSync } from "./from-sync";
-import { forget, recall, remember, remembers, unfresh, type Remembered } from "./remembered";
+import { addressKey, forget, recall, remember, remembers, unfresh, type Remembered } from "./remembered";
 import { heldInFlight, type Landed, PutOff, type ReadHow } from "./watch.svelte";
 
 /** The page's reads, injectable so a test needs no bridge. */
@@ -118,7 +118,7 @@ export class PageReads {
    */
   read(sourceId: string, address: PageAddress, how: ReadHow = "first"): Promise<Landed> {
     const turn = this.#next();
-    const at = JSON.stringify([sourceId, address]);
+    const at = addressKey(sourceId, address);
     const source = { landed: false };
     const kept = this.#first(sourceId, address, at, turn, source);
     if (how === "first" && kept !== undefined && this.#fresh(kept)) return Promise.resolve("remembered");
@@ -176,7 +176,7 @@ export class PageReads {
    */
   draw(sourceId: string, address: PageAddress): void {
     const turn = this.#next();
-    this.#first(sourceId, address, JSON.stringify([sourceId, address]), turn, null);
+    this.#first(sourceId, address, addressKey(sourceId, address), turn, null);
   }
 
   /**
@@ -185,7 +185,7 @@ export class PageReads {
    * memory already holds, whose answer may be the source's own. What is drawn now stays.
    */
   ahead(sourceId: string, address: PageAddress): void {
-    const at = JSON.stringify([sourceId, address]);
+    const at = addressKey(sourceId, address);
     if (remembers(at) || this.#ahead.has(at)) return;
     this.#ahead.add(at);
     this.#ports.pageHeld(sourceId, address).then(

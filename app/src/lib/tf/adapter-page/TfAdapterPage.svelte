@@ -92,6 +92,7 @@
   import { parentPage } from "../page-name.svelte";
   import { installedPage } from "./pages.svelte";
   import { heldBlock, PageReads } from "./reads.svelte";
+  import { addressKey } from "./remembered";
   import { OlderRows } from "./older.svelte";
   import { LeftOut } from "./left-out.svelte";
   import { CatchUp, keysOnScreen, seenRows } from "./catch-up";
@@ -208,7 +209,7 @@
    * The address to read, as its source and its address in one string: a new route that names the same address (the
    * sections list moved, a kept page shown again) is the same string, and tells the read nothing.
    */
-  const asking = $derived(page === undefined || source === undefined ? null : JSON.stringify([source.id, { page: page.role, path: place.path, state: place.state }]));
+  const asking = $derived(page === undefined || source === undefined ? null : addressKey(source.id, { page: page.role, path: place.path, state: place.state }));
   /** How a press on the page finds its target, asks, queues and echoes (`writes.svelte.ts`, #2798). */
   const writes = new PageWrites(untrack(() => ports), {
     surface: () => `page:${section}`,
@@ -257,7 +258,7 @@
    */
   function catchUpAfter(id: string, address: PageAddress, answer = true) {
     const view = reads.view;
-    const at = JSON.stringify([id, address]);
+    const at = addressKey(id, address);
     if (full === null || view === null || reads.synced || reads.drawn !== at) return;
     // With the rows it left out that the source answered by their keys: their state is what changed (#2773).
     void catchUp.after(id, address.page, seenRows(view, keysOnScreen(full), (table) => leftOuts.get(table)?.answered(at) ?? [], answer));
@@ -290,7 +291,7 @@
    * of the source by their keys, naming the table. Nothing for an answer since replaced, or one drawn from the mirror.
    */
   function askLeftOut(id: string, address: PageAddress) {
-    const at = JSON.stringify([id, address]);
+    const at = addressKey(id, address);
     if (reads.synced || reads.drawn !== at) return;
     for (const [table, joined] of leftTables) {
       // Once drawn, the rows answered by key go to the catch-up too (#2773), in a task of their own as the answer's do.
@@ -655,7 +656,7 @@
       openAt: (state, replace = false) => go(state, replace),
       enter: (key, values, replace = false) => {
         const state = withState(place.state, key, values);
-        if (page !== undefined && source !== undefined) entered = JSON.stringify([source.id, { page: page.role, path: place.path, state }]);
+        if (page !== undefined && source !== undefined) entered = addressKey(source.id, { page: page.role, path: place.path, state });
         go(state, replace);
       },
     },
