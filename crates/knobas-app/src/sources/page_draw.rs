@@ -65,11 +65,17 @@ pub(crate) async fn changed_at(
     source_id: &str,
     caught: Option<super::catch_up::SourceCaught>,
 ) -> Option<DateTime<Utc>> {
-    let stamp = knobas_sync::source_changed::at(pool, source_id)
+    super::catch_up::SourceCaught::effective_stamp(caught, source_stamp(pool, source_id).await)
+}
+
+/// Source `source_id`'s stamp ([`knobas_sync::source_changed::at`]): `None`
+/// for a source never changed since the stamp was kept, and for a failed
+/// read, which judges nothing changed by it.
+pub(crate) async fn source_stamp(pool: &PgPool, source_id: &str) -> Option<DateTime<Utc>> {
+    knobas_sync::source_changed::at(pool, source_id)
         .await
         .ok()
-        .flatten();
-    super::catch_up::SourceCaught::read(caught, stamp)
+        .flatten()
 }
 
 /// When source `source_id` last synced: the end of its newest run that

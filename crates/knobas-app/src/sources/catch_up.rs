@@ -147,7 +147,7 @@ pub(crate) struct SourceCaught {
 impl SourceCaught {
     /// The source's stamp `stamp` as the change a read could have missed:
     /// the stamp from before the refreshes while it is the one they left.
-    pub(crate) fn read(
+    pub(crate) fn effective_stamp(
         this: Option<Self>,
         stamp: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -181,7 +181,7 @@ impl Caught {
         let Some(after) = after.filter(|after| Some(*after) != before) else {
             return;
         };
-        let before = SourceCaught::read(self.sources.get(source_id).copied(), before);
+        let before = SourceCaught::effective_stamp(self.sources.get(source_id).copied(), before);
         self.sources
             .insert(source_id.to_owned(), SourceCaught { before, after });
     }
@@ -360,10 +360,7 @@ async fn catch_up_behind(
             .collect()
     };
     for row in asks {
-        let before = knobas_sync::source_changed::at(&state.pool, source_id)
-            .await
-            .ok()
-            .flatten();
+        let before = super::page_draw::source_stamp(&state.pool, source_id).await;
         let read = super::refresh::refresh(&state.scheduler, &row.entity, None, Lock::Try).await;
         match read {
             Ok(RefreshOutcome::RunInFlight) => {
@@ -375,10 +372,7 @@ async fn catch_up_behind(
                 if let Some(stamp) = stamped(&state.pool, &row.entity).await {
                     state.live.caught().remember(&row.entity, stamp);
                 }
-                let after = knobas_sync::source_changed::at(&state.pool, source_id)
-                    .await
-                    .ok()
-                    .flatten();
+                let after = super::page_draw::source_stamp(&state.pool, source_id).await;
                 state
                     .live
                     .caught()
