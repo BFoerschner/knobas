@@ -251,9 +251,9 @@
 
   /**
    * A fact's whole value as its title where its line cuts it, and no title where the reader sees it whole (#3016).
-   * Measured for the mark the card is of (`_of`): the next one's labels may leave the same value less room.
+   * Measured for the mark the card is of (`_mark`): the next one's labels may leave the same value less room.
    */
-  function cutTitle(value: string, _of: PictureMark): Attachment<HTMLElement> {
+  function cutTitle(value: string, _mark: PictureMark): Attachment<HTMLElement> {
     return (node) => {
       if (node.scrollWidth <= node.clientWidth) return;
       node.title = value;
