@@ -104,7 +104,7 @@ export function holdInView(list: Element): () => void {
   const scroller = scrollerOf(list);
   const port = scroller?.getBoundingClientRect();
   if (scroller === null || port === undefined || list.getBoundingClientRect().top >= port.top) return () => {};
-  const seen = [...list.children].filter((el) => el.ariaHidden !== "true").flatMap((el): [Element, number][] => {
+  const seen = [...list.children].filter((el) => el.getAttribute("aria-hidden") !== "true").flatMap((el): [Element, number][] => {
     const { top, bottom } = el.getBoundingClientRect();
     return bottom > port.top && top < port.bottom ? [[el, top]] : [];
   });

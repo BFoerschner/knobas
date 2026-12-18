@@ -138,7 +138,7 @@
     const range = selection.getRangeAt(0);
     if (!range.intersectsNode(scroller)) return null;
     const [first, last] = [cellOf(range.startContainer), cellOf(range.endContainer)];
-    if (first === null || last === null || first.parentElement !== last.parentElement || first.ariaHidden === "true" || last.ariaHidden === "true") return WHOLE;
+    if (first === null || last === null || first.parentElement !== last.parentElement || unplaced(first) || unplaced(last)) return WHOLE;
     return { from: columnsOf(first)?.from ?? 0, to: columnsOf(last)?.to ?? 0 };
   }
   const cellOf = (node: Node | null): HTMLTableCellElement | null => (node instanceof Element ? node : (node?.parentElement ?? null))?.closest<HTMLTableCellElement>(".tf-vbs-grid :is(th, td)") ?? null;
@@ -243,13 +243,15 @@
   /** The column a cell begins at, `-1` for the one before the first and lower for a name's. */
   const columnOf = (cell: HTMLTableCellElement): number => Number(cell.getAttribute("aria-colindex")) - placeOf(0);
 
+  /** Whether a cell stands in no column: the room of those not drawn, and the room left over after the last. */
+  const unplaced = (cell: HTMLTableCellElement): boolean => cell.getAttribute("aria-hidden") === "true";
+
   /** A press in `row`: on its name, or on the cell of a column. */
   function pressed(event: MouseEvent, row: ValueRow) {
     const on = rowPressed(event);
     if (on === null) return;
     const cell = (event.target as Element).closest<HTMLTableCellElement>("td");
-    // The room of columns not drawn, and the room left over after the last.
-    if (cell?.ariaHidden === "true") return;
+    if (cell !== null && unplaced(cell)) return;
     if (cell === null) return onvalue(nameAsk(row, undefined));
     onvalue(nameAsk(row, writeAt(row, columnOf(cell), columns)));
   }

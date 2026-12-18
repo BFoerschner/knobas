@@ -370,7 +370,7 @@ function layOut(): { scroller: () => HTMLElement; top: (el: Element) => number }
     return box;
   };
   // The room of the entries not drawn is as high as it says.
-  const height = (el: Element) => (el.ariaHidden === "true" ? parseFloat((el as HTMLElement).style.height) : 30);
+  const height = (el: Element) => (el.getAttribute("aria-hidden") === "true" ? parseFloat((el as HTMLElement).style.height) : 30);
   // Reckoned once for a list as it stands: each of 500 entries is asked for its box in one hold.
   let laid = { of: "", at: new Map<Element, number>() };
   const top = (el: Element) => {
