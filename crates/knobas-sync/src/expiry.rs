@@ -23,7 +23,8 @@
 //! (#2855): after each run, a live item of such a kind whose parent is
 //! expired or tombstoned expires as well, whatever its own state, unless it
 //! is itself linked or anchors a job's context. Its parent may have gone in
-//! any earlier run. One whose parent key names nothing in the mirror stays,
+//! any earlier run. One whose parent key names nothing in the mirror stays
+//! (but see below for a parent this run refused),
 //! and a parent that comes back live brings no item under it back: those
 //! are live again only once the source hands them.
 //!
@@ -33,7 +34,8 @@
 //! it, is taken out on arrival as the parent was, and one written earlier in
 //! the run, or held from an earlier one, expires after the run. The memory is
 //! the run's own and is stored nowhere, so an item handed in a later run than
-//! its refused parent stays.
+//! its refused parent stays. A refresh that walks a parent (ADR-0047) has the
+//! same memory for the walk's length, and no expiry after it.
 //!
 //! The first sync's data check ([`ExpiryCheck`]) must resolve the finished
 //! instant and the group on the records: a miss turns expiry off for the
@@ -389,9 +391,11 @@ pub struct Enforce {
     /// The kinds that declare `leaves_with_parent` (#2855).
     following: Vec<Following>,
     /// The ids this run took out on arrival and has not written since, of the
-    /// kinds [`Self::following`] names as a parent (#3082): about 100 bytes
-    /// each, and none where no kind leaves with its parent.
-    refused: HashSet<String>,
+    /// kinds [`Self::following`] names as a parent (#3082): none where no
+    /// kind leaves with its parent. By the kind whose keep time had passed,
+    /// also for an item taken out with its parent, so that a kind whose
+    /// expiry the run turns off takes its refusals along ([`Self::judged`]).
+    refused: HashMap<String, HashSet<String>>,
     keeps: Keeps,
     now: DateTime<Utc>,
 }
@@ -600,17 +604,20 @@ impl Enforce {
         Ok(Self {
             kinds,
             following,
-            refused: HashSet::new(),
+            refused: HashMap::new(),
             keeps: Keeps::new(source_id, settings(&mut *conn, source_id).await?),
             now: now(),
         })
     }
 
     /// Turn expiry off for each kind a verdict of this run missed, before
-    /// the run's own expiry ([`Self::expire_past`]).
+    /// the run's own expiry ([`Self::expire_past`]). What the run refused by
+    /// the kind's keep times takes nothing more along (Fable's ruling on
+    /// #3082).
     pub fn judged(&mut self, verdicts: &[ExpiryVerdict]) {
         for verdict in verdicts.iter().filter(|v| v.miss.is_some()) {
             self.kinds.remove(&verdict.kind);
+            self.refused.remove(&verdict.kind);
         }
     }
 
@@ -655,42 +662,49 @@ impl Enforce {
         if self.is_empty() {
             return Ok(Arrived::default());
         }
-        let past: Vec<String> = batch
+        let past: Vec<(String, String)> = batch
             .iter()
             .filter(|(_, item)| !item.deleted && self.past(&item.kind, &item.payload))
-            .map(|(id, _)| id.clone())
+            .map(|(id, item)| (id.clone(), item.kind.clone()))
             .collect();
-        if past.is_empty() && self.refused.is_empty() {
+        if past.is_empty() && self.refused.values().all(HashSet::is_empty) {
             return Ok(Arrived::default());
         }
         // Every item handed again is judged anew: one refused earlier in the
         // run and written now is a parent like any other again.
         for (id, _) in batch.iter().filter(|(_, item)| !item.deleted) {
-            self.refused.remove(id);
+            for ids in self.refused.values_mut() {
+                ids.remove(id);
+            }
         }
         let under = self.under(batch);
         // The exemption is asked once, of everything that would leave if
         // nothing were exempt; what then leaves is a part of that.
-        let asked: Vec<String> = self.leaving(&past, &under, &HashSet::new());
-        if asked.is_empty() {
+        let may_leave: Vec<String> = self
+            .leaving(&past, &under, &HashSet::new())
+            .into_keys()
+            .collect();
+        if may_leave.is_empty() {
             return Ok(Arrived::default());
         }
         let exempt: Vec<String> = sqlx::query_scalar(concat!(
             "select e.id from knobas.entity e where e.id = any($1) and ",
             exempt!("e.id")
         ))
-        .bind(&asked)
+        .bind(&may_leave)
         .fetch_all(&mut *conn)
         .await?;
-        let gone = self.leaving(&past, &under, &exempt.into_iter().collect());
+        let leaving = self.leaving(&past, &under, &exempt.into_iter().collect());
         let mut kinds = HashSet::new();
-        for id in &gone {
-            if let Some(item) = batch.remove(id) {
+        let mut gone = Vec::with_capacity(leaving.len());
+        for (id, by) in leaving {
+            if let Some(item) = batch.remove(&id) {
                 if self.is_a_parent_kind(&item.kind) {
-                    self.refused.insert(id.clone());
+                    self.refused.entry(by).or_default().insert(id.clone());
                 }
                 kinds.insert(item.kind);
             }
+            gone.push(id);
         }
         let expired = expire(conn, &gone).await?;
         Ok(Arrived { kinds, expired })
@@ -718,28 +732,47 @@ impl Enforce {
             .collect()
     }
 
-    /// What leaves a batch: the `past`, and of the items `under` a parent
-    /// each whose parent leaves too or was refused before, but none that is
-    /// `exempt`, nor what only such an item would have taken along.
+    /// The kind by whose keep time the run refused `id`, if it did.
+    fn refused_by(&self, id: &str) -> Option<&String> {
+        self.refused
+            .iter()
+            .find_map(|(kind, ids)| ids.contains(id).then_some(kind))
+    }
+
+    /// What leaves a batch, by id, each with the kind whose keep time had
+    /// passed: the `past` (an id and its kind), and of the items `under` a
+    /// parent ([`Self::under`]) each whose parent leaves too or was refused
+    /// before. None that is `exempt`, nor what only such an item would have
+    /// taken along.
     fn leaving(
         &self,
-        past: &[String],
+        past: &[(String, String)],
         under: &[(String, String)],
         exempt: &HashSet<String>,
-    ) -> Vec<String> {
-        let mut gone: HashSet<&String> = past.iter().filter(|id| !exempt.contains(*id)).collect();
+    ) -> HashMap<String, String> {
+        let mut gone: HashMap<String, String> = past
+            .iter()
+            .filter(|(id, _)| !exempt.contains(id))
+            .cloned()
+            .collect();
         // Again while something joined: an item may stand under one that
         // leaves with its own parent.
         loop {
             let before = gone.len();
             for (id, parent) in under {
-                if !exempt.contains(id) && (gone.contains(parent) || self.refused.contains(parent))
+                if exempt.contains(id) || gone.contains_key(id) {
+                    continue;
+                }
+                if let Some(by) = gone
+                    .get(parent)
+                    .or_else(|| self.refused_by(parent))
+                    .cloned()
                 {
-                    gone.insert(id);
+                    gone.insert(id.clone(), by);
                 }
             }
             if gone.len() == before {
-                return gone.into_iter().cloned().collect();
+                return gone;
             }
         }
     }
@@ -763,7 +796,12 @@ impl Enforce {
             kind.read_parents(&mut *conn, source_id).await?;
         }
         if !self.refused.is_empty() {
-            let refused: Vec<&str> = self.refused.iter().map(String::as_str).collect();
+            let refused: Vec<&str> = self
+                .refused
+                .values()
+                .flatten()
+                .map(String::as_str)
+                .collect();
             for kind in &self.following {
                 expired += kind
                     .expire_under_refused(&mut *conn, source_id, &refused)

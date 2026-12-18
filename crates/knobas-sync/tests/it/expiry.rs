@@ -91,6 +91,8 @@ struct Runs {
     slips: Arc<Mutex<Vec<Slip>>>,
     /// What it hands before the rest, in this order.
     steps: Arc<Mutex<Vec<Step>>>,
+    /// What a refresh walks under the run it asks for (ADR-0047), where set.
+    walk: Arc<Mutex<Option<Vec<Step>>>>,
     /// Declares that a slip leaves with its run.
     slips_leave: bool,
     /// Declares a lane as a slip's only parent.
@@ -277,6 +279,9 @@ impl Source for Runs {
     /// A run by id, as the source hands it now; one it no longer hands is
     /// gone.
     async fn refresh(&self, entity: &str) -> Result<knobas_source::RefreshAnswer, SourceError> {
+        if self.walk.lock().unwrap().is_some() {
+            return Ok(knobas_source::RefreshAnswer::NotOffered);
+        }
         let next = self.next.lock().unwrap().clone();
         Ok(next
             .iter()
@@ -284,6 +289,28 @@ impl Source for Runs {
             .map_or(knobas_source::RefreshAnswer::Gone, |r| {
                 knobas_source::RefreshAnswer::Item(self.item(r))
             }))
+    }
+
+    async fn refresh_under(
+        &self,
+        _entity: &str,
+        _cursor: Option<&str>,
+    ) -> Result<knobas_source::UnderAnswer, SourceError> {
+        let Some(steps) = self.walk.lock().unwrap().clone() else {
+            return Ok(knobas_source::UnderAnswer::NotOffered);
+        };
+        let items = steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Run(r) => Some(self.item(r)),
+                Step::Slip(n) => Some(self.slip(n)),
+                Step::NextBatch => None,
+            })
+            .collect();
+        Ok(knobas_source::UnderAnswer::Walked {
+            items,
+            cursor: None,
+        })
     }
 
     async fn write(&self, _op: WriteOp) -> Result<knobas_source::WriteReceipt, SourceError> {
@@ -376,6 +403,7 @@ impl Fixture {
                 lanes: Arc::new(Mutex::new(Vec::new())),
                 slips: Arc::new(Mutex::new(Vec::new())),
                 steps: Arc::new(Mutex::new(Vec::new())),
+                walk: Arc::new(Mutex::new(None)),
                 slips_leave: false,
                 slips_under_lanes_only: false,
                 wrong_finished: false,
@@ -1478,15 +1506,18 @@ async fn an_item_handed_before_its_refused_parent_expires_at_the_run_s_end() {
 }
 
 /// Items the mirror held live, under a parent it never held, leave in the run
-/// that refuses the parent, handed again or not. The tombstone hold does not
-/// count them, though they are every slip the source has.
+/// that refuses the parent, handed again or not. The tombstone hold judges
+/// that run, since the source tombstones a run of its own in it, and does not
+/// count them, though twelve of the fourteen slips left on arrival.
 #[tokio::test]
 async fn items_held_live_leave_in_the_run_that_refuses_their_parent() {
     let mut f = Fixture::new().await;
     f.source.slips_leave = true;
     f.do_not_keep_done_runs().await;
     let keys: Vec<String> = (10..24).map(|n| format!("s{n}")).collect();
-    f.hands_in_order(keys.iter().map(|key| under(key, "over")).collect());
+    let mut first = vec![running("cut"), running("on")];
+    first.extend(keys.iter().map(|key| under(key, "over")));
+    f.hands_in_order(first);
     f.run_at(noon()).await.unwrap();
     assert_eq!(
         f.slips().await,
@@ -1494,13 +1525,15 @@ async fn items_held_live_leave_in_the_run_that_refuses_their_parent() {
         "no run handed their parent"
     );
 
-    f.hands_in_order(vec![
-        done("over"),
-        under("s10", "over"),
-        Step::NextBatch,
-        under("s11", "over"),
-    ]);
+    let mut cut = run("cut", "running", None);
+    cut.deleted = true;
+    let mut again = vec![Step::Run(cut), done("over")];
+    again.extend(keys[..6].iter().map(|key| under(key, "over")));
+    again.push(Step::NextBatch);
+    again.extend(keys[6..12].iter().map(|key| under(key, "over")));
+    f.hands_in_order(again);
     let report = f.run_at(noon()).await.expect("nothing held the run");
+    assert_eq!(report.deleted, 1, "the hold looked at the run");
     assert_eq!(
         f.slips().await,
         keys.iter().map(|key| left(key)).collect::<Vec<_>>()
@@ -1548,10 +1581,26 @@ async fn a_linked_or_an_anchored_item_of_a_refused_parent_is_written() {
         f.link("slip-linked", "other").await;
         f.anchor_a_job("slip-job").await;
 
+        sqlx::query("update sync.item set title = 'old' where source_id = $1 and kind = 'slip'")
+            .bind(&f.source.id)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+
+        let handed = again.len() > 1;
         let mut steps = again;
         steps.push(under("under-linked", "slip-linked"));
         f.hands_in_order(steps);
         f.run_at(noon()).await.unwrap();
+        for key in ["slip-linked", "slip-job"] {
+            let title: String =
+                sqlx::query_scalar("select title from sync.item where entity_id = $1")
+                    .bind(f.id(key))
+                    .fetch_one(&f.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(title != "old", handed, "{key} is written when it is handed");
+        }
         assert_eq!(
             f.slips().await,
             [
@@ -1657,6 +1706,70 @@ async fn an_item_that_does_not_leave_is_written_under_a_refused_parent() {
     ]);
     f.run_at(noon()).await.unwrap();
     assert_eq!(f.slips().await, [stays("a"), stays("b")]);
+}
+
+/// A run that turns the kind's expiry off (the first sync's data check, here
+/// its group path) takes nothing more along under the parents it had refused:
+/// not what it wrote before them, nor what the mirror held.
+#[tokio::test]
+async fn a_kind_whose_expiry_the_run_turned_off_takes_nothing_along() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.source.wrong_group = true;
+    f.do_not_keep_done_runs().await;
+    f.hands_in_order(vec![under("a-held", "over"), under("b-held", "slip-c")]);
+    f.run_at(noon()).await.unwrap();
+
+    f.hands_in_order(vec![
+        under("d-before", "over"),
+        Step::NextBatch,
+        done("over"),
+        under("slip-c", "over"),
+    ]);
+    f.run_at(noon()).await.unwrap();
+    let missed: Option<String> = sqlx::query_scalar(
+        "select missed_path from sync.expiry_check where source_id = $1 and kind = 'run'",
+    )
+    .bind(&f.source.id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(missed.is_some(), "the check turned the kind's expiry off");
+    assert_eq!(
+        f.slips().await,
+        [stays("a-held"), stays("b-held"), stays("d-before")],
+        "the slip handed with its parent was refused before the verdict"
+    );
+}
+
+/// A refresh that walks a parent (ADR-0047) refuses as a run does, for the
+/// walk's length: what it hands under the parent it refused is not written,
+/// and expires where the mirror holds it. Nothing runs after a walk, so an
+/// item it does not hand waits for a run.
+#[tokio::test]
+async fn a_walk_that_refuses_its_parent_refuses_what_it_hands_under_it() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.do_not_keep_done_runs().await;
+    f.hands_in_order(vec![
+        running("on"),
+        under("a-held", "over"),
+        under("b-not-handed", "over"),
+    ]);
+    f.run_at(noon()).await.unwrap();
+
+    *f.source.walk.lock().unwrap() = Some(vec![
+        done("over"),
+        under("a-held", "over"),
+        under("c-new", "over"),
+        under("d-on", "on"),
+    ]);
+    f.refresh_at(noon(), "over").await.unwrap();
+    assert_eq!(
+        f.slips().await,
+        [left("a-held"), stays("b-not-handed"), stays("d-on")]
+    );
+    assert!(!f.written().await.contains(&"over".to_owned()));
 }
 
 /// Every one of many refused parents is remembered to the run's end: 1,200

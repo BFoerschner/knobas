@@ -880,7 +880,9 @@ pub struct KindPaths {
     /// of the source, whatever their own state. For items with no life of
     /// their own, such as the messages an integration server keeps of a
     /// process. Independent of [`expiry`](Self::expiry), which a kind may
-    /// declare as well. A parent the mirror never held takes nothing along.
+    /// declare as well. A parent the mirror never held takes nothing along,
+    /// but one a run refuses on arrival takes what that run hands under it
+    /// and what the mirror holds (#3082).
     /// `false` for every kind whose items stay. Off the wire when `false`,
     /// so a declaration without it is stored as before; left out of the
     /// TypeScript mirror, as `expiry` is.

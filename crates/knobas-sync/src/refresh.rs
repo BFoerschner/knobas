@@ -540,7 +540,8 @@ pub async fn write_direct(
 /// Write what a refresh read through the run's item write, judged as a run
 /// judges: the same role rule an incremental run's handful of records is
 /// held to, and expiry on arrival (#2751, ADR-0068): an item past its keep
-/// time is not written, and expired where the mirror holds it live. Answers
+/// time is not written, and expired where the mirror holds it live, and so is
+/// one that leaves with a parent the same walk was refused (#3082). Answers
 /// how many rows the write rewrote: 0 when every item arrived as the mirror
 /// holds it and was only stamped, or was not written.
 async fn write_items(
