@@ -48,16 +48,21 @@
 /// kind's `searchable` (#3050), which the host reads as `true` for an older
 /// component, and the items handed beside a kind's items by a key its
 /// payload builds, `opens_at.beside` (#3066), which the host drops for an
-/// older component, inside the descriptor's JSON. Each
+/// older component, inside the descriptor's JSON.
+/// 1.21.0 adds no file and no function, only a kind's `leaves_with_parent`
+/// inside the descriptor's JSON (#2855), and a view's `zone` (#3002), a table
+/// column's `align` and a call tree row's quiet `length` (#3014) inside a
+/// view's and branch read's JSON, each of which the host drops for an older
+/// component. Each
 /// declares the family's interfaces and two worlds, `<family>-imports`, which
 /// `hosted` includes, and `<family>-exports`, which `adapter` includes, so a
 /// function joins its family by an edit to that family's file alone. When the
 /// next minor starts, this whole folder is copied to
-/// `crates/knobas-adapter-sdk/wit-1.20.0/` and frozen, as 1.19.0's was to
-/// `wit-1.19.0/`. A family file starts
+/// `crates/knobas-adapter-sdk/wit-1.21.0/` and frozen, as 1.20.0's was to
+/// `wit-1.20.0/`. A family file starts
 /// with its `package` line and nothing above it: wit-parser reads every
 /// comment as a doc comment, and only this file may document the package.
-package knobas:adapter@1.20.0;
+package knobas:adapter@1.21.0;
 
 interface types {
     /// The serde JSON of the `knobas-source` type its use names.

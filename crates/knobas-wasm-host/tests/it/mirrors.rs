@@ -121,12 +121,23 @@ async fn a_drawing_call_that_sends_a_request_is_refused() {
 /// here a listing of a blank section.
 #[test]
 fn a_template_whose_listings_break_their_rules_loads_and_breaks_the_rule() {
-    // The section's name where the listings stand, its kind `branch` after
-    // it (`LISTINGS`' first pair): a bare `branches` is also inside
-    // `page-branches`, an export's name (#2982), which the patch would
-    // break. Where rustc lays the literals out moves with the fixture's other
-    // strings: until #3066's fixture the run was `branchescommits`.
-    let blank = knobas_wasm_host::patched_fixture("branchesbranch", "        branch");
+    // Every `branches` but the ones inside `page-branches` and
+    // `page_branches`, an export's names (#2982), which the patch would
+    // break. Told apart by the byte before: what stands after a literal
+    // moves whenever the fixture gains a string.
+    const NAME: &[u8] = b"branches";
+    let mut blank = std::fs::read(knobas_wasm_host::fixture_component()).unwrap();
+    let sections: Vec<usize> = blank
+        .windows(NAME.len())
+        .enumerate()
+        .skip(1)
+        .filter(|(at, name)| *name == NAME && !matches!(blank[at - 1], b'-' | b'_'))
+        .map(|(at, _)| at)
+        .collect();
+    assert!(!sections.is_empty(), "the listings name the section");
+    for at in sections {
+        blank[at..at + NAME.len()].fill(b' ');
+    }
     let adapter = WasmAdapter::from_bytes(&blank).expect("it loads");
     let broken = knobas_wasm_host::manifest::broken_rules(&adapter.template());
     assert_eq!(

@@ -97,7 +97,11 @@ pub(super) async fn draw(
             if !record.repo.empty {
                 sections.push(files::tab());
             }
-            return Ok(SourceView { sections, actions });
+            return Ok(SourceView {
+                sections,
+                actions,
+                zone: None,
+            });
         }
         Some(OVERVIEW) => vec![overview(source, &record, owner, repo).await?],
         Some(PULLS) => {

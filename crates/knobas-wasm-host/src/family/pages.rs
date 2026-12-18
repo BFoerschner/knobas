@@ -204,6 +204,18 @@ pub(crate) const BELOW_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a view names the `zone` its times are said in
+/// (#3002), a table's column its `align`, and a call tree's row a `length`
+/// among its quiet values (both #3014): a component built
+/// [`Version::before`] it has each dropped ([`trim_times`],
+/// [`trim_call_rows`]), in views and branch reads alike, so its times are
+/// the reader's clock and its columns and rows draw as before.
+pub(crate) const TIMES_FROM: Version = Version {
+    major: 1,
+    minor: 21,
+    patch: 0,
+};
+
 /// The version from which a custom role's page is read (#2725): a
 /// component built [`Version::before`] it has every claim's page dropped.
 /// The one place 1.9.0 is spelled for that gate.
@@ -558,7 +570,9 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 /// [`STEPS_FROM`] names of its values by step blocks ([`trim_steps`]),
 /// a picture's dialog ([`trim_pictures`]), and a form's ask and address
 /// after ([`trim_forms`]); before 1.17.0, a values by step block's window
-/// links ([`trim_window_links`]) and the words of #2976 ([`trim_words`]).
+/// links ([`trim_window_links`]) and the words of #2976 ([`trim_words`]);
+/// before 1.21.0, its `zone`, its columns' `align` and its tree rows' quiet
+/// lengths ([`trim_times`]).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     trim_pictures(version, view);
@@ -570,24 +584,49 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     trim_forms(version, view);
     trim_narrowing(version, view);
     trim_way_in(version, view);
+    trim_times(version, view);
     if version.before(BELOW_FROM) {
-        view.each_block_mut(|block| match block {
-            Block::CallTree { rows } => trim_call_rows(version, rows),
-            Block::Table { rows, .. } => trim_rows(version, rows),
-            _ => {}
+        view.each_block_mut(|block| {
+            if let Block::Table { rows, .. } = block {
+                trim_rows(version, rows);
+            }
         });
     }
 }
 
+/// [`trim_view`] for a view's times and the column at the right: before
+/// [`TIMES_FROM`] the view's `zone` (#3002), each table column's `align`
+/// (#3014) and what [`trim_call_rows`] drops of a call tree.
+fn trim_times(version: Version, view: &mut SourceView) {
+    use knobas_source::view::Block;
+    if !version.before(TIMES_FROM) {
+        return;
+    }
+    view.zone = None;
+    view.each_block_mut(|block| match block {
+        Block::CallTree { rows } => trim_call_rows(version, rows),
+        Block::Table { columns, .. } => {
+            columns.iter_mut().for_each(|column| column.align = None);
+        }
+        _ => {}
+    });
+}
+
 /// Drop from `rows` what a component built against `version` could not have
 /// sent on a call tree row: before [`BELOW_FROM`] (#3039), every
-/// row's `below` state, recursively, in views and branch reads alike.
+/// row's `below` state, and before [`TIMES_FROM`] (#3014) every `length`
+/// among its quiet values, recursively, in views and branch reads alike.
 pub(crate) fn trim_call_rows(version: Version, rows: &mut [knobas_source::call_tree::CallRow]) {
-    if !version.before(BELOW_FROM) {
+    use knobas_source::view::ViewValue;
+    if !version.before(TIMES_FROM) {
         return;
     }
     for row in rows {
-        row.below = None;
+        if version.before(BELOW_FROM) {
+            row.below = None;
+        }
+        row.quiet
+            .retain(|value| !matches!(value, ViewValue::Length { .. }));
         trim_call_rows(version, &mut row.rows);
     }
 }
@@ -1479,6 +1518,79 @@ mod tests {
         let mut view = worded();
         trim_view(WORDS_FROM, &mut view);
         assert_eq!(view, worded());
+    }
+
+    /// A view's `zone` (#3002), a column's `align` and a tree row's quiet
+    /// `length` (#3014) are 1.21.0: a 1.20.0 component has each dropped, in
+    /// a panel and in a branch read too, and the rest of its view kept; a
+    /// 1.21.0 component keeps all three.
+    #[test]
+    fn a_component_before_1_21_names_no_zone_no_align_and_no_quiet_length() {
+        let older = Version {
+            major: 1,
+            minor: 20,
+            patch: 0,
+        };
+        let tree = serde_json::json!([{
+            "key": "a", "chip": { "context": "Orders", "name": "order" },
+            "below": { "word": "1 failed under it", "tone": "err" },
+            "quiet": [{ "type": "instant", "at": "2026-12-01T14:19:58Z" }, { "type": "length", "ms": 842 }],
+            "rows": [{
+                "key": "b", "chip": { "context": "Orders", "name": "ship" }, "here": true,
+                "quiet": [{ "type": "length", "ms": 40, "since": "2026-12-01T14:19:58Z" }, { "type": "duration", "seconds": 1 }],
+            }],
+        }]);
+        let table = serde_json::json!({
+            "type": "table", "empty": "None.", "no_match": null,
+            "columns": [
+                { "label": "Took", "kind": "length" },
+                { "label": "Step", "kind": "text", "align": "end" },
+            ],
+            "rows": [{ "key": "1", "cells": [{ "type": "length", "ms": 842 }, { "type": "text", "text": "Lash" }] }],
+        });
+        let timed = || -> SourceView {
+            serde_json::from_value(serde_json::json!({
+                "zone": "UTC", "actions": [],
+                "sections": [{ "id": "page", "title": "Yard", "count": null, "deferred": false, "blocks": [
+                    { "type": "call_tree", "rows": tree },
+                    { "type": "panel", "heading": "The log", "block": table },
+                ] }],
+            }))
+            .expect("the view")
+        };
+        let mut view = timed();
+        trim_view(older, &mut view);
+        let json = serde_json::to_value(&view).expect("json");
+        assert_eq!(json.get("zone"), None, "{json}");
+        let blocks = &json["sections"][0]["blocks"];
+        let top = &blocks[0]["rows"][0];
+        assert_eq!(top["quiet"].as_array().map(Vec::len), Some(1), "{json}");
+        assert_eq!(top["quiet"][0]["type"], "instant", "{json}");
+        assert_eq!(top["below"]["tone"], "err", "1.19.0's is kept: {json}");
+        let here = &top["rows"][0]["quiet"];
+        assert_eq!(here.as_array().map(Vec::len), Some(1), "{json}");
+        assert_eq!(here[0]["type"], "duration", "{json}");
+        let log = &blocks[1]["block"];
+        assert_eq!(log["columns"][1].get("align"), None, "{json}");
+        assert_eq!(
+            log["rows"][0]["cells"][0]["ms"], 842,
+            "a cell's length is 1.17.0's and kept: {json}"
+        );
+
+        let branch = || -> Vec<knobas_source::call_tree::CallRow> {
+            serde_json::from_value(tree.clone()).expect("the rows")
+        };
+        let mut rows = branch();
+        trim_call_rows(older, &mut rows);
+        assert_eq!(rows[0].quiet.len(), 1);
+        assert_eq!(rows[0].rows[0].quiet.len(), 1);
+
+        let mut view = timed();
+        trim_view(TIMES_FROM, &mut view);
+        assert_eq!(view, timed());
+        let mut rows = branch();
+        trim_call_rows(TIMES_FROM, &mut rows);
+        assert_eq!(rows, branch());
     }
 
     /// A held file's `tag` and a values by step block's `open` key are 1.17.0

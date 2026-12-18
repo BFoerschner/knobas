@@ -551,3 +551,23 @@ test("a detail's echo sent before it opened goes with the read on opening, and s
   await openLaneCounting();
   expect(actionsOf("reefer-2")).toBe("Pause");
 });
+
+test("a detail says its times in the zone its view names, and a section read by itself in its own (#3002)", async () => {
+  const log = (at: string): SourceView["sections"][number]["blocks"] => [{ type: "timeline", entries: [{ at, tone: "info", label: "Crane", text: "Moved" }] }];
+  const section = (id: string, deferred: boolean, blocks: SourceView["sections"][number]["blocks"]) => ({ id, title: id, count: null, deferred, blocks });
+  await open({
+    getEntity: () => Promise.resolve(detail()),
+    entityView: (_: string, asked?: string | null) =>
+      Promise.resolve(
+        asked === "later"
+          ? { zone: "Pacific/Auckland", sections: [section("later", false, log("2026-12-01T14:19:58.330Z"))], actions: [] }
+          : { zone: "UTC", sections: [section("now", false, log("2026-12-01T14:19:58.330Z")), section("later", true, [])], actions: [] },
+      ),
+  });
+  const times = () => [...target.querySelectorAll("time")].map((one) => [one.textContent, one.title]);
+  expect(times()).toEqual([["14:19:58.330", "14:19:58.330 UTC · 15:19:58.330 here"]]);
+  expect(target.querySelector(".tf-live-zone"), "a detail has no Live control and no word").toBeNull();
+  buttonIn(target, "Show later")!.click();
+  await settle();
+  expect(times()[1]).toEqual(["03:19:58.330", "03:19:58.330 Pacific/Auckland · 15:19:58.330 here"]);
+});

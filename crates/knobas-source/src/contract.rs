@@ -1055,6 +1055,12 @@ where
     //     as clause 42, `page_draw_with_counts` draws what `page_draw` draws
     //     from the records alone.
     check_page_counts(&*s, &d, &sink.0);
+    // 56. A kind whose items leave with their parent (#2855, ADR-0068,
+    //     interface 1.21.0): a declared kind with a path to its parent's key
+    //     -- see `expiry::check_leaves_with_parent`.
+    if let Err(error) = crate::expiry::check_leaves_with_parent(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
 }
 
 /// What a walk of a source's pages read ([`walk_page_views`]): every address
@@ -1068,7 +1074,7 @@ pub struct ViewWalk {
 }
 
 /// Walk `s`'s pages as the battery reads them and hold each view to the
-/// view clauses (33, 35 to 39, 41, 43 to 46 and 48): the first address of each
+/// view clauses (33, 35 to 39, 41, 43 to 46, 48 to 53 and 57): the first address of each
 /// page `d` declares, the address each row of its rail opens, every tab a
 /// page head of those names, and, for each kind that opens at an address,
 /// that address for the first of `items` of it (clause 31). The battery
@@ -1226,7 +1232,8 @@ pub async fn walk_page_views(
     //     interface 1.16.0): a chip worded, setting only keys the page
     //     names, a gone one leading nowhere; a span whose `to` is not before
     //     its `from`, instants in RFC 3339, its pieces inside it and in
-    //     order -- see `SourceView::check_table_cells`. On the same
+    //     order; from 1.21.0 (#3014) a column's `align` the word `end`, on a
+    //     `text` or a `mono` column -- see `SourceView::check_table_cells`. On the same
     //     addresses, the tabs among them, and on every item's detail, which
     //     names no keys.
     // 49. Direct only, the ask and the address after (spec #2879, #2882,
@@ -1248,7 +1255,8 @@ pub async fn walk_page_views(
     // 51. A call tree keeps its shape (#2982, interface 1.17.0): at most one
     //     a view; its rows keyed apart, each a chip worded and on the page's
     //     keys or a line with words and nothing else; a state worded; at
-    //     most two quiet values, of the kinds a row draws; children sent or
+    //     most two quiet values, of the kinds a row draws, from 1.21.0
+    //     (#3014) a `length` among them, its `since` RFC 3339; children sent or
     //     unsent, never both, an unsent count not 0; and exactly one row
     //     `here` -- see `SourceView::check_call_trees` and
     //     `call_tree::check_rows`. Each row's children that were not sent
@@ -1274,6 +1282,11 @@ pub async fn walk_page_views(
     //     the form, once -- see `SourceView::check_form_proposals`. Held in
     //     this loop, the tabs it reads included, and on every item's detail,
     //     which names no keys.
+    // 57. A view's `zone` is one the shell can say its times in (#3002,
+    //     interface 1.21.0): not blank, and `UTC` or a place of the IANA
+    //     database by its name, no offset and no abbreviation -- see
+    //     `SourceView::check_zone`. Held in this loop, the tabs it reads
+    //     included, and on every answer of an item's detail.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1373,6 +1386,9 @@ pub async fn walk_page_views(
                 }
                 if let Err(error) = view.check_form_proposals(keys) {
                     faults.push(format!("page_view of {address:?}: clause 53: {error}"));
+                }
+                if let Err(error) = view.check_zone() {
+                    faults.push(format!("page_view of {address:?}: clause 57: {error}"));
                 }
                 let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
                 if let Err(error) = view.check_loose_items(&kinds) {
@@ -2790,7 +2806,7 @@ async fn check_views(
     }
 }
 
-/// Clauses 35 to 39, 44 and 48 to 51 on one answer of an item's detail
+/// Clauses 35 to 39, 44, 48 to 53 and 57 on one answer of an item's detail
 /// (`check_views`), the first or a deferred section's: `id` names it in the
 /// panic, and `direct` is the descriptor's direct actions.
 fn hold_a_detail(view: &crate::view::SourceView, id: &str, direct: &[crate::direct::DirectDecl]) {
@@ -2834,6 +2850,9 @@ fn hold_a_detail(view: &crate::view::SourceView, id: &str, direct: &[crate::dire
     }
     if let Err(error) = view.check_form_proposals(&[]) {
         panic!("the source view of {id}, which names no view state: clause 53: {error}");
+    }
+    if let Err(error) = view.check_zone() {
+        panic!("the source view of {id}: clause 57: {error}");
     }
     // A detail sends nothing directly (`TfForm` on a detail has no `direct`),
     // so a form there saved by a direct-only action could only be queued,
@@ -4177,6 +4196,9 @@ mod tests {
         /// `ticket/{key}`, and answers that address: conforming (clause 31,
         /// #2740).
         OpensItsTicketsOnItsPage,
+        /// Says its tickets leave with their parent, and declares none
+        /// (clause 56, #2855).
+        LeavesWithAParentItDoesNotDeclare,
         /// Opens its tickets on its page, whose view it never answers.
         OpensItsTicketsWhereItAnswersNoPage,
         /// Claims `test:thing` with a page whose first address answers two
@@ -4197,6 +4219,9 @@ mod tests {
         DrawsABulkAbleToolbarAction,
         /// Marks its item detail's toolbar action bulk-able (clause 35).
         MarksItsDetailToolbarBulkAble,
+        /// Its item detail says its times in `CET`, an abbreviation (clause
+        /// 57, #3002).
+        SaysItsDetailsTimesInAnAbbreviation,
         /// Claims `test:thing` with a page whose first address draws a note
         /// whose action names two items: conforming (clause 39, #2801).
         DrawsANoteNamingItsItems,
@@ -4361,6 +4386,12 @@ mod tests {
         /// `tab=trace` on a press, with a length, two chips and a column said
         /// from a start: conforming (clauses 37, 48 and 51).
         DrawsAWayIn,
+        /// The same, its times said in `Europe/Berlin`: conforming (clause
+        /// 57, #3002).
+        DrawsAWayInInAZone,
+        /// The same, its times said in `Europe/Berln`, no zone of the
+        /// database (clause 57).
+        DrawsAWayInInAZoneNobodyKnows,
         /// The same, its panel holding another panel in a stack (clause 52).
         DrawsAPanelInAPanel,
         /// The same, its row opening `view`, a key the page does not name
@@ -4770,6 +4801,8 @@ mod tests {
                         | Behavior::DrawsASpanWithPiecesOutOfOrder
                         | Behavior::DrawsAStateCellWithBlankBelow
                         | Behavior::DrawsAWayIn
+                        | Behavior::DrawsAWayInInAZone
+                        | Behavior::DrawsAWayInInAZoneNobodyKnows
                         | Behavior::DrawsAPanelInAPanel
                         | Behavior::DrawsARowOpeningAKeyThePageLacks
                         | Behavior::DrawsAFormOnATab
@@ -5114,6 +5147,11 @@ mod tests {
                         }
                         Behavior::EditorNameOnATicket => vec![KindPaths {
                             editor_name: vec![PayloadPath::of(["fields", "status", "name"])],
+                            ..good
+                        }],
+                        Behavior::LeavesWithAParentItDoesNotDeclare => vec![KindPaths {
+                            leaves_with_parent: true,
+                            parent: Vec::new(),
                             ..good
                         }],
                         Behavior::OpensItsTicketsOnItsPage
@@ -6057,7 +6095,9 @@ mod tests {
             // An item's way in (#2972): the key its row opens, and whether its
             // panel holds a panel.
             let way_in = match self.behavior {
-                Behavior::DrawsAWayIn => Some(("tab", false)),
+                Behavior::DrawsAWayIn
+                | Behavior::DrawsAWayInInAZone
+                | Behavior::DrawsAWayInInAZoneNobodyKnows => Some(("tab", false)),
                 Behavior::DrawsAPanelInAPanel => Some(("tab", true)),
                 Behavior::DrawsARowOpeningAKeyThePageLacks => Some(("view", false)),
                 _ => None,
@@ -6102,15 +6142,21 @@ mod tests {
                 ]);
                 let blocks =
                     serde_json::from_value::<Vec<crate::view::Block>>(blocks).expect("blocks");
-                return Ok(Some(crate::view::SourceView::new(vec![
-                    crate::view::ViewSection {
+                let zone = match self.behavior {
+                    Behavior::DrawsAWayInInAZone => Some("Europe/Berlin".to_owned()),
+                    Behavior::DrawsAWayInInAZoneNobodyKnows => Some("Europe/Berln".to_owned()),
+                    _ => None,
+                };
+                return Ok(Some(crate::view::SourceView {
+                    zone,
+                    ..crate::view::SourceView::new(vec![crate::view::ViewSection {
                         id: "page".into(),
                         title: "Things".into(),
                         count: None,
                         deferred: false,
                         blocks,
-                    },
-                ])));
+                    }])
+                }));
             }
             // The picture as a dialog (spec #2939, #2949): its words, and the
             // key its mark's chip opens.
@@ -6754,14 +6800,17 @@ mod tests {
                 (Behavior::DrawsNoView, _) => Ok(None),
                 (Behavior::FailsTheView, _) => Err(SourceError::protocol("no view today")),
                 (Behavior::RepeatsASectionId, _) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![],
                     sections: vec![overview("overview"), overview("overview")],
                 })),
                 (Behavior::DefersASectionItCannotRead, Some(_)) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![],
                     sections: vec![overview("overview")],
                 })),
                 (Behavior::NamesItemsAndAnEntityOnItsDetail, None) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![crate::view::ViewAction {
                         items: vec!["test:one".into(), "test:two".into()],
                         entity: Some("test:three".into()),
@@ -6776,11 +6825,18 @@ mod tests {
                     let mut section = overview("overview");
                     section.blocks = vec![serde_json::from_value(form).expect("a form")];
                     Ok(Some(SourceView {
+                        zone: None,
                         actions: vec![],
                         sections: vec![section],
                     }))
                 }
+                (Behavior::SaysItsDetailsTimesInAnAbbreviation, None) => Ok(Some(SourceView {
+                    zone: Some("CET".into()),
+                    actions: vec![],
+                    sections: vec![overview("overview")],
+                })),
                 (Behavior::MarksItsDetailToolbarBulkAble, None) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![crate::view::ViewAction {
                         bulk: true,
                         ..crate::view::ViewAction::new("source_action", "Pause")
@@ -6816,6 +6872,7 @@ mod tests {
                         ] },
                     ]);
                     Ok(Some(SourceView {
+                        zone: None,
                         actions: vec![],
                         sections: vec![ViewSection {
                             blocks: serde_json::from_value(blocks).expect("three blocks"),
@@ -6841,6 +6898,7 @@ mod tests {
                         }],
                     }]);
                     Ok(Some(SourceView {
+                        zone: None,
                         actions: vec![],
                         sections: vec![ViewSection {
                             blocks: serde_json::from_value(blocks).expect("a values by step block"),
@@ -6849,10 +6907,12 @@ mod tests {
                     }))
                 }
                 (_, None) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![],
                     sections: vec![overview("overview"), log(true)],
                 })),
                 (Behavior::DrawsABlankProblemOnADeferredTab, Some("log")) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![],
                     sections: vec![ViewSection {
                         blocks: vec![Block::Problem {
@@ -6866,6 +6926,7 @@ mod tests {
                     }],
                 })),
                 (_, Some("log")) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![],
                     sections: vec![log(false)],
                 })),
@@ -7162,6 +7223,40 @@ mod tests {
         rejects(
             Behavior::DeclaresAPageWithABlankName,
             r#"descriptor.roles: role "test:thing" declares a page with a blank name"#,
+        )
+        .await;
+    }
+
+    // -- clause 56: a kind whose items leave with their parent (#2855) ----
+
+    #[tokio::test]
+    async fn rejects_a_kind_that_leaves_with_a_parent_it_does_not_declare() {
+        rejects(
+            Behavior::LeavesWithAParentItDoesNotDeclare,
+            r#"descriptor.payload_paths: kind "ticket" leaves with its parent, and declares no path to its parent's key"#,
+        )
+        .await;
+    }
+
+    // -- clause 57: the zone a view's times are said in (#3002) -----------
+
+    #[tokio::test]
+    async fn accepts_a_view_that_says_its_times_in_a_zone() {
+        run(Behavior::DrawsAWayInInAZone)
+            .await
+            .expect("`Europe/Berlin` is a place of the IANA database");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_view_in_a_zone_nobody_knows() {
+        rejects(
+            Behavior::DrawsAWayInInAZoneNobodyKnows,
+            "clause 57: the view's `zone` is \"Europe/Berln\", no zone knobas knows",
+        )
+        .await;
+        rejects(
+            Behavior::SaysItsDetailsTimesInAnAbbreviation,
+            "clause 57: the view's `zone` is \"CET\", no zone knobas knows",
         )
         .await;
     }

@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.20.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.21.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -160,6 +160,10 @@
 //!   From the 1.16.0 build, **`"traces": true`** keeps each ended
 //!   transfer's trace as an item of its own under it ([`traces`], #2937),
 //!   which a read and a draw of the transfer's address are handed.
+//!   From the 1.21.0 build, **`"slips": true`** hands each ended transfer's
+//!   slip, an item under it that leaves the mirror with it ([`slips`],
+//!   #2855), and **`"zone"`** (`"UTC"`) names the zone every view of the
+//!   page says its times in, read or drawn from the mirror (#3002).
 //!   **`"draw_handed": true`** adds a section `handed` to every page drawn
 //!   from the mirror, a text of the ids of the records the draw was handed,
 //!   one a line, in their order (#3054): what a test reads the draw's
@@ -274,6 +278,8 @@ mod monitors;
 mod pictures;
 #[cfg(since_1_16)]
 mod recovery;
+#[cfg(since_1_21)]
+mod slips;
 #[cfg(since_1_5)]
 mod tickets;
 #[cfg(since_1_16)]
@@ -474,6 +480,10 @@ pub struct Fixture {
     /// build on.
     #[cfg_attr(not(since_1_16), allow(dead_code))]
     traces: bool,
+    /// Whether a run hands each ended transfer's slip, when the config says
+    /// `"slips": true` (#2855, [`slips`]), from the 1.21.0 build on.
+    #[cfg_attr(not(since_1_21), allow(dead_code))]
+    slips: bool,
     /// How many fields a lane's *Settings* form holds when the config's
     /// `"form_fields"` asks for more than its own (#2878); 0 for its own.
     #[cfg_attr(not(since_1_15), allow(dead_code))]
@@ -492,6 +502,11 @@ pub struct Fixture {
     /// (`"draw_handed"`, #3054).
     #[cfg_attr(not(since_1_9), allow(dead_code))]
     draw_handed: bool,
+    /// The zone every view of the page says its times in (`"zone"`, #3002),
+    /// read and drawn from the mirror alike, from the 1.21.0 build on;
+    /// `None` names none.
+    #[cfg_attr(not(since_1_21), allow(dead_code))]
+    zone: Option<String>,
     /// Whether the transfer opens at its address handed nothing beside its
     /// payload: no `with`, no `beside` (`"opens_bare"`, 1.20.0 build).
     #[cfg_attr(not(since_1_20), allow(dead_code))]
@@ -641,10 +656,12 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "monitor",
                 "lanes",
                 "traces",
+                "slips",
                 "form_fields",
                 "form_message_lines",
                 "breaks_view",
                 "draw_handed",
+                "zone",
                 "opens_bare",
                 "now",
                 "harbours",
@@ -1023,6 +1040,12 @@ impl Fixture {
                 let kept = traces::kept_items(&self.id, &walk, now);
                 walk.extend(kept);
             }
+            // The slip of each ended transfer it hands (#2855).
+            #[cfg(since_1_21)]
+            if self.slips {
+                let slips = slips::items(&self.id, &walk);
+                walk.extend(slips);
+            }
             // What it kept of each failed transfer's message it no longer
             // has (#2843).
             #[cfg(since_1_13)]
@@ -1130,6 +1153,10 @@ impl Adapter for Fixture {
                 .get("draw_handed")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            zone: config
+                .get("zone")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             opens_bare: config
                 .get("opens_bare")
                 .and_then(serde_json::Value::as_bool)
@@ -1202,6 +1229,10 @@ impl Adapter for Fixture {
                 .unwrap_or(false),
             traces: config
                 .get("traces")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            slips: config
+                .get("slips")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
             mirror_fetch: config
@@ -1384,6 +1415,19 @@ impl Adapter for Fixture {
             entity_kinds.push(traces::kind());
             payload_paths.push(traces::payload_paths());
         }
+        // A transfer's slip, which leaves with it (#2855), and the page
+        // drawn from the slips too.
+        #[cfg(since_1_21)]
+        {
+            entity_kinds.push(slips::kind());
+            payload_paths.push(slips::payload_paths());
+            roles[0] = roles[0].clone().with_page_draws(&[
+                lanes::TRANSFER,
+                channels::CHANNEL,
+                lanes::LANE,
+                slips::SLIP,
+            ]);
+        }
         let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
             adapter_kind: KIND.into(),
@@ -1519,6 +1563,7 @@ impl Adapter for Fixture {
             properties["monitor"] = serde_json::json!({ "type": "boolean" });
             properties["lanes"] = serde_json::json!({ "type": "boolean" });
             properties["traces"] = serde_json::json!({ "type": "boolean" });
+            properties["slips"] = serde_json::json!({ "type": "boolean" });
             properties["now"] = serde_json::json!({ "type": "string", "format": "date-time" });
             // The harbours the source syncs (#2686), the key the board
             // declares as naming its projects.
@@ -2173,6 +2218,11 @@ impl Adapter for Fixture {
         if messages::is_kept_item(key) {
             return Ok(RefreshAnswer::NotOffered);
         }
+        // A transfer's slip, as its transfer stands now (#2855).
+        #[cfg(since_1_21)]
+        if let Some(found) = self.lanes.and_then(|now| slips::read(&self.id, key, now)) {
+            return Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item));
+        }
         // A lane or a transfer of the yard, as it stands now (#2724), the
         // landed row actions folded in (#2790).
         #[cfg(since_1_8)]
@@ -2226,7 +2276,7 @@ impl Adapter for Fixture {
     ) -> Result<Option<view::SourceView>, SourceError> {
         self.count(family::pages::PAGE_ASKS)?;
         family::pages::fetched_first(self)?;
-        family::pages::page_view(self, address)
+        Ok(family::pages::page_view(self, address)?.map(|view| family::pages::zoned(self, view)))
     }
 
     /// The page's view of an address handed the record knobas keeps of the
@@ -2245,7 +2295,7 @@ impl Adapter for Fixture {
         // on, with `"draw_handed": true`.
         #[cfg(since_1_20)]
         let view = view.map(|view| family::pages::read_handed(self, view, None));
-        Ok(view)
+        Ok(view.map(|view| family::pages::zoned(self, view)))
     }
 
     /// The view of a transfer's address handed its record and its kept
@@ -2264,7 +2314,7 @@ impl Adapter for Fixture {
         // 1.20.0 build on, with `"draw_handed": true`.
         #[cfg(since_1_20)]
         let view = view.map(|view| family::pages::read_handed(self, view, Some(children)));
-        Ok(view)
+        Ok(view.map(|view| family::pages::zoned(self, view)))
     }
 
     /// The rail of the yard's page (#2735).
@@ -2318,6 +2368,7 @@ impl Adapter for Fixture {
         records: &[knobas_adapter_sdk::spi::page::PageRecord],
     ) -> Option<view::SourceView> {
         family::pages::page_draw(self, address, records)
+            .map(|view| family::pages::zoned(self, view))
     }
 
     /// The yard's list drawn from the mirror's transfers, its pills counted
@@ -2330,6 +2381,7 @@ impl Adapter for Fixture {
         counts: &[knobas_adapter_sdk::spi::page::RecordCount],
     ) -> Option<view::SourceView> {
         family::pages::page_draw_counted(self, address, records, counts)
+            .map(|view| family::pages::zoned(self, view))
     }
 
     /// The yard's rail drawn from the mirror's transfers (#2739).

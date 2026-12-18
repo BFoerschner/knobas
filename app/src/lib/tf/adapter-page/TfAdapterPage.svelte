@@ -112,6 +112,7 @@
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import { keepPlace, pickedView, pickView, placeAt } from "./values-views.svelte";
   import { ownSwitches, pageSwitches } from "./page-switches.svelte";
+  import { viewZone } from "../../time/zone";
   import TfLive from "./TfLive.svelte";
   import { pageRefresh } from "../page-refresh.svelte";
 
@@ -565,11 +566,13 @@
     if (hereItem !== foldedOn) untrack(() => (foldedOn = null));
   });
   /** The step *Step by step* opened by itself, where the address names none (#2978), under its block's `pick`. */
-  let ownStep = $state<{ key: string; value: string } | null>(null);
-  /** Where the model's ring stands (#2981): the address's step, else the one *Step by step* opened by itself (#2978). */
+  let ownStep = $state.raw<{ key: string; value: string } | null>(null);
+  /** Where the model's ring and a *Steps* bar's mark (#3006) stand (#2981): the address's step, else the one *Step by step* opened by itself (#2978). */
   const ringAt = $derived(ownStep === null || (place.state[ownStep.key]?.length ?? 0) > 0 ? place.state : { ...place.state, [ownStep.key]: [ownStep.value] });
   /** The model dialog while it is open: its keys win over every other key of the page (#2949). */
   let modelKeys: ModelKeys | null = null;
+  /** The zone the drawn view says its times in (#3002), where it is another than the reader's. */
+  const zone = $derived(viewZone(view?.zone));
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
   const headed = $derived(pageHead(view) !== null);
 
@@ -645,6 +648,7 @@
   const host: BlockHost = {
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
     hrefOfPath: (path, state = {}) => (source === undefined ? null : pageHash(section, source.id, path, state)),
+    zone: () => zone,
     get place() {
       return { lead, back };
     },
@@ -748,6 +752,7 @@
           if (ownStep === one) ownStep = null;
         };
       },
+      at: (key) => ringAt[key] ?? [],
     },
     // The picture as a dialog (#2949): the head's button opens it.
     model: {
@@ -938,7 +943,8 @@
   });
 </script>
 
-{#snippet live()}<TfLive
+<!-- The zone stands beside the control on every tab, drawn with the view (#3002): the titles of its times have the reader's clock. -->
+{#snippet live()}{#if zone !== null}<span class="tf-live-zone">Times in {zone}</span>{/if}<TfLive
     {watch}
     source={source?.display_name || sourceId || ""}
     sourceId={source?.id ?? sourceId ?? ""}
