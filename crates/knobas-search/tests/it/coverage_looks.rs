@@ -10,7 +10,7 @@
 //! end: 4,000 items read whole are some 800 buffers without their entities.
 //! Each test has a scratch database, since a plan is the whole database's.
 
-use knobas_search::testing;
+use knobas_search::testing::{self, PlanCache};
 use sqlx::PgPool;
 
 /// What the coverage of one source may touch, whatever it holds.
@@ -137,7 +137,10 @@ async fn held(pool: &PgPool, cases: &[Case]) {
             "vacuum sync.item, knobas.entity, knobas.source_config"
         };
         sqlx::query(sql).execute(pool).await.unwrap();
-        for mode in ["force_custom_plan", "force_generic_plan"] {
+        for (mode, cache) in [
+            ("force_custom_plan", PlanCache::Custom),
+            ("force_generic_plan", PlanCache::Generic),
+        ] {
             let one = one_connection(pool, mode).await;
             for (sources, kinds, withdrawn) in cases {
                 let most =
@@ -149,6 +152,15 @@ async fn held(pool: &PgPool, cases: &[Case]) {
                 );
                 println!("{line}");
                 if buffers > most || !left.is_empty() {
+                    let owned =
+                        |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+                    let (ids, kinds) = (owned(sources), owned(kinds));
+                    for plan in testing::coverage_look_plans(pool, &ids, &kinds, &[], cache)
+                        .await
+                        .unwrap()
+                    {
+                        println!("{plan}");
+                    }
                     over.push(line);
                 }
             }

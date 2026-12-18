@@ -423,12 +423,12 @@ async fn an_author_a_source_has_deleted_does_not_count() {
     assert_eq!(answer_for(&response, &source), Some(FilterAnswer::NoValues));
 }
 
-/// More rows than the probe reads of a source before it stops to ask the whole
-/// source (`coverage::NEWEST_ROWS_SQL`'s 64).
+/// More items than a look reads of a kind before it stops and leaves the source
+/// to be read whole (`coverage::KEPT_SQL`'s 64).
 const PAST_THE_WALK: i64 = 70;
 
 /// `count` rows of one shape, all newer than anything [`seed_item`] writes, so
-/// they are what a walk down `item_source_updated_idx` meets first.
+/// they are what a look at their kind meets first.
 async fn seed_newest_rows(
     pool: &sqlx::PgPool,
     source: &str,
@@ -469,7 +469,7 @@ struct Shape {
     case: &'static str,
     /// The query's kind scope, typed before the rest of it.
     prefix: &'static str,
-    /// The rows the walk meets first: kind, author, how many.
+    /// The rows a look meets first: kind, author, how many.
     newest: (&'static str, Option<&'static str>, i64),
     /// One older row: kind, author. The only row that can change the verdict
     /// when the newest rows did not.
@@ -486,7 +486,7 @@ struct Shape {
 /// read of the source sees first. `commit` is the kind the launcher always
 /// leaves out (`frames::ALWAYS_LEFT_OUT`). The expected values are written by
 /// hand from the module docs' rules, not read off either statement, and this
-/// table passed against the grouped aggregate alone before the walk existed.
+/// table passed against the grouped aggregate alone before any look existed.
 #[tokio::test]
 async fn the_verdict_does_not_depend_on_how_far_back_the_deciding_row_sits() {
     use FilterAnswer::{Answered, NoValues};
@@ -534,7 +534,7 @@ async fn the_verdict_does_not_depend_on_how_far_back_the_deciding_row_sits() {
             expected: Some(Answered),
         },
         Shape {
-            case: "exactly as many unauthored rows as a walk reads, an authored row beneath",
+            case: "exactly as many unauthored rows as a look reads, an authored row beneath",
             prefix: "",
             newest: ("ticket", None, 64),
             older: Some(("ticket", SOMEONE)),
@@ -542,7 +542,7 @@ async fn the_verdict_does_not_depend_on_how_far_back_the_deciding_row_sits() {
             expected: Some(Answered),
         },
         Shape {
-            case: "one row fewer than a walk reads, an authored row beneath",
+            case: "one row fewer than a look reads, an authored row beneath",
             prefix: "",
             newest: ("ticket", None, 63),
             older: Some(("ticket", SOMEONE)),
@@ -574,7 +574,7 @@ async fn the_verdict_does_not_depend_on_how_far_back_the_deciding_row_sits() {
             expected: Some(NoValues),
         },
         Shape {
-            case: "the only authored row is beneath the walk and withdrawn",
+            case: "the only authored row is beneath the look and withdrawn",
             prefix: "",
             newest: ("ticket", None, n),
             older: Some(("ticket", SOMEONE)),
@@ -582,7 +582,7 @@ async fn the_verdict_does_not_depend_on_how_far_back_the_deciding_row_sits() {
             expected: Some(NoValues),
         },
         Shape {
-            case: "the only row in the corpus is beneath the walk and withdrawn",
+            case: "the only row in the corpus is beneath the look and withdrawn",
             prefix: "",
             newest: ("commit", SOMEONE, n),
             older: Some(("ticket", SOMEONE)),
@@ -646,7 +646,7 @@ async fn the_verdict_does_not_depend_on_how_far_back_the_deciding_row_sits() {
     }
 }
 
-/// **A withdrawn row spends the walk and vouches for nothing.** The walk counts
+/// **A withdrawn row spends the look and vouches for nothing.** The look counts
 /// rows of `sync.item`, so withdrawn rows on top can end it having seen nothing.
 /// That has to send the source on, and not read as the source having run out.
 #[tokio::test]
