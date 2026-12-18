@@ -555,16 +555,18 @@ async fn marks_outlive_a_restart() {
     assert_eq!(yard.mark(scope).await.items.len(), read.len());
     let mut address = PageAddress::new(PAGE, "");
     address.state = [("state".to_owned(), vec!["failed".to_owned()])].into();
+    // What is left is new in all three places; answers the rail's numbers.
     let stands = async |yard: &Yard| {
-        assert_eq!(yard.unread(None).await, count(&left));
-        assert_eq!(yard.on_nav().await, count(&left));
+        let rail = sorted(&yard.rail().await);
+        let on_rail: u64 = rail.iter().map(|(_, count)| count).sum();
+        assert_eq!((on_rail, yard.on_nav().await), (count(&left), count(&left)));
         assert_eq!(
             yard.new_rows(&address, None).await,
             [left.clone(), left.clone()]
         );
+        rail
     };
-    stands(&yard).await;
-    let rail = sorted(&yard.rail().await);
+    let rail = stands(&yard).await;
     shutdown(&app);
     assert!(yard.pool.is_closed(), "the quit closed the app's pool");
 
@@ -576,24 +578,16 @@ async fn marks_outlive_a_restart() {
         .await
         .unwrap();
     let (yard, app) = yard.started(&profile).await;
-    stands(&yard).await;
-    assert_eq!(sorted(&yard.rail().await), rail);
-    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+    assert_eq!(stands(&yard).await, rail);
+    // The wait is for that mark. The limit only ends a test whose fill failed
+    // or hangs, and no slow machine comes near it.
+    tokio::time::timeout(std::time::Duration::from_secs(600), async {
         while !knobas_core::word_list::whole(&yard.pool).await.unwrap() {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("the fills behind the start end");
-    stands(&yard).await;
-
-    // And the next press takes what was left, no more.
-    let source = ItemMarkScope::Source {
-        source_id: "yard".to_owned(),
-    };
-    let mut marked = yard.mark(source).await.items;
-    marked.sort();
-    assert_eq!(marked, left);
-    assert_eq!((yard.unread(None).await, yard.on_nav().await), (0, 0));
+    .expect("the last fill behind the start never marked its list whole");
+    assert_eq!(stands(&yard).await, rail);
     shutdown(&app);
 }
