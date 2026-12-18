@@ -1,7 +1,25 @@
 import { describe, expect, it } from "vitest";
 import type { ValueColumn } from "../../ipc/entity";
-import { drawnBy, firstOpen, passRows, stepRows, walk, whenWords } from "./step-by-step";
+import { drawnBy, firstOpen, lengthWords, passRows, sinceWords, stepRows, walk, whenWords } from "./step-by-step";
 import { problemRows } from "./step-calls";
+
+describe("a length of time in words (#2992)", () => {
+  it("says hundredths from one second to under a minute, so steps within one second can be told apart", () => {
+    const said = [8, 582, 1_000, 1_260, 6_000, 11_330, 59_990, 72_000, 120_000, 3_599_000, 3_720_000].map((ms) => lengthWords(ms));
+    expect(said).toEqual(["8 ms", "582 ms", "1.00 s", "1.26 s", "6.00 s", "11.33 s", "59.99 s", "1 min 12 s", "2 min", "59 min 59 s", "1 h 2 min"]);
+    expect([14_030, 14_530, 14_640].map((ms) => sinceWords(ms, { from: 0 }))).toEqual(["+14.03 s", "+14.53 s", "+14.64 s"]);
+  });
+
+  it("rounds before it chooses the unit, so no unit says a whole one of the next", () => {
+    expect([999.4, 999.6, 59_994, 59_996, 3_599_499, 3_599_600].map((ms) => lengthWords(ms))).toEqual(["999 ms", "1.00 s", "59.99 s", "1 min", "59 min 59 s", "1 h 0 min"]);
+  });
+
+  it("says the whole seconds one that still runs has reached, never one it has not", () => {
+    expect([-5, 0, 400, 999, 1_000, 2_900, 59_999, 60_000, 72_900, 3_599_999].map((ms) => lengthWords(ms, true))).toEqual(
+      ["0 s", "0 s", "0 s", "0 s", "1 s", "2 s", "59 s", "1 min", "1 min 12 s", "59 min 59 s"],
+    );
+  });
+});
 
 describe("Step by step's switches (#2944)", () => {
   it("Clock times says when a step began on the clock, to the millisecond, in the reader's zone, as Changes says it", () => {

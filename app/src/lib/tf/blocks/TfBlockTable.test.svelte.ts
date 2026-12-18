@@ -3,11 +3,13 @@
  * mark's own colour (`tf-rg-below`, `--below`), whatever the tone under it, with the combined title and accessible
  * name; a non-`ok` row over a louder state keeps its own glyph with a corner dot in that colour; a quieter `below`
  * leaves the glyph shape and colour untouched.
+ *
+ * Its lengths and its instants since a start say hundredths of a second, and a length that runs whole seconds (#2992).
  */
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
-import type { TableRow, ViewBlock } from "../../ipc/entity";
+import type { TableColumn, TableRow, ViewBlock } from "../../ipc/entity";
 import TfBlocks, { type BlockHost } from "./TfBlocks.svelte";
 
 const HOST: BlockHost = {
@@ -34,13 +36,15 @@ afterEach(() => {
   target.remove();
 });
 
-function draw(rows: TableRow[]) {
+const STATE_COLUMNS: TableColumn[] = [
+  { label: "", kind: "state", width: { type: "pixels", px: 26 } },
+  { label: "Process", kind: "text", width: { type: "fraction", fr: 1 } },
+];
+
+function draw(rows: TableRow[], columns = STATE_COLUMNS) {
   const block: ViewBlock = {
     type: "table",
-    columns: [
-      { label: "", kind: "state", width: { type: "pixels", px: 26 } },
-      { label: "Process", kind: "text", width: { type: "fraction", fr: 1 } },
-    ],
+    columns,
     rows,
     empty: "None.",
     no_match: null,
@@ -138,4 +142,30 @@ test("a non-ok state cell over a louder below keeps its own glyph with a corner 
   expect(failed.querySelector(".tf-rg-below")).toBeNull();
   expect(failed.getAttribute("aria-label")).toBe("Failed, 1 waiting under it");
   expect(failed.querySelector("title")?.textContent).toBe("Failed, 1 waiting under it");
+});
+
+test("a length and an instant since a start say hundredths, and a length that still runs the whole seconds it has reached (#2992)", () => {
+  const from = "2026-12-01T11:59:40.000Z";
+  const columns: TableColumn[] = [
+    { label: "Began", kind: "instant", width: { type: "pixels", px: 84 }, since: from },
+    { label: "Took", kind: "length", width: { type: "pixels", px: 84 } },
+  ];
+  const row = (key: string, at: string, took: TableRow["cells"][number]): TableRow => ({ key, path: null, cells: [{ type: "instant", at }, took], actions: [] });
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+  draw(
+    [
+      row("a", "2026-12-01T11:59:40.582Z", { type: "length", ms: 1_260 }),
+      row("b", "2026-12-01T11:59:54.030Z", { type: "length", ms: 59_996 }),
+      row("c", "2026-12-01T11:59:54.640Z", { type: "length", ms: 400, since: ago(400) }),
+      row("d", "2026-12-01T12:00:52.000Z", { type: "length", ms: 2_500, since: ago(2_500) }),
+    ],
+    columns,
+  );
+  const said = [...target.querySelectorAll(".tf-vt-body > [role=row]")].map((one) => [...one.querySelectorAll("[role=gridcell]")].map((cell) => cell.textContent!.trim()));
+  expect(said).toEqual([
+    ["+582 ms", "1.26 s"],
+    ["+14.03 s", "1 min"],
+    ["+14.64 s", "0 s"],
+    ["+1 min 12 s", "2 s"],
+  ]);
 });

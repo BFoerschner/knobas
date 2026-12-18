@@ -565,8 +565,8 @@
     if (hereItem !== foldedOn) untrack(() => (foldedOn = null));
   });
   /** The step *Step by step* opened by itself, where the address names none (#2978), under its block's `pick`. */
-  let ownStep = $state<{ key: string; value: string } | null>(null);
-  /** Where the model's ring stands (#2981): the address's step, else the one *Step by step* opened by itself (#2978). */
+  let ownStep = $state.raw<{ key: string; value: string } | null>(null);
+  /** Where the model's ring and a *Steps* bar's mark (#3006) stand (#2981): the address's step, else the one *Step by step* opened by itself (#2978). */
   const ringAt = $derived(ownStep === null || (place.state[ownStep.key]?.length ?? 0) > 0 ? place.state : { ...place.state, [ownStep.key]: [ownStep.value] });
   /** The model dialog while it is open: its keys win over every other key of the page (#2949). */
   let modelKeys: ModelKeys | null = null;
@@ -748,6 +748,7 @@
           if (ownStep === one) ownStep = null;
         };
       },
+      at: (key) => ringAt[key] ?? [],
     },
     // The picture as a dialog (#2949): the head's button opens it.
     model: {

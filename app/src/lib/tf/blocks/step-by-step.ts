@@ -313,12 +313,18 @@ export function barOf(times: StepTimes, run: { from: number; to: number }, now: 
   return { left, width: Math.max(0, Math.min(1 - left, (to - times.began) / length)) };
 }
 
-/** A length of time in the words the table says it in: `8 ms` under a second, `2.4 s` under ten, then `1 min 12 s`. */
-export function lengthWords(ms: number): string {
+/**
+ * A length of time in the words every length to the millisecond is said in (#2992): `582 ms` under a second, hundredths
+ * under a minute, `1.26 s` and `6.00 s`, so steps within one second can be told apart, then `1 min 12 s` and `2 h 5 min`.
+ * Rounded before its unit is chosen, so 59,996 ms is `1 min`. One that still `runs` says the whole seconds it has
+ * reached, floored: a counter never says a second it would step back from when the exact length is said.
+ */
+export function lengthWords(ms: number, runs = false): string {
   const at = Math.max(0, ms);
-  if (at < 1_000) return `${Math.round(at)} ms`;
-  if (at < 10_000) return `${(Math.round(at / 100) / 10).toFixed(1)} s`;
-  const s = Math.round(at / 1_000);
+  if (!runs && Math.round(at) < 1_000) return `${Math.round(at)} ms`;
+  const hundredths = Math.round(at / 10);
+  if (!runs && hundredths < 6_000) return `${(hundredths / 100).toFixed(2)} s`;
+  const s = runs ? Math.floor(at / 1_000) : Math.round(at / 1_000);
   if (s < 60) return `${s} s`;
   const [m, rest] = [Math.floor(s / 60), s % 60];
   if (m < 60) return rest === 0 ? `${m} min` : `${m} min ${rest} s`;
