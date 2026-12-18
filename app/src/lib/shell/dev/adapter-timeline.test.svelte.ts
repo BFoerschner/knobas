@@ -6,8 +6,8 @@
  */
 import { expect, test } from "vitest";
 
-import type { SourceView, TimelineEntry } from "../../ipc/entity";
-import { lengthenTraces, STOPPED_COUNT } from "./fake/views/adapter-page";
+import type { SourceView, TimelineEntry, ViewBlock } from "../../ipc/entity";
+import { lengthenTraces, LONG, STOPPED_COUNT } from "./fake/views/adapter-page";
 import { advanceWatch, changesOf, fakeClock, key, NOON, openPage, press, reads, shown, steps, text, timeline, until, usePageHarness, valueDialog, watchScrolls, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
@@ -350,4 +350,82 @@ test("a step's press shows Everything where the filter hid its entry; a filter p
   expect(timeline.marked()).toEqual([UNLASH]);
   await until(() => scrolled.length === 2, "the entry was never brought into view");
   expect(scrolled[1]).toBe(timeline.elements()[0]);
+});
+
+// -- The way to the last entry (#2903).
+
+/** The button at the end of the bar's line, `undefined` where none is drawn. */
+const toLast = (): HTMLButtonElement | undefined => [...(shown()?.querySelectorAll<HTMLButtonElement>(".tf-tl-bar button") ?? [])].find((one) => text(one) === "Go to the last entry");
+
+test("a long trace opens at its top, and Go to the last entry draws it whole and brings its last entry into view, with no address and no read", async () => {
+  const scrolled = watchScrolls();
+  await openPage(`${YARD}/transfer/${LONG}?tab=trace`);
+  await until(() => timeline.elements().length > 0, "the trace never drew");
+  expect(scrolled, "nothing scrolls by itself").toEqual([]);
+  // At the end of the line, after the adapter's way to the entries before.
+  const line = timeline.show("Everything").parentElement!.nextElementSibling!;
+  expect(line.lastElementChild).toBe(toLast());
+  expect(text(line)).toMatch(/^Showing entries 27 to 526 of 527\. .+ · Go to the last entry$/);
+
+  reads.length = 0;
+  const [at, entries] = [location.hash, history.length];
+  press(toLast()!);
+  // In the press's own frame, every entry between drawn.
+  expect(timeline.elements()).toHaveLength(500);
+  expect(scrolled).toEqual([timeline.elements().at(-1)]);
+  expect(timeline.marked(), "the mark is the address's").toEqual([]);
+  expect([location.hash, history.length]).toEqual([at, entries]);
+  expect(reads).toEqual([]);
+});
+
+test("with a filter on, Go to the last entry goes to the last entry it keeps, and a filter that keeps few draws no such button", async () => {
+  const scrolled = watchScrolls();
+  // Of 495 entries every seventh is a warning: 70 and their headings. The last problem is entry 489, under heading 480.
+  await openPage(`${YARD}/long`, answering("long", () => traced(Array.from({ length: 495 }, (_, i) => entry(i)))));
+  await until(() => toLast() !== undefined, "the button never drew");
+  press(timeline.show("Steps"));
+  expect(timeline()).toHaveLength(50);
+  expect(toLast(), "fifty headings are all in the first frame").toBeUndefined();
+  press(timeline.show("Problems"));
+  press(toLast()!);
+  expect(scrolled).toHaveLength(1);
+  expect(text(scrolled[0])).toContain("Entry 489");
+});
+
+test("a last entry already in view is not scrolled to", async () => {
+  const scrolled = watchScrolls({ inView: true });
+  await openPage(`${YARD}/long`, answering("long", () => traced(Array.from({ length: 100 }, (_, i) => entry(i)))));
+  await until(() => toLast() !== undefined, "the button never drew");
+  press(toLast()!);
+  expect(scrolled).toEqual([]);
+});
+
+test("a short trace, one that stops short of the whole's end, and one in a panel draw no way to the last entry", async () => {
+  const many = Array.from({ length: 100 }, (_, i) => entry(i));
+  const block = (more: object, entries = many) => ({ type: "timeline", entries, ...more }) as ViewBlock;
+  const answers: Record<string, ViewBlock> = {
+    ten: block({}, many.slice(0, 10)),
+    // An older window, whose way on is the adapter's *Read the newest*.
+    older: block({ start: 100, total: 300, earlier: { label: "Read the ones before", state: { from: ["0"] } }, later: { label: "Read the newest", state: {} } }),
+    // The first of a longer whole.
+    first: block({ total: 300 }),
+    panelled: { type: "panel", heading: "The log", block: block({}) },
+  };
+  await openPage(`${YARD}/ten`, (handlers) => {
+    const orig = handlers["page_view"]!;
+    return {
+      ...handlers,
+      page_view: (args: Record<string, unknown>) => {
+        const own = answers[(args["address"] as { path: string }).path];
+        if (own === undefined) return orig(args);
+        const view = traced([]);
+        return { ...view, sections: [{ ...view.sections[0]!, blocks: [view.sections[0]!.blocks[0]!, own] }] };
+      },
+    };
+  });
+  for (const [path, entries] of [["ten", 10], ["older", 100], ["first", 100], ["panelled", 100]] as const) {
+    location.hash = `${YARD}/${path}`;
+    await until(() => shown()?.querySelectorAll(".tf-tl-list > li").length === entries && reads.includes(`a-yard ${path}`), `${path} never drew`);
+    expect([...shown()!.querySelectorAll("button")].map(text), path).not.toContain("Go to the last entry");
+  }
 });

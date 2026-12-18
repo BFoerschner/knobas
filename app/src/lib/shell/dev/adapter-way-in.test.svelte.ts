@@ -8,7 +8,8 @@
  */
 import { expect, test } from "vitest";
 
-import { cells, openPage, press, shown, text, until, usePageHarness, YARD } from "./page-harness";
+import type { SourceView } from "../../ipc/entity";
+import { cells, openPage, pill, pills, press, reads, shown, text, until, usePageHarness, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -156,4 +157,50 @@ test("a row of the lane's table opens its transfer's Trace, and J and K walk the
   await until(() => location.hash === `${YARD}/transfer/${second}?tab=trace`, `J never walked to the next row: ${location.hash}`);
   key("k");
   await until(() => location.hash === `${YARD}/transfer/${first}?tab=trace`, `K never walked back: ${location.hash}`);
+});
+
+test("a picker in a panel's stack is pressed as any filter is: the address changes and the view is read for it (#3014)", async () => {
+  await openPage(AT, (handlers) => {
+    const orig = handlers["page_view"]!;
+    const view = (pressed: boolean): SourceView => ({
+      actions: [],
+      sections: [
+        {
+          id: "page",
+          title: "Yard",
+          count: null,
+          deferred: false,
+          blocks: [
+            { type: "page_head", crumbs: [], title: "A lane", chip: null, tone: null, sub: null, facts: [], actions: [] },
+            {
+              type: "panel",
+              heading: "With the same ORDER_NUMBER",
+              block: {
+                type: "stack",
+                blocks: [
+                  { type: "filters", pills: [{ label: "This scenario", key: "state", value: "failed", count: null, tone: null }], search: null, range: null, note: null },
+                  { type: "text", text: pressed ? "Of this scenario" : "Of every scenario", markdown: false },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    return {
+      ...handlers,
+      page_view: (args: Record<string, unknown>) => {
+        const address = args["address"] as { path: string; state: Record<string, string[]> };
+        return address.path === `transfer/${FAILED}` ? view(address.state["state"]?.[0] === "failed") : orig(args);
+      },
+    };
+  });
+  await until(() => pills().length === 1, "the picker never drew");
+  expect(text(panel("With the same ORDER_NUMBER"))).toContain("Of every scenario");
+  reads.length = 0;
+  press(pill("This scenario"));
+  await until(() => text(panel("With the same ORDER_NUMBER")).includes("Of this scenario"), "the pill's answer never drew");
+  expect(location.hash).toBe(`${AT}?state=failed`);
+  expect(reads[0]).toBe(`a-yard transfer/${FAILED}?state=failed`);
+  expect(pills()).toEqual(["This scenario*"]);
 });

@@ -26,6 +26,11 @@
   Only when the timeline lands or `focus` changes: a read of the watch that leaves it the same scrolls nothing (ADR-0067,
   nothing moves once drawn). Where the filter hides it, the filter goes back to *Everything*, so the press lands where it
   said; a filter pressed after that is the reader's and scrolls nothing.
+
+  *Go to the last entry* (#2903) ends the bar's line where the filter keeps more than the first frame draws and the
+  entries reach the end of the whole (`ends`): a long trace opens at its top, far from where its item stands or stopped.
+  The press is the block's own. It draws the list whole and brings the last entry the filter keeps to the foot of the
+  page, marks nothing, and asks nobody.
 -->
 <script lang="ts">
   import { flushSync, tick, untrack } from "svelte";
@@ -46,6 +51,7 @@
     focus,
     start,
     others = [],
+    ends = true,
     item = "item",
     loose = null,
     hrefOf,
@@ -60,6 +66,8 @@
     start: number | undefined;
     /** The ways to the entries it does not show, the ones before and then the ones after: each its words and its address. */
     others?: { label: string; href: string }[];
+    /** Whether the entries reach the end of the whole: an older window's last entry is not where the item stands (#2903). */
+    ends?: boolean;
     /** The word of the item's kind, which the value dialog names its values by: *Set in the transfer*. */
     item?: string;
     /** How the page reads its loose files, which the value dialog draws a message by; `null` on a detail. */
@@ -111,6 +119,15 @@
     show = mode;
     fill = FIRST_ENTRIES;
   }
+  /** Brings the last entry the filter keeps into view (#2903), the list drawn whole, so nothing is missing on the way back up. */
+  function toLast() {
+    flushSync(() => (fill = Infinity));
+    const last = list?.lastElementChild;
+    if (last && !wholeInView(last)) last.scrollIntoView?.({ block: "end" });
+  }
+  /** The way there: none while the whole list, unfiltered, is in the first frame, or ends short of the whole's end. */
+  const far = $derived(ends && entries.length > FIRST_ENTRIES);
+  const TO_LAST = "Go to the last entry";
   const line = $derived(shownLine(shown.length, entries.length, total, start));
   /** The place in the whole of the first entry. */
   const first = $derived(start ?? 0);
@@ -172,8 +189,10 @@
         <button type="button" aria-pressed={show === mode} onclick={() => pick(mode)}>{words}</button>
       {/each}
     </div>
-    <!-- Holds its room whether or not it says anything, so a press moves nothing under it. -->
-    <span class="tf-tl-count">{line ?? ""}{#each others as other, o (o)}{o === 0 ? " " : " · "}<a href={other.href}>{other.label}</a>{/each}</span>
+    <!-- Holds its room whether or not it says anything, and the way to the last entry's under a filter that has none, so a
+         filter's press never wraps the line and moves nothing under it. -->
+    <span class="tf-tl-count">{line ?? ""}{#each others as other, o (o)}{o === 0 ? " " : " · "}<a href={other.href}>{other.label}</a>{/each}{#if far && shown.length > FIRST_ENTRIES}{others.length > 0 ? " · " : " "}<button type="button" onclick={toLast}>{TO_LAST}</button
+      >{:else if far}{" "}<span class="tf-wordroom" aria-hidden="true" data-words="{others.length > 0 ? '· ' : ''}{TO_LAST}"></span>{/if}</span>
   </div>{/if}
   {#if entries.length === 0}
     <p class="tf-item-meta">Nothing is recorded yet.</p>
