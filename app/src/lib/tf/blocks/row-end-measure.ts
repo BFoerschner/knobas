@@ -9,8 +9,8 @@ import type { Measure } from "./row-end";
 let pen: CanvasRenderingContext2D | null = null;
 
 /**
- * The measure at the fonts as they stand. Read in a derived it is made again when the face, the size, the weight or the
- * spacing changes. Each text is measured once: an adapter's actions are a handful of labels over thousands of rows.
+ * The measure at the fonts as they stand. Read in a derived it is made again when the face, the size or the spacing
+ * changes. Each text is measured once: an adapter's actions are a handful of labels over thousands of rows.
  */
 export function rowEndMeasure(): Measure {
   const scale = fonts.size("ui") / 100;

@@ -12,8 +12,9 @@
  *   beside it.
  * - **A figure is whole or not painted** ({@link cutColumn}): cut at its right edge, `1m 55s` would read `1m`. A column of
  *   any other kind is cut where the links begin.
- * - **Under the reader nothing moves** ({@link settled}): while an address stays drawn no column of the shell's narrows
- *   or goes, and one comes or widens only while the reader is off the table.
+ * - **Under the reader nothing moves** ({@link settled}): while an address stays drawn no column of the shell's goes, and
+ *   what the actions need never shrinks; one comes, or needs more, only while the reader is off the table. The room they
+ *   may take still follows the table's width and the columns beside them.
  */
 import type { Size, TableRow, ViewAction } from "../../ipc/entity";
 import { actionName } from "../../detail/view/actions";
@@ -62,12 +63,15 @@ export function actionsNeed(rows: readonly TableRow[], measure: Measure): number
   return need === 0 ? 0 : need + CELL_PAD;
 }
 
+/** What the shell's other columns take of a table's width, the pick boxes' and the links'. */
+export const besidePx = ({ picks, links }: { picks: boolean; links: boolean }) => (picks ? PICK_PX : 0) + (links ? LINKS_PX : 0);
+
 /**
  * The most the actions' column may take of a table `table` px wide: what is left once the shell's other columns and each
  * of the adapter's at its least have theirs, and never less than {@link ACTIONS_LEAST}.
  */
-export function actionsMost(table: number, sizes: readonly (Size | null | undefined)[], { picks, links }: { picks: boolean; links: boolean }): number {
-  const others = (picks ? PICK_PX : 0) + (links ? LINKS_PX : 0) + sizes.reduce((sum, size) => sum + leastPx(size), 0);
+export function actionsMost(table: number, sizes: readonly (Size | null | undefined)[], beside: { picks: boolean; links: boolean }): number {
+  const others = besidePx(beside) + sizes.reduce((sum, size) => sum + leastPx(size), 0);
   return Math.max(ACTIONS_LEAST, table - others);
 }
 

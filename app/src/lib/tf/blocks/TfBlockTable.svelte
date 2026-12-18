@@ -32,7 +32,8 @@
   end, in view at every width. The adapter's columns share what is left, and where their least widths don't fit, the last
   of them are cut at the links' left edge, in the header as in the rows; a column of figures that would be cut is not
   painted, since `1m 55s` cut reads `1m`. While an address stays drawn none of the shell's
-  columns goes or narrows, and while the reader is on the table none comes or widens either.
+  columns goes and the actions never ask for less, and while the reader is on the table none comes and they ask for no
+  more. What room the actions get still follows the table's width.
 
   A row's links (story 57, #2869) stand before its actions in a column of their own of a fixed width, drawn where any row
   has one: each opens an address on the page, and one on the row's own path opens it as the row does, with its view
@@ -114,7 +115,7 @@
   import TfSpanBar from "./TfSpanBar.svelte";
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
   import { maxPx, tableTracks } from "./size";
-  import { actionsMost, actionsNeed, CELL_PAD, cutColumn, echoPx, LINKS_PX, PICK_PX, settled, type Measure, type ShellColumns } from "./row-end";
+  import { actionsMost, actionsNeed, besidePx, CELL_PAD, cutColumn, echoPx, LINKS_PX, PICK_PX, settled, type Measure, type ShellColumns } from "./row-end";
   import { rowEndMeasure } from "./row-end-measure";
   import { echoSays } from "../queued.svelte";
   import { tableWindow } from "./table-window";
@@ -293,15 +294,19 @@
   const actionsAsked = $derived(actionsNeed(held, measure));
   /**
    * The derived's memory of the shell's columns it last answered (`shell` below), plain as `drawnKeys` is: those that
-   * stood, the address and the fonts they stood under, and whether a row was held.
+   * stood, the address and the fonts they stood under, and whether a row was ever held there.
    */
   let stood: { columns: ShellColumns; at: string; measure: Measure; rows: boolean } | null = null;
-  /** The shell's columns the table draws (`settled`): the first draw of an address, or of its first rows, reckons them anew. */
+  /**
+   * The shell's columns the table draws (`settled`): the first draw of an address, or of its first rows, reckons them
+   * anew. Other fonts measure the actions anew and take no column away.
+   */
   const shell = $derived.by(() => {
     const at = basis ?? host.item ?? "";
-    const before = stood !== null && stood.rows && stood.at === at && stood.measure === measure ? stood.columns : null;
+    let before = stood !== null && stood.rows && stood.at === at ? stood.columns : null;
+    if (before !== null && stood?.measure !== measure) before = { ...before, actions: actionsAsked || before.actions };
     const columns = settled(before, { picks: bulkable, links: linked, actions: actionsAsked }, onList);
-    stood = { columns, at, measure, rows: held.length > 0 };
+    stood = { columns, at, measure, rows: held.length > 0 || before !== null };
     return columns;
   });
   /** Whether the table draws a column of its rows' links, before the actions. */
@@ -312,7 +317,10 @@
   const bulking = $derived(boxed && bulkable);
   /** The table's width in pixels, 0 while nothing measured it; a page hidden keeps the last. */
   let tableWidth = $state(0);
+  /** The table's own element. */
+  let frame: HTMLElement | null = null;
   function measureTable(node: HTMLElement) {
+    frame = node;
     // Read before the first paint, as the steps bar's is; the observer follows the window and the rail.
     const read = () => {
       if (node.clientWidth > 0) tableWidth = node.clientWidth;
@@ -324,18 +332,42 @@
     return () => seen.disconnect();
   }
   /** The actions' column in pixels, 0 for none: what they need, up to what the other columns' least widths leave. */
-  const actionsPx = $derived(shell.actions === 0 || tableWidth === 0 ? shell.actions : Math.min(shell.actions, actionsMost(tableWidth, columns.map((column) => column.width), { picks: boxed, links: linking })));
+  const actionsPx = $derived(shell.actions === 0 || tableWidth === 0 ? shell.actions : Math.min(shell.actions, actionsMost(tableWidth, columns.map((column) => column.width), shell)));
   /** The column of figures that doesn't stand whole, by its place, which is not painted; `-1` for none. */
   const unpainted = $derived.by(() => {
     if (tableWidth === 0) return -1;
     const cut = cutColumn(
       columns.map((column) => column.width),
-      tableWidth - (boxed ? PICK_PX : 0) - (linking ? LINKS_PX : 0) - actionsPx,
+      tableWidth - besidePx(shell) - actionsPx,
     );
     return cut !== null && alignsRight(columns[cut]!.kind) ? cut : -1;
   });
   /** The key of the row whose *…* menu stands, if one does. */
   let menuOf = $state<string | null>(null);
+  /** Where the pointer was last seen while it was off the table's own elements, in the window. */
+  let pointerAt: { x: number; y: number } | null = null;
+  $effect(() => {
+    if (menuOf === null) return;
+    const seen = (event: PointerEvent) => (pointerAt = { x: event.clientX, y: event.clientY });
+    window.addEventListener("pointermove", seen, true);
+    return () => window.removeEventListener("pointermove", seen, true);
+  });
+  /**
+   * The menu of row `key` opened or closed. It floats over the table, so the table heard the pointer leave as it went
+   * into the menu, and hears it come back only once it moves: closed under a pointer over the table, the reader is on the
+   * table until the pointer is next seen off it.
+   */
+  function menuTurned(key: string, open: boolean) {
+    if (open) menuOf = key;
+    else if (menuOf === key) {
+      const box = frame?.getBoundingClientRect();
+      if (!pointerOn && pointerAt !== null && box !== undefined && pointerAt.x >= box.left && pointerAt.x < box.right && pointerAt.y >= box.top && pointerAt.y < box.bottom) {
+        pointerOn = true;
+        window.addEventListener("pointermove", (event) => (pointerOn = event.target instanceof Node && frame?.contains(event.target) === true), { once: true, capture: true });
+      }
+      menuOf = null;
+    }
+  }
   /** Where a row's action is pressed: its item, what it is called (its key), and its place, which its echo stands in. */
   const onRow = (row: TableRow): ActOn => ({ entity: row.entity ?? null, title: row.key, place: `row:${row.key}` });
 
@@ -699,7 +731,8 @@
     {@const scale = spanScales.get(c) ?? null}
     {@const bar = scale === null ? null : spanBar(value, scale, value.to === null ? runClock.now : scale.to)}
     {#if bar !== null}
-      <TfSpanBar pieces={bar.pieces.length > 0 ? bar.pieces : [bar]} tone={row.tone ?? null} words={spanWords(value)} />
+      <!-- A running one in a row that says no tone is drawn as a step that runs is. -->
+      <TfSpanBar pieces={bar.pieces.length > 0 ? bar.pieces : [bar]} tone={row.tone ?? (bar.running ? "info" : null)} words={spanWords(value)} />
     {/if}
   {:else if value.type === "steps"}
     {@const of = Math.max(0, Math.trunc(value.of))}
@@ -797,7 +830,7 @@
             actions={row.actions ?? []}
             {room}
             {measure}
-            bind:open={() => menuOf === row.key, (open) => (menuOf = open ? row.key : menuOf === row.key ? null : menuOf)}
+            bind:open={() => menuOf === row.key, (open) => menuTurned(row.key, open)}
             onpress={(action) => host.act(action, on)}
           />{/if}
       </div>
@@ -813,7 +846,10 @@
   {@attach tableTracks(columns.map((column) => column.width), boxed ? [PICK_PX] : [], [...(linking ? [LINKS_PX] : []), ...(actionsPx > 0 ? [actionsPx] : [])])}
   {@attach measureTable}
   onpointerenter={() => (pointerOn = true)}
-  onpointerleave={() => (pointerOn = false)}
+  onpointerleave={(event) => {
+    pointerOn = false;
+    pointerAt = { x: event.clientX, y: event.clientY };
+  }}
   onfocusin={() => (focusIn = true)}
   onfocusout={(event) => (focusIn = event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))}
 >

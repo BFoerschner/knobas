@@ -295,7 +295,7 @@
     return named === null ? { entity: id, kind: on.place } : { entity: named, kind: ON_ITEM };
   }
 
-  /** The words of the echo standing at `on`, of a write of one of `actions` or, for none, to the item `on` names. */
+  /** The echo standing at `on`, of a write of one of `actions` or, for none, to the item `on` names. */
   function echoAt(actions: readonly ViewAction[], on: ActOn): EchoSaid | null {
     const places = actions.length > 0 ? actions.map((action) => placeOf(action, on)) : on.entity === null ? [] : [{ entity: on.entity, kind: ON_ITEM }];
     return echoIn(SURFACE, places);

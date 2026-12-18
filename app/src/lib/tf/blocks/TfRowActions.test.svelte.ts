@@ -211,6 +211,46 @@ test("a menu that stands keeps the reader on the table, and goes with its row", 
   expect(ends()).toBe("102px 138px");
 });
 
+test("a menu closed with the pointer over the table still holds the columns, until the pointer is seen off it", () => {
+  const state = draw(1600, [row("a", [act("Go")]), row("b", [act("Go")])]);
+  width = 300;
+  for (const heard of resized) heard();
+  state.rows = [row("a", FOUR), row("b", [act("Go")])];
+  flushSync();
+  vi.spyOn(table(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 200));
+  pointer("pointerenter");
+  more("a")!.click();
+  flushSync();
+  // Into the menu, which floats over the table: the table hears the pointer leave.
+  table().dispatchEvent(new MouseEvent("pointerleave", { clientX: 150, clientY: 60 }));
+  state.rows = [row("a", FOUR), row("b", [act("Go")], { links: [{ label: "Log", path: "p/b" }] })];
+  flushSync();
+  const before = ends();
+  key(entries()[0]!, "Escape");
+  expect(ends(), "the pointer is over the table still").toBe(before);
+  document.body.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 900, clientY: 60 }));
+  flushSync();
+  expect(ends()).toContain("102px");
+});
+
+test("a table emptied by a read keeps its columns for the rows that come next", () => {
+  // On an item's detail, whose rows land as they are answered.
+  const state = draw(1600, [row("a", FOUR)], { drawn: undefined as never });
+  state.rows = [];
+  flushSync();
+  state.rows = [row("b", [act("Go")])];
+  flushSync();
+  expect(ends()).toBe(`${NEED}px`);
+});
+
+test("a table whose first answer holds no row takes its columns from the first rows, whoever is on it", () => {
+  const state = draw(1600, [], { drawn: undefined as never });
+  pointer("pointerenter");
+  state.rows = [row("b", [act("Go")])];
+  flushSync();
+  expect(ends()).toBe("124px");
+});
+
 test("a window made narrower gives the actions less at once", () => {
   draw(1600, [row("a", FOUR)]);
   width = 440;

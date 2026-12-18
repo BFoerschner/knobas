@@ -70,6 +70,8 @@ test("the span column draws every row on one scale, a running one reaching to no
   const running = barOf("reefer-89806319");
   expect(running.running).toBe(true);
   expect(running.right).toBeCloseTo(100, 5);
+  // A row with no tone of its own: the running bar is in the tone of a step that runs, the ended one in the quiet ink.
+  expect(spanOf("reefer-89806319")!.classList.contains("tf-span-info")).toBe(true);
   // The newest transfer that ended: it ended before now.
   const ended = drawnRows()
     .map((row) => lines(cells(row)[1])[0]!)
@@ -81,6 +83,7 @@ test("the span column draws every row on one scale, a running one reaching to no
   expect(spanSays("rail-89806299")).toMatch(/, 12 passes$/);
   expect(spanOf("rail-89806299")!.querySelectorAll("i")).toHaveLength(12);
   expect(spanOf(ended)!.querySelectorAll("i"), "one with no loop is one bar").toHaveLength(1);
+  expect(spanOf(ended)!.className).toBe("tf-span");
 
   // A minute on, the running span still reaches to now, and the ended one stands smaller on the longer scale.
   await advanceWatch(60_000);
