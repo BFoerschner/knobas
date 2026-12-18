@@ -661,6 +661,7 @@ function installedPages(hidden: ReadonlySet<string>): InstalledPage[] {
               item_paths: claim.role === FIXTURE_PAGE_ROLE ? { ...FIXTURE_ITEM_PATHS } : {},
               // What its adapter declares direct only (#2882): a waiting transfer's recovery with changes.
               direct_only: claim.role === FIXTURE_PAGE_ROLE ? [RECOVER_WITH_CHANGES] : [],
+              readable: claim.role === FIXTURE_PAGE_ROLE,
               hidden: hidden.has(claim.role),
             },
           ]

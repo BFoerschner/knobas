@@ -477,6 +477,10 @@ _Avoid_: build (TeamCity's word; also the Builds view), execution
 A [run](#run) with no mark that reads it, counted in one of five **bubbles** by its state: blue running, green passed, yellow passed with warnings, red failed, grey cancelled (and any end its source gives no colour). A queued run is in none. A run's **mark**, one per run and local only, is got by **opening** its page or by a press (**marked**: *Mark as read*, *Mark all as read*, the Inbox's *Done* on a failed build). A mark taken while the run ran takes only its blue. Green, yellow and grey count the runs that ended after **the instant**, when Builds was last left in this machine's clock, and stay drawn while Builds is in front; *Mark all as read* moves a scope's instant (ADR-0063).
 _Avoid_: new run, unseen, notification; *read* for a run only scrolled past
 
+**Unread item**:
+A live item of an [adapter page](#adapter-page)'s kind whose state chip draws a tone the kind says can be read, with no mark. Its **mark** is local only, got by opening the item's address or by *Mark … as read*, and holds for the state and the finished instant the reader saw, so an item that fails anew is unread again (ADR-0073). The rail's count of such a tone and the nav's count the unread items, from the [mirror](#mirror).
+_Avoid_: new item (but for the *New* pill), unseen, acknowledged
+
 **Checks**:
 Whether the commit a pull request, branch or commit stands at is green, from two places drawn apart. The source's own **commit statuses** are a live block of the [source view](#source-view)'s *Overview*. The **builds of a commit** are the [mirror](#mirror)'s: build rows whose declared revision is the sha the code row declares, drawn by the shell as the detail's *Builds* line. Both are drawn failing first, and neither draws anything where nothing reported.
 _Avoid_: CI status, pipeline (what runs, not whether a commit is green), check run (GitHub's)

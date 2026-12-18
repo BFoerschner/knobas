@@ -966,7 +966,8 @@ async fn a_restored_backup_brings_back_the_keep_times_and_the_expiry_mark() {
 /// source's pace and *Ask before every write* (user story 90 of spec #2719;
 /// #2743, #2750, #2770), and the view picked on its *values by step* blocks
 /// (spec #2857, #2863). Each is a `knobas.setting` row, read back after a
-/// restore through the page's own readers.
+/// restore through the page's own readers. And the marks on its items with
+/// their number (#3020), which the restore loads with their triggers off.
 #[tokio::test]
 async fn a_restored_backup_brings_back_what_the_reader_set_on_an_adapter_page() {
     use knobas_app::sources::{asks, pace, values_view};
@@ -985,6 +986,15 @@ async fn a_restored_backup_brings_back_what_the_reader_set_on_an_adapter_page() 
         &values_view::key("wasm-fixture:survey-desk"),
         &serde_json::json!("at_step"),
     )
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "insert into knobas.item_read (entity_id, source_id, kind, state, vals)
+         select 'yard:reefer-' || n, 'yard', 'transfer', 'failed', n % 2
+           from generate_series(1, 5) n",
+    )
+    .execute(&from)
     .await
     .unwrap();
 
@@ -1013,4 +1023,11 @@ async fn a_restored_backup_brings_back_what_the_reader_set_on_an_adapter_page() 
         Some(values_view::ValuesView::AtStep),
         "the desk still opens its values at a step"
     );
+    for marks in [
+        "select vals, items from knobas.item_read_count order by vals",
+        "select vals, count(*) from knobas.item_read group by vals order by vals",
+    ] {
+        let marks: Vec<(i64, i64)> = sqlx::query_as(marks).fetch_all(&into).await.unwrap();
+        assert_eq!(marks, [(0, 2), (1, 3)]);
+    }
 }

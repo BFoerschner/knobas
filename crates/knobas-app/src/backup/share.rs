@@ -464,6 +464,9 @@ mod tests {
             "monitor_hidden",
             // *Mark as read* on a build (ux18): one reader's attention.
             "run_read",
+            // The same on an item of an adapter's page (#3020).
+            "item_read",
+            "item_read_count",
             "activity",
             "write_queue",
             "sync_run",

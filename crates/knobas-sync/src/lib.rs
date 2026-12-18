@@ -67,6 +67,7 @@ pub mod expiry;
 pub mod health;
 pub mod held_read;
 pub mod held_sections;
+pub mod item_read;
 pub mod kind_count;
 pub mod pipeline_logs;
 pub mod progress;
@@ -566,6 +567,7 @@ async fn run_inner(
     let descriptor = source.descriptor();
     check_source_id(&descriptor.id)?;
     let wanted = kind_count::wanted(&descriptor.roles, &descriptor.payload_paths);
+    let readables = item_read::readables(&descriptor.payload_paths);
     let (source_id, declared) = Declared::of(descriptor);
 
     // The kinds' counts a reader asks for (#2830), counted where they are
@@ -580,7 +582,13 @@ async fn run_inner(
         Host::Pool(pool) => pool.begin().await?,
         Host::Dedicated(conn) => conn.begin().await?,
     };
-    match kind_count::count_ahead(&mut ahead, &source_id, &wanted).await {
+    // Beside them, what can be read of each item (#3020): the run's batches
+    // move the rows this fills.
+    let counted = async {
+        kind_count::count_ahead(&mut ahead, &source_id, &wanted).await?;
+        item_read::fill_ahead(&mut ahead, &source_id, &readables).await
+    };
+    match counted.await {
         Ok(()) => ahead.commit().await?,
         Err(error) => {
             tracing::warn!(source_id, %error, "counting the kinds ahead of the run failed");
@@ -887,6 +895,7 @@ async fn run_locked(
         left_out,
         otp_keys,
         expiry_check,
+        rewritten,
     ) = {
         let mut sink = PgSink::new(tx, source_id.to_owned(), kinds, role_check)
             .with_private_titles(private_titles)
@@ -913,6 +922,7 @@ async fn run_locked(
             sink.left_out,
             sink.otp_keys,
             sink.expiry_check,
+            sink.rewritten,
         )
     };
     // The keys replace the stored ones only when the run saw every entry: a
@@ -997,6 +1007,7 @@ async fn run_locked(
     // source whole, so the count is the size of what it read anyway.
     if swept > 0 {
         kind_count::recount_in(tx, source_id).await?;
+        item_read::swept(tx, source_id).await?;
     }
 
     // The tombstone hold (#2702): after the sweep and the adapter's own
@@ -1042,6 +1053,19 @@ async fn run_locked(
         None,
     )
     .await?;
+
+    // The marks of items that hold something else now, or are gone (#3020).
+    // Last, after everything that reads the source or the whole mirror: a
+    // press waits from here to the commit, and no longer. A run that changed
+    // nothing drops none.
+    if full_sync || rewritten > 0 || swept > 0 {
+        let compare = if full_sync {
+            item_read::Compare::Walked
+        } else {
+            item_read::Compare::Noted
+        };
+        item_read::settle(tx, source_id, compare).await?;
+    }
 
     // A committed run spends the reader's accept, in its own transaction, so
     // exactly one run goes through on it (#2702), and drops the hold it

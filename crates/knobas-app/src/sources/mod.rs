@@ -15,6 +15,7 @@ pub mod follow_run;
 pub mod held;
 pub mod install;
 pub mod installed;
+pub mod item_read;
 pub mod keeps;
 pub mod live;
 pub mod look_again;
@@ -417,6 +418,12 @@ pub struct InstalledPage {
     /// form whose *Save* is one of these sends it as a direct write,
     /// whatever changed.
     pub direct_only: Vec<String>,
+    /// Whether a kind the page draws declares that its items can be read
+    /// (#3020, ADR-0073,
+    /// [`KindPaths::unread`](knobas_source::KindPaths::unread)): the window
+    /// then offers *Mark all as read*, known before anything of the page is
+    /// drawn, so nothing moves for it.
+    pub readable: bool,
 }
 
 /// A source an adapter page is drawn for: an enabled filler of its role.

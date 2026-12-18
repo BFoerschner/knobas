@@ -110,6 +110,11 @@ export const READS: ReadonlySet<string> = new Set([
  */
 export const QUIET: ReadonlySet<string> = new Set([
   "app_status",
+  // What the reader has read on an adapter page (#3020): reads kept by the page itself, and the mark opening an item
+  // writes, which no kept answer reads and which writes no activity line. A press's mark does, and drops them.
+  "items_stand",
+  "page_unread",
+  "mark_item_opened",
   // Commands (ADR-0060): a run reads the checkout on disk and writes nothing knobas mirrors, so no kept answer moves.
   "oneoff_commands",
   "oneoff_run",
