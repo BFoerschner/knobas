@@ -108,20 +108,20 @@
 //! repositories walked at once, a person's read reached a Gitea busy with
 //! up to eight of the sync's, and a Gitea that answers a branch's view in
 //! 300 ms alone took one to three seconds for four at once. A page's read
-//! that needs two or three rounds, each sent on the answer of the one
-//! before, also let the sync's waiting requests through in the moment
-//! between them, so each round met a server freshly loaded. So an origin's
-//! background requests have at most [`BACKGROUND_IN_FLIGHT`] in flight at
-//! once while a person reads it (a request's place held from before its wait on the quota until its
-//! answer is in, [`Sending`]), and they stand aside for
-//! [`INTERACTIVE_LINGER`] past a person's last answer (of a request held
-//! over its answer: one that only waited on the quota has no next round to
-//! wait for). Neither changes what
-//! the quota lets through: the cap only lowers how many of the sync's are
-//! on the server when a person's arrives, and the linger is inside the
-//! [`BACKGROUND_FLOOR`] like any standing aside. Waiting for a place in
-//! flight is not the sync's own wait either: it is the server's time on the
-//! sync's earlier requests, which each request's own timeout bounds.
+//! that needs two or three rounds, each sent on the answer of the one before,
+//! also let the sync's waiting requests through in the moment between them, so
+//! each round met a server freshly loaded. So an origin's background requests
+//! have at most [`BACKGROUND_IN_FLIGHT`] in flight at once while a person
+//! reads it (a request's place held from before its wait on the quota until
+//! its answer is in, [`Sending`]), and they stand aside for
+//! [`INTERACTIVE_LINGER`] past a person's last answer (of a request held over
+//! its answer: one that only waited on the quota has no next round to wait
+//! for). Neither changes what the quota lets through: the cap only lowers how
+//! many of the sync's are on the server when a person's arrives, and the
+//! linger is inside the [`BACKGROUND_FLOOR`] like any standing aside. Waiting
+//! for a place in flight is not the sync's own wait either: it is the server's
+//! time on the sync's earlier requests, which each request's own timeout
+//! bounds.
 //!
 //! **While nobody reads the server the sync keeps more on it** (#2926). Two
 //! at a time only slowed a sync nobody was beside: one whose requests take
@@ -136,15 +136,15 @@
 //! nothing recalls a request already sent, but the sync's next leaves only
 //! once fewer than two are out, past [`BACKGROUND_FLOOR`] too, and one that
 //! had its place and still waited on the quota gives the place back. Nor does
-//! a person's request wait for the sync's turn at the floor while the sync
-//! has none it may send. So the first read waits at worst for eight answers,
-//! on a server that gives them one at a time, where it waited for two; a
-//! server that answers nine at once holds it for none. Neither cap changes
-//! the quota: a quiet server gets no more a second, and no bigger burst, than
-//! the reader allowed. A page's own reads in this lane, [`behind`] what it
-//! drew or [`ahead`] of a press, share two places among them at either cap: a
-//! page drawn from what knobas held sends nothing interactive, and the next
-//! press would meet all of them. At either, at most two of the sync's wait on the
+//! a person's request wait for the sync's turn at the floor while the sync has
+//! none it may send. So the first read waits at worst for eight answers, on a
+//! server that gives them one at a time, where it waited for two; a server
+//! that answers nine at once holds it for none. Neither cap changes the quota:
+//! a quiet server gets no more a second, and no bigger burst, than the reader
+//! allowed. A page's own reads in this lane, [`behind`] what it drew or
+//! [`ahead`] of a press, share two places among them at either cap: a page
+//! drawn from what knobas held sends nothing interactive, and the next press
+//! would meet all of them. At either, at most two of the sync's wait on the
 //! quota, so a low one has no more of them racing for it than before.
 
 use std::collections::HashMap;
@@ -487,14 +487,14 @@ pub const BACKGROUND_FLOOR: Duration = Duration::from_secs(1);
 pub const STAND_ASIDE_CEILING: Duration = Duration::from_secs(300);
 
 /// The most [`Lane::Background`] requests one origin has in flight at once
-/// while a person reads it (the ux13 Windows pass, 2026-11-15): from before
-/// a request's wait on the quota until its answer is in ([`Sending`]). Two: a
+/// while a person reads it (the ux13 Windows pass, 2026-11-15): from before a
+/// request's wait on the quota until its answer is in ([`Sending`]). Two: a
 /// person's reads, past the first after a quiet, reach a server busy with at
-/// most two of the sync's, where they met up to eight (a Gitea run's repositories at once). Two in flight
-/// keep a sync at a quota of ten a second against a server that answers in
-/// 200 ms; a slower one gets the sync's requests one after another, and a
-/// person's beside them. While nobody reads the origin the most is
-/// [`BACKGROUND_IN_FLIGHT_QUIET`].
+/// most two of the sync's, where they met up to eight (a Gitea run's
+/// repositories at once). Two in flight keep a sync at a quota of ten a second
+/// against a server that answers in 200 ms; a slower one gets the sync's
+/// requests one after another, and a person's beside them. While nobody reads
+/// the origin the most is [`BACKGROUND_IN_FLIGHT_QUIET`].
 pub const BACKGROUND_IN_FLIGHT: usize = 2;
 
 /// The most [`Lane::Background`] requests one origin has in flight at once
@@ -503,11 +503,11 @@ pub const BACKGROUND_IN_FLIGHT: usize = 2;
 ///
 /// Measured through [`HttpClient`](crate::HttpClient) over sockets, against
 /// fake servers that answer slowly, with 24 of a sync's requests always
-/// queued. Eight fills a quota of 35 a second against a server that takes
-/// 200 ms an answer: 35 of the sync's requests a second, where four places gave it 20
-/// and two 10. Twelve gave no more, and each place adds its answer to what a
-/// person's first read waits on a server that answers one at a time (at
-/// 100 ms an answer, its own included: 0.3 s at worst on two places, 0.9 s on
+/// queued. Eight fills a quota of 35 a second against a server that takes 200
+/// ms an answer: 35 of the sync's requests a second, where four places gave it
+/// 20 and two 10. Twelve gave no more, and each place adds its answer to what
+/// a person's first read waits on a server that answers one at a time (at 100
+/// ms an answer, its own included: 0.3 s at worst on two places, 0.9 s on
 /// eight, 1.3 s on twelve).
 pub const BACKGROUND_IN_FLIGHT_QUIET: usize = 8;
 

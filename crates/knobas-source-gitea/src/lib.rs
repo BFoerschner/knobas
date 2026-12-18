@@ -46,9 +46,9 @@
 //! seconds after (`knobas_http::BACKGROUND_IN_FLIGHT`, the ux13 Windows pass,
 //! 2026-11-15), when a forge that takes 300 ms an answer is synced at about
 //! 6.7 requests a second rather than the quota's ten, and eight while nobody
-//! does (`knobas_http::BACKGROUND_IN_FLIGHT_QUIET`, #2926). The `owners`/`repos` allowlist is the
-//! lever when the request count is too much, and `include_pr_comments` is the
-//! one that costs a discussion.
+//! does (`knobas_http::BACKGROUND_IN_FLIGHT_QUIET`, #2926). The
+//! `owners`/`repos` allowlist is the lever when the request count is too much,
+//! and `include_pr_comments` is the one that costs a discussion.
 //!
 //! **A refusal costs no extra request** (ADR-0004). It used to cost one
 //! identity probe per skipped repository and per refused discussion, because
