@@ -386,7 +386,7 @@ function layOut(): { scroller: () => HTMLElement; top: (el: Element) => number }
   Object.defineProperty(Element.prototype, "getBoundingClientRect", {
     configurable: true,
     value(this: Element) {
-      const [from, to] = entryOf(this) ? [top(this), top(this) + 30] : this.matches(".tf-tl-list") ? [400 - scroller().scrollTop, 400 - scroller().scrollTop + this.childElementCount * 30] : [0, 800];
+      const [from, to] = entryOf(this) ? [top(this), top(this) + height(this)] : this.matches(".tf-tl-list") ? [400 - scroller().scrollTop, 400 - scroller().scrollTop + this.childElementCount * 30] : [0, 800];
       return { top: from, bottom: to, left: 0, right: 1000, x: 0, y: from, width: 1000, height: to - from };
     },
   });
