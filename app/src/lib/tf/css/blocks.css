@@ -852,7 +852,7 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
    of lives, a timeline, a file list, a call tree or facts in it draws no border, radius or fill of its own. Drawn as `.tf-bpanel`
    alone, never `.tf-panel.tf-headed`, whose heading stands above its box. */
 .tf-bpanel { display: flex; flex-direction: column; min-width: 0; background: var(--sheet); --under: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; overflow: clip; }
-.tf-bpanel > header { display: flex; flex-direction: column; justify-content: center; min-width: 0; min-height: 35px; box-sizing: border-box; padding: 4px 14px; background: var(--sheet-2); border-bottom: 1px solid var(--rule-2); }
+.tf-bpanel > header { display: flex; flex-direction: column; justify-content: center; min-width: 0; min-height: 35px; box-sizing: border-box; padding: 6px 14px; background: var(--sheet-2); border-bottom: 1px solid var(--rule-2); }
 /* The heading's row is lines of text, not a flex row (#3014): a quiet line that fits stands after the heading; one that
    doesn't goes under it whole, across the panel, and wraps, which no flex row does with the link left at its right end.
    One line height for all of it, so words of two sizes stand centred on each other. */
