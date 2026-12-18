@@ -24,6 +24,7 @@
 use knobas_core::delivery::Effect;
 use knobas_core::write_queue::QueuedWrite;
 use knobas_sync::refresh::{Lock, RefreshError, RefreshOutcome};
+use knobas_sync::run_log::LandedWrite;
 use knobas_sync::scheduler::{Scheduler, Unread, UnreadWhy, WriteUnread};
 
 /// How long an effect's read waits behind a run of its source before it
@@ -285,51 +286,51 @@ pub(crate) async fn read(
     effects: &[Effect],
 ) -> Vec<EffectRead> {
     let named = named(scheduler, write, read_back, effects).await;
-    futures_util::future::join_all(named.into_iter().map(|(effect, entity, left_out)| async move {
-        if left_out {
-            return EffectRead {
-                effect,
-                entity,
-                answer: EffectAnswer::LeftOut,
-            };
-        }
-        let source = entity
-            .split_once(':')
-            .map_or_else(String::new, |(source, _)| source.to_owned());
-        let outcome = {
-            let refresh = super::refresh::refresh(
-                scheduler,
-                &entity,
-                Some(write.id),
-                Lock::WaitAtMost(EFFECT_PATIENCE),
-            );
-            tokio::pin!(refresh);
-            // As the item's read-back: once this read waits on a run that may
-            // stand aside, that run is stopped (ADR-0031 as amended 2026-11-24).
-            tokio::select! {
-                biased;
-                outcome = &mut refresh => outcome,
-                () = super::write_queue::stand_aside_once_waiting(scheduler, &source, write.id) => {
-                    refresh.await
+    futures_util::future::join_all(
+        named
+            .into_iter()
+            .map(|(effect, entity, left_out)| async move {
+                if left_out {
+                    return EffectRead {
+                        effect,
+                        entity,
+                        answer: EffectAnswer::LeftOut,
+                    };
                 }
-            }
-        };
-        let answer = EffectAnswer::of(outcome);
-        if !matches!(answer, EffectAnswer::Read | EffectAnswer::Unchanged) {
-            tracing::info!(
-                write_id = write.id,
-                ?effect,
-                entity,
-                ?answer,
-                "a landed write's effect was not read back"
-            );
-        }
-        EffectRead {
-            effect,
-            entity,
-            answer,
-        }
-    }))
+                let source = entity
+                    .split_once(':')
+                    .map_or_else(String::new, |(source, _)| source.to_owned());
+                // As the item's read-back: once this read waits on a run that may
+                // stand aside, that run is stopped (ADR-0031 as amended 2026-11-24).
+                let outcome = super::stand_aside::ahead_of_a_run(
+                    scheduler,
+                    &source,
+                    LandedWrite::Queued(write.id),
+                    super::refresh::refresh(
+                        scheduler,
+                        &entity,
+                        Some(write.id),
+                        Lock::WaitAtMost(EFFECT_PATIENCE),
+                    ),
+                )
+                .await;
+                let answer = EffectAnswer::of(outcome);
+                if !matches!(answer, EffectAnswer::Read | EffectAnswer::Unchanged) {
+                    tracing::info!(
+                        write_id = write.id,
+                        ?effect,
+                        entity,
+                        ?answer,
+                        "a landed write's effect was not read back"
+                    );
+                }
+                EffectRead {
+                    effect,
+                    entity,
+                    answer,
+                }
+            }),
+    )
     .await
 }
 

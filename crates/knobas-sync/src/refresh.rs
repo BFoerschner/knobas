@@ -463,7 +463,9 @@ async fn refresh_locked(
 /// a refresh writes the item it read: under the source's run lock, through
 /// the run's item write and its checks (the role's record, the title kept in
 /// the mirror), then the per-item work. No run follows: a source by hand is
-/// asked nothing more.
+/// asked nothing more. It waits for a run in flight; its caller stops one
+/// that may stand aside and starts that one again (#2908, ADR-0031 as
+/// amended 2026-12-18).
 ///
 /// # Errors
 /// [`SyncError`] for an item of another source, or the database's.

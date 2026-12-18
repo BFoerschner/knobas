@@ -50,6 +50,10 @@ struct Script {
     written: Mutex<Option<Written>>,
     /// How many direct writes were sent.
     writes: AtomicUsize,
+    /// Held by the test, every run waits at it with the source's lock.
+    door: tokio::sync::Mutex<()>,
+    /// How many runs have come to the door.
+    syncs: AtomicUsize,
 }
 
 impl Script {
@@ -95,6 +99,8 @@ impl Source for Vault {
         cursor: Option<Cursor>,
         _sink: &mut (dyn Sink + Send),
     ) -> Result<Cursor, SourceError> {
+        self.script.syncs.fetch_add(1, Ordering::SeqCst);
+        drop(self.script.door.lock().await);
         Ok(cursor.unwrap_or_default())
     }
 
@@ -1003,4 +1009,146 @@ async fn an_attachment_is_read_live_by_its_id() {
             "{entity} {attachment}: {saved:?}"
         );
     }
+}
+
+/// The vault synced on a schedule, its last run just over, so a run of it may
+/// stand aside (ADR-0031 as amended 2026-11-24).
+async fn on_a_schedule(fx: &Fixture) {
+    sqlx::query("update knobas.source_config set sync_by_hand = false, cursor = '1' where id = $1")
+        .bind(SOURCE)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into knobas.sync_run (source_id, trigger, started_at, finished_at, outcome)
+         values ($1, 'schedule', now(), now(), 'ok')",
+    )
+    .bind(SOURCE)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+}
+
+/// Start a run as `trigger` and wait until it stands at the test's shut door,
+/// the source's lock in its hands.
+async fn a_run_at_the_door(fx: &Fixture, trigger: knobas_sync::SyncTrigger) -> i64 {
+    let run = fx
+        .app
+        .state::<SourcesState>()
+        .scheduler
+        .trigger(SOURCE, trigger, None)
+        .await
+        .expect("a run starts");
+    crate::refresh::until("the run holds the lock", || async {
+        fx.script.syncs.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    run
+}
+
+/// Save new notes on Stripe, as *Edit* does.
+async fn edited(fx: &Fixture) -> WriteAnswer {
+    fx.write(
+        Write::EditEntry {
+            entity: "pw:e1".into(),
+            title: None,
+            username: None,
+            address: None,
+            notes: Some(Some("rotated".into())),
+            expires: None,
+            folder: None,
+            otp_key: None,
+            comment: None,
+            listed_in: None,
+        },
+        Written {
+            item: Some(entry(
+                "e1",
+                "Stripe",
+                EntryRecord {
+                    notes: Some("rotated".into()),
+                    ..in_payments()
+                },
+            )),
+            otp_key: None,
+        },
+    )
+    .await
+}
+
+async fn mirrored_notes(fx: &Fixture) -> Option<String> {
+    sqlx::query_scalar("select payload->>'notes' from sync.item where entity_id = 'pw:e1'")
+        .fetch_one(&fx.pool)
+        .await
+        .expect("the entry is mirrored")
+}
+
+async fn error_of(fx: &Fixture, run: i64) -> Option<String> {
+    sqlx::query_scalar("select error from knobas.sync_run where id = $1")
+        .bind(run)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap()
+}
+
+/// **A scheduled run stands aside for a password write** (#2908): the dialog
+/// is answered while the run still stands at the door, the entry the source
+/// answered in the mirror, and the stopped run is started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_write_stops_a_scheduled_run_in_its_way_which_then_starts_again() {
+    let fx = Fixture::new("pw_write_stands_aside").await;
+    on_a_schedule(&fx).await;
+    let shut = fx.script.door.lock().await;
+    let run = a_run_at_the_door(&fx, knobas_sync::SyncTrigger::Schedule).await;
+
+    let answer = tokio::time::timeout(Duration::from_secs(20), edited(&fx))
+        .await
+        .expect("answered with the door still shut");
+    assert!(matches!(answer, WriteAnswer::Written { .. }), "{answer:?}");
+    assert_eq!(mirrored_notes(&fx).await.as_deref(), Some("rotated"));
+    crate::refresh::until("the stopped run is started again", || async {
+        fx.script.syncs.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    assert_eq!(
+        error_of(&fx, run).await.as_deref(),
+        Some("stood aside: a direct write's item went into the mirror first")
+    );
+    drop(shut);
+    fx.app.state::<SourcesState>().scheduler.shutdown().await;
+}
+
+/// A run a person pressed is not stopped: the entry is written once it ends,
+/// and no run follows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_write_waits_for_a_run_a_person_pressed() {
+    let fx = Fixture::new("pw_write_waits").await;
+    on_a_schedule(&fx).await;
+    let shut = fx.script.door.lock().await;
+    let run = a_run_at_the_door(&fx, knobas_sync::SyncTrigger::Manual).await;
+
+    let answer = edited(&fx);
+    tokio::pin!(answer);
+    tokio::select! {
+        answer = &mut answer => panic!("answered past the pressed run: {answer:?}"),
+        () = crate::refresh::until("the write waits on the run's lock", || {
+            crate::refresh::lock_awaited(&fx.pool)
+        }) => {}
+    }
+    // A stop would come within milliseconds of the wait: give it room.
+    tokio::select! {
+        answer = &mut answer => panic!("answered past the pressed run: {answer:?}"),
+        () = tokio::time::sleep(Duration::from_millis(500)) => {}
+    }
+    drop(shut);
+    answer.await;
+    assert_eq!(mirrored_notes(&fx).await.as_deref(), Some("rotated"));
+    let scheduler = &fx.app.state::<SourcesState>().scheduler;
+    crate::refresh::until("nothing is left running behind the answer", || async {
+        scheduler.background().running() == 0
+    })
+    .await;
+    assert_eq!(error_of(&fx, run).await, None);
+    assert_eq!(fx.script.syncs.load(Ordering::SeqCst), 1, "no run followed");
+    scheduler.shutdown().await;
 }

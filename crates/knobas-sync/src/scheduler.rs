@@ -41,7 +41,7 @@ use tokio_util::sync::CancellationToken;
 use crate::background::Background;
 use crate::config::{self, AuthState, CredentialHealth};
 use crate::progress::{Attach, Observed, ProgressSink, SyncPhase, SyncProgress, Watchers};
-use crate::run_log::{self, RunResult, SyncOutcome, SyncTrigger};
+use crate::run_log::{self, LandedWrite, RunResult, SyncOutcome, SyncTrigger};
 use crate::{SyncError, run_backfill, run_from_stored_cursor};
 
 pub use crate::run_log::SourceSyncStatus;
@@ -1995,21 +1995,21 @@ impl WeakScheduler {
 struct RunEntry {
     watchers: Arc<Watchers>,
     first_run_claimed: bool,
-    /// How the run may be stopped so a landed write's read-back goes first
+    /// How the run may be stopped so a landed write's item goes first
     /// ([`Scheduler::stand_aside`]); `None` for a run a person pressed or
     /// joined, a first sync or a backfill, which never stand aside.
     aside: Option<StandAside>,
 }
 
-/// A run's stop for a landed write's read-back (ADR-0031 as amended
-/// 2026-11-24, the pr-state fix): cancelled by [`Scheduler::stand_aside`],
+/// A run's stop for a landed write (ADR-0031 as amended 2026-11-24, the
+/// pr-state fix, and 2026-12-18): cancelled by [`Scheduler::stand_aside`],
 /// selected beside the quit's around the locked run only, so dropping the
 /// run rolls its transaction back and the waiting refresh gets the lock.
 #[derive(Clone, Default)]
 struct StandAside {
     token: CancellationToken,
     /// The write it stood aside for, which its row names.
-    write: Arc<std::sync::Mutex<Option<i64>>>,
+    write: Arc<std::sync::Mutex<Option<LandedWrite>>>,
 }
 
 /// Everything this scheduler remembers about a source *id*, under one lock.
@@ -2351,19 +2351,22 @@ impl Scheduler {
         crate::refresh::of_entity(self.deps(), entity_id, lock).await
     }
 
-    /// **Stop the run of `source_id` in flight so write `write_id`'s
-    /// read-back goes first** (ADR-0031 as amended 2026-11-24, the pr-state
+    /// **Stop the run of `source_id` in flight so `write`'s item goes into
+    /// the mirror first** (ADR-0031 as amended 2026-11-24, the pr-state
     /// fix; Fable's ruling 1). A run holds the source's lock for its whole
     /// walk of the forge, and every landed write starts one, so a second
     /// write's read-back waited out the first's whole run (3.5 s at seed
-    /// size, minutes at Björn's). Answers whether a run was stopped.
+    /// size, minutes at Björn's). Answers whether this call stopped a run: one
+    /// another write already stopped is that write's, and its row names that
+    /// write.
     ///
     /// The stopped run ends as a quit-cancelled one does: its transaction
     /// rolled back, its row closed with [`RunResult::stood_aside`]'s
     /// verdict, its watchers told once, no verdict on the credential and the
     /// backoff untouched. The run after the write
     /// ([`sync_after_write`](Self::sync_after_write)) starts again from the
-    /// same stored position.
+    /// same stored position. No run follows a direct write, so its caller
+    /// starts the stopped one again (#2908).
     ///
     /// **Not stopped**, and the read-back waits as before: a run a person
     /// pressed or joined, a first sync or a backfill (no leave, see
@@ -2371,7 +2374,7 @@ impl Scheduler {
     /// a full sync and its sweep; and a source with no run that ended `ok`
     /// within max(10 min, twice its interval), which a stream of writes
     /// would otherwise never let sync.
-    pub async fn stand_aside(&self, source_id: &str, write_id: i64) -> bool {
+    pub async fn stand_aside(&self, source_id: &str, write: LandedWrite) -> bool {
         let aside = {
             let claims = self.inner.claims.lock().await;
             // The entry outlives its run (ADR-0005): only a run still going is
@@ -2402,10 +2405,14 @@ impl Scheduler {
         if !matches!(may, Ok(Some(true))) {
             return false;
         }
-        *aside
+        let mut stopped_for = aside
             .write
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(write_id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if stopped_for.is_some() {
+            return false;
+        }
+        *stopped_for = Some(write);
         aside.token.cancel();
         true
     }
@@ -3100,12 +3107,13 @@ impl Inner {
                     biased;
                     () = self.cancel.cancelled() => (RunResult::cancelled(), None),
                     () = aside.token.cancelled() => {
+                        // Set before the cancel, always.
                         let write = aside
                             .write
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .unwrap_or_default();
-                        tracing::info!(source_id, run_id, write, "the run stood aside for a landed write's read-back");
+                            .unwrap_or(LandedWrite::Direct);
+                        tracing::info!(source_id, run_id, %write, "the run stood aside");
                         (RunResult::stood_aside(write), None)
                     }
                     ran = run_keeping_the_adapter(

@@ -124,6 +124,12 @@ followed until it does, as after a queued write's read-back; the form may name a
 opens (ADR-0020). A component built against an earlier minor has `only` dropped by the host and declares no
 direct-only action.
 
+## Amended 2026-12-18 (#2908): a run in flight stands aside for a direct write
+
+A direct write waits behind a run in flight only where that run may not stand aside; any other is stopped, as for a
+queued write's read-back, and started again once the write's item is in the mirror (ADR-0031, the note of this date).
+That run is the stopped one, not one the write asks for: a direct write that stopped nothing is still followed by none.
+
 ## Consequences
 
 - The knobas-source SPI gains `passwords`, `Source::read_secret`, `Source::passwords_write`, `Sink::otp_key`,
