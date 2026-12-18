@@ -24,8 +24,8 @@
  * - (h) a `font-size` (or a `font` shorthand's size) is not a `--t-*` token (times its role's `--fs` since Settings ›
  *   Fonts, 2026-11-18), apart from the reading face and code, which keep their own sizes (a rule that sets `--serif` or
  *   `--mono`, the `.tf-rd-title`, and the PDF's text layer);
- * - (i) a pill toggle is drawn outside `.tf-fchips`: a class round enough to be a pill (a `border-radius` of 9 px or more
- *   in any unit, of 50 % or more, or one the stylesheet alone doesn't settle) that also answers `aria-pressed`;
+ * - (i) a pill toggle is drawn outside `.tf-fchips`: a class round enough to be a pill (a `border-radius`, or four
+ *   corners', of 9 px or more in any unit, of 50 % or more, or one the stylesheet alone doesn't settle) that also answers `aria-pressed`;
  * - (j) a grid's label column is a literal `132px`: it is `var(--tf-label)`;
  * - (k) `*` is the subject of a rule that sets a width, a height, `overflow` or `position`: a shared layout rule names
  *   what it lays out;
@@ -78,7 +78,7 @@ const SECTION = "docs/specs/2026-10-15-ticket-first-design-system.md, section Co
  */
 const RULES = ["a", "b", "c", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u"] as const;
 type Rule = (typeof RULES)[number];
-/** One breach: the rule, the file under `app/src/`, and the selector (a, c) or class (b) it is keyed on. */
+/** One breach: the rule, the file under `app/src/`, and what it is keyed on: the selector, or the class, tag or expression in a component. */
 type Violation = { rule: Rule; file: string; key: string; detail: string };
 type Entry = { list: string; line: number; rule: string; file: string; key: string; reason: string };
 
@@ -109,7 +109,8 @@ const DIALOG = /\.(?:[\w-]*dialog[\w-]*|tf-steps)(?![\w-])/;
 /**
  * Rows of controls not named for actions (rule c, review of #2238): the filter bar, the pill
  * toggles, the link review's large decision, a `…-btns` row (the view editor's `.tf-vw-btns`) and a
- * dialog's title-line cluster of actions and Close (`.tf-dctl`, #2415), and an item's ways in (`.tf-blinks`, #2972).
+ * dialog's title-line cluster of actions and Close (`.tf-dctl`, #2415), a narrowed table's foot (`.tf-vt-foot`, #2974)
+ * and an item's ways in (`.tf-blinks`, #2972).
  */
 const BUTTON_ROW = /\.(?:tf-fbar|tf-fchips|tf-decide|tf-dctl|tf-vt-foot|tf-blinks|[\w-]+-btns)(?![\w-])/;
 
@@ -331,13 +332,7 @@ function holesBlanked(expr: string): string {
 function classExpressions(markup: string): string[] {
   return [...markup.matchAll(/\bclass=\{/g)].map((m) => {
     const start = m.index + m[0].length;
-    let depth = 1;
-    let i = start;
-    for (; i < markup.length && depth > 0; i++) {
-      if (markup[i] === "{") depth++;
-      else if (markup[i] === "}") depth--;
-    }
-    return markup.slice(start, i - 1);
+    return markup.slice(start, closingBrace(markup, start - 1));
   });
 }
 
@@ -388,22 +383,25 @@ function tagEnd(markup: string, start: number): number {
   return markup.length;
 }
 
+/** Every tag in `markup` that opens with a name `names` matches, whole and as written. */
+function tags(markup: string, names: RegExp): string[] {
+  return [...markup.matchAll(new RegExp(`<(?:${names.source})`, "g"))].map((open) => markup.slice(open.index, tagEnd(markup, open.index) + 1));
+}
+
+/** `text` on one line and singly spaced, as an allowlist entry has to write it. */
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
 /** What may disable a dialog's primary with no line: a send in flight, which its label or the dialog already shows. */
 const IN_FLIGHT = /^!?(?:(?:\w+\.)?(?:busy|flushing|loading)|sending|writing|saving|deleting|publishing|signingIn|testing)$/;
 
 /** The `disabled={…}` of each primary in `block`, as written. */
 function disabledPrimaries(block: string): string[] {
-  return [...block.matchAll(/<button\b/g)].flatMap((m) => {
-    const tag = block.slice(m.index, tagEnd(block, m.index));
+  return tags(block, /button\b/).flatMap((tag) => {
     if (!/\btf-primary\b/.test(tag) || /\bclass:tf-primary\b/.test(tag)) return [];
     const at = tag.search(/(?<![\w-])disabled=\{/);
     if (at === -1) return [];
-    let depth = 0;
-    for (let i = at + "disabled=".length; i < tag.length; i++) {
-      if (tag[i] === "{") depth++;
-      else if (tag[i] === "}" && --depth === 0) return [tag.slice(at + "disabled={".length, i)];
-    }
-    return [];
+    const open = at + "disabled=".length;
+    return [tag.slice(open + 1, closingBrace(tag, open))];
   });
 }
 
@@ -421,8 +419,7 @@ function missingLine(file: string, markup: string, add: (v: Violation) => void):
     }
   }
   const outside = blocks.reduce((rest, block) => rest.replace(block, ""), markup);
-  for (const open of outside.matchAll(/<[a-z]+\b/g)) {
-    const tag = outside.slice(open.index, tagEnd(outside, open.index) + 1);
+  for (const tag of tags(outside, /[a-z]+\b/)) {
     if (/\btf-dwhy\b/.test(tag) && tag !== '<p class="tf-dwhy" role="status">') add({ rule: "m", file, key: tag, detail: 'the missing line has one markup, `<p class="tf-dwhy" role="status">`' });
   }
 }
@@ -431,8 +428,7 @@ function missingLine(file: string, markup: string, add: (v: Violation) => void):
 function scan(root: string): Violation[] {
   const found = new Map<string, Violation>();
   const add = (v: Violation) => {
-    // On one line and singly spaced, as an allowlist entry has to write it.
-    const key = v.key.replace(/\s+/g, " ").trim();
+    const key = oneLine(v.key);
     const id = `${v.rule} ${v.file} ${key}`;
     if (!found.has(id)) found.set(id, { ...v, key });
   };
@@ -509,19 +505,16 @@ function scan(root: string): Violation[] {
       if (file !== MENU_COMPONENT && /\brole=["']menu["']/.test(markup)) {
         add({ rule: "l", file, key: 'role="menu"', detail: "draws a menu by hand; a menu is `TfMenu`, which draws in the float host" });
       }
-      // Forward from each tag's start, as the scans below read a tag: a `<` inside an attribute's `{…}` is no tag.
-      for (const open of markup.matchAll(/<[A-Za-z][\w.:-]*/g)) {
-        const tag = markup.slice(open.index, tagEnd(markup, open.index));
+      for (const tag of tags(markup, /[A-Za-z][\w.:-]*/)) {
         if (!/\brole=["']switch["']/.test(tag)) continue;
         if (!/\bclass=(["'])(?:(?!\1).)*(?<![\w-])tf-stg-sw(?![\w-])/s.test(tag)) {
-          add({ rule: "r", file, key: tag.replace(/\s+/g, " ").slice(0, 60), detail: "draws a switch of its own; an on/off switch is `.tf-stg-sw`" });
+          add({ rule: "r", file, key: oneLine(tag).slice(0, 60), detail: "draws a switch of its own; an on/off switch is `.tf-stg-sw`" });
         }
       }
       if (file !== DIALOG_COMPONENT) missingLine(file, markup, add);
-      for (const box of markup.matchAll(/<input\b/g)) {
-        const tag = markup.slice(box.index, tagEnd(markup, box.index));
+      for (const tag of tags(markup, /input\b/)) {
         const named = /\b(?:placeholder|aria-label)="(?:Filter|Find)\b/.test(tag) || /\bdata-filter\b/.test(tag);
-        if (named && !/filterKeys\(/.test(tag)) add({ rule: "o", file, key: tag.slice(0, 60), detail: "a box that narrows or finds answers `Esc` with `{@attach filterKeys()}`" });
+        if (named && !/filterKeys\(/.test(tag)) add({ rule: "o", file, key: oneLine(tag).slice(0, 60), detail: "a box that narrows or finds answers `Esc` with `{@attach filterKeys()}`" });
       }
     }
   }
@@ -762,9 +755,8 @@ const ARRIVES_ON_A_SELECT: Record<string, string> = {
 function arrivesOnASelect(component: string): boolean {
   const blocks = component.match(/<TfDialog\b[\s\S]*?<\/TfDialog>/g) ?? [];
   return blocks.some((block) => {
-    const fields = [...block.matchAll(/<(select|textarea|input)\b/g)];
-    const first = fields.find((field) => !/type="(checkbox|radio|hidden)"/.test(block.slice(field.index, tagEnd(block, field.index))));
-    return first?.[1] === "select" && !block.includes("data-arrive");
+    const first = tags(block, /(?:select|textarea|input)\b/).find((field) => !/type="(checkbox|radio|hidden)"/.test(field));
+    return first?.startsWith("<select") === true && !block.includes("data-arrive");
   });
 }
 

@@ -466,7 +466,7 @@ A strip's or a row's trailing group of actions is `.tf-trail`: pushed to the end
 - **(f)** a field in a row of buttons (`.tf-fsearch`, or a `select` or `input` inside a row of buttons or a `.tf-fsel`) sets a literal `height` or `min-height`, or vertical padding: it takes `height: var(--control-h…)`;
 - **(g)** an actions container outside a page header (`.tf-fhead`, `.tf-stg-h`) is pushed to the end and laid out by hand (`margin-left: auto` with `display: flex`): a strip's or a row's trailing group is `.tf-trail`;
 - **(h)** a `font-size` or a `font` shorthand's size is not a `--t-*` token, apart from the reading face and code (a rule that sets `--serif` or `--mono`), the Docs title and the PDF's text layer;
-- **(i)** a pill toggle is drawn outside `.tf-fchips`: a class with a `border-radius` of 9 px or more in any unit, of 50 % or more, or one the stylesheet alone doesn't settle (`calc(…)`, a token, an `em`), that also answers `aria-pressed`;
+- **(i)** a pill toggle is drawn outside `.tf-fchips`: a class with a `border-radius` (or four corners') of 9 px or more in any unit, of 50 % or more, or one the stylesheet alone doesn't settle (`calc(…)`, a token, an `em`), that also answers `aria-pressed`;
 - **(j)** a grid's label column is a literal `132px`: it is `var(--tf-label)`;
 - **(k)** `*` is the subject of a rule that sets a `width`, `height`, `overflow` or `position`: a shared layout rule names what it lays out ([Layers](#layers));
 - **(l)** `role="menu"` appears outside `TfMenu.svelte`: a menu is `TfMenu` ([Layers](#layers));
