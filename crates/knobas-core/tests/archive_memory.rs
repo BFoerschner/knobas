@@ -147,15 +147,15 @@ fn a_chain_of_extension_entries_is_never_held() {
     assert_eq!(asked, ["README.md"]);
 }
 
-/// A long name that declares 3.9 GiB over a stream that ends after 8 MiB
-/// fails, and neither what it declares nor what it sends is held.
+/// A long name or a pax entry that declares almost 4 GiB, over a stream that
+/// ends after 8 MiB, fails, and neither what it declares nor what it sends is held.
 #[test]
 fn a_declared_size_is_not_allocated() {
     let _turn = TURN.lock().unwrap();
     for kind in [tar::EntryType::GNULongName, tar::EntryType::XHeader] {
         let spool = tempfile::tempfile().expect("a spool");
         let mut gz = flate2::write::GzEncoder::new(spool, flate2::Compression::fast());
-        gz.write_all(header(kind, 3_900 << 20).as_bytes())
+        gz.write_all(header(kind, 4_000 << 20).as_bytes())
             .expect("a header");
         std::io::copy(&mut std::io::repeat(b'a').take(DECLARED), &mut gz).expect("the lie");
         let (answer, asked, held) = measured(gz.finish().expect("gzipped"));

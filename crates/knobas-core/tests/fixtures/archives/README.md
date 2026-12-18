@@ -13,4 +13,4 @@ The tree is `top/`, with
 - `link`, a symlink to the last
 
 each file's word ending in a newline. Made with `COPYFILE_DISABLE=1 tar --format=<form> -cf - top | gzip -9n` under a
-UTF-8 locale, with the owner set to 0 and root.
+UTF-8 locale, with the owner and group ids set to 0.

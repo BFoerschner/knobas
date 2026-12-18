@@ -11,6 +11,7 @@ An exception is one of:
 - A binary a recipe names with `--test <name>`: the live suites, `perf`, `coverage` and `share_exit`. The live suites are `#[ignore]`d in the gate, so a recipe broken by a rename would stay invisible.
 - `knobas-db`, whole. Its `embedded.rs` re-runs its own binary with `--exact` and relies on the shared connector being decided once per process.
 - A file with a wall-clock limit of 5 s or less: `knobas-http/transport`, `knobas-source-gitea/litter_guard`, `knobas-mockd/jira_harness`, `knobas-sync/scheduler_loop`. Limits of 10 s and more are merged.
+- A file that swaps the global allocator, which a process has one of: `knobas-source/zeroize`, `knobas-core/archive_memory` (added 2026-12-18, #2715; the first was on the list already).
 
 ## The database follows the file, not the process
 

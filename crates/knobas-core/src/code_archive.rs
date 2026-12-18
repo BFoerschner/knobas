@@ -47,8 +47,8 @@ const PAX_CAP: u64 = 1 << 20;
 ///
 /// An archive that cannot be read, that unpacks past `cap` bytes (pass
 /// [`UNPACKED_CAP`]), or that can't be followed past one of its members: a
-/// pax `size` unlike the member's header's, or a sparse member whose map
-/// runs on past its header. What it handed before then is the caller's to
+/// pax `size` unlike the member's header's, or a sparse member whose map is
+/// not in its header. What it handed before then is the caller's to
 /// drop.
 pub fn unpack(
     mut spool: std::fs::File,
@@ -75,7 +75,7 @@ pub fn unpack(
     let mut described = Described::default();
     for entry in archive.entries()?.raw(true) {
         let mut entry = entry?;
-        if described.reads(&mut entry)? {
+        if described.takes(&mut entry)? {
             continue;
         }
         let described = std::mem::take(&mut described);
@@ -147,7 +147,7 @@ impl Described {
     /// # Errors
     ///
     /// A second entry of one kind before one member, as `tar` refuses it.
-    fn reads<R: std::io::Read>(&mut self, entry: &mut tar::Entry<'_, R>) -> std::io::Result<bool> {
+    fn takes<R: std::io::Read>(&mut self, entry: &mut tar::Entry<'_, R>) -> std::io::Result<bool> {
         // As `tar` does: an old header's `L` or `x` is no extension entry.
         if entry.header().as_gnu().is_none() && entry.header().as_ustar().is_none() {
             return Ok(false);
@@ -182,7 +182,7 @@ impl Described {
         Ok(true)
     }
 
-    /// The path of the member `header` heads, read as `tar` reads it: its
+    /// The path of the member `header` heads, in the order `tar` takes it: its
     /// long name, else its pax `path`, else the header's. `None` where an
     /// entry that may hold it was past its cap.
     fn path(&self, header: &tar::Header) -> Option<String> {
@@ -191,13 +191,9 @@ impl Described {
             (Some(Extension::Read(name)), _) => {
                 Cow::Borrowed(name.strip_suffix(&[0]).unwrap_or(name))
             }
-            (None, Some(Extension::Read(records))) => tar::PaxExtensions::new(records)
-                .flatten()
-                .find(|record| record.key_bytes() == b"path")
-                .map_or_else(
-                    || header.path_bytes(),
-                    |record| Cow::Borrowed(record.value_bytes()),
-                ),
+            (None, Some(Extension::Read(records))) => pax_values(records, b"path")
+                .next()
+                .map_or_else(|| header.path_bytes(), Cow::Borrowed),
             (None, None) => header.path_bytes(),
         };
         Some(String::from_utf8_lossy(&bytes).replace('\\', "/"))
@@ -209,17 +205,21 @@ impl Described {
     /// differ what it takes for headers may be a file's bytes. Every `size`
     /// record is held, not the first alone: readers differ in which of two
     /// they take. `git archive` writes one only for a file of 8 GiB or more.
+    ///
+    /// A pax entry past its cap is unread, so a `size` in it is not held.
+    /// What follows its member then either fails as no header or is read as
+    /// members the archive could as well have named openly, each held to
+    /// every limit here.
     fn check_size(&self, size: u64) -> std::io::Result<()> {
         let Some(Extension::Read(records)) = &self.pax else {
             return Ok(());
         };
-        for record in tar::PaxExtensions::new(records).flatten() {
-            if record.key_bytes() != b"size" {
-                continue;
-            }
-            let pax = record.value().ok().and_then(|text| text.parse().ok());
+        for value in pax_values(records, b"size") {
+            let pax = std::str::from_utf8(value)
+                .ok()
+                .and_then(|text| text.parse::<u64>().ok());
             if pax != Some(size) {
-                let pax = pax.map_or_else(|| "no number".to_owned(), |pax: u64| pax.to_string());
+                let pax = pax.map_or_else(|| "no number".to_owned(), |pax| pax.to_string());
                 return Err(std::io::Error::other(format!(
                     "a member's pax size is {pax} where its header's is {size}"
                 )));
@@ -239,11 +239,25 @@ impl Described {
     }
 }
 
+/// Every value `records`, a pax entry's bytes, gives `key`, in their order.
+/// Each line is handed to `tar`'s reader by itself: over the whole entry it
+/// stops at the first blank line, which a value may hold, and a `size` after
+/// one would go unseen.
+fn pax_values<'r>(records: &'r [u8], key: &'static [u8]) -> impl Iterator<Item = &'r [u8]> {
+    records
+        .split(|byte| *byte == b'\n')
+        .flat_map(tar::PaxExtensions::new)
+        .flatten()
+        .filter(move |record| record.key_bytes() == key)
+        .map(|record| record.value_bytes())
+}
+
 /// A GNU sparse member is skipped as no regular file, but one whose map runs
 /// on past its header has blocks of it between the header and the data that
 /// its size does not count, so `tar` reading raw would look for the next
 /// header that far too early. `tar` takes a flag of 1 for a map that runs
-/// on and GNU tar any but 0, so any but 0 fails.
+/// on and GNU tar any but 0, so any but 0 fails. A sparse member with no GNU
+/// header, which holds no map to read, fails as it does in `tar`.
 fn check_sparse(header: &tar::Header) -> std::io::Result<()> {
     let followed = !header.entry_type().is_gnu_sparse()
         || header.as_gnu().is_some_and(|gnu| gnu.isextended == [0]);
@@ -251,7 +265,7 @@ fn check_sparse(header: &tar::Header) -> std::io::Result<()> {
         return Ok(());
     }
     Err(std::io::Error::other(
-        "the archive can't be read past a sparse member whose map runs on",
+        "the archive can't be read past a sparse member whose map is not in its header",
     ))
 }
 
@@ -420,11 +434,11 @@ mod tests {
     fn planted(members: &[Vec<u8>]) -> std::fs::File {
         let mut tar = members.concat();
         tar.extend_from_slice(&[0; 1024]);
-        cut(&tar)
+        spool_of(&tar)
     }
 
     /// `bytes` as a spool, with nothing after them.
-    fn cut(bytes: &[u8]) -> std::fs::File {
+    fn spool_of(bytes: &[u8]) -> std::fs::File {
         let mut file = tempfile::tempfile().expect("a spool");
         file.write_all(bytes).expect("spooled");
         file
@@ -617,9 +631,16 @@ mod tests {
         // would read.
         let mut twice = record("size", "2");
         twice.extend_from_slice(&record("size", "3"));
+        // One after a blank line, where `tar`'s own reader stops.
+        let mut blank = record("comment", "a\n");
+        blank.extend_from_slice(&record("size", "3"));
         for members in [
             [
                 extension(tar::EntryType::XHeader, &twice),
+                file("top/a", b"a\n"),
+            ],
+            [
+                extension(tar::EntryType::XHeader, &blank),
                 file("top/a", b"a\n"),
             ],
             [
@@ -639,7 +660,7 @@ mod tests {
     /// wrong place.
     #[test]
     fn a_sparse_member_is_skipped_or_fails_the_archive() {
-        let sparse = |extended: bool| {
+        let sparse = |extended: u8| {
             let mut header = tar::Header::new_gnu();
             header.set_entry_type(tar::EntryType::GNUSparse);
             header.set_path("top/sparse").expect("a path");
@@ -649,10 +670,10 @@ mod tests {
             gnu.realsize[..12].copy_from_slice(b"00000000002\0");
             gnu.sparse[0].offset.copy_from_slice(b"00000000000\0");
             gnu.sparse[0].numbytes.copy_from_slice(b"00000000002\0");
-            gnu.isextended[0] = u8::from(extended);
+            gnu.isextended[0] = extended;
             header.set_cksum();
             let mut member = header.as_bytes().to_vec();
-            if extended {
+            if extended != 0 {
                 member.extend_from_slice(&[0; 512]);
             }
             member.extend_from_slice(b"s\n");
@@ -660,19 +681,22 @@ mod tests {
             member
         };
         let readme = || file("top/README.md", b"r\n");
-        let (answer, _, got) = asked(planted(&[sparse(false), readme()]));
+        let (answer, _, got) = asked(planted(&[sparse(0), readme()]));
         answer.expect("unpacked");
         assert_eq!(got, ["README.md"]);
 
-        let (answer, _, got) = asked(planted(&[sparse(true), readme()]));
-        let error = answer.expect_err("the stream can't be followed");
-        assert!(error.to_string().contains("sparse"), "{error}");
-        assert!(got.is_empty(), "{got:?}");
+        for extended in [1, b'1'] {
+            let (answer, _, got) = asked(planted(&[sparse(extended), readme()]));
+            let error = answer.expect_err("the stream can't be followed");
+            assert!(error.to_string().contains("sparse"), "{error}");
+            assert!(got.is_empty(), "{got:?}");
+        }
     }
 
-    /// An archive cut short fails wherever the cut falls: in a header, in
-    /// an extension entry, between one and its member, and in a member. It
-    /// never reads as a whole one.
+    /// An archive cut short inside a member fails: in a header, in an
+    /// extension entry, between one and the member it describes, and in a
+    /// member's bytes. One cut between two members ends there, as a tar
+    /// without its zero blocks does.
     #[test]
     fn an_archive_cut_short_fails() {
         let long = extension(tar::EntryType::GNULongName, &[b'n'; 600]);
@@ -680,10 +704,10 @@ mod tests {
         for at in [
             1, 100, 511, 512, 700, 1535, 1536, 1600, 2047, 2048, 2100, 3071,
         ] {
-            let (answer, _, _) = asked(cut(&tar[..at]));
+            let (answer, _, _) = asked(spool_of(&tar[..at]));
             assert!(answer.is_err(), "cut at {at}");
         }
-        let (answer, _, _) = asked(cut(&tar));
+        let (answer, _, _) = asked(spool_of(&tar));
         answer.expect("whole, without the zero blocks");
     }
 
@@ -725,7 +749,7 @@ mod tests {
                 &include_bytes!("../tests/fixtures/archives/gnutar-pax.tar.gz")[..],
             ),
         ] {
-            let (answer, got) = unpacked(cut(archive), 1 << 20);
+            let (answer, got) = unpacked(spool_of(archive), 1 << 20);
             answer.unwrap_or_else(|error| panic!("{name}: {error}"));
             assert_eq!(got, expected, "{name}");
         }
@@ -740,6 +764,14 @@ mod tests {
             let out = std::process::Command::new("git")
                 .arg("-C")
                 .arg(dir.path())
+                // Nothing of the caller's repository or configuration.
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_DATE", "2026-12-18T12:00:00Z")
+                .env("GIT_COMMITTER_DATE", "2026-12-18T12:00:00Z")
                 .args(["-c", "user.name=knobas test"])
                 .args(["-c", "user.email=test@knobas.invalid"])
                 .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
@@ -765,7 +797,7 @@ mod tests {
         let tar = git(&["archive", "--format=tar", "--prefix=repo/", "HEAD"]);
         assert_eq!(tar[156], b'g', "a global entry first");
 
-        let (answer, got) = unpacked(cut(&tar), 1 << 20);
+        let (answer, got) = unpacked(spool_of(&tar), 1 << 20);
         answer.expect("unpacked");
         let expected = ["README.md", &long, &accented]
             .map(|path| (path.to_owned(), vec![format!("{path}\n").into_bytes()]));
