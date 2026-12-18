@@ -165,6 +165,8 @@ A panel's heading goes above its box, with the panel's action on the same line, 
 
 *Amended 2026-12-18, #3014*: a stack that is such a panel's block is the panel's content. Each block in it draws as it does alone in the panel, with a 1 px `--rule-2` between two and no gap, and a filters block has the panel's 14 px at its sides, its pills wrapping where the panel is narrower than they are. A `sub` that fits stands beside the heading. One that doesn't goes under it, across the panel's width, and wraps; it is never cut, and the header band grows past its 35 px. The link keeps the right end of the heading's first row. An adapter page's title wraps too, where Builds' run header keeps a name on one line.
 
+*Amended 2026-12-18, #3017*: such a panel whose block scrolls inside it offers *Larger* at the right end of the heading's row, before the link, drawn as the model's panel draws it. It comes and goes by measure, as rows are opened and folded. A block held at a height is marked `.tf-held`, today a call tree alone, and its panel holds the button's room from the start, so nothing moves. It opens a viewer of the model's dialog's size: the heading its title, the `sub` under it, the link and *Smaller* on its title line, the block filling the rest, the foot under it. Focus arrives in the block where it stands scrolled, and scrolls nothing (`data-own-scroll`).
+
 Markdown a file or a comment holds keeps its own order above its body: h1 `--t-2xl`, h2 `--t-xl`, h3 `--t-lg`, h4 `--t-md`.
 
 ### Scale
