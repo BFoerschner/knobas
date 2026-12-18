@@ -323,7 +323,7 @@ transfer every 20 s in its busiest lane, so a round's read often brings rows the
 They join at the table's top at once, since nobody points at it (ADR-0067, #2745). The place names its table's body
 (`joins`), and a row there pushed down by whole rows, with the body where it was and the rows' order kept, has `joined`
 rather than moved (#2767). Any other move of a row is `moved`, and fails. `adapter-trace` (#2806) presses the *Trace* tab
-of the address the first row opens (pressed once before the rounds), useful once the timeline's first entry is drawn;
+of the address the first row opens (pressed once before the rounds), useful once the timeline's first entry is drawn, not one of the log panel's on *Overview* (#2868);
 *Overview* shows the address again before the return. The mirror keeps no trace, so the first press waits for one read
 of the source, as the return waits for `page_held`'s answer: one round trip either way. The backend answers the first
 read of a *Trace* address as fast as the watch's later reads: a median of 3.9 ms against 3.7, over 34 presses at load 3

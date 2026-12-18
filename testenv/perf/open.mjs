@@ -96,6 +96,8 @@ const PAGE = "wasm-fixture.survey-desk";
 const YARD = `#/${PAGE}/perf-yard`;
 /** A loose file drawn in a file list's viewer. */
 const MESSAGE_DRAWN = looseDrawn(shown);
+/** A *Trace* tab's own entry: the log panel on *Overview* (#2991) holds entries too, drawn before the tab is pressed. */
+const TRACE_DRAWN = `${shown} .tf-tl:not(.tf-tl-panelled) .tf-tl-e`;
 /** The yard's transfer of 527 trace entries (#2868). */
 const LONG = `${YARD}/transfer/${longTransfer()}`;
 /** Its *Variables* tab pressed on its *Overview*: in the view `view`, picked on the page before, or as the fixture fixes it. */
@@ -171,7 +173,7 @@ const PLACES = [
   { name: "adapter-row", rounds: ["first", "return"], start: YARD, press: `${shown} .tf-vt-body [role=row].tf-row`, hash: `${YARD}/`, useful: `${shown} .tf-pv h1`, min: 1, back: "Escape" },
   // A transfer's *Trace* (spec #2784, #2806): its tab pressed on the address a row opened (`before`), useful once the
   // timeline's first entry is drawn; *Overview* shows the address again before the return.
-  { name: "adapter-trace", rounds: ["first", "return"], start: YARD, before: `${shown} .tf-vt-body [role=row].tf-row`, press: `${shown} .tf-tabs a[href*="tab=trace"]`, hash: `${YARD}/`, useful: `${shown} .tf-tl-e`, min: 1, back: `${shown} .tf-tabs a:first-child` },
+  { name: "adapter-trace", rounds: ["first", "return"], start: YARD, before: `${shown} .tf-vt-body [role=row].tf-row`, press: `${shown} .tf-tabs a[href*="tab=trace"]`, hash: `${YARD}/`, useful: TRACE_DRAWN, min: 1, back: `${shown} .tf-tabs a:first-child` },
   // A transfer's *Messages* (spec #2838, #2853): its tab pressed on the address a row opened (`before`), useful once the
   // first message is read and the viewer beside the list says what it is: a gzip, so its offer and that it is not drawn.
   // The bytes are read live on the first press (a person's read, ADR-0069), the list from the address's held read.
@@ -184,7 +186,7 @@ const PLACES = [
   // timeline holds the newest 500; a tick of its steps bar in the middle of them, useful once the entry it leads to is
   // drawn and marked; and its *Variables* tab in each view. The fixture fixes *Step by step* (#2942), so the other three
   // load the app with `?fake-page-views` and pick their view on the backend first.
-  { name: "adapter-long-trace", rounds: ["first", "return"], start: LONG, press: `${shown} .tf-tabs a[href*="tab=trace"]`, hash: `${YARD}/`, useful: `${shown} .tf-tl-e`, min: 1, back: `${shown} .tf-tabs a:first-child` },
+  { name: "adapter-long-trace", rounds: ["first", "return"], start: LONG, press: `${shown} .tf-tabs a[href*="tab=trace"]`, hash: `${YARD}/`, useful: TRACE_DRAWN, min: 1, back: `${shown} .tf-tabs a:first-child` },
   { name: "adapter-long-tick", rounds: ["first", "return"], start: LONG, press: `${shown} [aria-label="Steps"] a[href*="entry=272&"]`, hash: `${YARD}/`, useful: `${shown} .tf-tl-e[aria-current="true"]`, min: 1, back: `${shown} .tf-tabs a:first-child` },
   variables("adapter-values-grid", "grid", ".tf-vbs-grid .tf-vbs-c"),
   variables("adapter-values-at-step", "at_step", ".tf-vbs-tbl tbody td"),
