@@ -464,7 +464,8 @@ Read since 1.21.0 (#2855, [ADR-0068](../../adr/0068-a-kind-may-declare-that-its-
 After each run of the source, knobas expires every live item of the kind whose parent has expired or is tombstoned, in that run or an earlier one. The parent is the item whose key stands at the first `key` path that reads. The item leaves as an expired one does (above), whatever its own state, and the kind needs no `expiry`. A kind that declares both leaves at whichever comes first.
 
 - An item the reader linked or put in a job stays. A linked parent does not expire, so its items stay with it.
-- An item whose parent key names nothing in the mirror stays.
+- An item whose parent key names nothing in the mirror stays, unless the same run handed that parent and knobas refused it on arrival, past its keep time (#3082). Then an item handed with the parent or after it is not written, and one the mirror already holds expires at the run's end.
+- Hand an item in a run that also hands its parent, the parent first. knobas remembers a refused parent for that run alone, so an item handed in a later run without it stays.
 - A parent that is live again brings nothing back. An item under it is live again when you hand it again.
 - An item you hand while its parent is gone is written and leaves again in the same run. Hand each such item once, or with its parent, so that no run does that for nothing.
 
