@@ -417,7 +417,9 @@ button.tf-tl-name:hover { text-decoration: underline; text-underline-offset: 2px
 .tf-sbs-fold { width: 28px; color: var(--ink-2); }
 .tf-sbs-fold > svg { display: block; }
 .tf-sbs-num { width: 44px; color: var(--ink-2); }
-.tf-sbs-t { width: 104px; text-align: right; font-variant-numeric: tabular-nums; }
+/* *Began* and *Took* (#2992): the room of the longest words said there, `+59 min 59 s`, at the code face's size. */
+.tf-sbs-table { --sbs-t: calc(16px + 91px * var(--size-code)); }
+.tf-sbs-t { width: var(--sbs-t); text-align: right; font-variant-numeric: tabular-nums; }
 .tf-sbs-table th.tf-sbs-t { text-align: right; }
 /* *Of the run* and *It called* leave the step's name its room (#2976: a 36-character name was cut at 1,900 px wide). */
 .tf-sbs-run { width: 17%; }
@@ -508,7 +510,6 @@ button.tf-tl-name:hover { text-decoration: underline; text-underline-offset: 2px
 /* Inside *Step by step*'s table, whose cell rule would set them left. */
 .tf-chg-writes .tf-chg-at { width: 104px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* A pass begins minutes into a run: *+1 min 10 s* is wider than a step's *+10 s*. */
-.tf-chg-table .tf-sbs-t { width: 104px; }
 .tf-chg-w { cursor: pointer; }
 .tf-chg-w.tf-chg-in > td { background: var(--info-bg); }
 .tf-chg-w.tf-chg-out > td { background: var(--warn-bg); }
@@ -551,7 +552,7 @@ button.tf-tl-name:hover { text-decoration: underline; text-underline-offset: 2px
    it stacks under the table, as every side panel does. */
 .tf-sbs-bar > .tf-fchips { flex: none; }
 /* *Clock times* says *Began* to the millisecond, `12:59:40.500`: its column takes the room. */
-.tf-sbs-clocked .tf-sbs-began { width: 116px; }
+.tf-sbs-clocked .tf-sbs-began { width: max(116px, var(--sbs-t)); }
 .tf-sbs-paneled { display: grid; grid-template-columns: minmax(0, 1fr) clamp(240px, 26cqi, 340px); gap: 16px; align-items: start; }
 .tf-sbs-panel { position: sticky; top: 16px; min-width: 0; max-height: calc(100vh - 32px); overflow-y: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-sbs-panel > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 8px 12px; border-bottom: 1px solid var(--rule-2); background: var(--sheet-2); }
