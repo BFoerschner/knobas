@@ -20,7 +20,7 @@ import { colourBlind } from "../../tf/colour-blind.svelte";
 import { zoom } from "../../tf/zoom.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
 import { pageSwitches } from "../../tf/adapter-page/page-switches.svelte";
-import { until as waitUntil, waitLimit } from "../test-wait";
+import { until as waitUntil } from "../test-wait";
 import { dialog } from "../test-dom";
 import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
 import { attach as attachMoves } from "./fake/moves";
@@ -178,26 +178,14 @@ const realSetTimeout = globalThis.setTimeout;
 
 /**
  * Waits for `condition` as `test-wait`'s `until` does, but under {@link fakeClock} the clock stands still while it
- * waits. Vitest's `waitFor`, which that `until` uses, moves a faked clock on by its poll interval at every look (5 ms),
- * so a draw slowed by a loaded machine would let the watch read and the running times count on between two
- * {@link advanceWatch} calls. Here each look runs only the timers already due and the wait itself is on the real clock.
+ * waits. That `until` moves a faked clock on by its poll interval at every look (5 ms), so a draw slowed by a loaded
+ * machine would let the watch read and the running times count on between two {@link advanceWatch} calls. Here each look
+ * runs only the timers already due.
  */
 export async function until(condition: () => boolean, whatWasWaitedFor: string): Promise<void> {
   // The timeouts faked, not only `Date`: `test-setup.ts` pins `Date` for every test, so `vi.isFakeTimers()` always says yes.
-  if (globalThis.setTimeout === realSetTimeout) return waitUntil(condition, whatWasWaitedFor);
-  return waitUntil(condition, whatWasWaitedFor, async (look) => {
-    for (;;) {
-      vi.advanceTimersByTime(0);
-      // Read before the look, so one that a stall held past the limit is followed by another.
-      const left = waitLimit();
-      try {
-        return look();
-      } catch (notYet) {
-        if (left === 0) throw new Error(`the fake clock was held at ${new Date().toISOString()}`, { cause: notYet });
-      }
-      await new Promise<void>((resolve) => realSetTimeout(resolve, 5));
-    }
-  });
+  const held = globalThis.setTimeout !== realSetTimeout;
+  return waitUntil(condition, whatWasWaitedFor, held ? { advance: 0 } : undefined);
 }
 
 /** Moves the fake clock on by `ms`, running the watch's reads and the counts on the way, then flushes the draw. */

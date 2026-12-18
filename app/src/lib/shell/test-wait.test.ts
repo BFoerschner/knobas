@@ -3,12 +3,15 @@ import { expect, onTestFinished, test } from "vitest";
 
 import { until, waitFor } from "./test-wait";
 
-/** Work in `steps` steps, each holding the event loop up for 160 ms: no timer, look or draw runs meanwhile. Answers whether it is done. */
+/** Holds the event loop up for `ms`: no timer, look or draw runs meanwhile. */
+const stall = (ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Work in `steps` steps, each a {@link stall} of 160 ms. Answers whether it is done. */
 function work(steps: number): () => boolean {
   let done = 0;
   let next: ReturnType<typeof setTimeout>;
   const step = () => {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 160);
+    stall(160);
     done += 1;
     if (done < steps) next = setTimeout(step, 0);
   };
@@ -29,9 +32,12 @@ test("a stuck wait fails in its own words and timeline before the test's time is
   );
 });
 
-test("a stuck assertion fails with what it last found", { timeout: 3_000 }, async () => {
-  const done = work(8);
-  await waitFor(() => expect(done()).toBe(true));
-  const stuck = await waitFor(() => expect("reading").toBe("read")).catch((e: unknown) => e as Error);
+test("a stuck assertion fails with what it last found, though its first look took more than the second kept back", { timeout: 3_000 }, async () => {
+  let looks = 0;
+  const stuck = await waitFor(() => {
+    looks += 1;
+    if (looks === 1) stall(1_200);
+    expect("reading").toBe("read");
+  }).catch((e: unknown) => e as Error);
   expect(stuck?.message).toContain("expected 'reading' to be 'read'");
 });
