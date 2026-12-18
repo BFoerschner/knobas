@@ -235,7 +235,7 @@ Without it, a loop of 130 passes over two steps is 260 segments. With it, knobas
 ### Problem
 
 ```json
-{"type": "problem", "heading": "Step 3, Lash, failed after 10 s:", "detail": "The spreader did not lock onto the container.",
+{"type": "problem", "heading": "Step 3, Lash, failed after 10.00 s:", "detail": "The spreader did not lock onto the container.",
  "context": "2 other transfers of the Feeder lane wait at Lash."}
 ```
 
@@ -810,7 +810,7 @@ From 1.17.0 (#2972) an item's first tab can be the way into it, as Orchestra's p
      {"type": "panel", "heading": "With the same lane, Reefer lane", "block": {"type": "table", "id": "lane", "...": ""}}]}}]}]
 ```
 
-- A **`lead`** is one sentence, or two, plain words larger than body text and in no box: what happened, in counts, and how it went. It has no tone and draws no mark: the head's state chip and steps bar say how the item stands. Leave out what the head already says, such as how long it took. Hand no `note` in its place. An item that stopped hands no lead: its problem block opens the tab and says it, headed by the step that failed and how long it ran (*Step 2, Lift, failed after 5.5 s:*).
+- A **`lead`** is one sentence, or two, plain words larger than body text and in no box: what happened, in counts, and how it went. It has no tone and draws no mark: the head's state chip and steps bar say how the item stands. Leave out what the head already says, such as how long it took. Hand no `note` in its place. An item that stopped hands no lead: its problem block opens the tab and says it, headed by the step that failed and how long it ran (*Step 2, Lift, failed after 5.48 s:*).
 - A **`links`** block is the ways in: one to eight `{"label", "path", "state"}`, each opening an address on the page, the first drawn as the primary button. A link writes nothing. They are the default buttons, the size a page's head draws. A process that stopped moves its problem block's links here, after the first, *Open the step that failed*, and its problem hands no actions, which its head's toolbar holds. On an item's detail, which stands on no page, none is drawn. knobas draws the blocks in the order you hand them, so the order is yours: the fixture hands a stopped transfer's problem block, then its links, and a running or completed one's lead, then its links.
 - A **`panel`** is one block in a box, its heading in the box: a header band on the table head's tint with the `heading`, a quiet `sub` line beside it and a `link` at its right end, then the block, then a quiet `foot` on the same tint. The box is the block's frame, so a table, a list, a [call tree](#call-tree) or facts in it draws no border of its own. The block may be any but a page head or a panel, at any depth: a `stack` for several, a `columns` to set two side by side. A panel arranges its block, as a column does. Some blocks draw otherwise in a panel, and you choose none of it:
   - A `facts` block is a grid of pairs filled across, each label quiet beside its value, four pairs a row on a wide page. A fact's value is your words: say an instant as you would to a reader, with its zone, not as RFC 3339.
