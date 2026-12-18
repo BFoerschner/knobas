@@ -57,7 +57,7 @@ test("a failed bring-up is surfaced, not swallowed, and stops the poll", async (
   const life = createLifecycle({ pollMs: 1 });
   await life.start();
 
-  await waitFor(() => expect(life.error, "the failure surfaced").toBe("port 5432 in use"), { timeout: 10_000 });
+  await waitFor(() => expect(life.error, "the failure surfaced").toBe("port 5432 in use"));
   expect(life.ready).toBe(false);
 
   // No timer is left for a next poll, as for `ready` above (#1927).
@@ -79,7 +79,7 @@ test("a rejected poll is retried rather than reported as a failed database", asy
   const life = createLifecycle({ pollMs: 1 });
   await life.start();
 
-  await waitFor(() => expect(life.ready, "ready after the retried poll").toBe(true), { timeout: 10_000 });
+  await waitFor(() => expect(life.ready, "ready after the retried poll").toBe(true));
   expect(life.error).toBeNull();
 
   life.stop();
