@@ -28,7 +28,9 @@
 //! vectors cut into the parser's pieces, and measured before the rewrite of
 //! the vectors behind the app (#3063), which is timed, and after. A write
 //! of 10,000 processes' titles is timed under `0117`'s vector and under the
-//! one before, alternated.
+//! one before, alternated. Its word list is written as before migration
+//! `0118`, a value cut into the `simple` parser's pieces, and read again
+//! (`knobas_core::word_list::fill`) right after the vectors' rewrite.
 //!
 //! Its own file, so its own database (`knobas_db::test_util` keys one on the
 //! calling file): `perf.rs`'s budgets are taken on its own fixture alone.
@@ -102,6 +104,16 @@ begin
 end
 $fn$";
 
+/// `0100`'s `sync.words_of`, as every list before `0118` was written: a
+/// business key's value cut into the `simple` parser's pieces.
+const WORDS_BEFORE_0118: &str = r"create or replace function sync.words_of(title text, body text)
+returns setof text
+language sql immutable parallel safe as $fn$
+  select w
+    from unnest(tsvector_to_array(to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(body, '')))) w
+   where w ~ '^[[:alpha:]][[:alnum:]]{2,39}$'
+$fn$";
+
 fn q(raw: &str) -> SearchQuery {
     SearchQuery {
         titles: false,
@@ -138,6 +150,15 @@ async fn measure(
     .await
     .unwrap();
     println!("orchestra: {label}the first-letter index holds {rows} rows, {size} with its indexes");
+    // The word list's size, which a value's pieces swelled (`0118`).
+    let (words, size): (i64, String) = sqlx::query_as(
+        "select (select count(*) from sync.word),
+                pg_size_pretty(pg_total_relation_size('sync.word'))",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    println!("orchestra: {label}the word list holds {words} words, {size} with its index");
 
     let loaded = picker.reload(pool).await.unwrap().expect("one reload");
     println!(
@@ -200,6 +221,13 @@ async fn the_launcher_is_under_a_hundred_milliseconds_over_three_hundred_thousan
         .execute(&pool)
         .await
         .unwrap();
+    // And its word list as written before `0118`.
+    let words_0118: String =
+        sqlx::query_scalar("select pg_get_functiondef('sync.words_of(text, text)'::regprocedure)")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query(WORDS_BEFORE_0118).execute(&pool).await.unwrap();
     let started = Instant::now();
     testing::seed_orchestra(&pool, ITEMS).await.unwrap();
     println!(
@@ -208,6 +236,14 @@ async fn the_launcher_is_under_a_hundred_milliseconds_over_three_hundred_thousan
     );
     sqlx::query(VECTOR_0117).execute(&pool).await.unwrap();
     sqlx::query("delete from sync.item_vector_keys_whole")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(words_0118))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("delete from sync.word_keys_whole")
         .execute(&pool)
         .await
         .unwrap();
@@ -257,6 +293,14 @@ async fn the_launcher_is_under_a_hundred_milliseconds_over_three_hundred_thousan
     .await
     .unwrap();
     println!("orchestra: sync.item {items}, sync.item_search {search}, after the rewrite");
+    // The word list read again without a value's pieces (`0118`), as the
+    // fill after the vectors' does at bring-up.
+    let started = Instant::now();
+    let batches = knobas_core::word_list::fill(&pool).await.unwrap();
+    println!(
+        "orchestra: the word list read again without a value's pieces in {} s, {batches} batches",
+        started.elapsed().as_secs()
+    );
     measure(&pool, &picker, &values, "", &mut over).await;
 
     // A write of 10,000 processes' titles under `0117`'s vector and under

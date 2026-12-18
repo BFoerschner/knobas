@@ -20,7 +20,10 @@ pub const BATCH: i32 = 150;
 
 /// Read the words of every item past the fill's place, [`BATCH`] items at a
 /// time, each batch its own transaction (`sync.fill_words_beside`), then
-/// mark the list whole (`sync.mark_words_whole`). A batch stops before the
+/// mark the list whole (`sync.mark_words_whole`). A list written before
+/// `0118` held the pieces of business keys' values: it is emptied and
+/// unmarked first, once (`sync.words_anew`), and read again from every
+/// item. A batch stops before the
 /// first item a running sync holds; the fill waits
 /// [`crate::fill::AGAIN_AFTER`] and reads it then. Answers how many batches
 /// it ran: none on a list already marked whole, which is every start after
@@ -31,6 +34,9 @@ pub const BATCH: i32 = 150;
 /// [`CoreError::Db`] if a batch fails; the batches before it are kept, and
 /// the next fill goes on from its place.
 pub async fn fill(pool: &PgPool) -> Result<u32, CoreError> {
+    sqlx::query("select sync.words_anew()")
+        .execute(pool)
+        .await?;
     if whole(pool).await? {
         return Ok(0);
     }

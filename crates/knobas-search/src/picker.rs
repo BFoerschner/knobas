@@ -231,11 +231,10 @@ impl Typed {
         if self.letters < 2 {
             return false;
         }
+        let mut matcher = Matcher::from_patterns(&self.patterns(None), &Config::default());
         let Some(keys) = crate::business_key::title_keys(title) else {
-            let mut matcher = Matcher::from_patterns(&self.patterns(None), &Config::default());
             return matcher.match_one(title, 0).is_some() && self.solid_fit(title, false);
         };
-        let mut matcher = Matcher::from_patterns(&self.patterns(None), &Config::default());
         (matcher.match_one(&keys.bare, 0).is_some()
             && self.solid_fit(&keys.bare, false)
             && !self.leaves_out(&keys.values))
@@ -1114,16 +1113,28 @@ struct Held {
     /// text): the next reload reads the items changed since (#3053).
     /// `None` until a read, and for a picker a test filled.
     seen: Option<String>,
+    /// The word list's mark as `words` were read: which transaction marked
+    /// it whole (`sync.word_whole`'s `xmin`, as text), `None` where it was
+    /// not whole. A list emptied and read again (`0116`'s flip, `0118`) is
+    /// marked anew, and a reload that finds another mark reads whole, so no
+    /// word the list lost stays held.
+    words_mark: Option<String>,
 }
 
 impl Held {
-    fn new(names: Names, words: Vec<String>, seen: Option<String>) -> Self {
+    fn new(
+        names: Names,
+        words: Vec<String>,
+        seen: Option<String>,
+        words_mark: Option<String>,
+    ) -> Self {
         let projects = projects_of(&names);
         Self {
             names,
             words,
             projects,
             seen,
+            words_mark,
         }
     }
 }
@@ -1449,7 +1460,7 @@ impl Picker {
         for (id, kind, source, title) in rows {
             push_name(&mut names, id, kind, source, title);
         }
-        *picker.held.write().expect("a new lock") = Arc::new(Held::new(names, Vec::new(), None));
+        *picker.held.write().expect("a new lock") = Arc::new(Held::new(names, Vec::new(), None, None));
         picker
     }
 }
@@ -1591,10 +1602,14 @@ const CHANGED_WORDS_SQL: &str = "select distinct w.w
  where i.entity_id = any($1)
  order by 1";
 
-/// The snapshot a reload of the changes is made in, as text, and whether
-/// the mirror's words are whole (D10).
+/// The snapshot a reload of the changes is made in, as text, and the word
+/// list's mark ([`WORDS_MARK_SQL`]).
 const SNAPSHOT_AND_WORDS_SQL: &str =
-    "select pg_current_snapshot()::text, exists (select from sync.word_whole)";
+    "select pg_current_snapshot()::text, (select w.xmin::text from sync.word_whole w)";
+
+/// The word list's mark (D10): the transaction that marked it whole, as
+/// text, none while it is not. Read with its words, in their snapshot.
+const WORDS_MARK_SQL: &str = "select w.xmin::text from sync.word_whole w";
 
 /// The changes a read in the snapshot `$1` saw, kept no longer.
 const PRUNE_SQL: &str =
@@ -1627,6 +1642,9 @@ async fn load(pool: &sqlx::PgPool) -> Result<Held, sqlx::Error> {
     // The mirror's words (D10), once the list is whole: until then a word is
     // corrected against nothing.
     let words: Vec<String> = sqlx::query_scalar(WORDS_SQL).fetch_all(&mut *tx).await?;
+    let words_mark: Option<String> = sqlx::query_scalar(WORDS_MARK_SQL)
+        .fetch_optional(&mut *tx)
+        .await?;
     tx.commit().await?;
     rows.sort_by(|a, b| {
         newest_first(
@@ -1640,7 +1658,7 @@ async fn load(pool: &sqlx::PgPool) -> Result<Held, sqlx::Error> {
     for row in rows {
         names.push(row);
     }
-    Ok(Held::new(names, words, Some(seen)))
+    Ok(Held::new(names, words, Some(seen), words_mark))
 }
 
 /// One item [`CHANGED_SQL`] read: its id, whether it was held and its date
@@ -1669,8 +1687,9 @@ struct Changes {
 
 /// The items changed since the snapshot `seen`, read in one snapshot of its
 /// own, with their words: `None` where the mirror is to be read whole
-/// instead, as it is past [`CHANGED_WHOLE`] changed items, and once the
-/// words have become whole where `current` holds none.
+/// instead, as it is past [`CHANGED_WHOLE`] changed items, and where the
+/// word list's mark is not the one `current`'s words were read under: it
+/// became whole, or was emptied, or was read again since.
 async fn load_changed(
     pool: &sqlx::PgPool,
     current: &Held,
@@ -1679,7 +1698,7 @@ async fn load_changed(
     // A read of tens of rows, in one snapshot of its own.
     let mut tx = pool.begin().await?;
     sqlx::query(READ_IN_ONE_SNAPSHOT).execute(&mut *tx).await?;
-    let (now, words_whole): (String, bool) = sqlx::query_as(SNAPSHOT_AND_WORDS_SQL)
+    let (now, words_mark): (String, Option<String>) = sqlx::query_as(SNAPSHOT_AND_WORDS_SQL)
         .fetch_one(&mut *tx)
         .await?;
     let changed: Vec<Changed> = sqlx::query_as(CHANGED_SQL)
@@ -1687,7 +1706,7 @@ async fn load_changed(
         .bind(i64::try_from(CHANGED_WHOLE + 1).unwrap_or(i64::MAX))
         .fetch_all(&mut *tx)
         .await?;
-    if changed.len() > CHANGED_WHOLE || (current.words.is_empty() && words_whole) {
+    if changed.len() > CHANGED_WHOLE || words_mark != current.words_mark {
         tx.commit().await?;
         return Ok(None);
     }
@@ -1823,6 +1842,7 @@ fn merged(current: Held, plan: Plan) -> Held {
         names: old,
         words: mut all,
         projects,
+        words_mark,
         ..
     } = current;
     let mut names = Names {
@@ -1886,6 +1906,7 @@ fn merged(current: Held, plan: Plan) -> Held {
         words: all,
         projects,
         seen: Some(plan.seen),
+        words_mark,
     }
 }
 

@@ -749,3 +749,115 @@ async fn the_vectors_written_before_are_rewritten() {
         "nothing left to rewrite"
     );
 }
+
+/// Whether the word list (`sync.word`) holds `word`.
+async fn listed(pool: &sqlx::PgPool, word: &str) -> bool {
+    sqlx::query_scalar("select exists (select from sync.word where word = $1)")
+        .bind(word)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A process titled by keys of `tag`'s own words, whose body says one of
+/// its values: `(id, the piece inside a value, the value that is a word,
+/// a word of the body)`.
+async fn keyed(pool: &sqlx::PgPool, s: &str) -> (String, String, String, String) {
+    let tag = &s[s.len() - 10..];
+    let (piece, value, said) = (
+        format!("qz{tag}"),
+        format!("qzenv{tag}"),
+        format!("qzbody{tag}"),
+    );
+    let id = item(
+        pool,
+        s,
+        "process",
+        "P-1",
+        &format!("itokeb frame · trace_id: {TRACE}, extOrderId: ORD_{piece}_0001, env: {value}"),
+        &format!("{said} completed ORD_{piece}_0001 for {TRACE}"),
+        at(5),
+    )
+    .await;
+    (id, piece, value, said)
+}
+
+/// **A business key's value is no piece of the word list** (spec #3047's
+/// final review, story 31): typo correction never offers a word nothing
+/// searchable finds, and since `0117` no vector holds a piece of a value.
+/// A value goes in whole where it is a word, and else not at all, from the
+/// title and from a body that says it; the title's other words and the
+/// body's go in as before.
+#[tokio::test]
+async fn a_business_key_s_pieces_are_no_words_of_the_list() {
+    let pool = pool().await;
+    let s = source("word-list");
+    let (_, piece, value, said) = keyed(&pool, &s).await;
+    for word in ["itokeb", "frame", "completed", &value, &said] {
+        assert!(listed(&pool, word).await, "{word} is a word");
+    }
+    // The trace id's last piece is a word to `0100`, but the file's other
+    // tests write it too: only this test's own piece is asked.
+    assert!(!listed(&pool, &piece).await, "{piece} is a piece of a value");
+}
+
+/// **The word list written before is read again**, behind the app's
+/// bring-up (`knobas_core::word_list::fill`): a list that holds the pieces
+/// of values, as every list written before holds them, is emptied once and
+/// filled from every item again, then marked whole; later fills read
+/// nothing. A picker that held the list before reads it whole again at its
+/// next reload, so typo correction no longer offers a piece.
+#[tokio::test]
+async fn the_word_list_written_before_is_read_again() {
+    let pool = knobas_db::test_util::scratch_database("business_key_word_list")
+        .await
+        .pool(4)
+        .await
+        .expect("a pool on the scratch database");
+    let s = source("word-list-again");
+    let (_, piece, value, said) = keyed(&pool, &s).await;
+
+    // As a list written before holds it: the value's pieces in it.
+    for word in [piece.as_str(), "c890815b70e6"] {
+        sqlx::query("insert into sync.word (word) values ($1) on conflict do nothing")
+            .bind(word)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("delete from sync.word_keys_whole")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(knobas_core::word_list::whole(&pool).await.unwrap());
+    let picker = knobas_search::picker::Picker::default();
+    picker.reload(&pool).await.unwrap();
+    let typo = format!("{piece}x");
+    assert_eq!(
+        picker.reading(&typo, false).corrected.as_deref(),
+        Some(piece.as_str()),
+        "before, a typo is read as the piece"
+    );
+
+    let batches = knobas_core::word_list::fill(&pool).await.unwrap();
+    assert!(batches > 0, "every item read again");
+    assert!(knobas_core::word_list::whole(&pool).await.unwrap());
+    for word in [piece.as_str(), "c890815b70e6"] {
+        assert!(!listed(&pool, word).await, "{word} is gone");
+    }
+    for word in ["itokeb", "completed", &value, &said] {
+        assert!(listed(&pool, word).await, "{word} is read again");
+    }
+    picker.reload(&pool).await.unwrap();
+    assert!(picker.holds_words(), "the list read again is held");
+    assert_ne!(
+        picker.reading(&typo, false).corrected.as_deref(),
+        Some(piece.as_str()),
+        "after, no typo is read as the piece"
+    );
+    assert_eq!(
+        knobas_core::word_list::fill(&pool).await.unwrap(),
+        0,
+        "nothing left to read"
+    );
+}
