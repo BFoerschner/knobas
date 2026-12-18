@@ -73,22 +73,17 @@ pub async fn fill(pool: &PgPool) -> Result<u32, CoreError> {
 /// (`sync.item_initial_keys_whole`). Answers how many batches it ran: none
 /// once marked, which is every start after the first past `0114`.
 async fn rewrite_keys(pool: &PgPool) -> Result<u32, CoreError> {
-    let batches = crate::fill::walk_owed(
+    crate::fill::rewrite_owed(
         pool,
-        "select not exists (select from sync.item_initial_keys_whole)",
-        "select last, skipped from sync.rewrite_item_initial_keys_beside($1, $2)",
-        BATCH,
+        &crate::fill::Rewrite {
+            owed: "select not exists (select from sync.item_initial_keys_whole)",
+            step: "select last, skipped from sync.rewrite_item_initial_keys_beside($1, $2)",
+            batch: BATCH,
+            vacuums: &["vacuum (analyze) sync.item_initial"],
+            mark: "insert into sync.item_initial_keys_whole default values on conflict do nothing",
+        },
     )
-    .await?;
-    if batches > 0 {
-        sqlx::query("vacuum (analyze) sync.item_initial")
-            .execute(pool)
-            .await?;
-    }
-    sqlx::query("insert into sync.item_initial_keys_whole default values on conflict do nothing")
-        .execute(pool)
-        .await?;
-    Ok(batches)
+    .await
 }
 
 /// Whether every item has its rows (`sync.item_initial_whole`): one probe of

@@ -277,10 +277,19 @@ export function setCountedOnNav(sourceId: string, on: boolean): Promise<boolean>
  * sent. The answer then rejects as called off.
  */
 export function pageView(sourceId: string, address: PageAddress, behind = false, signal?: AbortSignal): Promise<SourceView | null> {
-  if (signal === undefined) return invoke<SourceView | null>("page_view", { sourceId, address, behind });
-  const read = `page:${crypto.randomUUID()}`;
+  return namedRead("page", signal, (named) => invoke<SourceView | null>("page_view", { sourceId, address, behind, ...named }));
+}
+
+/**
+ * A page's read, {@link pageView}'s and {@link pageRail}'s: `ask` with no name where no `signal` is handed, else under
+ * a name of its own (`<kind>:<uuid>`, the command's `read`), and an abort while it is out asks the backend to call it
+ * off (`cancel_read`).
+ */
+function namedRead<T>(kind: string, signal: AbortSignal | undefined, ask: (named: { read?: string }) => Promise<T>): Promise<T> {
+  if (signal === undefined) return ask({});
+  const read = `${kind}:${crypto.randomUUID()}`;
   const callOff = () => void cancelRead(read).catch(() => undefined);
-  const answer = invoke<SourceView | null>("page_view", { sourceId, address, behind, read });
+  const answer = ask({ read });
   signal.addEventListener("abort", callOff, { once: true });
   return answer.finally(() => signal.removeEventListener("abort", callOff));
 }
@@ -354,12 +363,7 @@ export function loosePipedSave(sourceId: string, at: LooseAt, file: LooseFile, s
  * called off at the backend when the signal aborts, as `pageView`'s: the tick a person's read takes the slot of.
  */
 export function pageRail(sourceId: string, page: string, behind = false, signal?: AbortSignal): Promise<PageRail | null> {
-  if (signal === undefined) return invoke<PageRail | null>("page_rail", { sourceId, page, behind });
-  const read = `rail:${crypto.randomUUID()}`;
-  const callOff = () => void cancelRead(read).catch(() => undefined);
-  const answer = invoke<PageRail | null>("page_rail", { sourceId, page, behind, read });
-  signal.addEventListener("abort", callOff, { once: true });
-  return answer.finally(() => signal.removeEventListener("abort", callOff));
+  return namedRead("rail", signal, (named) => invoke<PageRail | null>("page_rail", { sourceId, page, behind, ...named }));
 }
 
 /**

@@ -277,19 +277,53 @@ pub async fn page_view<R: tauri::Runtime>(
     behind: Option<bool>,
     read: Option<String>,
 ) -> Result<Option<knobas_source::view::SourceView>, IpcError> {
-    let state = crate::sources::state(&app)?;
-    let (pool, secrets, registry, live) = (
+    page_read(&app, source_id, behind, read, |on, source_id| async move {
+        let (pool, secrets, registry, live) = on;
+        crud::page_view(&pool, &secrets, &registry, &live, &source_id, &address).await
+    })
+    .await
+}
+
+/// What a page's read takes of the sources' state, owned, for a read that
+/// may run on a task of its own.
+type PageReadOn = (
+    sqlx::PgPool,
+    std::sync::Arc<dyn knobas_secrets::SecretStore>,
+    std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
+    crate::sources::live::LiveSources,
+);
+
+/// A page's read of source `source_id`, [`page_view`]'s and [`page_rail`]'s:
+/// `ask` over the sources' state, under the name `read` where the page sent
+/// one ([`crate::reads::run`]), so [`cancel_read`](super::entity::cancel_read)
+/// can call it off, in the background lane for a tick (`behind`), its
+/// failure mapped as the source's.
+async fn page_read<R, T, Ask, Asked>(
+    app: &tauri::AppHandle<R>,
+    source_id: String,
+    behind: Option<bool>,
+    read: Option<String>,
+    ask: Ask,
+) -> Result<T, IpcError>
+where
+    R: tauri::Runtime,
+    T: Send + 'static,
+    Ask: FnOnce(PageReadOn, String) -> Asked + Send + 'static,
+    Asked: std::future::Future<Output = Result<T, crate::sources::SourcesError>> + Send,
+{
+    let state = crate::sources::state(app)?;
+    let on = (
         state.pool.clone(),
         state.secrets.clone(),
         state.registry.clone(),
         state.live.clone(),
     );
     crate::reads::run(read, async move {
-        let view = crud::page_view(&pool, &secrets, &registry, &live, &source_id, &address);
+        let asked = ask(on, source_id.clone());
         let answer = if behind == Some(true) {
-            knobas_http::behind(view).await
+            knobas_http::behind(asked).await
         } else {
-            view.await
+            asked.await
         };
         answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
     })
@@ -795,21 +829,9 @@ pub async fn page_rail<R: tauri::Runtime>(
     behind: Option<bool>,
     read: Option<String>,
 ) -> Result<Option<knobas_source::page::PageRail>, IpcError> {
-    let state = crate::sources::state(&app)?;
-    let (pool, secrets, registry, live) = (
-        state.pool.clone(),
-        state.secrets.clone(),
-        state.registry.clone(),
-        state.live.clone(),
-    );
-    crate::reads::run(read, async move {
-        let rail = crud::page_rail(&pool, &secrets, &registry, &live, &source_id, &page);
-        let answer = if behind == Some(true) {
-            knobas_http::behind(rail).await
-        } else {
-            rail.await
-        };
-        answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+    page_read(&app, source_id, behind, read, |on, source_id| async move {
+        let (pool, secrets, registry, live) = on;
+        crud::page_rail(&pool, &secrets, &registry, &live, &source_id, &page).await
     })
     .await
 }

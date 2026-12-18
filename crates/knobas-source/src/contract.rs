@@ -1448,28 +1448,42 @@ fn check_rail_counts(
     d: &crate::SourceDescriptor,
     items: &[crate::SyncItem],
 ) {
-    for claim in &d.roles {
-        let Some(page) = claim.page.as_ref().filter(|page| !page.draws.is_empty()) else {
-            continue;
-        };
-        let records: Vec<crate::page::PageRecord> = items
-            .iter()
-            .filter(|item| !item.deleted && page.draws.contains(&item.kind))
-            .map(|item| crate::page::PageRecord {
-                id: item.entity.to_string(),
-                kind: item.kind.clone(),
-                payload: item.payload.clone(),
-            })
-            .collect();
-        let counts = crate::page::RecordCount::of(&d.id, &page.draws, &records, &d.payload_paths);
+    for (role, records, counts) in drawn_pages(d, items) {
         assert_eq!(
-            s.rail_draw_with_counts(&claim.role, &records, &counts),
-            s.rail_draw(&claim.role, &records),
-            "clause 42: rail_draw_with_counts of page {:?}, handed the counts of the records it \
-             is handed, must draw what rail_draw draws from those records",
-            claim.role
+            s.rail_draw_with_counts(role, &records, &counts),
+            s.rail_draw(role, &records),
+            "clause 42: rail_draw_with_counts of page {role:?}, handed the counts of the records \
+             it is handed, must draw what rail_draw draws from those records",
         );
     }
+}
+
+/// Each page of `d` drawn from the mirror, by its role: the live items of
+/// the kinds it draws, as records, and their counts
+/// ([`RecordCount::of`](crate::page::RecordCount::of)). What clauses 42
+/// and 55 hand a draw with counts and one without.
+fn drawn_pages<'d>(
+    d: &'d crate::SourceDescriptor,
+    items: &[crate::SyncItem],
+) -> Vec<(&'d str, Vec<crate::page::PageRecord>, Vec<crate::page::RecordCount>)> {
+    d.roles
+        .iter()
+        .filter_map(|claim| {
+            let page = claim.page.as_ref().filter(|page| !page.draws.is_empty())?;
+            let records: Vec<crate::page::PageRecord> = items
+                .iter()
+                .filter(|item| !item.deleted && page.draws.contains(&item.kind))
+                .map(|item| crate::page::PageRecord {
+                    id: item.entity.to_string(),
+                    kind: item.kind.clone(),
+                    payload: item.payload.clone(),
+                })
+                .collect();
+            let counts =
+                crate::page::RecordCount::of(&d.id, &page.draws, &records, &d.payload_paths);
+            Some((claim.role.as_str(), records, counts))
+        })
+        .collect()
 }
 
 /// Clause 55: handed the counts of the records it is handed, a page's list
@@ -1479,27 +1493,13 @@ fn check_page_counts(
     d: &crate::SourceDescriptor,
     items: &[crate::SyncItem],
 ) {
-    for claim in &d.roles {
-        let Some(page) = claim.page.as_ref().filter(|page| !page.draws.is_empty()) else {
-            continue;
-        };
-        let records: Vec<crate::page::PageRecord> = items
-            .iter()
-            .filter(|item| !item.deleted && page.draws.contains(&item.kind))
-            .map(|item| crate::page::PageRecord {
-                id: item.entity.to_string(),
-                kind: item.kind.clone(),
-                payload: item.payload.clone(),
-            })
-            .collect();
-        let counts = crate::page::RecordCount::of(&d.id, &page.draws, &records, &d.payload_paths);
-        let address = crate::page::PageAddress::new(&claim.role, "");
+    for (role, records, counts) in drawn_pages(d, items) {
+        let address = crate::page::PageAddress::new(role, "");
         assert_eq!(
             s.page_draw_with_counts(&address, &records, &counts),
             s.page_draw(&address, &records),
-            "clause 55: page_draw_with_counts of page {:?}'s list, handed the counts of the \
+            "clause 55: page_draw_with_counts of page {role:?}'s list, handed the counts of the \
              records it is handed, must draw what page_draw draws from those records",
-            claim.role
         );
     }
 }
