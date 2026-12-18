@@ -2012,7 +2012,7 @@ async fn a_mention_is_found_through_the_names_the_database_stores() {
     assert_eq!(mentions_of(pool, &me()).await, mine);
 }
 
-/// `sync.resolve_item_mentions` (migration `0109`) carries
+/// `sync.resolve_item_mentions` (migration `0119`) carries
 /// [`knobas_core::declared_mentions!`]'s expansion: the names it stores are
 /// the ones the walk reads, by the same expression.
 #[tokio::test]

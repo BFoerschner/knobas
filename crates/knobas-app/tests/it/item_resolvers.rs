@@ -165,27 +165,11 @@ async fn a_batch_resolves_to_the_rows_the_earlier_resolvers_wrote() {
             now.as_array().is_some_and(|rows| !rows.is_empty()),
             "the fixture leaves sync.{table} a row"
         );
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "create function pg_temp.{name}(ids text[]) returns void
-             language plpgsql as $before${}$before$",
-            body_of(migration, name)
-        )))
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!("select pg_temp.{name}($1)")))
-            .bind(&ids)
-            .execute(&mut *conn)
-            .await
-            .unwrap();
+        resolve_as_before(&mut conn, name, migration, &ids).await;
         let before = rows_of(&mut conn, table, &ids).await;
         assert_eq!(now, before, "sync.{name} writes other rows than it did");
         // And once more through the stored function, over rows that exist.
-        sqlx::query(sqlx::AssertSqlSafe(format!("select sync.{name}($1)")))
-            .bind(&ids)
-            .execute(&mut *conn)
-            .await
-            .unwrap();
+        resolve(&mut conn, name, &ids).await;
         assert_eq!(rows_of(&mut conn, table, &ids).await, before);
     }
 }
@@ -193,6 +177,24 @@ async fn a_batch_resolves_to_the_rows_the_earlier_resolvers_wrote() {
 /// Run `sync.<name>` over `ids`.
 async fn resolve(conn: &mut PgConnection, name: &str, ids: &[String]) {
     sqlx::query(sqlx::AssertSqlSafe(format!("select sync.{name}($1)")))
+        .bind(ids)
+        .execute(conn)
+        .await
+        .unwrap();
+}
+
+/// Run over `ids` the body `migration` gave `sync.<name>`, as a function of
+/// the session's own.
+async fn resolve_as_before(conn: &mut PgConnection, name: &str, migration: &str, ids: &[String]) {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "create function pg_temp.{name}(ids text[]) returns void
+         language plpgsql as $before${}$before$",
+        body_of(migration, name)
+    )))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("select pg_temp.{name}($1)")))
         .bind(ids)
         .execute(conn)
         .await
@@ -271,22 +273,24 @@ async fn a_batch_read_again_writes_only_the_fields_that_differ() {
 /// The mentions are the rows `0109`'s body stored, over every place and
 /// shape a declaration reads one from: threads and records, an account named
 /// twice, blanks and numbers, entries with no date or none that is one, and
-/// an adapter whose declaration spells out nulls.
+/// an adapter whose declaration spells out nulls and
+/// lists its kind twice.
 #[tokio::test]
 async fn a_batchs_mentions_are_the_rows_the_earlier_resolver_wrote() {
     let pool = pool("resolvers_4").await;
     let ids = seed(&pool).await;
-    sqlx::query(
-        "insert into sync.parent_declaration (adapter_kind, payload_paths) values ('nulls', $1)",
-    )
-    .bind(serde_json::json!([{
+    let nulls = serde_json::json!({
         "kind": "ticket", "created": null, "author": null,
         "comments": [{
             "at": ["fields", "comment", "comments"], "body": [["body"]], "created": null,
             "mentions": [{ "at": ["mentions"], "entry": null }, null],
         }],
         "mentions": [{ "at": ["mentions"], "entry": [] }, { "at": null, "entry": [] }],
-    }]))
+    });
+    sqlx::query(
+        "insert into sync.parent_declaration (adapter_kind, payload_paths) values ('nulls', $1)",
+    )
+    .bind(serde_json::json!([nulls, nulls]))
     .execute(&pool)
     .await
     .unwrap();
@@ -320,12 +324,14 @@ async fn a_batchs_mentions_are_the_rows_the_earlier_resolver_wrote() {
         now.as_array()
             .unwrap()
             .iter()
-            .filter(|row| {
-                row["entity_id"].as_str().unwrap().contains(id) && row["mention"] == *who
-            })
+            .filter(|row| row["entity_id"].as_str().unwrap().contains(id) && row["mention"] == *who)
             .count()
     };
-    assert_eq!(mentioned("SCLPAY-2001", "unsaid"), 0, "an entry with no body");
+    assert_eq!(
+        mentioned("SCLPAY-2001", "unsaid"),
+        0,
+        "an entry with no body"
+    );
     for (id, who) in [
         ("SCLPAY-2001", "tomasz"),
         ("ledger-api#139", "jonas"),
@@ -333,24 +339,28 @@ async fn a_batchs_mentions_are_the_rows_the_earlier_resolver_wrote() {
     ] {
         assert!(mentioned(id, who) > 0, "{id} mentions {who}: {now}");
     }
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "create function pg_temp.resolve_item_mentions(ids text[]) returns void
-         language plpgsql as $before${}$before$",
-        body_of(
-            include_str!(
-                "../../../knobas-db/migrations/0109_the_names_an_adapter_says_are_mentioned.sql"
-            ),
-            "resolve_item_mentions"
-        )
-    )))
-    .execute(&mut *conn)
+    let under_nulls: Vec<String> = sqlx::query_scalar(
+        "select m.mention from sync.item_mention m
+          where m.entity_id like '%SCLPAY-2001' and m.paths = sync.mention_paths($1) order by 1",
+    )
+    .bind(&nulls)
+    .fetch_all(&mut *conn)
     .await
     .unwrap();
-    sqlx::query("select pg_temp.resolve_item_mentions($1)")
-        .bind(&ids)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
+    assert_eq!(
+        under_nulls,
+        ["eva", "jonas", "mara", "tomasz"],
+        "a null is read as a member left out"
+    );
+    resolve_as_before(
+        &mut conn,
+        "resolve_item_mentions",
+        include_str!(
+            "../../../knobas-db/migrations/0109_the_names_an_adapter_says_are_mentioned.sql"
+        ),
+        &ids,
+    )
+    .await;
     assert_eq!(now, rows_of(&mut conn, "item_mention", &ids).await);
 }
 

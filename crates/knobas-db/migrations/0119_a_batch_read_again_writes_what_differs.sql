@@ -12,11 +12,11 @@
 -- fields and mentions were half of that time. The plans of one batch of 1,000
 -- Jira tickets on the saved scale database (39,770 items, 2026-12-18):
 --
--- * **Fields: the time was in the writes.** Reading the 10,000 rows took 111
---   of the insert's 846 ms with the plan's timers on. The rest deleted every
---   row and wrote the same ones back, each with its index entries and its
---   foreign key's check, 13.7 MB of WAL a batch, and the delete read the
---   whole table to find them.
+-- * **Fields: the time was in the writes.** Working out the 10,000 rows took
+--   111 of the insert's 846 ms with the plan's timers on; the rest wrote
+--   them, each with its index entries and its foreign key's check. The
+--   delete before it, 111 ms more, read the whole table to find the same
+--   rows. Both together wrote 13 MB of WAL a batch to change nothing.
 -- * **Mentions: the time was in the reads.** Each place the pasted read names
 --   `dd.decl` built the object again, around the kind's whole declaration.
 --
@@ -38,6 +38,10 @@
 --   a missing one. The rows are deleted and written as before: writing only
 --   the differing ones saved 14 ms a batch where nothing had changed and cost
 --   up to 11 ms where something had.
+--
+-- A batch of 1,000 tickets, median of ten, old and new in turn: fields 263 ms
+-- to 74 where nothing had changed, 246 to 118 where one adapter's paths had,
+-- 217 to 168 on a first write; mentions 318 to 88.
 --
 -- The rows are the rows written before: `knobas-app`'s
 -- `tests/it/item_resolvers.rs` holds both to the bodies of `0063` and `0109`.
