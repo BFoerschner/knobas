@@ -33,6 +33,7 @@
   import type { ValuesPlace } from "./values-views";
   import type { ListWords } from "./list-words.svelte";
   import type { BranchRead, TreeKeep } from "./call-tree.svelte";
+  import type { EchoSaid } from "../queued.svelte";
 
   /**
    * The view state of the address a view stands on (#2729, #2734): a key's values, the address with a key holding other
@@ -116,10 +117,10 @@
      */
     act: (action: ViewAction, on: ActOn) => void;
     /**
-     * The echo of a write the page queued from `on` (#2748, CONTEXT.md *echo*): its words, *Pause queued* then *Pause
-     * sent*, until a read shows the state itself; `null` for none. An item's detail draws its own too (#2812).
+     * The echo of a write the page queued from `on` (#2748, CONTEXT.md *echo*): what the write is called and
+     * where it is, *Pause queued* then *Pause sent*, until a read shows the state itself; `null` for none. An item's detail draws its own too (#2812).
      */
-    echo?: (actions: readonly ViewAction[], on: ActOn) => string | null;
+    echo?: (actions: readonly ViewAction[], on: ActOn) => EchoSaid | null;
     /**
      * A bulk action pressed on a table's bulk bar (spec #2784, #2800): `action` as the bar draws it, and the picked rows
      * it acts on, each with its own action and where it stands, in the table's order, out of `picked` rows picked. It
@@ -365,6 +366,7 @@
   import { windowLinks, windowTitle, windowWords } from "./values-by-step";
   import { shownLine } from "./timeline";
   import { thousands } from "../counted";
+  import { echoSays } from "../queued.svelte";
   import TfBlocks from "./TfBlocks.svelte";
 
   let { blocks, host }: { blocks: ViewBlock[]; host: BlockHost } = $props();
@@ -470,7 +472,7 @@
   {:else if block.type === "page_head"}
     <!-- An adapter page's head (#2726): its crumbs after the page's and the source's, then the header a page draws. -->
     {@const parts = pageCrumbs(host.place?.lead ?? [], block.crumbs, host.hrefOfPath)}
-    {@const echo = host.echo?.(block.actions, { entity: null, title: block.title, place: "head" }) ?? null}
+    {@const echo = echoSays(host.echo?.(block.actions, { entity: null, title: block.title, place: "head" }))}
     {@const model = host.model?.words() ?? null}
     {#if parts.length > 0}<TfCrumbs {parts} back={host.place?.back ?? null} />{/if}
     <!-- Builds' run header, as the mockup's page head is: the title and its chip, the toolbar right, the sub line under. -->

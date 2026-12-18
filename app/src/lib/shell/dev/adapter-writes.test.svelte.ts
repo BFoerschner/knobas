@@ -3,9 +3,10 @@
  * to the address, and *Ask before every write*, each queued, asked and echoed where it was pressed. These pin the one
  * write path (`tf/adapter-page/writes.svelte.ts`) that a bulk and an action naming its items will share.
  */
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { chooseAsks } from "../../tf/adapter-page/asks.svelte";
+import { carryFourActions } from "./fake/views/adapter-page";
 import { actions, advanceWatch, button, dialog, dialogButton, drawnRows, head, openYard, press, reads, rowOf, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
 
 usePageHarness();
@@ -121,4 +122,29 @@ test("with Ask before every write on, the head's write to the address asks too, 
   press(button("Open the gate"));
   expect(text(dialog())).toContain("Open the gate on Yard goes to Harbour yard.");
   expect(writes).toEqual([]);
+});
+
+test("a write pressed from a row's … menu asks as its button does, and its echo stands in the row's actions (#3015)", async () => {
+  // A table too narrow for a button beside its columns, where every action is behind the ….
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(700);
+  try {
+    await openYard((handlers) => (carryFourActions(true), handlers));
+    const WAITING = "rail-89806314";
+    const entry = (words: string) => {
+      press(actions(rowOf(WAITING))!.querySelector("[aria-haspopup=menu]")!);
+      return [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => text(one) === words)!;
+    };
+    press(entry("Delete"));
+    expect(text(dialog())).toContain(`Delete ${WAITING}?`);
+    expect(writes, "nothing queued before the reader confirms").toEqual([]);
+    press(dialogButton("Cancel"));
+
+    press(entry("Recover"));
+    await advanceWatch(0);
+    expect(writes).toEqual([{ SourceAction: { entity: `a-yard:${WAITING}`, id: "recover_transfer", fields: {} } }]);
+    expect(text(actions(rowOf(WAITING)))).toBe("Recover queued");
+    expect(location.hash, "an entry opens no row").toBe(YARD);
+  } finally {
+    width.mockRestore();
+  }
 });

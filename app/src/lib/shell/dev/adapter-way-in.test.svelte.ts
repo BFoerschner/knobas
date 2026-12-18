@@ -118,7 +118,7 @@ test("the run's table: a step's length to the millisecond from the run's start, 
   expect(failed).toHaveLength(1);
   // Its first words, its number, take the tone; its span too.
   expect(cells(failed[0]!)[0]!.classList.contains("tf-vt-lead")).toBe(true);
-  expect(failed[0]!.querySelector(".tf-vt-span-err")).not.toBeNull();
+  expect(failed[0]!.querySelector(".tf-span-err")).not.toBeNull();
   // With no state column, the row says its word before its first words, to a screen reader.
   expect(text(cells(failed[0]!)[0]!.querySelector(".tf-sr"))).toBe("Error:");
   // A run's table, which says a column from a start, draws its names strong; no other column is.

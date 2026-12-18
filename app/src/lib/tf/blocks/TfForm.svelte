@@ -91,6 +91,7 @@
   import { zen } from "../zen.svelte";
   import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
+  import { echoSays } from "../queued.svelte";
   import TfTextEditor from "../TfTextEditor.svelte";
   import TfChoiceBox from "./TfChoiceBox.svelte";
   import TfFieldSaid from "./TfFieldSaid.svelte";
@@ -399,7 +400,7 @@
   let testing = $state(false);
   /** Each *Test* and each edit counts: an answer to an earlier one lands nowhere. */
   let asked = 0;
-  const echo = $derived(host.echo?.([action], on) ?? null);
+  const echo = $derived(echoSays(host.echo?.([action], on)));
 
   /** A field changed: what *Test* said, or will say, is of other values. */
   function forgetTest(): void {

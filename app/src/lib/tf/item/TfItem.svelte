@@ -85,7 +85,7 @@
   import { itemPageHash } from "../adapter-page/pages.svelte";
   import { replaceAddress } from "../opener";
   import TfStateChip from "../TfStateChip.svelte";
-  import { echoWords, echoWrite, sentOn, settleSent, watchEchoes } from "../queued.svelte";
+  import { echoIn, echoSays, echoWrite, sentOn, settleSent, watchEchoes, type EchoSaid } from "../queued.svelte";
   import { ON_ITEM, readShows } from "../adapter-page/address";
   import { viewZone, type ViewZone } from "../../time/zone";
 
@@ -278,7 +278,7 @@
    * The echo of a write pressed in the header, an `actions` block or a problem block (#2812): after the title, as an
    * adapter page's head draws one, so nothing moves.
    */
-  const headEcho = $derived(echoWords(SURFACE, [{ entity: id, kind: HEAD.place }, ...headerActions.map((action) => placeOf(action, HEAD))]));
+  const headEcho = $derived(echoSays(echoIn(SURFACE, [{ entity: id, kind: HEAD.place }, ...headerActions.map((action) => placeOf(action, HEAD))])));
 
   /** The item a write pressed at `on` targets (ADR-0020, 2026-12-01): the one the action names, else its row's, else the detail's. */
   const targetOf = (action: ViewAction, on: ActOn): string => action.entity ?? on.entity ?? id;
@@ -296,10 +296,10 @@
     return named === null ? { entity: id, kind: on.place } : { entity: named, kind: ON_ITEM };
   }
 
-  /** The words of the echo standing at `on`, of a write of one of `actions` or, for none, to the item `on` names. */
-  function echoAt(actions: readonly ViewAction[], on: ActOn): string | null {
+  /** The echo standing at `on`, of a write of one of `actions` or, for none, to the item `on` names. */
+  function echoAt(actions: readonly ViewAction[], on: ActOn): EchoSaid | null {
     const places = actions.length > 0 ? actions.map((action) => placeOf(action, on)) : on.entity === null ? [] : [{ entity: on.entity, kind: ON_ITEM }];
-    return echoWords(SURFACE, places);
+    return echoIn(SURFACE, places);
   }
 
   /** A write queued: its echo where it was pressed, followed to *sent* (held or refused takes it back with a toast). */
