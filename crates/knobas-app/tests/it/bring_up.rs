@@ -20,8 +20,8 @@ use knobas_source::{
 };
 use knobas_sync::scheduler::{AdapterRegistry, RunConnections, SchedulerDeps, SyncEvents};
 use sqlx::PgPool;
-use tauri::Manager;
 use tauri::test::MockRuntime;
+use tauri::{Listener as _, Manager};
 
 use crate::external_adapter_install::{install_fixture, scratch};
 
@@ -468,7 +468,7 @@ async fn a_quit_while_migrating_stops_the_server() {
         async move { knobas_app::bring_up(&handle, &profile, None, registry).await }
     });
     tokio::time::timeout(Duration::from_secs(60), async {
-        while app.state::<Lifecycle>().get() != DbState::Migrating {
+        while app.state::<Lifecycle>().get() != DbState::migrating() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -610,6 +610,82 @@ async fn a_server_that_dies_after_ready_fails_the_window_and_retry_restarts_it()
 
     shutdown(&app);
     assert!(!port_answers(port), "the quit stops the restarted server");
+}
+
+/// Every `db:state` the window is sent from here on, in order.
+fn states_sent(app: &tauri::App<MockRuntime>) -> Arc<Mutex<Vec<serde_json::Value>>> {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&sent);
+    app.listen(knobas_app::events::DB_STATE, move |event| {
+        seen.lock()
+            .unwrap()
+            .push(serde_json::from_str(event.payload()).unwrap());
+    });
+    sent
+}
+
+/// #3004: a first start says its setup is long, then counts the migrations,
+/// naming each. The next start of the same profile has nothing to set up and
+/// nothing pending, and sends what it always sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_start_counts_its_migrations_and_the_next_start_counts_none() {
+    let data = tempfile::tempdir().unwrap();
+    let profile = Profile::new(false, data.path());
+
+    let app = mock_app(&profile, &Registry::default());
+    let quits = QuitsOnDrop(&app);
+    let sent = states_sent(&app);
+    knobas_app::bring_up(app.handle(), &profile, None, Registry::default()).await;
+    assert_eq!(app.state::<Lifecycle>().get(), DbState::Ready);
+    let first = sent.lock().unwrap().clone();
+    assert_eq!(
+        first[0]["long"], true,
+        "the setup is known to be long: {}",
+        first[0]
+    );
+    assert!(
+        first[0].get("progress").is_none(),
+        "and nobody counts it: {}",
+        first[0]
+    );
+    let files = std::fs::read_dir(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../knobas-db/migrations"
+    ))
+    .unwrap()
+    .count();
+    let counted: Vec<_> = first.iter().filter(|s| s.get("name").is_some()).collect();
+    assert_eq!(counted.len(), files, "one state a migration");
+    for (done, state) in counted.iter().enumerate() {
+        assert_eq!(state["state"], "migrating");
+        assert_eq!(
+            state["progress"],
+            serde_json::json!({ "done": done, "total": files }),
+            "each counts the ones before it, of all of them"
+        );
+    }
+    assert_eq!(counted[0]["name"], "init");
+    assert_eq!(counted[2]["name"], "link origin");
+    drop(quits);
+
+    let app = mock_app(&profile, &Registry::default());
+    let _quits = QuitsOnDrop(&app);
+    let sent = states_sent(&app);
+    knobas_app::bring_up(app.handle(), &profile, None, Registry::default()).await;
+    assert_eq!(app.state::<Lifecycle>().get(), DbState::Ready);
+    let next = sent.lock().unwrap().clone();
+    assert_eq!(
+        next[..2],
+        [
+            serde_json::json!({ "state": "starting", "detail": null }),
+            serde_json::json!({ "state": "migrating" })
+        ]
+    );
+    assert!(
+        next.iter()
+            .all(|s| s.get("progress").is_none() && s.get("long").is_none()),
+        "nothing to set up and nothing pending is no bar: {next:?}"
+    );
 }
 
 // -- a trigger racing the quit (#1633) --------------------------------------

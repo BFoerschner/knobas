@@ -476,7 +476,8 @@ just shot 3 /tmp/shots '#/tickets'
 
 `?fake-ipc` turns the fake on. It only exists in the dev server: a production
 build drops it, and `vite preview` then sits on "Starting the local database".
-`?fake-db=starting|migrating|failed` holds the boot screen on one state.
+`?fake-db=starting|migrating|failed` holds the boot screen on one state
+(`app/src/lib/shell/dev/fake/boot.ts` lists the others).
 `?fake-sources-healthy` leaves no source that needs the reader, so no err tone
 draws in the status bar. This checks layout and interaction. `just dev` or
 `just demo` checks the bridge.

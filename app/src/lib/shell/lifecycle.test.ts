@@ -85,3 +85,50 @@ test("a rejected poll is retried rather than reported as a failed database", asy
   life.stop();
 });
 
+
+/** Deliver `db` the way an event does. */
+const say = (db: DbState) => delivered.at(-1)!({ payload: db });
+const migrating = (done: number, total = 7): DbState => ({ state: "migrating", progress: { done, total }, name: "init" });
+
+test("a poll an event overtook does not take the count back", async () => {
+  let answer!: (status: AppStatus) => void;
+  vi.mocked(appStatus).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  vi.mocked(appStatus).mockResolvedValue(status({ state: "ready" }));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+  const life = createLifecycle({ pollMs: 500 });
+  const started = life.start();
+  await waitFor(() => expect(appStatus).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  say(migrating(6));
+  say({ state: "starting", detail: "closing any timer left running" });
+  answer(status(migrating(3)));
+  await started;
+  expect(life.db, "the answer is from before the events").toEqual({ state: "starting", detail: "closing any timer left running" });
+  expect(life.status?.app_version, "what else it says still counts").toBe("0.1.0");
+
+  await vi.advanceTimersByTimeAsync(500);
+  expect(life.ready, "and the next poll is heard").toBe(true);
+  life.stop();
+});
+
+test("a replayed state behind the one drawn is not drawn; a retry counts again", async () => {
+  vi.mocked(appStatus).mockRejectedValue(new Error("not yet"));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const life = createLifecycle({ pollMs: 500 });
+  await life.start();
+
+  say(migrating(4));
+  say(migrating(3));
+  expect(life.db).toEqual(migrating(4));
+  say({ state: "migrating" });
+  expect(life.db).toEqual(migrating(4));
+  say(migrating(5));
+  expect(life.db).toEqual(migrating(5));
+
+  say({ state: "failed", message: "while executing migration 115" });
+  expect(life.error).toBe("while executing migration 115");
+  say({ state: "migrating" });
+  say(migrating(0, 2));
+  expect(life.db).toEqual(migrating(0, 2));
+  life.stop();
+});
