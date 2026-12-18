@@ -183,6 +183,9 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-prl-note { padding-left: 22px; }
 /* A source's sync (#3004): its bar along the row's foot, from its name to the counts' end, out of the row's line. */
 .tf-prl-row > .tf-prog { position: absolute; left: 26px; right: 8px; bottom: 1px; pointer-events: none; }
+.tf-prl-row[aria-current="true"] > .tf-prog { --rule-2: color-mix(in srgb, currentColor 25%, transparent); }
+/* A first sync's bar on a page with nothing else to draw (#3004): off the crumbs, or off the line over it. */
+.tf-pv .tf-full > .tf-prog { margin-top: 16px; }
 
 /* ---------- a call tree block (#2982) ---------- */
 /* The rail's tree (`.tf-pl`, builds.css) in a box of its own that scrolls inside the page, the row `here` its pill. */

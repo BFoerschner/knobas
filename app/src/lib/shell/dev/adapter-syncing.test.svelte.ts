@@ -62,7 +62,7 @@ test("two sources at once are one line and one bar for their sum, and a bar in e
   startFakeSync("b-quay");
   await advanceWatch(400);
 
-  expect(text(footer().querySelector(".tf-healthy"))).toMatch(/^2 syncing/);
+  expect(text(footer().querySelector(".tf-healthy > .tf-now"))).toMatch(/^2 syncing/);
   expect(footer().querySelectorAll(".tf-prog")).toHaveLength(1);
   expect(footBar()!.getAttribute("aria-valuenow")).toBe("240");
   expect(footBar()!.getAttribute("aria-valuemax")).toBe("600");
@@ -73,6 +73,30 @@ test("two sources at once are one line and one bar for their sum, and a bar in e
   flushSync();
   expect(rowBar("a-yard")).toBeNull();
   expect(footBar()!.getAttribute("aria-valuemax")).toBe("300");
+});
+
+test("the status bar's line keeps the words it had, unseen, under a sync's, so what follows it stays put", async () => {
+  await openYard();
+  const line = () => footer().querySelector<HTMLElement>(":scope > .tf-healthy")!;
+  const before = text(line());
+  startFakeSync("jira");
+  flushSync();
+  const room = line().cloneNode(true) as HTMLElement;
+  expect(text(room.querySelector(".tf-now"))).toMatch(/^1 syncing/);
+  room.querySelector(".tf-now")!.remove();
+  expect(text(room)).toBe(before);
+});
+
+test("what a source's last sync left out stays on its page while the next one runs", async () => {
+  fakeClock();
+  await openPage("#/settings/source/jira");
+  const said = () => text(document.querySelector(".tf-stg-said"));
+  await until(() => said() !== "", "the line on what was left out never drew");
+  const before = said();
+  startFakeSync("jira");
+  await advanceWatch(400);
+  expect(document.querySelector(".tf-stg-subline > .tf-prog")).not.toBeNull();
+  expect(said()).toBe(before);
 });
 
 test("a first sync is known to be long, so its bars draw at once", async () => {

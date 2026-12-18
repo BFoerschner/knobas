@@ -160,6 +160,8 @@
 
   const name = $derived(source.display_name || source.id);
   const reading = $derived(sourceState(source, health, status, now, unanswered.get(source.id) ?? null));
+  // What the last finished sync left out, said through the next run too: going, it would take the page up with it (#3004).
+  const said = $derived(sourceState(source, health, status === null ? null : { ...status, running: false }, now, unanswered.get(source.id) ?? null).said);
   const alert = $derived(credentialAlert(name, secretWord(source.auth_kind), health, status, now));
   // The roles its records did not fill (#1199): the surfaces that leave it out.
   const missLines = $derived(roleMissLines(source));
@@ -653,10 +655,10 @@
     {/if}
   </div>
 {/if}
-{#if reading.said !== undefined}
+{#if said !== undefined}
   <!-- What the last sync left out, whole (#2985): its row in Settings › Sources carries only the beginning. -->
   <div class="tf-stg-alert" role="status">
-    <span class="tf-dot tf-warn"></span><span class="tf-stg-said">{reading.said}</span>
+    <span class="tf-dot tf-warn"></span><span class="tf-stg-said">{said}</span>
   </div>
 {/if}
 {#each missLines as line (line)}

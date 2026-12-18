@@ -111,7 +111,7 @@ export function sourceReadings(
  * The healthy readings as one line, past the two the bar has room to name:
  * *5 synced, oldest 4 min ago*. The oldest sync is the one age worth keeping,
  * because it says whether anything has gone stale. While a run goes it leads,
- * *Syncing 1 source…*, and *5 syncing* for more than one (F-645, #3004), since
+ * *5 syncing* (F-645, #3004), since
  * what is happening now is what the bar is looked at for and the page's rows say
  * the same. Two that both sync are one line too, over their one bar. `text` is the part that has
  * to fit and `rest` what may drop out of sight. `null` for any other two or fewer,
@@ -136,7 +136,7 @@ export function healthyRollup(healthy: readonly SourceReading[], now: Date = new
   const going = having("info").length;
   const count = synced.length === 1 ? [`1 synced ${ago(oldest, now)}`] : synced.length > 1 ? [`${synced.length} synced`] : [];
   const first = [
-    ...(going > 0 ? [going === 1 ? "Syncing 1 source…" : `${going} syncing`] : count),
+    ...(going > 0 ? [`${going} syncing`] : count),
     ...(looks > 0 ? [`${looks} need${looks === 1 ? "s" : ""} a look`] : []),
   ];
   const second = [

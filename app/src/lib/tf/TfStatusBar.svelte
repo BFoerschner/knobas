@@ -21,7 +21,9 @@
   *1 write waits for Harbour yard*.
 
   While a source syncs, one bar under *Sources* says how far (#3004): the sum of the walks of every source read as
-  syncing. It stands in the bar's bottom padding, over nothing, so nothing moves when it comes or goes.
+  syncing. It stands in the bar's bottom padding, over nothing, so nothing moves when it comes or goes. Nor do the readings
+  beside the healthy line: while a sync goes the line says so in the room of the words it has without one (`settled`),
+  which stay in it unseen.
 
   Drawn from what the shell hands it; the readings are `status.ts`'s.
 -->
@@ -39,6 +41,7 @@
 
   let {
     readings,
+    settled = readings,
     pending,
     decisions,
     onqueue,
@@ -50,6 +53,8 @@
     syncs = syncRuns,
   }: {
     readings: SourceReading[];
+    /** The same sources as they read with no run going, whose words keep the healthy line's width during one. */
+    settled?: SourceReading[];
     /** Writes still waiting to be sent. */
     pending: number;
     /** Held and refused writes, which wait on the reader (`decisionsIn`). */
@@ -73,11 +78,17 @@
   const label = $derived(queueLabel(pending, decisions));
   const healthy = $derived(readings.filter((reading) => reading.fix === null));
   const failed = $derived(readings.filter((reading) => reading.fix !== null));
-  const rollup = $derived(healthyRollup(healthy));
+  const syncing = $derived(healthy.some((reading) => reading.tone === "info"));
   /** The runs of the sources the line reads as syncing, and how far they are together. */
   const going = $derived(healthy.filter((reading) => reading.tone === "info").flatMap((reading) => syncs.of(reading.id) ?? []));
   const walk = $derived(walkOfAll(going));
 </script>
+
+{#snippet line(list: SourceReading[])}
+  {@const rollup = healthyRollup(list)}
+  {#if rollup !== null}<span class={`tf-read tf-${rollup.tone}`}>{rollup.text}</span>{#if rollup.rest !== null}<span>, {rollup.rest}</span>{/if}
+  {:else}{#each list as reading (reading.id)}<span class={`tf-read tf-${reading.tone}`}>{reading.text}</span>{/each}{/if}
+{/snippet}
 
 <footer class="tf-status">
   <a class="tf-sources" href="#/settings">Sources</a>
@@ -85,9 +96,13 @@
     <TfProgress {...walk} label={going.length === 1 ? "Syncing 1 source" : `Syncing ${going.length} sources`} row long={going.some((run) => run.first)} since={Math.min(...going.map((run) => run.since))} />
   {/if}
   {#if healthy.length > 0}
-    <span class="tf-healthy" class:tf-syncing={healthy.some((reading) => reading.tone === "info")} title={healthy.map((reading) => reading.text).join(" · ")}>
-      {#if rollup !== null}<span class={`tf-read tf-${rollup.tone}`}>{rollup.text}</span>{#if rollup.rest !== null}<span>, {rollup.rest}</span>{/if}
-      {:else}{#each healthy as reading (reading.id)}<span class={`tf-read tf-${reading.tone}`}>{reading.text}</span>{/each}{/if}
+    <span class="tf-healthy" class:tf-syncing={syncing} title={healthy.map((reading) => reading.text).join(" · ")}>
+      {#if syncing}
+        {@render line(settled.filter((reading) => reading.fix === null))}
+        <span class="tf-now">{@render line(healthy)}</span>
+      {:else}
+        {@render line(healthy)}
+      {/if}
     </span>
   {/if}
   {#each silent as name (name)}

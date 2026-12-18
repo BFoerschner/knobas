@@ -873,6 +873,8 @@
   });
 
   const readings = $derived(sourceReadings(sources, health.all, sync, now));
+  /** As they read with no run going, which keeps the status bar's line its width while one does (#3004). */
+  const settled = $derived(sourceReadings(sources, health.all, sync.map((row) => ({ ...row, running: false })), now));
 
   // ---- the keyboard ----
   function go(next: string) {
@@ -1332,7 +1334,7 @@
       }}
     />
   </main>
-  <TfStatusBar {readings} pending={queue.counts.pending} decisions={decisionsIn(queue.counts)} onqueue={openWriteQueue} {zoom} silent={[...silentSources.values()]} waits={waitingWords(queue.rows, (id) => sources?.find((one) => one.id === id)?.display_name ?? id)} />
+  <TfStatusBar {readings} {settled} pending={queue.counts.pending} decisions={decisionsIn(queue.counts)} onqueue={openWriteQueue} {zoom} silent={[...silentSources.values()]} waits={waitingWords(queue.rows, (id) => sources?.find((one) => one.id === id)?.display_name ?? id)} />
   {@render dialogs?.(sync)}
   {#if writeQueuePanel.open}
     <WriteQueue {queue} {now} {layers} onclose={() => (writeQueuePanel.open = false)} />

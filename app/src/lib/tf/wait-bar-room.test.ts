@@ -25,6 +25,10 @@ test("the status bar's and a rail row's bar stand out of the row, over its paddi
   expect(decls(sheet("chrome.css"), ".tf-status")["padding"]).toBe("6px 14px");
   expect(decls(sheet("chrome.css"), ".tf-prog-track")["height"]).toBe("4px");
 
+  // A sync's words stand over the line's own, which hold its width.
+  expect(decls(sheet("chrome.css"), ".tf-status .tf-healthy > .tf-now")).toMatchObject({ position: "absolute", inset: "0" });
+  expect(decls(sheet("chrome.css"), ".tf-status .tf-healthy.tf-syncing > span:not(.tf-now)")).toEqual({ visibility: "hidden" });
+
   expect(decls(sheet("blocks.css"), ".tf-prl-row > .tf-prog")).toMatchObject({ position: "absolute", "pointer-events": "none" });
 });
 

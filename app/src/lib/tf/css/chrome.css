@@ -119,7 +119,12 @@
 .tf-status .tf-read + .tf-read { margin-left: 16px; }
 .tf-status > .tf-bad { display: inline-flex; align-items: baseline; flex: 0 1 auto; min-width: 0; }
 .tf-status .tf-bad-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.tf-status .tf-healthy > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.tf-status :is(.tf-healthy, .tf-now) > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* While a run goes its words stand over the line's own, which keep the line's width unseen (#3004): what follows the line
+   stays where it is as a sync starts and ends. */
+.tf-status > .tf-healthy.tf-syncing { position: relative; }
+.tf-status .tf-healthy.tf-syncing > span:not(.tf-now) { visibility: hidden; }
+.tf-status .tf-healthy > .tf-now { position: absolute; inset: 0; display: flex; flex-wrap: wrap; }
 .tf-status .tf-bad { color: var(--ink); }
 .tf-status .tf-bad a { flex: none; margin-left: 6px; color: var(--err); font-weight: 600; }
 .tf-status button, .tf-status a {
