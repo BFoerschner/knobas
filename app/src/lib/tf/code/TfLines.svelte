@@ -247,6 +247,8 @@
   let current = $state(0);
   const found = $derived(needles(typed));
   const hits = $derived(fileHits(lines, found));
+  /** The line (from 0) of the hit stepped to, -1 for none. */
+  const currentLine = $derived(hits.total === 0 ? -1 : lineOfHit(hits, current));
 
   /** Line `n`'s whole length where it is drawn cut, else 0. */
   const cut = (n: number): number => (clip !== null && (lines[n - 1]?.length ?? 0) > clip.over ? lines[n - 1]!.length : 0);
@@ -276,7 +278,7 @@
    * opens in a link's span around it; plain until its tokens arrive. Built here as one effect, as a comparison's lines
    * are (`TfDiffCard`), where an `each` and two `if`s a piece made a line of a dozen tokens some thirty effects, on every
    * line a scroll brought (#2887). It is built again only when what this line draws changes, not with each answer for
-   * others. Text nodes and elements, never markup: a line's text is the file's.
+   * others, nor with a step of Find between two others. Text nodes and elements, never markup: a line's text is the file's.
    */
   function written(n: number): Attachment<HTMLElement> {
     let mine: ChildNode[] = [];
@@ -287,7 +289,9 @@
       const shown = plain(at);
       const first = firstHitOn(hits, n - 1);
       const links = linksOf === null || shown.length < 4 ? NO_LINKS : linksOf(n, shown);
-      const now = [at, tokensOf[n - 1], links, first === undefined ? null : found, first === undefined ? null : current];
+      // Which of this line's own hits is stepped to: its place in the file moves with a hit above it.
+      const here = first !== undefined && currentLine === n - 1 ? current - first : null;
+      const now = [at, tokensOf[n - 1], links, first === undefined ? null : found, here];
       if (was.length > 0 && now.every((one, k) => one === was[k])) return;
       was = now;
       const doc = node.ownerDocument;
@@ -302,7 +306,7 @@
           return el;
         };
         const kind = run.kind === "" ? "" : `tf-hl-${run.kind}`;
-        if (run.hit !== null) wrap("mark", (first ?? 0) + run.hit === current ? `${kind} tf-curm`.trim() : kind);
+        if (run.hit !== null) wrap("mark", run.hit === here ? `${kind} tf-curm`.trim() : kind);
         else if (kind !== "") wrap("span", kind);
         if (link !== null) {
           const to = links[link]!;

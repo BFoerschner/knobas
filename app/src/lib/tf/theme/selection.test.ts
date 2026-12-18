@@ -1,6 +1,6 @@
 /**
  * The marks of a find and of the launcher where highlights do not inherit (#2887): the rules for every element come
- * with `data-hl-each`, put on `<html>` before the first mark is drawn, and only in an engine that needs them.
+ * with `data-sel-each`, put on `<html>` before the first mark is drawn, and only in an engine that needs them.
  */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
@@ -9,13 +9,13 @@ function engine(inherits: boolean) {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("an engine");
   return vi.spyOn(window, "getComputedStyle").mockReturnValue({ backgroundColor: inherits ? "rgb(1, 2, 3)" : "rgba(0, 0, 0, 0)" } as CSSStyleDeclaration);
 }
-const marked = () => document.documentElement.hasAttribute("data-hl-each");
+const marked = () => document.documentElement.hasAttribute("data-sel-each");
 
 beforeEach(() => vi.resetModules());
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  document.documentElement.removeAttribute("data-hl-each");
+  document.documentElement.removeAttribute("data-sel-each");
 });
 
 test("an engine whose highlights inherit draws marks through <html> alone, and is asked once", async () => {

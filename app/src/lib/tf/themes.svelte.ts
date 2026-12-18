@@ -23,7 +23,7 @@ import { type Colours, derive } from "./theme/app-derive";
 import { unreadable } from "./theme/app-check";
 import { APP_KEYS } from "./theme/app-roles";
 import { BUILTINS, DEFAULT_THEME } from "./theme/builtins";
-import { selectionInherits } from "./theme/selection";
+import { highlightsInherit } from "./theme/selection";
 import { hasApp, hasCode, MOST_THEMES, ownId, readThemes, uniqueName, type DiffKey, type ImportedTheme, type Theme, type ThemeKind } from "./theme/themes";
 
 export const SLOT_KEY: Record<ThemeKind, string> = { light: "knobas.theme.light", dark: "knobas.theme.dark" };
@@ -667,5 +667,5 @@ export const unreadableAtStart: { theme: Theme; kind: ThemeKind }[] = [];
 export const themes: Themes = createThemes(windowStorage, () => (typeof document === "undefined" ? null : document.documentElement), defaultTimers, {
   defaultTheme: startedDefault,
   onUnreadable: (theme, kind) => unreadableAtStart.push({ theme, kind }),
-  selectionInherits: () => selectionInherits(),
+  selectionInherits: highlightsInherit,
 });
