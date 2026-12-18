@@ -25,8 +25,8 @@
 //! tokio) without this crate naming it.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -932,7 +932,7 @@ pub async fn execute_run(
     // ([`Inner::run_task_in_background`]).
     knobas_http::on_lane(
         knobas_http::Lane::Background,
-        run_keeping_the_adapter(deps, source_id, run_id, mode, progress, started),
+        run_keeping_the_adapter(deps, source_id, run_id, mode, progress, started, None),
     )
     .await
     .0
@@ -940,6 +940,7 @@ pub async fn execute_run(
 
 /// [`execute_run`], handing back the adapter of a run that committed, for
 /// the pipelines' latest logs that follow the run's ending (#2431).
+/// `backend` is told the run's own backend ([`StandAside::backend`]).
 async fn run_keeping_the_adapter(
     deps: &SchedulerDeps,
     source_id: &str,
@@ -947,6 +948,7 @@ async fn run_keeping_the_adapter(
     mode: RunMode,
     progress: Option<Arc<dyn ProgressSink>>,
     started: std::time::Instant,
+    backend: Option<&OnceLock<i32>>,
 ) -> (RunResult, Option<Box<dyn Source>>) {
     // `started` comes from the caller so that every message about this run --
     // including the terminal one the ticker sends after `settle` -- measures
@@ -964,32 +966,41 @@ async fn run_keeping_the_adapter(
     }
 
     tracing::info!(source_id, run_id, ?mode, "sync started");
-    let (result, adapter) =
-        match attempt(deps, source_id, run_id, mode, progress.as_ref(), started).await {
-            Ok((report, adapter)) => (
+    let (result, adapter) = match attempt(
+        deps,
+        source_id,
+        run_id,
+        mode,
+        progress.as_ref(),
+        started,
+        backend,
+    )
+    .await
+    {
+        Ok((report, adapter)) => (
+            RunResult {
+                outcome: SyncOutcome::Ok,
+                counts: run_log::RunCounts::of(&report),
+                error: None,
+                left_out: report.left_out,
+                spent_hold: report.spent_hold,
+            },
+            Some(adapter),
+        ),
+        Err(failure) => {
+            tracing::warn!(source_id, run_id, failure = %failure.message(), "sync run failed");
+            (
                 RunResult {
-                    outcome: SyncOutcome::Ok,
-                    counts: run_log::RunCounts::of(&report),
-                    error: None,
-                    left_out: report.left_out,
-                    spent_hold: report.spent_hold,
+                    outcome: failure.outcome(),
+                    counts: run_log::RunCounts::default(),
+                    error: Some(failure.message()),
+                    left_out: None,
+                    spent_hold: false,
                 },
-                Some(adapter),
-            ),
-            Err(failure) => {
-                tracing::warn!(source_id, run_id, failure = %failure.message(), "sync run failed");
-                (
-                    RunResult {
-                        outcome: failure.outcome(),
-                        counts: run_log::RunCounts::default(),
-                        error: Some(failure.message()),
-                        left_out: None,
-                        spent_hold: false,
-                    },
-                    None,
-                )
-            }
-        };
+                None,
+            )
+        }
+    };
     // Duration here rather than in `settle`: `started` is the user's wait,
     // the same clock every progress message uses.
     tracing::info!(
@@ -1285,6 +1296,7 @@ async fn attempt(
     mode: RunMode,
     progress: Option<&Arc<dyn ProgressSink>>,
     started: std::time::Instant,
+    backend: Option<&OnceLock<i32>>,
 ) -> Result<(crate::SyncReport, Box<dyn Source>), RunFailure> {
     let cfg = config::get(&deps.pool, source_id)
         .await
@@ -1330,6 +1342,14 @@ async fn attempt(
     // belongs to nobody else. Opened *after* the refusals above, so a source
     // that was never going to run costs no connection at all.
     let mut conn = deps.connections.open().await.map_err(RunFailure::Db)?;
+    if let Some(backend) = backend {
+        let pid = sqlx::query_scalar("select pg_backend_pid()")
+            .fetch_one(&mut conn)
+            .await
+            .map_err(RunFailure::Db)?;
+        // Set once: a run opens one connection.
+        let _ = backend.set(pid);
+    }
 
     // The decorator exists whenever the run has somewhere to report to.
     // From the scheduler that is *every* run: ADR-0005 lets a caller attach to
@@ -2010,7 +2030,34 @@ struct StandAside {
     token: CancellationToken,
     /// The write it stood aside for, which its row names.
     write: Arc<std::sync::Mutex<Option<LandedWrite>>>,
+    /// The Postgres backend of the run's own connection, once it is open:
+    /// what `pg_locks` names the holder of the source's lock by, so a run
+    /// that holds it is told from one that waits for it (#3075).
+    backend: Arc<OnceLock<i32>>,
 }
+
+impl RunEntry {
+    /// The run's stop, while it is going and may still stand aside. The entry
+    /// outlives its run (ADR-0005): `attach(None)` asks without enrolling
+    /// anyone.
+    fn may_stand_aside(&self) -> Option<&StandAside> {
+        self.aside.as_ref().filter(|aside| {
+            !aside.token.is_cancelled() && self.watchers.attach(None) == Attach::Joined
+        })
+    }
+}
+
+/// The rows of `pg_locks` on the run lock of the source in `$1`: the one-key
+/// advisory lock on `hashtext(source id)` (`run_locked`), of this database. A
+/// one-key lock's bigint is split there: its high half in `classid`, its low
+/// half in `objid`, with `objsubid` 1.
+const RUN_LOCK: &str = "select l.pid, l.granted
+       from pg_locks l
+       join pg_database d on d.oid = l.database and d.datname = current_database()
+      cross join (select hashtext($1::text)::bigint as key) k
+      where l.locktype = 'advisory' and l.objsubid = 1
+        and l.classid::bigint = (k.key >> 32) & 4294967295
+        and l.objid::bigint = k.key & 4294967295";
 
 /// Everything this scheduler remembers about a source *id*, under one lock.
 ///
@@ -2374,61 +2421,94 @@ impl Scheduler {
     /// [`RunEntry::aside`]); a source with no stored position, whose run owes
     /// a full sync and its sweep; and a source with no run that ended `ok`
     /// within max(10 min, twice its interval), which a stream of writes
-    /// would otherwise never let sync.
+    /// would otherwise never let sync. The last two lose their leave for the
+    /// rest of the run, so nobody asks for them again.
+    ///
+    /// **Nor a run that does not hold the source's lock** (#3075): one that
+    /// waits for it waits behind a write's item, not in front of it.
     pub async fn stand_aside(&self, source_id: &str, write: LandedWrite) -> bool {
-        let may: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
-            "select c.cursor is not null
-                    and coalesce(max(r.finished_at) > now() - make_interval(
-                            secs => greatest(600, 2 * c.sync_interval_secs)::double precision),
-                        false)
-               from knobas.source_config c
-               left join knobas.sync_run r
-                 on r.source_id = c.id and r.finished_at is not null and r.outcome = 'ok'
-              where c.id = $1
-              group by c.cursor, c.sync_interval_secs",
-        )
+        // The run this is about: one that takes its place while the database
+        // answers is another run, and is left alone.
+        let Some((run_id, backend)) = self.inner.run_in_the_way(source_id).await else {
+            return false;
+        };
+        let may: Result<Option<(bool, bool)>, sqlx::Error> = sqlx::query_as(sqlx::AssertSqlSafe(
+            format!(
+                "select c.cursor is not null
+                        and coalesce(max(r.finished_at) > now() - make_interval(
+                                secs => greatest(600, 2 * c.sync_interval_secs)::double precision),
+                            false),
+                        exists (select 1 from ({RUN_LOCK}) held where held.granted and held.pid = $2)
+                   from knobas.source_config c
+                   left join knobas.sync_run r
+                     on r.source_id = c.id and r.finished_at is not null and r.outcome = 'ok'
+                  where c.id = $1
+                  group by c.cursor, c.sync_interval_secs"
+            ),
+        ))
         .bind(source_id)
+        .bind(backend)
         .fetch_optional(&self.deps().pool)
         .await;
-        if !matches!(may, Ok(Some(true))) {
+        let Ok(Some((has_leave, holds_the_lock))) = may else {
             return false;
-        }
+        };
         // Looked up and stopped under one hold of the claims: a person who
         // joins the run takes its leave away under the same lock, so a run
         // they joined is never stopped (#2908).
-        let claims = self.inner.claims.lock().await;
-        // The entry outlives its run (ADR-0005): only a run still going is
-        // stopped. `attach(None)` asks without enrolling anyone.
-        let Some(aside) = claims
+        let mut claims = self.inner.claims.lock().await;
+        let Some(entry) = claims
             .runs
-            .get(source_id)
-            .filter(|entry| entry.watchers.attach(None) == Attach::Joined)
-            .and_then(|entry| entry.aside.as_ref())
+            .get_mut(source_id)
+            .filter(|entry| entry.watchers.run_id() == run_id)
         else {
             return false;
         };
-        let mut stopped_for = aside
-            .write
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if stopped_for.is_some() {
+        if !has_leave {
+            entry.aside = None;
             return false;
         }
-        *stopped_for = Some(write);
+        let Some(aside) = entry.may_stand_aside().filter(|_| holds_the_lock) else {
+            return false;
+        };
+        *aside
+            .write
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(write);
         aside.token.cancel();
         true
     }
 
-    /// Whether a run of `source_id` that may stand aside is in flight.
+    /// Whether a run of `source_id` that may stand aside is in flight. Asks
+    /// the database nothing.
     pub async fn may_stand_aside(&self, source_id: &str) -> bool {
         let claims = self.inner.claims.lock().await;
-        claims.runs.get(source_id).is_some_and(|entry| {
-            entry.watchers.attach(None) == Attach::Joined
-                && entry
-                    .aside
-                    .as_ref()
-                    .is_some_and(|aside| !aside.token.is_cancelled())
-        })
+        claims
+            .runs
+            .get(source_id)
+            .is_some_and(|entry| entry.may_stand_aside().is_some())
+    }
+
+    /// Whether somebody waits for `source_id`'s run lock **behind its run in
+    /// flight that may stand aside** (#3075): that run holds the lock and
+    /// another session asks for it. A run that itself waits for the lock, and
+    /// a wait for another source's lock or any other advisory lock, are not
+    /// that. Asks the database nothing while no such run has a connection; a
+    /// database that does not answer reads as nobody waiting.
+    pub async fn run_awaited(&self, source_id: &str) -> bool {
+        let Some((_, backend)) = self.inner.run_in_the_way(source_id).await else {
+            return false;
+        };
+        let awaited: Result<bool, sqlx::Error> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "with run_lock as ({RUN_LOCK})
+             select exists (select 1 from run_lock where granted and pid = $2)
+                and exists (select 1 from run_lock where not granted)"
+        )))
+        .bind(source_id)
+        .bind(backend)
+        .fetch_one(&self.deps().pool)
+        .await;
+        matches!(awaited, Ok(true))
     }
 
     /// Ask for a manual sync, wait for its ending, and say whether the run was
@@ -2906,6 +2986,16 @@ impl Inner {
         .await
     }
 
+    /// The id and the backend of the run of `source_id` in flight that may
+    /// stand aside, once it has its connection: before that it can hold no
+    /// lock.
+    async fn run_in_the_way(&self, source_id: &str) -> Option<(i64, i32)> {
+        let claims = self.claims.lock().await;
+        let entry = claims.runs.get(source_id)?;
+        let backend = *entry.may_stand_aside()?.backend.get()?;
+        Some((entry.watchers.run_id(), backend))
+    }
+
     /// Start or join a run of `source_id`. `may_stand_aside`: the run may be
     /// stopped for a landed write's item (the ticker's, and the run after a
     /// write); a caller that may not, joining a run that may, takes
@@ -3125,6 +3215,7 @@ impl Inner {
                         mode,
                         Some(Arc::clone(&watchers) as Arc<dyn ProgressSink>),
                         started,
+                        Some(&*aside.backend),
                     ) => ran,
                 }
             }
