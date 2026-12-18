@@ -2027,6 +2027,12 @@ impl knobas_sync::scheduler::SyncEvents for HoldsRefreshes {
     fn source_health(&self, _health: knobas_sync::CredentialHealth) {}
     fn activity_new(&self, _row: knobas_core::activity::ActivityRow) {}
     fn refresh_ended(&self, ended: &knobas_sync::scheduler::RefreshEnded) {
+        // Only a write's. An item written earlier is looked at again after
+        // 5, 15 and 30 s (`sources::look_again`) with no write behind the
+        // read, which on a loaded machine lands among the next write's.
+        if ended.write_id.is_none() {
+            return;
+        }
         let _ = self.told.send(ended.clone());
         // Bounded, so a test that panicked before its ack cannot hang the
         // scheduler's quit. In place, so the worker's queued tasks move to
