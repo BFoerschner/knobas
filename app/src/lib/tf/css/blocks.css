@@ -674,16 +674,18 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 /* The value dialog (#2973): its writes in a list on the left where there are several, the viewer on the right scrolling
    on its own, and the foot under both. It is as wide and as tall as what it holds (#3005): a one-line value is a small
    box, a long one grows to the window's room (`--tf-dialog-max`, 1400 px wide at most) and the viewer scrolls past
-   that. The XML view sizes itself to the room it stands in, so a dialog that draws one takes the whole room. */
+   that. A dialog that draws the XML view is as wide as it may be, and as tall as the document up to the same room. An
+   explorer or a renderer's page has no height of its own to give, so a dialog that draws one takes the whole room. */
 .tf-dialog.tf-viewer.tf-vd { width: fit-content; min-width: min(640px, calc(100vw - 32px)); max-width: min(1400px, calc(100vw - 32px)); }
 /* The floor keeps the viewer's buttons on the file's name line beside the list (a fitted width counts no room for the
    name, which gives way first). */
 .tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main.tf-vd-split) { min-width: min(900px, calc(100vw - 32px)); }
-.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-oas) { width: min(1400px, calc(100vw - 32px)); height: var(--tf-dialog-max); }
+.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-oas) { width: min(1400px, calc(100vw - 32px)); }
+.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > :is(.tf-oas:not(.tf-xv), .tf-xsd-stage, .tf-rframe), > .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-rendered > .tf-rframe) { height: var(--tf-dialog-max); }
 .tf-dialog.tf-viewer.tf-vd > .tf-body { flex: 0 1 auto; min-height: 0; overflow: hidden; }
 .tf-dialog.tf-vd > .tf-body > .tf-vd-main { flex: 0 1 auto; min-height: 0; display: flex; }
-.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-oas) > .tf-body,
-.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-oas) > .tf-body > .tf-vd-main { flex: 1 1 0; }
+.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > :is(.tf-oas:not(.tf-xv), .tf-xsd-stage, .tf-rframe), > .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-rendered > .tf-rframe) > .tf-body,
+.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > :is(.tf-oas:not(.tf-xv), .tf-xsd-stage, .tf-rframe), > .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-rendered > .tf-rframe) > .tf-body > .tf-vd-main { flex: 1 1 0; }
 .tf-vd-list { flex: 0 0 clamp(220px, 24%, 320px); min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--sheet); border-right: 1px solid var(--rule); --focus-o: var(--focus-in); }
 .tf-vd-list > h3 { margin: 0; padding: 12px 14px 6px; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; }
 .tf-vd-list > ol { margin: 0; padding: 0 6px 8px; list-style: none; }
@@ -696,11 +698,16 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 .tf-vd-at { flex: none; font-variant-numeric: tabular-nums; opacity: .75; }
 .tf-vd-said { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; }
 .tf-vd-viewer { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px; }
-/* The XML view in the dialog fills the viewer's room, not the window's height it measures on a page (`--oas-h`). */
-.tf-vd-viewer:has(> .tf-loose > .tf-oas) { display: flex; flex-direction: column; }
-.tf-vd-viewer > .tf-loose:has(> .tf-oas) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
-.tf-vd-viewer > .tf-loose:has(> .tf-oas) > * { flex: none; }
-.tf-vd-viewer > .tf-loose > .tf-oas { flex: 1 1 0; height: auto; min-height: 0; }
+/* What sizes itself to its room on a page takes the dialog's here, by the layout: the dialog's height follows what it
+   holds, so a room measured in it (`--tf-room`) would be the box's own. The XML view gives its document's height and
+   shrinks to the dialog's most; an explorer and a renderer's page fill it. */
+.tf-vd-viewer:has(> .tf-loose > :is(.tf-oas, .tf-xsd-stage, .tf-rframe), > .tf-loose > .tf-rendered > .tf-rframe) { display: flex; flex-direction: column; }
+.tf-vd-viewer > .tf-loose:has(> :is(.tf-oas, .tf-xsd-stage, .tf-rframe), > .tf-rendered > .tf-rframe) { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.tf-vd-viewer > .tf-loose:has(> :is(.tf-oas:not(.tf-xv), .tf-xsd-stage, .tf-rframe), > .tf-rendered > .tf-rframe) { flex: 1 1 0; }
+.tf-vd-viewer > .tf-loose:has(> :is(.tf-oas, .tf-xsd-stage, .tf-rframe), > .tf-rendered > .tf-rframe) > * { flex: none; }
+.tf-vd-viewer > .tf-loose > :is(.tf-oas:not(.tf-xv), .tf-xsd-stage, .tf-rframe), .tf-vd-viewer > .tf-loose > .tf-rendered > .tf-rframe { flex: 1 1 0; height: auto; min-height: 0; }
+.tf-vd-viewer > .tf-loose > .tf-xsd-stage > .tf-xsd { height: 100%; min-height: 0; }
+.tf-vd-viewer > .tf-loose > .tf-oas.tf-xv { flex: 0 1 var(--xv-tall, 100vh); height: auto; }
 .tf-vd-viewer > .tf-vnote { margin: 0 0 8px; padding: 0; border: 0; }
 .tf-vd-none { margin: 0; padding: 24px 6px; }
 .tf-vd-foot { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 0; padding: 10px 16px; background: var(--sheet); border-top: 1px solid var(--rule); font-size: calc(var(--t-sm) * var(--fs)); }

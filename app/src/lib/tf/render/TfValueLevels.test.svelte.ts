@@ -87,7 +87,7 @@ async function drawMessage(file: string) {
   const drawn = { path: "orders/message.json", text: file, binary: false };
   const from: FileDrawFrom = { id: "loose:fixture/m-1", sha: null, asRead: (d) => d === drawn, query: async () => 0, pipeline: () => {}, values: () => ({ run, save: null }) };
   const json = allRenderers().find((one) => one.id === "json")!;
-  views.push(mount(TfFileDraw, { target, props: { drawn, renderer: json, render: plainPort, commands: {} as never, frame: async () => "", room: "body", from } }));
+  views.push(mount(TfFileDraw, { target, props: { drawn, renderer: json, render: plainPort, commands: {} as never, frame: async () => "", from } }));
   await settle();
   return ran;
 }

@@ -118,7 +118,7 @@
 /* ---- The example (sections 19 to 23): beside the reference from 1,480 px, in its place under it ---- */
 .tf-oas-col.tf-xsd-excol { display: flex; flex-direction: column; min-height: 0; }
 .tf-xsd-ex { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 420px; box-sizing: border-box; }
-.tf-oas-page .tf-xsd-ex { padding: 14px 0 0; height: calc(var(--oas-h) - 120px); }
+.tf-oas-page .tf-xsd-ex { padding: 14px 0 0; height: calc(var(--tf-room) - 120px); }
 .tf-xsd-exhead { display: flex; align-items: baseline; gap: 8px; font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; color: var(--ink-2); }
 .tf-xsd-exhead b { font-weight: 600; color: var(--ink); }
 /* The controls: one grid, a label and its control a row, so nothing moves when a value changes. */

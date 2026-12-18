@@ -47,7 +47,6 @@
     render,
     commands,
     frame,
-    room,
     find = false,
     from = null,
     repo = null,
@@ -63,9 +62,8 @@
     bytes?: { read: () => Promise<Uint8Array>; size: number } | null;
     render: RenderPort;
     commands: CommandPort;
-    /** Where a page (an HTML file) is drawn, and the element whose room it takes. */
+    /** Where a page (an HTML file) is drawn. */
     frame: (document: string) => Promise<string>;
-    room: string;
     /** ⌘F's find bar over a rendered file's words. */
     find?: boolean;
     from?: FileDrawFrom | null;
@@ -220,7 +218,7 @@
   {#if find}<TfFindBar root={() => rendered} within="in this file" />{/if}
 {:else if route === "html"}
   <!-- A page (ADR-0046): sanitized, in the frame that runs no script and makes no request. -->
-  <TfHtmlPage html={drawn.text} title="{leafOf(drawn.path)}, drawn as a page" {frame} {room} />
+  <TfHtmlPage html={drawn.text} title="{leafOf(drawn.path)}, drawn as a page" {frame} />
 {:else if route === "diagram"}
   <TfDiagram engine={renderer!.id as DiagramEngine} code={drawn.text} {render} />
 {:else if route === "command"}

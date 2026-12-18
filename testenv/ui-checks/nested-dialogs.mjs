@@ -17,7 +17,7 @@ import { launch, sleep } from "./chrome.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const css = resolve(here, "../../app/src/lib/tf");
-const sheets = ["tf.css", "css/openapi.css", "css/xml.css"].map((s) => `<link rel="stylesheet" href="${pathToFileURL(join(css, s))}">`).join("");
+const sheets = ["tf.css", "css/openapi.css", "css/xml.css", "css/xsd.css"].map((s) => `<link rel="stylesheet" href="${pathToFileURL(join(css, s))}">`).join("");
 
 const dialog = (cls, body, id) =>
   `<div class="tf-modal"><div class="tf-dialog ${cls}" role="dialog" id="${id}"><header class="tf-dhead"><div class="tf-dtitle"><h2>${id}</h2></div></header><div class="tf-body">${body}</div></div></div>`;
@@ -28,7 +28,12 @@ const viewer = (id, text, inner = "") =>
 // The value dialog (`TfValueDialog`) drawing a message in the XML view (`.tf-oas`, `TfDocView`), and what the view opened.
 const valueDialog = (view, opened) =>
   dialog("tf-viewer tf-vd", `<div class="tf-vd-main"><div class="tf-vd-viewer"><div class="tf-loose">${view}${opened}</div></div></div>`, "outer");
-const xmlView = `<div class="tf-oas tf-xv tf-oas-2"><div class="tf-oas-col tf-xv-doc"><pre>${lines(40)}</pre></div></div>`;
+// The view says how tall its document is (`--xv-tall`, #3005); its lines scroll in a box of their own.
+const view = (n) => `<div class="tf-oas tf-xv tf-oas-2" data-head="line" style="--xv-tall: ${100 + n * 22}px"><div class="tf-oas-rail tf-xv-rail"><div class="tf-xv-head tf-xv-compact">No schema</div><div class="tf-oas-modes"></div><div class="tf-oas-list"></div><div class="tf-oas-keys" style="height: 48px"></div></div><div class="tf-oas-col tf-xv-doc"><div class="tf-xv-lines"><div class="tf-code tf-lscroll"><pre>${lines(n)}</pre></div></div></div></div>`;
+const xmlView = view(400);
+const schema = `<div class="tf-xsd-stage"><div class="tf-oas tf-xsd tf-oas-2"><div class="tf-oas-rail"></div><div class="tf-oas-col">${lines(3)}</div></div></div>`;
+// A command renderer's page (`TfCommandOutput`) has no height to say.
+const page = `<div class="tf-rendered"><iframe class="tf-rframe" sandbox=""></iframe></div>`;
 const decodedXml = `<div class="tf-vdoc"><div class="tf-oas tf-xv tf-oas-1"><div class="tf-oas-col tf-xv-doc"><pre>${lines(6)}</pre></div></div></div>`;
 const viewerXml = (id) =>
   dialog("tf-viewer tf-xv-dialog", `<div class="tf-pipe" style="height:32px">base64 decode</div><div class="tf-xv-flow"><span>4 KB in, 3 KB out</span></div><div class="tf-vstage" data-shows="xml">${decodedXml}</div>`, id);
@@ -40,6 +45,11 @@ const frames = [
   { name: "an XML value viewer inside a plain value dialog", html: valueDialog(`<pre>${lines(3)}</pre>`, viewerXml("inner")), body: "inner", outerMax: false },
   { name: "one more level from there (#2983)", html: valueDialog(xmlView, viewer("inner", lines(3), viewer("deeper", lines(3)))), body: "deeper", outerMax: true },
   { name: "a long decoded value inside the value dialog", html: valueDialog(xmlView, viewer("inner", lines(400))), body: "inner", scrolls: true, outerMax: true },
+  { name: "a short XML value in the value dialog (#3005)", html: valueDialog(view(10), ""), body: "outer", outerMax: false, fills: ".tf-oas" },
+  { name: "three lines of XML, at the rail's floor", html: valueDialog(view(3).replace("166px", "90px"), ""), body: "outer", outerMax: false, fills: ".tf-oas" },
+  { name: "the schema explorer in the value dialog", html: valueDialog(schema, ""), body: "outer", outerMax: true, fills: ".tf-oas" },
+  { name: "a long XML value in the value dialog", html: valueDialog(view(400), ""), body: "outer", scrolls: true, outerMax: true, fills: ".tf-oas" },
+  { name: "a renderer's page in the value dialog", html: valueDialog(page, ""), body: "outer", outerMax: true, fills: ".tf-rframe" },
 ];
 
 const out = mkdtempSync(join(tmpdir(), "knobas-nested-dialogs-"));
@@ -66,6 +76,8 @@ try {
           dialogBottom: box(dialog).bottom,
           window: innerHeight,
           scrolls: scrollers.length > 0,
+          under: ${JSON.stringify(frame.fills ?? null)} === null ? 0 : box(body).bottom - box(body.querySelector(${JSON.stringify(frame.fills ?? "*")})).bottom,
+          railCut: [...body.querySelectorAll(".tf-xv-rail")].map((rail) => rail.scrollHeight - rail.clientHeight).find((cut) => cut > 1) ?? 0,
           outer: outer === null ? null : { dialog: box(outer).height, body: box(outer.querySelector(":scope > .tf-body")).height, max: parseFloat(getComputedStyle(outer).maxHeight) },
         };
       })()`);
@@ -75,6 +87,8 @@ try {
     if (seen.body < 60) why.push(`its body is ${seen.body} px tall`);
     if (!frame.scrolls && seen.body + 1 < seen.content) why.push(`its body cuts what it holds (${seen.body} of ${seen.content} px)`);
     if (frame.scrolls && !seen.scrolls) why.push("nothing in it scrolls");
+    if (seen.under < 0 || seen.under > 16) why.push(`what it draws ends ${seen.under} px above its foot`);
+    if (seen.railCut > 0) why.push(`its rail is cut by ${seen.railCut} px`);
     if (seen.dialogBottom > seen.window) why.push(`it ends at ${seen.dialogBottom} px, below the window's ${seen.window}`);
     if (seen.outer !== null && frame.outerMax === true && Math.abs(seen.outer.dialog - seen.outer.max) > 1) why.push(`the value dialog is ${seen.outer.dialog} px tall, not the room's ${seen.outer.max}`);
     if (seen.outer !== null && frame.outerMax === false && seen.outer.dialog >= seen.outer.max - 50) why.push(`the plain value dialog stretched to ${seen.outer.dialog} px (room ${seen.outer.max})`);
