@@ -503,8 +503,8 @@ async fn an_item_s_declared_item_beside_it_is_handed_on_a_draw_and_on_a_read() {
 }
 
 /// A change to the item handed beside the shown item sets the address's
-/// held answer aside, as a change to a child does (#3066); a change to
-/// another item of its kind keeps it.
+/// held answer aside, as a change to a child does (#3066), and so does its
+/// tombstone; a change to another item of its kind keeps it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_to_the_item_beside_sets_the_held_answer_aside() {
     let yard = Yard::synced("handed-beside-held").await;
@@ -532,6 +532,22 @@ async fn a_change_to_the_item_beside_sets_the_held_answer_aside() {
     assert!(
         yard.first(&address).await.drawn,
         "a change to the channel beside sets it aside"
+    );
+
+    // Its tombstone sets it aside too, and the draw no longer hands it.
+    yard.read(&address).await;
+    assert!(!yard.first(&address).await.drawn, "held after the read");
+    sqlx::query("update knobas.entity set deleted_at = now() where id = $1")
+        .bind(&channel)
+        .execute(&yard.pool)
+        .await
+        .unwrap();
+    let shown = yard.first(&address).await;
+    assert!(shown.drawn, "the channel beside tombstoned sets it aside");
+    let handed = yard.handed(&shown.view).await;
+    assert!(
+        handed.iter().all(|(id, _)| *id != channel),
+        "a tombstoned channel is not handed"
     );
 }
 
