@@ -301,7 +301,8 @@ async fn wait_ahead(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx
 
 /// The kinds a reader asks the counts of, each with its [`paths_of`]: each
 /// kind a page `draws` (the rail, #2826), under the first paths declared
-/// for it or none, then each kind whose state the nav counts (#2741).
+/// for it or none, then each kind whose state the nav counts (#2741) or whose
+/// items can be read (#3020).
 /// Once each, in that order.
 #[must_use]
 pub fn wanted(
@@ -318,7 +319,8 @@ pub fn wanted(
         });
     let counted = payload_paths
         .iter()
-        .filter(|paths| !paths.nav_counts.is_empty() && !paths.state.is_empty())
+        .filter(|paths| !(paths.nav_counts.is_empty() && paths.unread.is_empty()))
+        .filter(|paths| !paths.state.is_empty())
         .map(|paths| (paths.kind.clone(), paths_of(Some(paths))));
     let mut wanted: Vec<(String, Vec<Vec<String>>)> = Vec::new();
     for (kind, paths) in drawn.chain(counted) {
@@ -472,7 +474,7 @@ pub async fn read(
 
 /// [`read`], each row with how many of its items carry a mark that reads
 /// them (`knobas.item_read`, #3020), in one statement, so a run's commit in
-/// between never sets the two apart. A row counted past a run says none.
+/// between never sets the two apart.
 ///
 /// # Errors
 ///
@@ -525,13 +527,13 @@ pub async fn read_marked(
         if !counted && !locked {
             // A run holds the counts and counted no such kind ahead: count
             // past them, store nothing.
-            answer.extend(
-                count(&mut tx, source_id, kind, paths, None)
-                    .await?
-                    .into_iter()
-                    .filter(|row| row.items > 0)
-                    .map(|row| (row, 0)),
-            );
+            let rows: Vec<Counted> = count(&mut tx, source_id, kind, paths, None)
+                .await?
+                .into_iter()
+                .filter(|row| row.items > 0)
+                .collect();
+            let marks = marks_of(&mut tx, source_id, kind, &rows).await?;
+            answer.extend(rows.into_iter().zip(marks));
             tx.commit().await?;
             continue;
         }
@@ -575,6 +577,32 @@ pub async fn read_marked(
             }),
     );
     Ok(answer)
+}
+
+/// How many marks (`knobas.item_read`) the items of each of `rows` carry, in
+/// their order: for rows counted past the kept ones.
+async fn marks_of(
+    conn: &mut PgConnection,
+    source_id: &str,
+    kind: &str,
+    rows: &[Counted],
+) -> Result<Vec<u64>, sqlx::Error> {
+    let vals: Vec<serde_json::Value> = rows.iter().map(|row| stored(&row.vals)).collect();
+    let marks: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select (select count(*) from knobas.item_read r
+                  where r.source_id = $1 and r.kind = $2 and r.vals = {})
+           from unnest($3::jsonb[]) with ordinality as u(v, n) order by n",
+        hash_of("u.v")
+    )))
+    .bind(source_id)
+    .bind(kind)
+    .bind(&vals)
+    .fetch_all(conn)
+    .await?;
+    Ok(marks
+        .into_iter()
+        .map(|n| u64::try_from(n).unwrap_or_default())
+        .collect())
 }
 
 /// Count every counted kind of `source_id` again under its stored paths, in

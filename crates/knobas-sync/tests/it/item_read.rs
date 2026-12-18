@@ -101,8 +101,8 @@ impl Runs {
     fn item(&self, Run(key, lane, state, finished): &Run) -> SyncItem {
         SyncItem {
             entity: knobas_core::entity::EntityRef::new(&self.id, key),
-            // A run handed as a note is another kind under the same id.
-            kind: if *state == "note" { "note" } else { "run" }.into(),
+            // A run handed as a memo is another kind under the same id.
+            kind: if *state == "memo" { "memo" } else { "run" }.into(),
             title: format!("{key} {state}"),
             body_text: String::new(),
             author: None,
@@ -133,7 +133,7 @@ impl Source for Runs {
             "adapter_version": "0.1.0", "auth_methods": ["Pat"], "write_ops": [],
             "entity_kinds": [{ "id": "run", "label": "Run", "plural": "Runs", "monogram": "RN",
                                "full_sync_exhaustive": true },
-                             { "id": "note", "label": "Note", "plural": "Notes", "monogram": "NT",
+                             { "id": "memo", "label": "Memo", "plural": "Memos", "monogram": "ME",
                                "full_sync_exhaustive": false }],
             "config_schema": { "type": "object", "properties": {} }
         }))
@@ -609,7 +609,7 @@ async fn a_mark_holds_for_the_state_drawn_and_goes_with_its_kind() {
     assert_eq!(yard.marks().await, ["a", "b", "c"]);
 
     let mut runs = yard_runs();
-    runs[0].2 = "note";
+    runs[0].2 = "memo";
     runs.push(Run("f", "north", "failed", Some(TWO)));
     yard.hands(&runs);
     yard.full_sync().await;
