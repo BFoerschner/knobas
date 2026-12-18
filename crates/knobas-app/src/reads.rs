@@ -20,7 +20,7 @@
 //! **A read asked ahead** (`ahead:…`, the landing-rounds pass, 2026-11-16) is
 //! a guess at what a person may open next that nobody reached for: the
 //! landing's *New pull request* compare. It runs in the background lane
-//! (`knobas_http::Lane::Background`), so its requests reach the forge only
+//! (`knobas_http::ahead`), so its requests reach the forge only
 //! once a person's there are answered (and the lane's linger past them): it
 //! went out beside the landing's README read before. A pointer resting on a
 //! link is a reach for the press and is not named so.
@@ -55,7 +55,7 @@ where
         return work.await;
     };
     let task = if name.starts_with(AHEAD) {
-        tokio::spawn(knobas_http::on_lane(knobas_http::Lane::Background, work))
+        tokio::spawn(knobas_http::ahead(work))
     } else {
         tokio::spawn(work)
     };
@@ -91,10 +91,20 @@ mod tests {
     use super::*;
 
     /// A read asked ahead runs in the background lane, behind a person's
-    /// requests to its server; any other read, named or not, as a person's.
+    /// requests to its server, marked as a page's read and not a sync's
+    /// (#2926); any other read, named or not, as a person's.
     #[tokio::test]
     async fn a_read_asked_ahead_runs_in_the_background_lane() {
         let lane = || async { Ok::<_, IpcError>(knobas_http::current_lane()) };
+        let mark = || async { knobas_http::LaneMark::current() };
+        assert_eq!(
+            run(Some("ahead:compare-early-0".to_owned()), async move {
+                Ok::<_, IpcError>(mark().await)
+            })
+            .await
+            .unwrap(),
+            knobas_http::ahead(mark()).await
+        );
         assert_eq!(
             run(Some("ahead:compare-early-1".to_owned()), lane())
                 .await

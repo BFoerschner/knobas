@@ -141,7 +141,10 @@
 //! on a server that gives them one at a time, where it waited for two; a
 //! server that answers nine at once holds it for none. Neither cap changes
 //! the quota: a quiet server gets no more a second, and no bigger burst, than
-//! the reader allowed. At either, at most two of the sync's wait on the
+//! the reader allowed. A page's own reads in this lane, [`behind`] what it
+//! drew or [`ahead`] of a press, share two places among them at either cap: a
+//! page drawn from what knobas held sends nothing interactive, and the next
+//! press would meet all of them. At either, at most two of the sync's wait on the
 //! quota, so a low one has no more of them racing for it than before.
 
 use std::collections::HashMap;
@@ -513,6 +516,13 @@ pub const BACKGROUND_IN_FLIGHT_QUIET: usize = 8;
 /// there was a higher one.
 const BACKGROUND_WAITING: usize = 2;
 
+/// The most of an origin's background requests with a place that are a page's
+/// reads [`behind`] or [`ahead`], at either cap (#2926): as many as before
+/// there was a higher one. A page drawn from what knobas held sends nothing
+/// interactive, so the server counts as quiet with a person at the page, and
+/// their next press would meet all eight of its reads.
+const PAGE_READS_IN_FLIGHT: usize = 2;
+
 /// How long after a person's last request on an origin ended its background
 /// requests are still held to [`BACKGROUND_IN_FLIGHT`] (#2926). A page's next
 /// read follows at the person's pace, so this is far longer than
@@ -558,9 +568,18 @@ pub fn current_lane() -> Lane {
 }
 
 tokio::task_local! {
-    /// Set by [`behind`]: the requests sent on this task read again what a
-    /// page already drew.
-    static BEHIND: ();
+    /// Set by [`behind`] and [`ahead`]: the requests sent on this task are in
+    /// the background lane for a page, and no sync's.
+    static PAGE_READ: PageRead;
+}
+
+/// Why a page's read is in the background lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageRead {
+    /// It reads again what the page already drew ([`behind`]).
+    Behind,
+    /// It reads what a person may open next ([`ahead`]).
+    Ahead,
 }
 
 /// Run `call` as a read behind an answer a page already drew (ADR-0042; the
@@ -570,14 +589,56 @@ tokio::task_local! {
 /// lane still knows this is no sync. Nobody waits on such a read: the page
 /// drew what knobas held and is told if the source moved.
 pub async fn behind<F: Future>(call: F) -> F::Output {
-    BEHIND.scope((), LANE.scope(Lane::Background, call)).await
+    PAGE_READ
+        .scope(PageRead::Behind, LANE.scope(Lane::Background, call))
+        .await
+}
+
+/// Run `call` as a read asked ahead of a person: a guess at what they may
+/// open next, which nobody waits for. In [`Lane::Background`], and counted
+/// with the reads [`behind`] a drawn answer among the few a page may have out
+/// there ([`PAGE_READS_IN_FLIGHT`], #2926), but no such read ([`is_behind`]).
+pub async fn ahead<F: Future>(call: F) -> F::Output {
+    PAGE_READ
+        .scope(PageRead::Ahead, LANE.scope(Lane::Background, call))
+        .await
 }
 
 /// Whether the requests sent here are a read behind ([`behind`]): in the
 /// background lane, but no sync's.
 #[must_use]
 pub fn is_behind() -> bool {
-    BEHIND.try_with(|()| ()).is_ok()
+    PAGE_READ.try_with(|read| *read) == Ok(PageRead::Behind)
+}
+
+/// Whose requests the ones sent on a task are: their [`Lane`], and whether
+/// they are a page's read [`behind`] or [`ahead`]. Both are task-locals, so a
+/// sender that drives its requests on a task of its own takes this with it
+/// (#2926): with the lane alone, a page's read would count as a sync's there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneMark {
+    lane: Lane,
+    page: Option<PageRead>,
+}
+
+impl LaneMark {
+    /// The mark of the requests sent here and now.
+    #[must_use]
+    pub fn current() -> Self {
+        Self {
+            lane: current_lane(),
+            page: PAGE_READ.try_with(|read| *read).ok(),
+        }
+    }
+
+    /// Run `call` with every request sent inside it marked so.
+    pub async fn on<F: Future>(self, call: F) -> F::Output {
+        let call = LANE.scope(self.lane, call);
+        match self.page {
+            Some(page) => PAGE_READ.scope(page, call).await,
+            None => call.await,
+        }
+    }
 }
 
 /// A quota: sustained requests a second and how many may go at once.
@@ -682,6 +743,8 @@ struct Busy {
     places: usize,
     /// How many of those are out.
     out: usize,
+    /// How many of those are a page's reads ([`PAGE_READS_IN_FLIGHT`]).
+    page_reads: usize,
 }
 
 impl Busy {
@@ -790,6 +853,8 @@ impl Drop for Sending {
 struct Flight {
     slot: Arc<Slot>,
     stage: Stage,
+    /// Whether the request is a page's read [`behind`] or [`ahead`].
+    page_read: bool,
 }
 
 /// How far a [`Flight`] is, and so what its drop gives back.
@@ -823,6 +888,7 @@ impl Flight {
     /// request's own allowance, so more of them on a low quota could run one
     /// out. The wait here does not count.
     async fn enter(slot: &Arc<Slot>) -> Self {
+        let page_read = LaneMark::current().page.is_some();
         loop {
             // Both registered before the places are read, so one given back,
             // or a person gone, between the read and the wait still wakes it.
@@ -835,15 +901,20 @@ impl Flight {
                 // One reading of the clock for both: refused by the lower
                 // cap, a request always has the instant it rises to wake at.
                 let now = Instant::now();
-                if busy.places < busy.cap(now) && busy.waiting() < BACKGROUND_WAITING {
+                if busy.places < busy.cap(now)
+                    && busy.waiting() < BACKGROUND_WAITING
+                    && (!page_read || busy.page_reads < PAGE_READS_IN_FLIGHT)
+                {
                     if busy.waiting() == 0 {
                         slot.queued_since
                             .store(slot.since_born(), Ordering::Relaxed);
                     }
                     busy.places += 1;
+                    busy.page_reads += usize::from(page_read);
                     return Self {
                         slot: Arc::clone(slot),
                         stage: Stage::Waiting,
+                        page_read,
                     };
                 }
                 busy.quiet_at(now)
@@ -868,6 +939,7 @@ impl Flight {
             // Under the lock the count was read in, so that of two waiting
             // with one place too many, one gives way and not both.
             busy.places -= 1;
+            busy.page_reads -= usize::from(self.page_read);
             drop(busy);
             self.stage = Stage::GivenBack;
             return Leave::GaveWay;
@@ -896,6 +968,7 @@ impl Drop for Flight {
         }
         let mut busy = self.slot.busy();
         busy.places -= 1;
+        busy.page_reads -= usize::from(self.page_read);
         if self.stage == Stage::Out {
             busy.out -= 1;
         }
@@ -2306,6 +2379,68 @@ mod tests {
             ask(Lane::Interactive).await;
             assert!(asked.elapsed() <= ms(300), "{:?}", asked.elapsed());
             all(sync).await;
+        }
+
+        /// A page's reads behind what it drew, and those asked ahead, have
+        /// two places among them however quiet the server is (#2926), so the
+        /// next press meets two of them and not eight. They take none from a
+        /// sync beside them, which has the other six, and a sync whose twelve
+        /// walks fill every place it is given does not keep them from theirs.
+        #[tokio::test(start_paused = true)]
+        async fn a_pages_reads_share_two_places_on_a_quiet_server() {
+            use super::super::{LaneMark, ahead, behind};
+            async fn all_out(origin: &str, walks: usize) -> (Vec<Duration>, Vec<Duration>) {
+                let url = url::Url::parse(origin).expect("url");
+                let limiter = InstanceLimiter::for_origin(&url, Rate::new(100, 100));
+                let start = Instant::now();
+                let page = Flights::default();
+                let synced = Flights::default();
+                let marks = [
+                    behind(async { LaneMark::current() }).await,
+                    ahead(async { LaneMark::current() }).await,
+                ];
+                let mut reads: Vec<_> = (0..6)
+                    .map(|n| {
+                        let (limiter, page) = (limiter.clone(), Arc::clone(&page));
+                        tokio::spawn(marks[n % 2].on(async move {
+                            let sending = limiter
+                                .until_ready_sending(ms(60_000))
+                                .await
+                                .expect("let through");
+                            let went = start.elapsed();
+                            tokio::time::sleep(ms(1_000)).await;
+                            page.lock().unwrap().push((went, start.elapsed()));
+                            drop(sending);
+                        }))
+                    })
+                    .collect();
+                // As a run walks: each walk sends its next request on the
+                // answer to the one before, six one after another.
+                for _ in 0..walks {
+                    let (limiter, synced) = (limiter.clone(), Arc::clone(&synced));
+                    reads.push(tokio::spawn(async move {
+                        for _ in 0..6 {
+                            all(fly(&limiter, start, 1, ms(60_000), |_| ms(1_000), &synced)).await;
+                        }
+                    }));
+                }
+                all(reads).await;
+                (went(&page), went(&synced))
+            }
+
+            let two_a_second = [0, 0, 1_000, 1_000, 2_000, 2_000].map(ms);
+            let (page, _) = all_out("http://page.invalid:2926", 0).await;
+            assert_eq!(page, two_a_second);
+
+            let (page, synced) = all_out("http://beside.invalid:2926", 12).await;
+            assert_eq!(synced[..6], [ms(0); 6], "the six places left");
+            for second in 0..5 {
+                let at =
+                    |went: &[Duration]| went.iter().filter(|w| **w == ms(second * 1_000)).count();
+                assert!(at(&page) <= 2, "{page:?}");
+                assert_eq!(at(&page) + at(&synced), 8, "{page:?} {synced:?}");
+            }
+            assert!(page[5] < ms(5_000), "none starved: {page:?}");
         }
 
         /// The quota bounds the requests a second at both caps (#2926): a
