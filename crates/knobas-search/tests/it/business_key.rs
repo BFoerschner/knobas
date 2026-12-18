@@ -156,6 +156,112 @@ async fn a_business_key_is_found_pasted_typed_whole_or_by_its_start() {
     }
 }
 
+/// **A business key's value is one word of the text and of the picker too**
+/// (#3063, Björn's ruling of 2026-12-18): found by every start of it, at
+/// every length, and by no piece inside it, under *Titles* and
+/// *Everything*, with the picker's names read beside the statements and
+/// without. The body says the trace id too, as an Orchestra process's does:
+/// it is the same value there.
+#[tokio::test]
+async fn a_business_key_is_one_word_of_the_text_and_the_picker() {
+    let pool = pool().await;
+    let s = source("one-word");
+    let title = format!(
+        "itokeb frame · trace_id: {TRACE}, extOrderId: ORD-2024-0001, alt: ORD_2024_0001, \
+         cust: K-10482"
+    );
+    let process = item(
+        &pool,
+        &s,
+        "process",
+        "P-1",
+        &title,
+        &format!("trace_id: {TRACE}\nITOKEB_FRAME\ncompleted ORD_2024_0001"),
+        at(5),
+    )
+    .await;
+    let picker = knobas_search::picker::Picker::default();
+    picker.reload(&pool).await.unwrap();
+    let searchers = [
+        ("no picker", Searcher::new(pool.clone())),
+        (
+            "picker",
+            Searcher::new(pool.clone()).with_picker(picker.clone()),
+        ),
+    ];
+
+    let mut starts: Vec<String> = (1..=TRACE.len()).map(|n| TRACE[..n].to_owned()).collect();
+    starts.extend(
+        [
+            "ORD-",
+            "ORD-2",
+            "ORD-2024",
+            "ORD-2024-",
+            "ORD-2024-0",
+            "ORD_",
+            "ORD_2",
+            "ORD_2024_0",
+            "ord_2024_0001",
+            "K-1",
+            "K-10",
+            "k-1048",
+            "K-10482",
+        ]
+        .map(str::to_owned),
+    );
+    starts.push(TRACE.to_uppercase());
+    for (name, searcher) in &searchers {
+        for raw in &starts {
+            for titles in [false, true] {
+                let answer = searcher.search(query(&s, raw, titles)).await.unwrap();
+                assert_eq!(
+                    hits(&answer, "process"),
+                    std::slice::from_ref(&process),
+                    "{raw:?} is a start, titles: {titles}, {name}"
+                );
+            }
+        }
+        for raw in [
+            "c890",
+            "c89",
+            "253e",
+            "5727",
+            "8b6a",
+            "b6a",
+            "c890815b70e6",
+            "b6a-c890815b70e6",
+            "253e-5727",
+            "2024",
+            "202",
+            "0001",
+            "2024_0001",
+            "10482",
+            "1048",
+        ] {
+            for titles in [false, true] {
+                let answer = searcher.search(query(&s, raw, titles)).await.unwrap();
+                assert!(
+                    hits(&answer, "process").is_empty(),
+                    "{raw:?} is a piece, titles: {titles}, {name}"
+                );
+            }
+        }
+        // The title's other words find it as before.
+        for raw in ["itokeb", "frame", "trace", "itokeb 4eb1a580-25", "completed"] {
+            let answer = searcher.search(query(&s, raw, false)).await.unwrap();
+            assert_eq!(
+                hits(&answer, "process"),
+                std::slice::from_ref(&process),
+                "{raw:?}, {name}"
+            );
+        }
+        for raw in ["itokeb c890", "frame 2024"] {
+            let answer = searcher.search(query(&s, raw, false)).await.unwrap();
+            assert!(hits(&answer, "process").is_empty(), "{raw:?}, {name}");
+        }
+    }
+}
+
 /// **A title's business key value is one row whole and its first
 /// characters, never a piece inside it.** Its other words' first characters
 /// are written as before, the keys' names included. A last part after ` · `
@@ -298,7 +404,7 @@ async fn the_rows_written_before_are_rewritten() {
                 i.item_updated_at
            from sync.item i
           cross join lateral (select distinct left(x, n) as initial
-                                from unnest(tsvector_to_array(ts_filter(i.fts, '{a}'))) x,
+                                from unnest(tsvector_to_array(to_tsvector('english', i.title))) x,
                                      generate_series(1, 3) n
                                where length(x) >= n
                               union select '') p
@@ -350,6 +456,127 @@ async fn the_rows_written_before_are_rewritten() {
     assert!(hits(&answer, "trace").is_empty(), "after the rewrite");
     assert_eq!(
         knobas_core::item_initial::fill(&pool).await.unwrap(),
+        0,
+        "nothing left to rewrite"
+    );
+}
+
+/// The vector `0072`'s generated column wrote, as a mirror written before
+/// `0117` holds it.
+macro_rules! before_0117 {
+    () => {
+        "setweight(to_tsvector('english', coalesce(title, '')), 'A') ||
+    setweight(case when strpos(coalesce(title, ''), '/') > 0
+                   then to_tsvector('english', translate(title, '/', ' '))
+                   else ''::tsvector end, 'A') ||
+    setweight(case when kind = 'ticket'
+                   then to_tsvector('english', substr(entity_id, strpos(entity_id, ':') + 1))
+                   else ''::tsvector end, 'A') ||
+    setweight(case when kind = 'pr'
+                   then to_tsvector('english', coalesce(substring(entity_id from '#([0-9]+)$'), ''))
+                   else ''::tsvector end, 'A') ||
+    setweight(to_tsvector('english', coalesce(key_cell, '')), 'A') ||
+    setweight(to_tsvector('english', coalesce(body_text, '')), 'B')"
+    };
+}
+
+/// **The vectors written before are rewritten** (#3063, migration `0117`),
+/// behind the app's bring-up (`knobas_core::item_search::fill`), the search
+/// copy with them. Until then a piece of a value finds its item by the
+/// words, as it did; after, none does, and its starts still do. An item
+/// without keys is written as `0072` wrote it, and is left as it is.
+#[tokio::test]
+async fn the_vectors_written_before_are_rewritten() {
+    let pool = knobas_db::test_util::scratch_database("business_key_vectors")
+        .await
+        .pool(4)
+        .await
+        .expect("a pool on the scratch database");
+    let s = source("vectors");
+    let mut traced = Vec::new();
+    for n in 0..400 {
+        let uuid = format!("{n:08x}-253e-5727-8b6a-c890815b70e6");
+        let title = format!("Trace · itokeb frame · trace_id: {uuid}");
+        let body = format!("Tread\ntrace_id: {uuid}\nend");
+        traced.push(item(&pool, &s, "trace", &format!("T-{n}"), &title, &body, at(n)).await);
+    }
+    let plain = item(
+        &pool,
+        &s,
+        "ticket",
+        "OPS-1",
+        "Payout scheduler / retries",
+        "c890 in a body",
+        at(1),
+    )
+    .await;
+    let vector = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "select i.fts::text || ' / ' || s.fts::text || ' / ' || s.fts_a::text
+                   from sync.item i join sync.item_search s using (entity_id)
+                  where i.entity_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let rewritten = vector(traced[0].clone()).await;
+    let untouched = vector(plain.clone()).await;
+    let same: bool = sqlx::query_scalar(concat!(
+        "select fts = (",
+        before_0117!(),
+        ") from sync.item where entity_id = $1"
+    ))
+    .bind(&plain)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(same, "a title without keys is written as 0072 wrote it");
+
+    sqlx::query(concat!(
+        "update sync.item set fts = ",
+        before_0117!(),
+        " where entity_id like $1 || ':T-%'"
+    ))
+    .bind(&s)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("delete from sync.item_vector_keys_whole")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_ne!(vector(traced[0].clone()).await, rewritten);
+
+    let searcher = Searcher::new(pool.clone());
+    let piece = "c890";
+    let start = "00000000-25";
+    for titles in [false, true] {
+        let answer = searcher.search(query(&s, piece, titles)).await.unwrap();
+        assert!(!hits(&answer, "trace").is_empty(), "before, titles: {titles}");
+    }
+
+    let batches = knobas_core::item_search::fill(&pool).await.unwrap();
+    assert!(batches > 0, "every item looked at");
+    assert_eq!(vector(traced[0].clone()).await, rewritten);
+    assert!(!vector(traced[399].clone()).await.contains("'c890815b70e6'"));
+    assert_eq!(vector(plain.clone()).await, untouched);
+    for titles in [false, true] {
+        let answer = searcher.search(query(&s, piece, titles)).await.unwrap();
+        assert!(hits(&answer, "trace").is_empty(), "after, titles: {titles}");
+        let answer = searcher.search(query(&s, start, titles)).await.unwrap();
+        assert_eq!(
+            hits(&answer, "trace"),
+            std::slice::from_ref(&traced[0]),
+            "after, titles: {titles}"
+        );
+    }
+    assert_eq!(
+        knobas_core::item_search::fill(&pool).await.unwrap(),
         0,
         "nothing left to rewrite"
     );

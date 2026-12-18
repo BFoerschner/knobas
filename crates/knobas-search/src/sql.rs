@@ -748,24 +748,20 @@ fn typed_words(raw: &str, prefix_last: bool, kept: bool) -> String {
         "q as not materialized (\n  select "
     });
     if prefix_last {
-        // What makes the box answer while the word is still being typed.
-        // `websearch_to_tsquery` output is already a well-formed, quoted
-        // tsquery, so appending ':*' to its *text* and casting back turns
-        // only the last lexeme into a prefix. Two guards. A query of
-        // nothing but stopwords yields the empty tsquery, and ':*' on its
-        // own is a syntax error. And ':*' binds only to a quoted lexeme:
-        // a negated phrase followed by a word Postgres drops (a stopword,
-        // `or`, a lone `-`) ends its text in `)` whatever the parser saw
-        // typed last (#1971), so such text is matched whole. That makes
-        // `tsq` and `whole` the same tsquery, which `RANK_WHOLE` ranks by.
-        sql.push_str(concat!(
-            "case when t.tsq::text = '' then null::tsquery\n",
-            "              when right(t.tsq::text, 1) <> '''' then t.tsq\n",
-            "              else (t.tsq::text || ':*')::tsquery end as tsq,\n",
-            // The same words with none of them a prefix: what a row is
-            // ranked by when it holds the last word whole (`RANK_WHOLE`).
-            "         t.tsq as whole,\n"
-        ));
+        // What makes the box answer while the word is still being typed:
+        // the last word a prefix (`sync.typed_query`, migration `0117`,
+        // which appends ':*' to the text of `websearch_to_tsquery`'s
+        // output, as this builder did before). Two guards. A query of
+        // nothing but stopwords is null, where ':*' on its own is a syntax
+        // error. And ':*' binds only to a quoted lexeme: a negated phrase
+        // followed by a word Postgres drops (a stopword, `or`, a lone `-`)
+        // ends its text in `)` whatever the parser saw typed last (#1971),
+        // so such text is matched whole. That makes `tsq` and `whole` the
+        // same tsquery, which `RANK_WHOLE` ranks by.
+        let _ = writeln!(sql, "sync.typed_query({raw}, true) as tsq,");
+        // The same words with none of them a prefix: what a row is ranked
+        // by when it holds the last word whole (`RANK_WHOLE`).
+        sql.push_str("         t.tsq as whole,\n");
     } else {
         sql.push_str("t.tsq as tsq,\n");
     }
@@ -786,7 +782,7 @@ fn typed_words(raw: &str, prefix_last: bool, kept: bool) -> String {
     );
     let _ = writeln!(
         sql,
-        "    from (select websearch_to_tsquery('english', {raw}) as tsq) t\n),"
+        "    from (select sync.typed_query({raw}, false) as tsq) t\n),"
     );
     sql
 }
@@ -2487,7 +2483,7 @@ pub fn saved_summary_sql(corpora: &[&Corpus], queries: &[SavedQuery<'_>]) -> Opt
         let id = builder.param(Bind::Text(query.id.to_owned()));
         let fts = query.text.map(|raw| {
             let text = builder.param(Bind::Text(raw.to_owned()));
-            format!("websearch_to_tsquery('english', {text})")
+            format!("sync.typed_query({text}, false)")
         });
         let bound = bind_filters(&mut builder, query.filters);
 
@@ -4229,7 +4225,7 @@ mod tests {
                 .sql
                 .contains("knobas.entity e where e.id = i.entity_id")
         );
-        assert!(!built.sql.contains("websearch_to_tsquery"));
+        assert!(!built.sql.contains("typed_query"));
     }
 
     /// An `updated:` window Postgres cannot subtract must be clamped, never

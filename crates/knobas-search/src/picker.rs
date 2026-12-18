@@ -63,6 +63,8 @@ enum How {
 #[derive(Clone, Debug)]
 struct Atom {
     needle: String,
+    /// The needle lower case: what a business key's value is compared with.
+    lowered: String,
     how: How,
     negated: bool,
 }
@@ -70,6 +72,18 @@ struct Atom {
 impl Atom {
     fn letters(&self) -> usize {
         self.needle.chars().count()
+    }
+
+    /// Whether this word finds `value`, a business key's value (lower
+    /// case), as one word is found by its start (#3063): typed whole or
+    /// begun, `^word$` whole, never by a piece inside it, loosely or by
+    /// its end.
+    fn starts_value(&self, value: &str) -> bool {
+        match self.how {
+            How::Exact => value == self.lowered,
+            How::Suffix => false,
+            How::Fuzzy | How::Substring | How::Prefix => value.starts_with(&self.lowered),
+        }
     }
 
     /// Read loosely: a plain word of [`LOOSE_FROM`] letters and more.
@@ -148,6 +162,7 @@ impl Typed {
             };
             if !needle.is_empty() {
                 atoms.push(Atom {
+                    lowered: needle.to_lowercase(),
                     needle,
                     how,
                     negated,
@@ -197,8 +212,80 @@ impl Typed {
         if self.letters < 2 {
             return false;
         }
+        let Some(keys) = crate::business_key::title_keys(title) else {
+            let mut matcher = Matcher::from_patterns(&self.patterns(None), &Config::default());
+            return matcher.match_one(title, 0).is_some() && self.solid_fit(title, false);
+        };
         let mut matcher = Matcher::from_patterns(&self.patterns(None), &Config::default());
-        matcher.match_one(title, 0).is_some() && self.solid_fit(title, false)
+        (matcher.match_one(&keys.bare, 0).is_some()
+            && self.solid_fit(&keys.bare, false)
+            && !self.leaves_out(&keys.values))
+            || self.value_fit(&keys.bare, &keys.values).is_some()
+    }
+
+    /// Whether a word left out begins one of `values` (#3063).
+    fn leaves_out<V: AsRef<str>>(&self, values: &[V]) -> bool {
+        self.atoms.iter().any(|atom| {
+            atom.negated
+                && values
+                    .iter()
+                    .any(|value| atom.starts_value(value.as_ref()))
+        })
+    }
+
+    /// A name found by a business key's value (#3063): at least one typed
+    /// word begins one of `values`, every other word is in `bare` (the
+    /// name with its values taken out) as the solid pass reads it, and no
+    /// word left out is in either. Its score: each value's word scored
+    /// against the value alone, and the other words against `bare`.
+    fn value_fit<V: AsRef<str>>(&self, bare: &str, values: &[V]) -> Option<u16> {
+        if values.is_empty() || self.leaves_out(values) {
+            return None;
+        }
+        let config = Config::default();
+        let mut score: u16 = 0;
+        let mut by_value = false;
+        let mut rest: Vec<&Atom> = Vec::new();
+        for atom in self.positive() {
+            match values
+                .iter()
+                .map(AsRef::as_ref)
+                .find(|value| atom.starts_value(value))
+            {
+                Some(value) => {
+                    by_value = true;
+                    let mut one = Matcher::from_patterns(&[pattern(atom, None)], &config);
+                    let found = one.match_one(value, 0).map_or(0, |found| found.score);
+                    score = score.saturating_add(found);
+                }
+                None => rest.push(atom),
+            }
+        }
+        if !by_value {
+            return None;
+        }
+        if !rest.is_empty() {
+            let patterns: Vec<Pattern> = rest.iter().map(|atom| pattern(atom, None)).collect();
+            let mut matcher = Matcher::from_patterns(&patterns, &config);
+            let found = matcher.match_one(bare, 0)?;
+            if self.letters < LOOSE_FROM && !rest.iter().all(|atom| starts_a_word(bare, &atom.needle))
+            {
+                return None;
+            }
+            score = score.saturating_add(found.score);
+        }
+        // A word left out is in `bare` nowhere.
+        for atom in self.atoms.iter().filter(|atom| atom.negated) {
+            let held = Atom {
+                negated: false,
+                ..atom.clone()
+            };
+            let mut matcher = Matcher::from_patterns(&[pattern(&held, None)], &config);
+            if matcher.match_one(bare, 0).is_some() {
+                return None;
+            }
+        }
+        Some(score)
     }
 
     /// The matched letters of `title` as pairs of start and end in UTF-16
@@ -457,9 +544,15 @@ struct Kept {
 
 /// D5 over `titles`: the solid rows, then the loose, then one typo, each kind
 /// (`kind_of`) capped, the rows `keep` refuses left out before any cap.
+/// `values` is empty, or beside `titles` each name's business keys' values
+/// (#3063), which `titles` holds without: a row is solid too where a typed
+/// word begins one of its values and the other words are in its title
+/// ([`Typed::value_fit`]), and a value is read neither loosely nor with a
+/// typo.
 fn pick_over(
     typed: &Typed,
     titles: &[String],
+    values: &[Box<[Box<str>]>],
     kind_of: &dyn Fn(usize) -> usize,
     keep: &dyn Fn(usize) -> bool,
     rules: &Rules,
@@ -473,20 +566,43 @@ fn pick_over(
     let mut is_solid = vec![false; titles.len()];
     let mut solid = 0_usize;
 
+    let values_of = |index: usize| values.get(index).map_or(&[][..], |held| &held[..]);
     let mut matcher = Matcher::from_patterns(&typed.patterns(None), &config);
+    let mut found_solid: Vec<(u32, u16)> = Vec::new();
     for found in matcher.match_list(titles) {
         let index = found.index as usize;
-        if !keep(index) || !typed.solid_fit(&titles[index], rules.anywhere) {
+        if !keep(index)
+            || !typed.solid_fit(&titles[index], rules.anywhere)
+            || typed.leaves_out(values_of(index))
+        {
             continue;
         }
         is_solid[index] = true;
+        found_solid.push((found.index, found.score));
+    }
+    // The names a typed word finds by a business key's value, among the
+    // frizbee's rows by score, the newest first among equal ones.
+    let by_value = found_solid.len();
+    for (index, held) in values.iter().enumerate() {
+        if held.is_empty() || is_solid[index] || !keep(index) {
+            continue;
+        }
+        if let Some(score) = typed.value_fit(&titles[index], held) {
+            is_solid[index] = true;
+            found_solid.push((u32::try_from(index).unwrap_or(u32::MAX), score));
+        }
+    }
+    if found_solid.len() > by_value {
+        found_solid.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    }
+    for (index, score) in found_solid {
         solid += 1;
-        let held = solid_of.entry(kind_of(index)).or_default();
+        let held = solid_of.entry(kind_of(index as usize)).or_default();
         if *held < rules.solid_a_kind {
             *held += 1;
             out.push(Kept {
-                index: found.index,
-                score: found.score,
+                index,
+                score,
                 loose: false,
             });
         }
@@ -528,7 +644,8 @@ fn pick_over(
             if f64::from(m.score) < best * FLOOR {
                 break;
             }
-            if is_solid[index] || taken[index] || !keep(index) {
+            if is_solid[index] || taken[index] || !keep(index) || typed.leaves_out(values_of(index))
+            {
                 continue;
             }
             looked += 1;
@@ -796,7 +913,7 @@ pub fn rank(text: &str, haystacks: &[String]) -> Vec<Ranked> {
         loose_a_kind: LOOSE_A_KIND,
         anywhere: true,
     };
-    pick_over(&typed, haystacks, &|_| 0, &|_| true, &rules)
+    pick_over(&typed, haystacks, &[], &|_| 0, &|_| true, &rules)
         .into_iter()
         .map(|kept| Ranked {
             index: kept.index,
@@ -877,7 +994,11 @@ pub fn rank_held(held: &std::sync::Mutex<HeldLists>, id: &str, text: &str) -> Op
 /// newest first.
 #[derive(Clone, Default)]
 struct Names {
+    /// Each row's title, a business key's values taken out ([`named`]).
     titles: Vec<String>,
+    /// Each row's business keys' values, lower case: none for most rows
+    /// (#3063).
+    values: Vec<Box<[Box<str>]>>,
     ids: Vec<String>,
     /// Each row's kind, an index into `kinds`.
     kind: Vec<u16>,
@@ -1180,6 +1301,7 @@ impl Picker {
         let kept = pick_over(
             &typed,
             &names.titles,
+            &names.values,
             &|index| usize::from(names.kind[index]),
             &keep,
             &rules,
@@ -1297,11 +1419,26 @@ impl Picker {
 fn push_name(names: &mut Names, id: &str, kind: &str, source: &str, title: &str) {
     let index = names.kind_index(kind);
     let source = names.source_of(source);
+    let (title, values) = named(title.to_owned());
     names.ids.push(id.to_owned());
     names.kind.push(index);
     names.source.push(source);
-    names.titles.push(title.to_owned());
+    names.titles.push(title);
+    names.values.push(values);
     names.dates.push(None);
+}
+
+/// A name as the picker holds it (#3063): the title with its business keys'
+/// values taken out, and the values, lower case. A title without keys is
+/// held as it is.
+fn named(title: String) -> (String, Box<[Box<str>]>) {
+    match crate::business_key::title_keys(&title) {
+        Some(keys) => (
+            keys.bare,
+            keys.values.into_iter().map(String::into_boxed_str).collect(),
+        ),
+        None => (title, Box::default()),
+    }
 }
 
 /// The names' read (D3): every row of `sync.item`, its title, kind and
@@ -1441,13 +1578,16 @@ async fn load(pool: &sqlx::PgPool) -> Result<Held, sqlx::Error> {
     rows.sort_by(|a, b| newest_first((a.4, &a.0), (b.4, &b.0)));
     let mut names = Names::default();
     names.titles.reserve(rows.len());
+    names.values.reserve(rows.len());
     for (id, kind, source, title, date) in rows {
         let kind = names.kind_index(&kind);
         let source = names.source_of(&source);
+        let (title, values) = named(title);
         names.ids.push(id);
         names.kind.push(kind);
         names.source.push(source);
         names.titles.push(title);
+        names.values.push(values);
         names.dates.push(date);
     }
     Ok(Held::new(names, words, Some(seen)))
@@ -1641,16 +1781,22 @@ fn merged(current: Held, plan: Plan) -> Held {
     let mut sources = Vec::with_capacity(plan.fresh.len());
     let mut ids = Vec::with_capacity(plan.fresh.len());
     let mut titles = Vec::with_capacity(plan.fresh.len());
+    let mut values = Vec::with_capacity(plan.fresh.len());
     let mut dates = Vec::with_capacity(plan.fresh.len());
     for (_, (id, kind, source, title, date)) in plan.fresh {
         kinds.push(names.kind_index(&kind));
         sources.push(names.source_of(&source));
         ids.push(Some(id));
+        let (title, held) = named(title);
         titles.push(Some(title));
+        values.push(Some(held));
         dates.push(date);
     }
     names.titles = spliced(old.titles, &steps, |index| {
         titles[index].take().unwrap_or_default()
+    });
+    names.values = spliced(old.values, &steps, |index| {
+        values[index].take().unwrap_or_default()
     });
     names.ids = spliced(old.ids, &steps, |index| {
         ids[index].take().unwrap_or_default()
@@ -1710,7 +1856,7 @@ mod tests {
             loose_a_kind: LOOSE_A_KIND,
             anywhere: false,
         };
-        pick_over(&typed, &titles, &|_| 0, &|_| true, &rules)
+        pick_over(&typed, &titles, &[], &|_| 0, &|_| true, &rules)
             .into_iter()
             .map(|kept| (titles[kept.index as usize].clone(), kept.loose))
             .collect()
@@ -1777,6 +1923,53 @@ mod tests {
         assert!(!names("Größe", "die grösse"));
         assert!(!names("grosse", "Die Größe ändern"));
         assert!(!names("andern", "Die Größe ändern"));
+    }
+
+    /// **A business key's value is one word, found by its start** (#3063):
+    /// never by a piece inside it, loosely or with a typo, and a word left
+    /// out that begins it leaves the name out. The title's other words are
+    /// read as before, the keys' names among them.
+    #[test]
+    fn a_business_keys_value_is_found_by_its_start_alone() {
+        let title = "itokeb frame · trace_id: 4eb1a580-253e-5727-8b6a-c890815b70e6, \
+                     extOrderId: ORD_2024_0001";
+        let names = |text: &str| Typed::read(text).expect("a text").names(title);
+        for text in [
+            "4e",
+            "4eb1a580-25",
+            "4EB1A580-253E-5727-8B6A-C890815B70E6",
+            "ord_2",
+            "^ord_2024_0001$",
+            "itokeb 4eb1",
+            "trace ord",
+            "extorder",
+        ] {
+            assert!(names(text), "{text:?}");
+        }
+        for text in [
+            "c890",
+            "253e",
+            "2024",
+            "0001",
+            "4eb1x580",
+            "4eb5a580",
+            "ord_2024_0001$",
+            "itokeb c890",
+            "itokeb -4eb1",
+            "itokeb !ord",
+        ] {
+            assert!(!names(text), "{text:?}");
+        }
+        let picker = Picker::holding(&[
+            ("x:1", "process", "x", title),
+            ("x:2", "process", "x", "itokeb frame c890 in a title"),
+        ]);
+        let picked = |text: &str| picker.pick(text, &Limits::default()).ids();
+        assert_eq!(picked("c890"), ["x:2"]);
+        assert_eq!(picked("4eb1a580-2"), ["x:1"]);
+        assert_eq!(picked("itokeb"), ["x:1", "x:2"]);
+        assert_eq!(picked("itokeb ord_2024"), ["x:1"]);
+        assert!(picked("4ebla580").is_empty(), "no typo in a value");
     }
 
     /// **The names the brief asks for**: camelCase, an acronym before a word,
