@@ -4,7 +4,7 @@
  * nothing; under the watch new entries join at the end and the drawn ones stay; past the source's limit it says it shows
  * the first and how many there are.
  */
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import type { SourceView, TimelineEntry, ViewBlock } from "../../ipc/entity";
 import { lengthenTraces, LONG, STOPPED_COUNT } from "./fake/views/adapter-page";
@@ -350,6 +350,155 @@ test("a step's press shows Everything where the filter hid its entry; a filter p
   expect(timeline.marked()).toEqual([UNLASH]);
   await until(() => scrolled.length === 2, "the entry was never brought into view");
   expect(scrolled[1]).toBe(timeline.elements()[0]);
+});
+
+// -- An entry far down a long trace (#2868).
+
+/** Of the transfer of 527 entries, whose trace holds the newest 500: the address of entry `n` of the whole. */
+const LONG_AT = (n: number) => `${YARD}/transfer/${LONG}?entry=${n}&tab=trace`;
+
+/**
+ * Lays the trace out as a browser does, for a scroll that moves: entries of 30 px, the list 400 px into a page whose
+ * scroller shows 800 px, and `scrollIntoView` to its top. Put back by {@link closePage} as {@link watchScrolls}' is.
+ */
+function layOut(): { scroller: () => HTMLElement; top: (el: Element) => number } {
+  watchScrolls();
+  const scroller = () => {
+    const box = shown()!.querySelector<HTMLElement>(".tf-scroller")!;
+    // The stylesheet's, which no test loads.
+    box.style.overflowY = "auto";
+    return box;
+  };
+  // The room of the entries not drawn is as high as it says.
+  const height = (el: Element) => (el.getAttribute("aria-hidden") === "true" ? parseFloat((el as HTMLElement).style.height) : 30);
+  // Reckoned once for a list as it stands: each of 500 entries is asked for its box in one hold.
+  let laid = { of: "", at: new Map<Element, number>() };
+  const top = (el: Element) => {
+    const list = el.parentElement!;
+    const of = `${list.childElementCount} ${height(list.firstElementChild!)}`;
+    if (laid.of !== of || !laid.at.has(el)) {
+      let next = 400;
+      laid = { of, at: new Map([...list.children].map((one) => [one, (next += height(one)) - height(one)])) };
+    }
+    return laid.at.get(el)! - scroller().scrollTop;
+  };
+  const entryOf = (el: Element) => el.matches(".tf-tl-list > li");
+  Object.defineProperty(Element.prototype, "getBoundingClientRect", {
+    configurable: true,
+    value(this: Element) {
+      const [from, to] = entryOf(this) ? [top(this), top(this) + height(this)] : this.matches(".tf-tl-list") ? [400 - scroller().scrollTop, 400 - scroller().scrollTop + this.childElementCount * 30] : [0, 800];
+      return { top: from, bottom: to, left: 0, right: 1000, x: 0, y: from, width: 1000, height: to - from };
+    },
+  });
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value(this: Element) {
+      if (entryOf(this)) scroller().scrollTop += top(this);
+    },
+  });
+  return { scroller, top };
+}
+
+/** The instants of the entries drawn, in order. */
+const instants = () => timeline.elements().map((el) => el.querySelector("time")!.dateTime);
+
+test("a tick in the middle of a long trace draws its entry and the window around it first, then the rest above and below in order", async () => {
+  const scrolled = watchScrolls();
+  await openPage(`${YARD}/transfer/${LONG}`);
+  await until(() => steps().length > 0, "the steps bar never drew");
+  press(shown()!.querySelector('[aria-label="Steps"] a[href*="entry=272&"]')!);
+  await until(() => scrolled.length > 0, "the entry was never brought into view");
+  const first = timeline.elements();
+  expect(first.length, "the frame it lands in").toBeLessThanOrEqual(80);
+  const target = first.find((el) => el.getAttribute("aria-current") === "true")!;
+  expect(scrolled).toEqual([target]);
+  expect(first.indexOf(target), "a few stand above it").toBeGreaterThan(0);
+
+  await until(() => timeline.elements().length === 500, "the rest never joined");
+  expect(instants()).toEqual([...instants()].sort());
+  // The trace holds entries 27 to 526.
+  expect(timeline.elements().indexOf(target), "the same element, at its place").toBe(272 - 27);
+  expect(first.every((el) => el.isConnected)).toBe(true);
+  expect(scrolled, "nothing scrolls again").toHaveLength(1);
+});
+
+test("the entries that join above leave the entry where the reader sees it", async () => {
+  const { top } = layOut();
+  await openPage(LONG_AT(272));
+  await until(() => timeline.marked().length === 1, "the entry was never marked");
+  const target = timeline.elements().find((el) => el.getAttribute("aria-current") === "true")!;
+  await until(() => top(target) === 0, "the entry was never brought to the top");
+  const tops = new Set<number>();
+  await until(() => {
+    tops.add(top(target));
+    return timeline.elements().length === 500;
+  }, "the rest never joined");
+  expect([...tops, top(target)]).toEqual([0, 0]);
+});
+
+/** Opens entry 272 of the long trace and holds it there half joined: no frame joins more until `go` is called. */
+async function halfJoined() {
+  const laid = layOut();
+  await openPage(LONG_AT(272));
+  await until(() => timeline.marked().length === 1 && laid.scroller().scrollTop > 0, "the entry was never brought to the top");
+  const waiting: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => waiting.push(frame));
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(timeline.elements().length, "half joined").toBeLessThan(500);
+  const go = async () => {
+    vi.unstubAllGlobals();
+    for (const frame of waiting) requestAnimationFrame(frame);
+    await until(() => timeline.elements().length === 500, "the rest never joined");
+  };
+  return { ...laid, go };
+}
+
+test("a reader who scrolls up to the first entry drawn sees it stay as the ones above it join", async () => {
+  const { scroller, top, go } = await halfJoined();
+  const first = timeline.elements()[0]!;
+  scroller().scrollTop += top(first) - 200;
+  await go();
+  expect(timeline.elements().indexOf(first)).toBeGreaterThan(0);
+  expect(top(first)).toBe(200);
+});
+
+test("a reader who goes to the page's top while a long trace joins stays there", async () => {
+  const { scroller, go } = await halfJoined();
+  scroller().scrollTop = 0;
+  await go();
+  expect(scroller().scrollTop).toBe(0);
+});
+
+test("an entry already in view is not scrolled to while a long trace joins", async () => {
+  const { scroller, top, go } = await halfJoined();
+  const near = timeline.elements()[timeline.elements().findIndex((el) => el.hasAttribute("aria-current")) + 3]!;
+  const [stood, at] = [scroller().scrollTop, top(near)];
+  location.hash = LONG_AT(275);
+  await until(() => near.getAttribute("aria-current") === "true", "the mark never moved");
+  expect([scroller().scrollTop, top(near)]).toEqual([stood, at]);
+  await go();
+  expect(top(near)).toBe(at);
+});
+
+test("the last entry of a long trace opens with a window's worth above it", async () => {
+  const scrolled = watchScrolls();
+  await openPage(LONG_AT(526));
+  await until(() => scrolled.length > 0, "the entry was never brought into view");
+  expect(timeline.elements().length).toBeGreaterThanOrEqual(60);
+  expect(timeline.elements().length).toBeLessThanOrEqual(80);
+  expect(scrolled).toEqual([timeline.elements().at(-1)]);
+});
+
+test("another tick pressed while a long trace is still joining draws the window around that one", async () => {
+  const scrolled = watchScrolls();
+  await openPage(LONG_AT(272));
+  await until(() => scrolled.length === 1, "the first entry was never brought into view");
+  location.hash = LONG_AT(480);
+  await until(() => scrolled.length === 2, "the second entry was never brought into view");
+  expect(scrolled[1]!.getAttribute("aria-current")).toBe("true");
+  await until(() => timeline.elements().length === 500, "the rest never joined");
+  expect(timeline.elements().indexOf(scrolled[1]!)).toBe(480 - 27);
+  expect(instants()).toEqual([...instants()].sort());
 });
 
 // -- The way to the last entry (#2903).

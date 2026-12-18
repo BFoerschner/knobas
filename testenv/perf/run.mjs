@@ -28,7 +28,7 @@
 //         the grid's width moved (a drag that keeps up moves it every frame the pointer moved)
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { attach, failedLine, isStalled, launch, runCase, sizeFrom, viewport, sleep, tracer } from "./cdp.mjs";
+import { attach, failedLine, isStalled, launch, runCase, sizeFrom, viewport, sleep, tracer, withParams } from "./cdp.mjs";
 import { analyse, layerSummary, longestTasks, mainThreadBreakdown, pixelWork, stylePasses } from "./frames.mjs";
 
 const args = process.argv.slice(2);
@@ -89,10 +89,21 @@ window.__s = {
   async board() { await __s.go("#/tickets"); await __s.until(() => __s.byText(/^Board$/).length > 0, 20000); await __s.click(/^Board$/); await __s.until(() => __s.vis(".tf-cols").length > 0, 20000); await __fr.sleep(900); },
   async list() { await __s.go("#/tickets"); await __s.until(() => __s.byText(/^List$/).length > 0, 20000); await __s.click(/^List$/); await __s.until(() => __s.byText(/^Show \\d+ more$/).length > 0, 20000); await __fr.sleep(900); },
   async expand() { for (let i = 0; i < 4; i++) { for (const b of __s.byText(/^Show \\d+ of \\d+ more/)) { b.click(); await __fr.sleep(700); } } },
-  box(sel) { const e = sel ? __fr.pick(sel) : __fr.scrollers()[0]?.el; if (!e) return null; const r = e.getBoundingClientRect(); return { range: e.scrollHeight - e.clientHeight, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), background: getComputedStyle(e).backgroundColor, nodes: document.getElementsByTagName("*").length }; },
+  box(sel, sideways = false) { const e = sel ? __fr.pick(sel) : __fr.scrollers()[0]?.el; if (!e) return null; const r = e.getBoundingClientRect(); return { range: sideways ? e.scrollWidth - e.clientWidth : e.scrollHeight - e.clientHeight, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), background: getComputedStyle(e).backgroundColor, nodes: document.getElementsByTagName("*").length }; },
   mark(sel) { document.querySelectorAll("[data-perf-target]").forEach((e) => e.removeAttribute("data-perf-target")); const e = sel ? __fr.pick(sel) : __fr.scrollers()[0]?.el; if (!e) return null; e.setAttribute("data-perf-target", ""); return "[data-perf-target]"; },
 };
 1`;
+
+/** The fixture's transfer of 527 trace entries, 130 passes of a loop, as `LONG` in `fake/views/adapter-page.ts`. */
+const LONG_TRANSFER = "#/wasm-fixture.survey-desk/yard/transfer/rail-89806245";
+/** Its *Variables* in the view `view` (`null`: the one the fixture fixes), once `drawn` is there, with the switch `on` pressed; answers the box `scrolls`. */
+const variables = (view, scrolls, drawn, on = null) => `
+  await __s.go("${LONG_TRANSFER}?tab=variables", 2500);
+  ${view === null ? "" : `if (!(await __s.until(() => __s.vis(".tf-vbs-bar .tf-seg button").length === 3, 20000))) throw new Error("no switch of views"); await __s.click(/^${view}$/, ".tf-vbs-bar .tf-seg button");`}
+  if (!(await __s.until(() => __s.vis(".tf-kept:not([hidden]) ${drawn}").length > 0, 20000))) throw new Error("the values never drew");
+  ${on === null ? "" : `if (!(await __s.click(/^${on}$/, ".tf-vbs button"))) throw new Error("no switch ${on}");`}
+  await __fr.sleep(1500);
+  return ".tf-kept:not([hidden]) ${scrolls}";`;
 
 // The lists of both reports, on the scale database's data (a fixture run finds the same pages by their routes).
 const SCROLL = [
@@ -111,6 +122,13 @@ const SCROLL = [
   // again at its own pace. The viewer is the Code page's, and both miss these lines (#2887). The fixture's only: the
   // fixture's own invoice is 710 bytes.
   { name: "adapter-messages", fixture: true, setup: `await __s.go("#/wasm-fixture.survey-desk/yard", 2500); await __s.until(() => __s.vis(".tf-vt-body [role=row]").length > 0, 20000); const key = __s.vis(".tf-vt-body [role=row]")[0].dataset.key; await __s.go("#/wasm-fixture.survey-desk/yard/transfer/" + key + "?message=" + key + "-m3&tab=messages", 2500); if (!(await __s.until(() => __s.vis(".tf-loose[data-shows=xml] .tf-lscroll").length > 0 && __fr.pick(".tf-kept:not([hidden]) .tf-loose .tf-lscroll").scrollHeight > 20000, 20000))) throw new Error("the long invoice never drew"); await __fr.sleep(1500); return ".tf-kept:not([hidden]) .tf-loose .tf-lscroll";` },
+  // The *Variables* of the yard's transfer of 527 entries over 130 passes (spec #2857, #2868), a *values by step* block at
+  // its 500 entries: the grid scrolled sideways over its 125 pass columns, the side of *At a step*, and the page under
+  // *Changes*, every step open since it opens folded, and *Step by step*. The fixture fixes *Step by step*, so the other three load the app with `?fake-page-views`.
+  { name: "adapter-values-grid", fixture: true, sideways: true, params: "fake-page-views", setup: variables("Grid", ".tf-vbs-wrap", ".tf-vbs-grid") },
+  { name: "adapter-values-at-step", fixture: true, params: "fake-page-views", setup: variables("At a step", ".tf-vbs-side", ".tf-vbs-tbl") },
+  { name: "adapter-values-changes", fixture: true, params: "fake-page-views", setup: variables("Changes", ".tf-pv .tf-bmain", ".tf-chg-row", "Every step open") },
+  { name: "adapter-values-steps", fixture: true, setup: variables(null, ".tf-pv .tf-bmain", ".tf-sbs-row") },
   // The yard's table with three rows picked and the bulk bar over its header (#2799, #2800), scrolled as `adapter-table`
   // with its reads every 2 s: a picking table keeps its header sticky, and new rows wait while anything is picked. Each box
   // is ticked as a mouse ticks it, a `pointerdown` before the click: a click alone leaves the hand unknown
@@ -188,6 +206,8 @@ const DRAG = [
   { name: "drag-fixture-compare-files", side: "diff-files", setup: `await __s.go("#/repo/mock%3Atidewater%2Fpayout-service/compare", 4000);` },
 ];
 const picked = (name) => !only || only.some((w) => name.includes(w));
+/** The parameters the page was last loaded with, beside `--app`'s. */
+let params = null;
 /** Whether the app runs on a real database (`fake-real`): a scenario of the fixture's own (`fixture`) is left out. */
 const onReal = /[?&]fake-real=/.test(app ?? "");
 
@@ -225,25 +245,29 @@ for (const rate of throttles) {
       if (!picked(sc.name) || (sc.fixture && onReal)) continue;
       for (const kind of ["scroll", "wheel"]) {
         if (!kinds.includes(kind)) continue;
+        // A list that scrolls sideways (`sideways`) is scrolled from script alone.
+        if (kind === "wheel" && sc.sideways) continue;
         guard();
         // One case under the watchdog (cdp.mjs): tried once more on a fresh page when a call never answers.
         let entry;
-        const ran = await runCase(c, { name: `${kind} ${sc.name}`, throttle: rate, prepare: () => fresh(app) }, async () => {
+        const ran = await runCase(c, { name: `${kind} ${sc.name}`, throttle: rate, prepare: () => fresh(withParams(app, sc.params)) }, async () => {
           entry = { name: sc.name, throttle: rate };
           try {
             await cpu(1);
-            await fresh(null);
+            // A case with `params` loads the app with them, and the one after it without.
+            await fresh((sc.params ?? null) === params ? null : withParams(app, sc.params));
+            params = sc.params ?? null;
             const sel = await js(`(async () => __s.mark(await (async () => { ${sc.setup} })()))()`);
-            const box = sel ? await js(`__s.box(${JSON.stringify(sel)})`) : null;
+            const box = sel ? await js(`__s.box(${JSON.stringify(sel)}, ${!!sc.sideways})`) : null;
             if (!box || box.range < 40) { entry.skipped = "nothing to scroll"; console.log(`${rate}x ${kind} ${sc.name}: nothing to scroll`); return; }
             entry.box = box;
-            await js(`__fr.pick(${JSON.stringify(sel)}).scrollTop = 0; 1`);
+            await js(`__fr.pick(${JSON.stringify(sel)}).${sc.sideways ? "scrollLeft" : "scrollTop"} = 0; 1`);
             entry.layers = await layers();
             await cpu(rate);
             await sleep(600);
             await tr.start(TRACE);
             let page;
-            if (kind === "scroll") page = await js(`__fr.autoScroll({ sel: ${JSON.stringify(sel)}, pxPerSec: 3000, seconds: 4 })`);
+            if (kind === "scroll") page = await js(`__fr.autoScroll({ sel: ${JSON.stringify(sel)}, pxPerSec: 3000, seconds: 4, sideways: ${!!sc.sideways} })`);
             else {
               const secs = Math.max(1, Math.min(3, Math.round((box.range / 3000) * 10) / 10));
               const watching = js(`__fr.watch(${secs + 1.2}, ${JSON.stringify(sel)})`);
@@ -269,6 +293,8 @@ for (const rate of throttles) {
         save();
       }
     }
+    // The kinds after this one load the app as `--app` names it.
+    if (params !== null) { await cpu(1); await fresh(app); params = null; }
   }
   if (kinds.includes("type")) {
     for (const sc of TYPE) {
