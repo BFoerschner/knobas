@@ -66,7 +66,7 @@ test("a reefer three levels down: the way from its rail transfer down, itself he
   const here = every(rows).find((row) => row.here === true)!;
   expect(here.chip).toMatchObject({ context: "Reefer lane", path: "transfer/reefer-89806313" });
   expect(here.state?.word).toBeTruthy();
-  expect(here.quiet?.map((value) => value.type)).toEqual(["instant", "duration"]);
+  expect(here.quiet?.map((value) => value.type)).toEqual(["instant", "length"]);
 });
 
 test("each row on the way draws the same tree, keyed alike, the mark on itself", () => {
@@ -83,7 +83,7 @@ test("a branch read answers a reefer's boxes and a feeder's reefers, keyed apart
   const boxes = branchOf("transfer/reefer-89806313", "reefer-89806313/boxes")!;
   expect(boxes).toHaveLength(BOXES);
   check(boxes, 0, tree);
-  expect(boxes[0]).toMatchObject({ chip: { name: "Weigh box", path: null }, quiet: [{ type: "mono", text: "box 1" }] });
+  expect(boxes[0]).toMatchObject({ chip: { name: "Weigh box", path: null }, quiet: [{ type: "mono", text: "box 1" }, { type: "length", ms: 455 }] });
   const reefers = branchOf("transfer/reefer-89806313", "feeder-89806315")!;
   check(reefers, 0, tree);
   expect(shape(reefers)).toEqual(["reefer-89806319 …1"]);

@@ -122,7 +122,11 @@ pub(super) async fn draw(
             )));
         }
     };
-    Ok(SourceView { sections, actions })
+    Ok(SourceView {
+        sections,
+        actions,
+        zone: None,
+    })
 }
 
 /// A pull request's whole view from its record as the mirror holds it
@@ -157,6 +161,7 @@ pub(crate) fn from_record(payload: &serde_json::Value) -> Option<SourceView> {
         ))],
     };
     Some(SourceView {
+        zone: None,
         sections: vec![
             ViewSection {
                 id: OVERVIEW.to_owned(),

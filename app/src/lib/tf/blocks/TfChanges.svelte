@@ -18,6 +18,7 @@
   - **The value dialog** (#2973) opens from a press on a name, a value or a file's chip, as in the block's other views.
 -->
 <script lang="ts">
+  import type { ViewZone } from "../../time/zone";
   import { untrack } from "svelte";
   import type { PageLink } from "../../ipc/entity";
   import { filterKeys } from "../filter-keys";
@@ -43,6 +44,7 @@
     filter = $bindable(),
     onvalue,
     hrefOf,
+    zone = null,
   }: {
     /** The block as the adapter nests it: a loop's passes under it (#2946). */
     block: ValuesBlock;
@@ -59,6 +61,8 @@
     /** Opens the value dialog on a name, a value or a file's chip (#2973). */
     onvalue: OpenValue;
     hrefOf: (opens: PageLink) => string | null;
+    /** The zone the view says its times in (#3002), which *Clock times* follows; `null` for the reader's clock. */
+    zone?: ViewZone;
   } = $props();
 
   /** *Changes*' switches, each named `changes.<switch>` among the page's (#2944), all off at first. */
@@ -148,7 +152,7 @@
 
   const clocked = runNow(() => block);
   /** When something happened: since the run began, or the clock's time where *Clock times* is on or the run says no beginning. */
-  const when = (at: string | undefined) => whenWords(at, switches.clock, clocked.run);
+  const when = (at: string | undefined) => whenWords(at, switches.clock, clocked.run, zone);
 
   let table = $state<HTMLElement>();
   keepInView(() => table, pick, ".tf-chg-picked");

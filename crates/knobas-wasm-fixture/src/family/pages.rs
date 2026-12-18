@@ -651,6 +651,18 @@ pub(crate) fn read_handed(
     view
 }
 
+/// `view`, an answer of the page's or a draw of it, saying its times in the
+/// config's `"zone"` (#3002) from the 1.21.0 build on: a read and a draw
+/// name it alike, so no time changes as the source's answer lands.
+#[cfg_attr(not(since_1_21), allow(unused_mut, unused_variables))]
+pub(crate) fn zoned(fixture: &Fixture, mut view: SourceView) -> SourceView {
+    #[cfg(since_1_21)]
+    {
+        view.zone.clone_from(&fixture.zone);
+    }
+    view
+}
+
 /// The rail of the fixture's page (#2735): `None` for a page that is not
 /// the fixture's; a group *Lanes*, which opens the yard's *Lanes* tab, and
 /// under it a row per lane, which opens the yard's table scoped to that

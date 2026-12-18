@@ -131,16 +131,19 @@ pub(crate) fn below_state(key: &str, now: i64) -> Option<Value> {
 }
 
 /// The row of transfer `t` at `now`: its lane and flow as the chip, leading
-/// to its address; its state; when it started and how long it took. From
-/// 1.19.0 (#3039), `below` says the loudest state among its descendants.
+/// to its address; its state; when it started and how long it took, to the
+/// millisecond from the 1.21.0 build on (#3014). From 1.19.0 (#3039),
+/// `below` says the loudest state among its descendants.
 fn row(t: &lanes::Held, now: i64) -> Value {
     let took = t.finished.unwrap_or(now) - t.started;
-    let length = match t.finished {
-        Some(_) => json!({ "type": "duration", "seconds": took.max(0) }),
-        None => {
-            json!({ "type": "duration", "seconds": took.max(0), "since": lanes::spelled(t.started) })
-        }
+    let mut length = if cfg!(since_1_21) {
+        json!({ "type": "length", "ms": took.max(0) * 1_000 })
+    } else {
+        json!({ "type": "duration", "seconds": took.max(0) })
     };
+    if t.finished.is_none() {
+        length["since"] = json!(lanes::spelled(t.started));
+    }
     #[allow(unused_mut)]
     let mut value = json!({
         "key": t.key,
@@ -180,11 +183,17 @@ fn boxes(reefer: &str, now: i64) -> Option<Vec<Value>> {
                 } else {
                     ("waiting", "muted")
                 };
+                let mut quiet = vec![json!({ "type": "mono", "text": format!("box {n}") })];
+                // How long its weighing took, under a second for the first
+                // ones (#3014).
+                if cfg!(since_1_21) && at <= now {
+                    quiet.push(json!({ "type": "length", "ms": 412 + 43 * n }));
+                }
                 json!({
                     "key": format!("{reefer}{BOX}{n}"),
                     "chip": { "context": t.lane, "name": "Weigh box" },
                     "state": { "word": word, "tone": tone },
-                    "quiet": [{ "type": "mono", "text": format!("box {n}") }],
+                    "quiet": quiet,
                 })
             })
             .collect(),

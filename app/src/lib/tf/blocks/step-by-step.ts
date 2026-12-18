@@ -14,7 +14,8 @@ import { labelOrPass } from "../pass-name";
 import { placedWrites, type ValuesBlock } from "./values-by-step";
 import { problem, problemStep, rowTone } from "./step-calls";
 import { holds } from "./runs";
-import { entryClock } from "./timeline";
+import type { ViewZone } from "../../time/zone";
+import { entryClock, entryTitle } from "./timeline";
 
 /**
  * The block's `view` that draws it *Step by step*, the one that draws its *Changes*, and the one that draws each name's
@@ -334,17 +335,25 @@ export function lengthWords(ms: number, runs = false): string {
 /** When a step began, said as the time since the run began: `+5 ms`. */
 export const sinceWords = (began: number, run: { from: number }): string => `+${lengthWords(began - run.from)}`;
 
+/** When something happened, in words: its milliseconds apart, drawn quieter, and what it says on hover, if anything. */
+export interface WhenWords {
+  words: string;
+  ms: string;
+  title?: string | undefined;
+}
+
 /**
  * When something happened, as *Step by step*'s and *Changes*' *Began* and *Changes*' *At* say it: the time since the run
  * began (`+5 ms`), or on the clock where *Clock times* is on or the run says no beginning, as the timeline says it
- * (`entryClock`, #2944): `12:59:40` and its milliseconds, `.500`, drawn quieter. `null` for no instant.
+ * (`entryClock`, #2944): `12:59:40` and its milliseconds, `.500`, drawn quieter, and on hover both clocks where the view
+ * names another zone than the reader's (`zone`, #3002). `null` for no instant.
  */
-export function whenWords(at: string | undefined, clock: boolean, run: { from: number } | null): { words: string; ms: string } | null {
+export function whenWords(at: string | undefined, clock: boolean, run: { from: number } | null, zone: ViewZone = null): WhenWords | null {
   const instant = at === undefined ? NaN : Date.parse(at);
   if (Number.isNaN(instant)) return null;
   if (clock || run === null) {
-    const { clock: words, ms } = entryClock(at!);
-    return { words, ms };
+    const { clock: words, ms } = entryClock(at!, zone);
+    return { words, ms, title: entryTitle(at!, zone) };
   }
   return { words: sinceWords(instant, run), ms: "" };
 }
