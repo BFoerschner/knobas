@@ -3862,6 +3862,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// A kind's `searchable` (#3050) round-trips, `false` included, and a
+    /// kind written before it reads as searchable. Nothing else is held of
+    /// it (the Fable ruling for Björn on #3050, 2026-12-18, took clause 54
+    /// out of the battery).
+    #[test]
+    fn a_kind_s_searchable_round_trips_and_defaults_to_true() {
+        let mut kind = a_descriptor().entity_kinds.remove(0);
+        kind.searchable = false;
+        let wire = serde_json::to_value(&kind).unwrap();
+        assert_eq!(wire["searchable"], false);
+        let back: KindInfo = serde_json::from_value(wire.clone()).unwrap();
+        assert!(!back.searchable);
+        assert_eq!(serde_json::to_value(&back).unwrap(), wire);
+        let mut older = wire;
+        older.as_object_mut().unwrap().remove("searchable");
+        assert!(serde_json::from_value::<KindInfo>(older).unwrap().searchable);
+    }
+
     /// The descriptor is what the UI reads, so it has to survive the IPC hop
     /// as plain data -- including the kind metadata the launcher renders from,
     /// the auth methods the Add-source form offers, and the write-op

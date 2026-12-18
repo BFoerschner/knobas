@@ -15,7 +15,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 - [ ] `adapter_version` is the crate's version, which is the manifest's.
 - [ ] `Capability::Write` exactly when `write_ops` is not empty; `Capability::Refresh` exactly when `refresh` answers for some kind, and `refreshes` set per kind.
 - [ ] Each kind's `full_sync_exhaustive` is true only if a full sync hands over all of it.
-- [ ] A kind whose items are opened and drawn but never looked for (kept messages, kept traces) says `searchable: false` (from 1.20.0), and declares a parent or where its items open.
+- [ ] A kind whose items are opened and drawn but never looked for (kept messages, kept traces) says `searchable: false` (from 1.20.0).
 - [ ] `config_schema` holds no secret. With `UserPassword`, it declares `username`. No property name ends in a credential word (`key`, `token`, `pat`, `password`, …): the Add-source form refuses to draw it ([reference/descriptor.md](reference/descriptor.md#config_schema)).
 - [ ] A unit test resolves every declared path on a payload your sync builds. A path that runs into a string reads as nothing, and no check catches it ([sync.md](sync.md#declared-paths-and-the-trap-of-a-string)).
 
