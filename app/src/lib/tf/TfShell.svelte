@@ -139,6 +139,8 @@
   import { roleSyncs as sharedRoleSyncs, type RoleSyncs } from "./role-sync.svelte";
   import TfStatusBar from "./TfStatusBar.svelte";
   import { syncRuns } from "./sync-runs.svelte";
+  import { filesPass } from "../launcher/files-pass.svelte";
+  import type { FilesProgress } from "../ipc";
   import { silentSources } from "./adapter-page/watch.svelte";
   import TfRunHost from "./oneoff/TfRunHost.svelte";
   import { oneoffs } from "../render/oneoff.svelte";
@@ -770,6 +772,7 @@
       .then((rows) => {
         if (dead) return;
         sources = rows;
+        filesPass.keep(rows.filter((row) => row.enabled).map((row) => row.id));
         // The sites' nameplates (ADR-0050).
         siteStore.nameAll(rows);
         // A source added since the sites' settings were read has none: its Settings page would have no Site section,
@@ -820,6 +823,7 @@
         const was = sync.find((other) => other.source_id === row.source_id);
         sync = [...sync.filter((other) => other.source_id !== row.source_id), row];
         syncRuns.heard(row);
+        if (!row.running) filesPass.ended(row.source_id);
         // A finished run may have judged the source's roles (#1199): a role its
         // records missed, or filled again, changes what the surfaces draw.
         if (was?.running === true && !row.running) {
@@ -839,6 +843,8 @@
         if (source !== "" && pageOfSource(source) !== undefined) askCounts();
       }),
     );
+    // How far the files search looks through are read (#3004), which the launcher draws under its results.
+    hold(ports.listen(EVENTS.codeFiles, ({ payload }) => filesPass.heard(payload as FilesProgress)));
     // Every queue transition writes an activity line. So does a set or a clear
     // of a state colour, after which every hidden page drew stale states.
     hold(

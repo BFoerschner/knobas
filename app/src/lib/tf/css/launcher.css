@@ -124,6 +124,8 @@
 /* Among results, what a *Go to* or *Search everything* row says starts where a title does, however long its name (F-625): a long name takes a second line. */
 .tf .tf-ln-opt.tf-ln-go { grid-template-columns: var(--ln-name) minmax(0, 1fr); }
 .tf-ln-go .tf-ln-nm { overflow-wrap: anywhere; }
+/* How far the files pass is (#3004), under the last row: its room is the bar's, held once it has stood there. */
+.tf-ln-pass { padding: 12px 18px 14px; min-height: 54px; }
 .tf-ln-none { padding: 14px 18px; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); line-height: 1.5; }
 .tf-ln-none.tf-ln-err { color: var(--err); }
 /* The paste that missed: a sentence, the link as typed, and the one thing left to do with it. */
