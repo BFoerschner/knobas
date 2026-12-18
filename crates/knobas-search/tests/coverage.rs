@@ -754,6 +754,199 @@ async fn a_kept_row_beneath_left_out_rows_decides_whether_a_look_at_its_kind_see
     }
 }
 
+/// **The verdict is the mirror's as it stands.** A source of unauthored items,
+/// more of them than a look reads, and one that comes to name somebody, stops,
+/// and comes to again, every way a sync does either. Each step is asked by name
+/// and as `@me`.
+#[tokio::test]
+async fn the_verdict_follows_the_first_named_item_and_the_last_one() {
+    use FilterAnswer::{Answered, NoValues};
+    let pool = pool().await;
+    let s = searcher(&pool);
+    let t = token("follows");
+    let source = format!("src-{t}");
+    seed_source(&pool, &source, "teamcity", "Source", Some("mara.lindqvist")).await;
+    seed_newest_rows(&pool, &source, "ticket", None, PAST_THE_WALK).await;
+    let id = format!("{source}:named");
+    seed_item(&pool, &id, "ticket", &source, &format!("{t} named"), None).await;
+
+    let steps: [(&str, &str, Option<FilterAnswer>); 12] = [
+        ("nobody named", "select $1", Some(NoValues)),
+        (
+            "the first",
+            "update sync.item set author = 'jonas.k' where entity_id = $1",
+            Some(Answered),
+        ),
+        (
+            "blanked",
+            "update sync.item set author = '' where entity_id = $1",
+            Some(NoValues),
+        ),
+        (
+            "again",
+            "update sync.item set author = 'jonas.k' where entity_id = $1",
+            Some(Answered),
+        ),
+        (
+            "taken off",
+            "update sync.item set author = null where entity_id = $1",
+            Some(NoValues),
+        ),
+        (
+            "and again",
+            "update sync.item set author = 'jonas.k' where entity_id = $1",
+            Some(Answered),
+        ),
+        (
+            "withdrawn",
+            "update knobas.entity set deleted_at = now() where id = $1",
+            Some(NoValues),
+        ),
+        (
+            "back",
+            "update knobas.entity set deleted_at = null where id = $1",
+            Some(Answered),
+        ),
+        (
+            "a kind left out",
+            "update sync.item set kind = 'commit' where entity_id = $1",
+            Some(NoValues),
+        ),
+        (
+            "a kind of its own",
+            "update sync.item set kind = 'incident' where entity_id = $1",
+            Some(Answered),
+        ),
+        (
+            "purged",
+            "delete from sync.item where entity_id = $1",
+            Some(NoValues),
+        ),
+        (
+            "the source withdrawn whole",
+            "update knobas.entity set deleted_at = now()
+              where id like split_part($1, ':', 1) || ':%'",
+            None,
+        ),
+    ];
+    for (step, sql, expected) in steps {
+        sqlx::query(sql).bind(&id).execute(&pool).await.unwrap();
+        for who in ["author:nobody.at.all", "@me"] {
+            let response = s.search(q(&format!("{t} {who} source:{source}"))).await;
+            let response = response.unwrap();
+            assert_eq!(
+                answer_for(&response, &source),
+                expected,
+                "{step}, {who}: {:?}",
+                response.coverage
+            );
+        }
+    }
+}
+
+/// What the rule says of every source, read the plain way: every live row in
+/// scope, grouped. `commit` is left out, as the launcher does.
+async fn read_whole(
+    pool: &sqlx::PgPool,
+    tag: &str,
+    kind: Option<&str>,
+) -> std::collections::BTreeMap<String, FilterAnswer> {
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "select i.source_id, bool_or(coalesce(i.author, '') <> '')
+           from sync.item i
+           join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
+           join knobas.source_config c on c.id = i.source_id and c.enabled
+          where i.source_id like $1 || '-%' and i.kind <> 'commit'
+            and ($2::text is null or i.kind = $2)
+          group by i.source_id",
+    )
+    .bind(tag)
+    .bind(kind)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    rows.into_iter()
+        .map(|(source, named)| {
+            let answer = if named {
+                FilterAnswer::Answered
+            } else {
+                FilterAnswer::NoValues
+            };
+            (source, answer)
+        })
+        .collect()
+}
+
+/// **The looks say what reading everything says**, over sixty sources drawn by
+/// a hash: up to 150 items each of up to four kinds, named, blank or not, and
+/// withdrawn in runs from the newest, so some stop a look short.
+#[tokio::test]
+async fn every_verdict_is_what_reading_the_whole_mirror_says() {
+    let pool = pool().await;
+    let t = token("drawn");
+    // Each source's shape is three bytes of its hash: how many items, how many
+    // of the newest are withdrawn, and which share of them names somebody.
+    sqlx::query(
+        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind, enabled)
+         select $1 || '-' || s, 'teamcity', 'Source ' || s, 'http://x', 'Pat', s % 15 <> 0
+           from generate_series(1, 60) s",
+    )
+    .bind(&t)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let drawn = "from generate_series(1, 60) s
+                cross join lateral (select decode(md5('source' || s), 'hex') as h) d
+                cross join lateral generate_series(1, 1 + get_byte(d.h, 0) % 150) g
+                cross join lateral (select decode(md5('item' || s || '.' || g), 'hex') as i) r
+                cross join lateral (select (array['ticket', 'pr', 'commit', 'build'])
+                                             [1 + get_byte(r.i, 0) % (1 + get_byte(d.h, 1) % 4)] as kind) k";
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "insert into knobas.entity (id, kind, title, deleted_at)
+         select $1 || '-' || s || ':' || g, k.kind, 'Drawn',
+                case when g <= get_byte(d.h, 2) % 160 then timestamptz '2026-12-02 00:00:00+00' end
+           {drawn}"
+    )))
+    .bind(&t)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "insert into sync.item (entity_id, source_id, kind, title, body_text, author,
+                                item_updated_at, synced_at, payload)
+         select $1 || '-' || s || ':' || g, $1 || '-' || s, k.kind, 'Drawn', '',
+                case when get_byte(r.i, 1) % 8 < get_byte(d.h, 3) % 4
+                     then (array['mara.lindqvist', '', 'jonas.k'])[1 + get_byte(r.i, 2) % 3] end,
+                case when g % 11 <> 0
+                     then timestamptz '2026-12-01 00:00:00+00' - make_interval(mins => g) end,
+                timestamptz '2026-12-01 00:00:00+00', '{{}}'::jsonb
+           {drawn}"
+    )))
+    .bind(&t)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let s = searcher(&pool);
+    let mut seen = std::collections::BTreeMap::new();
+    for kind in [None, Some("ticket"), Some("pr"), Some("build")] {
+        let whole = read_whole(&pool, &t, kind).await;
+        for source in (1..=60).map(|n| format!("{t}-{n}")) {
+            let scope = kind.map(|kind| format!("kind:{kind} ")).unwrap_or_default();
+            let raw = format!("{scope}author:nobody.at.all source:{source}");
+            let response = s.search(q(&raw)).await.unwrap();
+            let answer = answer_for(&response, &source);
+            assert_eq!(answer, whole.get(&source).copied(), "{raw}");
+            *seen.entry(format!("{answer:?}")).or_insert(0) += 1;
+        }
+    }
+    // A fixture that drew only one verdict would prove nothing.
+    assert!(
+        seen.len() == 3 && seen.values().all(|n| *n >= 10),
+        "every verdict is drawn: {seen:?}"
+    );
+}
+
 /// An author column that is present and blank is nobody.
 ///
 /// `Vocabulary::load` already drops a blank configured username for this

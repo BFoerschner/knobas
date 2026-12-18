@@ -13,6 +13,7 @@ mod bare_name;
 mod business_key;
 mod cased_identity;
 mod corpus_seam;
+mod coverage_looks;
 mod declaration_change;
 mod everything;
 mod files;
