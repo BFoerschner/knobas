@@ -8,8 +8,11 @@
 
   No spinner. A spinner is the same picture for "downloading 60 MB" and "wedged
   on a port that is already taken", and the difference between those is the
-  only thing worth showing here. A step that counts (an adapter's changed declarations reading the items again,
-  #2980) draws a bar and how far it is under its line, so a wait of minutes is seen to move.
+  only thing worth showing here. A wait known to take a while draws the long wait's bar under its line (#2980, #3004):
+  counted where the backend counts (the pending migrations, an adapter's changed declarations reading the items again),
+  walking where nobody can (a PostgreSQL to unpack, download or set up). A migration is one step however long it runs, so
+  the bar's line names the one it stands at. The heading, the line and the bar keep their room while knobas starts, so
+  none of them moves when another comes or goes.
 
   When the database cannot start, one line under *Retry* offers a newer knobas (ADR-0052, decisions D14): the updater
   needs no database, so a pre-release build whose migration fails can still be replaced. Its room is kept whether or not
@@ -21,7 +24,7 @@
   import { installInputModality } from "../tf/input-modality";
   import type { Updates } from "../tf/update.svelte";
   import { bootLine, bootStep } from "../tf/settings/updates";
-  import TfProgress from "../tf/TfProgress.svelte";
+  import TfProgress, { WAIT_MS } from "../tf/TfProgress.svelte";
 
   onMount(() => installInputModality());
 
@@ -60,10 +63,40 @@
     else await update.download();
   }
 
-  /** The line under the heading, or `null` when there is nothing true to say. */
-  const detail = $derived(db.state === "starting" ? db.detail : null);
-  /** How far a step that counts is (#2980), or `null` for one that does not. */
-  const progress = $derived(db.state === "starting" ? (db.progress ?? null) : null);
+  /** The line under the heading, or `null` when there is nothing true to say: the migrations' own once one is pending. */
+  const detail = $derived(
+    db.state === "starting" ? db.detail : db.state === "migrating" && db.progress ? "bringing the database up to date" : null,
+  );
+  /** How far a step that counts is, or `null` for one that does not. One pending migration is no share of anything. */
+  const progress = $derived(
+    db.state === "starting" || (db.state === "migrating" && (db.progress?.total ?? 0) > 1) ? (db.progress ?? null) : null,
+  );
+  /** A wait known to be long: its bar draws at once. The migrations are mostly short, so theirs waits. */
+  const long = $derived(db.state === "starting" && (db.long === true || db.progress !== undefined));
+  let stood = false;
+  /**
+   * Whether a bar is due. Migrating before any count draws none of its own, however long it takes, since a start with
+   * nothing pending ends there; but the setup's track stands through it.
+   */
+  const barred = $derived.by(() => (stood = long || (db.state === "migrating" && (db.progress !== undefined || stood))));
+  /** When the bar's wait began. It is one wait from the setup into the migrations, so a bar that stands there stays. */
+  const since = $derived(barred ? performance.now() : null);
+
+  const migration = $derived(db.state === "migrating" ? (db.name ?? null) : null);
+  /** The migration that has run long enough to be named beside the count: a first start's hundred go by too quickly to read. */
+  let slow = $state<string | null>(null);
+  $effect(() => {
+    const name = migration;
+    const timer = setTimeout(() => (slow = name), WAIT_MS);
+    return () => clearTimeout(timer);
+  });
+  /** The migrations' line under the bar; `null` leaves the bar its own count. */
+  const reading = $derived.by(() => {
+    if (migration === null) return null;
+    if (progress === null) return `now: ${migration}`;
+    const count = `${progress.done.toLocaleString("en")} of ${progress.total.toLocaleString("en")} changes`;
+    return slow === migration ? `${count} · now: ${migration}` : count;
+  });
 
   /**
    * What *Copy details* copies (ux28): the backend's report of the failed
@@ -98,7 +131,7 @@
 </script>
 
 <div class="boot">
-  <div class="boot-b">
+  <div class="boot-b" class:boot-wait={db.state !== "failed"}>
     {#if db.state === "failed"}
       <h1>knobas cannot start its database</h1>
       {#if db.blocked}
@@ -139,19 +172,14 @@
           <button class="tf-btn" disabled={going && step !== null && !step.startsWith("Not installed")} onclick={() => void press()}>{line.button}</button>
         {/if}
       </div>
-    {:else if db.state === "migrating"}
-      <h1>Bringing the schema up to date</h1>
-      <p>This takes a moment the first time after an update.</p>
     {:else}
       <h1>Starting the local database</h1>
-      {#if detail}
-        <p>{detail}</p>
-      {/if}
-      {#if progress}
-        <div class="boot-prog">
-          <TfProgress done={progress.done} total={progress.total} label={detail ?? "Starting"} long />
-        </div>
-      {/if}
+      <p class="boot-line">{detail ?? ""}</p>
+      <div class="boot-prog">
+        {#if barred}
+          <TfProgress done={progress?.done ?? null} total={progress?.total ?? null} label={detail ?? "Starting"} {reading} {long} {since} />
+        {/if}
+      </div>
     {/if}
   </div>
 </div>
@@ -183,6 +211,20 @@
   .boot-b {
     max-width: 560px;
     padding: 0 24px;
+  }
+
+  /* While knobas starts, the block keeps its size, so the heading stands still whatever comes under it (#3004). */
+  .boot-wait {
+    box-sizing: border-box;
+    width: 608px;
+    max-width: 100%;
+  }
+
+  .boot-wait .boot-line {
+    min-height: calc(var(--t-sm) * var(--fs) * 1.45);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* The page title step. */
@@ -218,9 +260,10 @@
     color: var(--err);
   }
 
-  /* A step that counts: the long wait's bar (`TfProgress`), the line's width, a gap under the line. */
+  /* The long wait's bar (`TfProgress`), a gap under the line: its room, the track and its words, is kept without one. */
   .boot-prog {
     margin-top: 14px;
+    min-height: 28px;
   }
 
   /* The cause is the sentence the reader came for: the body's ink, not the secondary one. */

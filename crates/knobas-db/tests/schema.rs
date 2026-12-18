@@ -2476,3 +2476,124 @@ mod line_endings {
         pool.close().await;
     }
 }
+
+/// What a run reports as it goes (#3004): the boot screen's count. Over
+/// migrations of the test's own, on a database emptied of knobas's record.
+mod reporting {
+    use knobas_db::migrate::{self, Migrating};
+    use sqlx::migrate::{MigrateError, Migration, MigrationType, Migrator};
+
+    fn migration(version: i64, name: &str, kind: MigrationType, sql: &str) -> Migration {
+        Migration::new(
+            version,
+            name.to_owned().into(),
+            kind,
+            sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(sql.to_owned())),
+            false,
+        )
+    }
+
+    /// Run `migrations`, and what the run reported: done, total, the one running.
+    async fn reported(
+        pool: &sqlx::PgPool,
+        migrations: &[Migration],
+    ) -> (Result<(), knobas_db::DbError>, Vec<(usize, usize, String)>) {
+        let migrator = Migrator::with_migrations(migrations.to_vec());
+        let mut seen = Vec::new();
+        let outcome = migrate::run_with_reporting(&migrator, pool, |at: Migrating<'_>| {
+            seen.push((at.done, at.total, at.running.to_owned()));
+        })
+        .await;
+        (outcome, seen)
+    }
+
+    fn at(done: usize, total: usize, running: &str) -> (usize, usize, String) {
+        (done, total, running.to_owned())
+    }
+
+    #[tokio::test]
+    async fn a_run_counts_the_pending_migrations_and_names_each_as_it_begins() {
+        use MigrationType::{ReversibleDown, ReversibleUp, Simple};
+        let connector = knobas_db::test_util::scratch_database("migrate-reports").await;
+        let pool = connector.pool(2).await.unwrap();
+        sqlx::query("drop table public._sqlx_migrations")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut all = vec![
+            migration(1, "the ships", Simple, "create table public.ship ()"),
+            migration(
+                2,
+                "the berths",
+                ReversibleUp,
+                "create table public.berth ()",
+            ),
+            migration(2, "the berths", ReversibleDown, "drop table public.berth"),
+        ];
+
+        let (outcome, seen) = reported(&pool, &all).await;
+        outcome.expect("an empty database takes both");
+        assert_eq!(
+            seen,
+            [at(0, 2, "the ships"), at(1, 2, "the berths")],
+            "a migration back is never run, so it is never counted"
+        );
+
+        let (outcome, seen) = reported(&pool, &all).await;
+        outcome.expect("a second run");
+        assert_eq!(seen, [], "a database with nothing pending reports nothing");
+
+        // Three more, the second of which fails.
+        all.push(migration(
+            3,
+            "the cranes",
+            Simple,
+            "create table public.crane ()",
+        ));
+        let mut broken = all.clone();
+        broken.push(migration(
+            4,
+            "the tides",
+            Simple,
+            "create table public.ship ()",
+        ));
+        broken.push(migration(
+            5,
+            "the pilots",
+            Simple,
+            "create table public.pilot ()",
+        ));
+        let (outcome, seen) = reported(&pool, &broken).await;
+        let error = outcome.expect_err("the fourth cannot run");
+        assert!(
+            matches!(
+                &error,
+                knobas_db::DbError::Migrate(MigrateError::ExecuteMigration(_, 4))
+            ),
+            "the failure is the migrator's own: {error}"
+        );
+        assert_eq!(
+            seen,
+            [at(0, 3, "the cranes"), at(1, 3, "the tides")],
+            "only what is pending counts, and the count stops at the one that failed"
+        );
+
+        // The next start begins again at what is left.
+        all.push(migration(
+            4,
+            "the tides",
+            Simple,
+            "create table public.tide ()",
+        ));
+        all.push(migration(
+            5,
+            "the pilots",
+            Simple,
+            "create table public.pilot ()",
+        ));
+        let (outcome, seen) = reported(&pool, &all).await;
+        outcome.expect("the mended migrations run");
+        assert_eq!(seen, [at(0, 2, "the tides"), at(1, 2, "the pilots")]);
+        pool.close().await;
+    }
+}

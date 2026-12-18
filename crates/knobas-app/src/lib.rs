@@ -1438,7 +1438,17 @@ async fn bring_up_app<R: tauri::Runtime>(
         provision = Some(needs);
         detail
     };
-    set_db_state(handle, DbState::starting(detail));
+    // A PostgreSQL to unpack, download or set up takes a while and nothing
+    // counts it (#3004): the boot screen's track walks from the first frame.
+    let long = provision.is_some() && detail.is_some();
+    set_db_state(
+        handle,
+        DbState::Starting {
+            detail,
+            progress: None,
+            long,
+        },
+    );
 
     let lifecycle = handle.state::<Lifecycle>();
     // How far the start got and every connection it tried, for a failure's
@@ -1472,8 +1482,19 @@ async fn bring_up_app<R: tauri::Runtime>(
         // and the connector, which the handle hands out but does not need.
         lifecycle.hold_server(db);
         let generation = lifecycle.generation();
-        set_db_state(handle, DbState::Migrating);
-        knobas_db::migrate::run(&pool).await?;
+        set_db_state(handle, DbState::migrating());
+        // One state a migration, as it begins (#3004). A start with nothing
+        // pending sends none.
+        knobas_db::migrate::run_reporting(&pool, |at| {
+            set_db_state(
+                handle,
+                DbState::Migrating {
+                    progress: Some(commands::app::StartProgress::of(at.done, at.total)),
+                    name: Some(at.running.to_owned()),
+                },
+            );
+        })
+        .await?;
         // The launcher's reads made ready before the first key (the ux30 end
         // gate, `docs/decisions/2026-11-23-the-launcher-is-ready-before-the-first-key.md`):
         // the analyze autovacuum is owed, which would otherwise drop the
@@ -1567,15 +1588,12 @@ async fn bring_up_app<R: tauri::Runtime>(
         // items are read again a batch at a time, and the screen says why
         // and how far it is. A start with nothing owed draws none of it.
         let rereading = |at: knobas_search::Rereading| {
-            let count = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
             set_db_state(
                 handle,
                 DbState::Starting {
                     detail: Some(REREADING.to_owned()),
-                    progress: Some(commands::app::StartProgress {
-                        done: count(at.done),
-                        total: count(at.total),
-                    }),
+                    progress: Some(commands::app::StartProgress::of(at.done, at.total)),
+                    long: false,
                 },
             );
         };

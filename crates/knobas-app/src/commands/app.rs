@@ -21,7 +21,8 @@ use crate::{AppState, IpcError, Profile};
 /// the check that identifies which state this is.
 ///
 /// - `starting`: coming up.
-/// - `migrating`: up, and running migrations.
+/// - `migrating`: up, and running migrations. Bare until one is about to run
+///   (#3004): a start with nothing pending sends no count.
 /// - `ready`: up, migrated, and answering queries.
 /// - `failed`: it will not come up.
 ///
@@ -43,8 +44,27 @@ pub enum DbState {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         progress: Option<StartProgress>,
+        /// The step is known to take a while and nothing counts it: a first
+        /// start's database setup, a PostgreSQL to unpack or download. The
+        /// boot screen draws the walking track (#3004). Absent otherwise.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        long: bool,
     },
-    Migrating,
+    Migrating {
+        /// The migrations applied of those this start found pending, sent as
+        /// each one begins (#3004). Absent before the first, and for a
+        /// database with nothing pending.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        progress: Option<StartProgress>,
+        /// The migration that runs now, in its file name's words (*the names
+        /// a run changed*): it is one step however long it takes. Absent
+        /// when `progress` is.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        name: Option<String>,
+    },
     Ready,
     Failed {
         /// Why, shown to the user as text.
@@ -74,12 +94,24 @@ pub enum DbState {
     },
 }
 
-/// `done` of `total` items, for the boot screen's bar (`DbState::Starting`).
+/// `done` of `total`, for the boot screen's bar: the items a step of
+/// `DbState::Starting` reads, or the migrations of `DbState::Migrating`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 #[ts(export_to = "app.ts")]
 pub struct StartProgress {
     pub done: u32,
     pub total: u32,
+}
+
+impl StartProgress {
+    /// `done` of `total`, whatever they were counted in. More than a `u32`
+    /// holds reads as its greatest.
+    pub(crate) fn of<N: TryInto<u32>>(done: N, total: N) -> Self {
+        Self {
+            done: done.try_into().unwrap_or(u32::MAX),
+            total: total.try_into().unwrap_or(u32::MAX),
+        }
+    }
 }
 
 impl DbState {
@@ -89,6 +121,16 @@ impl DbState {
         DbState::Starting {
             detail,
             progress: None,
+            long: false,
+        }
+    }
+
+    /// Migrating, before anything is known to be pending.
+    #[must_use]
+    pub fn migrating() -> DbState {
+        DbState::Migrating {
+            progress: None,
+            name: None,
         }
     }
 
@@ -1407,6 +1449,7 @@ mod tests {
                     done: 62_000,
                     total: 148_000
                 }),
+                long: false,
             })
             .unwrap(),
             serde_json::json!({
@@ -1416,8 +1459,39 @@ mod tests {
             })
         );
         assert_eq!(
-            serde_json::to_value(DbState::Migrating).unwrap(),
-            serde_json::json!({ "state": "migrating" })
+            serde_json::to_string(&DbState::migrating()).unwrap(),
+            r#"{"state":"migrating"}"#,
+            "a migrating state with no count has the bytes it had before #3004"
+        );
+        assert_eq!(
+            serde_json::to_string(&DbState::starting(None)).unwrap(),
+            r#"{"state":"starting","detail":null}"#,
+            "and so has a step that is not known to be long"
+        );
+        assert_eq!(
+            serde_json::to_value(DbState::Starting {
+                detail: Some("first run: initialising PostgreSQL".into()),
+                progress: None,
+                long: true,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "state": "starting",
+                "detail": "first run: initialising PostgreSQL",
+                "long": true
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DbState::Migrating {
+                progress: Some(StartProgress { done: 2, total: 7 }),
+                name: Some("the names a run changed".into()),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "state": "migrating",
+                "progress": { "done": 2, "total": 7 },
+                "name": "the names a run changed"
+            })
         );
         assert_eq!(
             serde_json::to_value(DbState::Ready).unwrap(),
