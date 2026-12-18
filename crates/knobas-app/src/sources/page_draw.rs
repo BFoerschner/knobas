@@ -7,9 +7,10 @@
 //! is drawn from the live records of those kinds of its source, newest
 //! first, at most [`PAGE_DRAW_RECORDS`] of each kind (#2823). The rail is
 //! handed the mirror's [`counts`] of those kinds beside them (#2826), and
-//! so is an address that names no item, a list (#3060): one read of the
-//! counts serves every draw that asks for them at the same moment
-//! ([`CountsUnderWay`]).
+//! so is an address that names no item, a list (#3060). One read of the
+//! records and one of the counts serve every draw of the same kinds that
+//! asks at the same moment, as the rail and the list of a page's first
+//! paint do ([`DrawReads`], #3064).
 //! An address that shows an item (#3055) is handed that item, its
 //! [`parent`] and its [`children`] (the kinds its kind names to hand with
 //! it, [`OpensAt::with`](knobas_source::page::OpensAt::with), #2937) first,
@@ -521,23 +522,37 @@ pub(crate) async fn counts(
     Some(counts)
 }
 
-/// The mirror's counts of a source's kinds, as one read of them answers
-/// every draw that asks.
-type CountsRead = futures_util::future::Shared<
-    futures_util::future::BoxFuture<'static, Option<Arc<Vec<RecordCount>>>>,
->;
+/// The newest records of a source's kinds ([`records`]) and when it last
+/// synced ([`synced_at`]), as one read of them answers every draw that asks.
+pub(crate) type Newest = (Arc<Vec<PageRecord>>, Option<DateTime<Utc>>);
 
-/// The reads of the mirror's [`counts`] under way, by source and kinds
-/// (#3060): a draw that asks while one is under way waits for its answer
-/// rather than reading again, so the rail and the list drawn at the same
-/// moment (a page's first paint asks both) read the counts once. Nothing
-/// is kept past the read: a draw after it reads them anew.
+/// The mirror's reads a draw of a source's kinds makes, under way, by
+/// source and kinds (#3060, #3064): a draw that asks while one is under way
+/// waits for its answer rather than reading again. A page's first paint
+/// draws the rail and the list at the same moment, from the same kinds, so
+/// they read the newest records, when the source last synced and the
+/// [`counts`] once. Nothing is kept past the read: a draw after it reads
+/// them anew.
 #[derive(Default)]
-pub(crate) struct CountsUnderWay(
-    std::sync::Mutex<std::collections::HashMap<(String, Vec<String>), CountsRead>>,
-);
+pub(crate) struct DrawReads {
+    newest: UnderWay<Newest>,
+    counts: UnderWay<Option<Arc<Vec<RecordCount>>>>,
+}
 
-impl CountsUnderWay {
+impl DrawReads {
+    /// [`records`] and [`synced_at`] of `kinds` of source `source_id`, from
+    /// the read under way for them where there is one.
+    pub(crate) async fn newest(&self, pool: &PgPool, source_id: &str, kinds: &[String]) -> Newest {
+        let (pool, source, kinds) = (pool.clone(), source_id.to_owned(), kinds.to_vec());
+        self.newest
+            .read(source_id, &kinds.clone(), async move {
+                let (records, synced) =
+                    tokio::join!(records(&pool, &source, &kinds), synced_at(&pool, &source));
+                (Arc::new(records), synced)
+            })
+            .await
+    }
+
     /// [`counts`] of `kinds` of source `source_id`, from the read under way
     /// for them where there is one.
     pub(crate) async fn counts(
@@ -547,39 +562,70 @@ impl CountsUnderWay {
         kinds: &[String],
         paths: &[knobas_source::KindPaths],
     ) -> Option<Arc<Vec<RecordCount>>> {
+        let (pool, source, owned, paths) = (
+            pool.clone(),
+            source_id.to_owned(),
+            kinds.to_vec(),
+            paths.to_vec(),
+        );
+        self.counts
+            .read(source_id, kinds, async move {
+                counts(&pool, &source, &owned, &paths).await.map(Arc::new)
+            })
+            .await
+    }
+}
+
+/// One kind of read under way, by source and kinds: the first asker's read,
+/// which every later asker awaits until it lands.
+struct UnderWay<T: Clone>(
+    std::sync::Mutex<
+        std::collections::HashMap<
+            (String, Vec<String>),
+            futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>,
+        >,
+    >,
+);
+
+impl<T: Clone> Default for UnderWay<T> {
+    fn default() -> Self {
+        Self(std::sync::Mutex::default())
+    }
+}
+
+impl<T: Clone + Send + Sync + 'static> UnderWay<T> {
+    /// The answer of the read of `kinds` of `source_id` under way, else of
+    /// `read`, which then is.
+    async fn read(
+        &self,
+        source_id: &str,
+        kinds: &[String],
+        read: impl std::future::Future<Output = T> + Send + 'static,
+    ) -> T {
         use futures_util::FutureExt as _;
         let key = (source_id.to_owned(), kinds.to_vec());
-        let read = self
-            .under_way()
+        let under = self
+            .reads()
             .entry(key.clone())
-            .or_insert_with(|| {
-                let (pool, source_id, kinds, paths) = (
-                    pool.clone(),
-                    source_id.to_owned(),
-                    kinds.to_vec(),
-                    paths.to_vec(),
-                );
-                async move {
-                    counts(&pool, &source_id, &kinds, &paths)
-                        .await
-                        .map(Arc::new)
-                }
-                .boxed()
-                .shared()
-            })
+            .or_insert_with(|| read.boxed().shared())
             .clone();
-        let answer = read.clone().await;
-        let mut under_way = self.under_way();
-        if under_way.get(&key).is_some_and(|under| under.ptr_eq(&read)) {
-            under_way.remove(&key);
+        let answer = under.clone().await;
+        let mut reads = self.reads();
+        if reads.get(&key).is_some_and(|read| read.ptr_eq(&under)) {
+            reads.remove(&key);
         }
         answer
     }
 
-    fn under_way(
+    fn reads(
         &self,
-    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<(String, Vec<String>), CountsRead>>
-    {
+    ) -> std::sync::MutexGuard<
+        '_,
+        std::collections::HashMap<
+            (String, Vec<String>),
+            futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>,
+        >,
+    > {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -595,7 +641,7 @@ impl CountsUnderWay {
 /// 1.11.0 or earlier draws it. Off the async workers, as [`draw`].
 pub(crate) async fn rail(
     pool: &PgPool,
-    under_way: &CountsUnderWay,
+    reads: &DrawReads,
     source: &Arc<dyn Source>,
     source_id: &str,
     role: &str,
@@ -605,10 +651,9 @@ pub(crate) async fn rail(
         return None;
     }
     let paths = source.descriptor().payload_paths;
-    let (records, synced, counts) = tokio::join!(
-        records(pool, source_id, &kinds),
-        synced_at(pool, source_id),
-        under_way.counts(pool, source_id, &kinds, &paths)
+    let ((records, synced), counts) = tokio::join!(
+        reads.newest(pool, source_id, &kinds),
+        reads.counts(pool, source_id, &kinds, &paths)
     );
     if records.is_empty() && synced.is_none() {
         return None;
@@ -641,7 +686,7 @@ pub(crate) async fn rail(
 /// item draws no pills and reads no counts.
 pub(crate) async fn draw(
     pool: &PgPool,
-    under_way: &CountsUnderWay,
+    reads: &DrawReads,
     source: &Arc<dyn Source>,
     source_id: &str,
     address: &PageAddress,
@@ -653,36 +698,31 @@ pub(crate) async fn draw(
         return None;
     }
     let paths = source.descriptor().payload_paths;
-    let list = shown.is_none();
-    let first: Vec<PageRecord> = match shown {
+    let (records, synced, counts) = match shown {
+        // A list: the records, when the source synced and the counts, each
+        // read once with a rail drawn beside it.
+        None => {
+            let ((records, synced), counts) = tokio::join!(
+                reads.newest(pool, source_id, &kinds),
+                reads.counts(pool, source_id, &kinds, &paths)
+            );
+            (records, synced, counts)
+        }
         Some(shown) => {
             kinds.retain(|kind| *kind != shown.record.kind);
             let parent = parent(pool, source_id, &paths, &shown).await;
-            std::iter::once(shown.record)
+            let (newest, synced) =
+                tokio::join!(records(pool, source_id, &kinds), synced_at(pool, source_id));
+            let mut handed: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let records: Vec<PageRecord> = std::iter::once(shown.record)
                 .chain(parent)
                 .chain(shown.children)
-                .collect()
-        }
-        None => Vec::new(),
-    };
-    let counted = async {
-        if list {
-            under_way.counts(pool, source_id, &kinds, &paths).await
-        } else {
-            None
+                .chain(newest)
+                .filter(|record| handed.insert(record.id.clone()))
+                .collect();
+            (Arc::new(records), synced, None)
         }
     };
-    let (newest, synced, counts) = tokio::join!(
-        records(pool, source_id, &kinds),
-        synced_at(pool, source_id),
-        counted
-    );
-    let mut handed: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let records: Vec<PageRecord> = first
-        .into_iter()
-        .chain(newest)
-        .filter(|record| handed.insert(record.id.clone()))
-        .collect();
     let at = synced.or(if records.is_empty() { None } else { changed })?;
     let (source, address) = (Arc::clone(source), address.clone());
     let view = tokio::task::spawn_blocking(move || match counts {

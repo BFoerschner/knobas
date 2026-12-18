@@ -830,3 +830,71 @@ async fn the_rail_and_a_list_drawn_at_once_read_the_counts_once() {
     let drawn: Vec<u64> = pills(&list.view)[..3].iter().map(|(_, n)| *n).collect();
     assert_eq!(drawn, rail_counts(&rail.rows[0].counts));
 }
+
+impl Yard {
+    /// Take a table from the readers with `lock`, in a transaction on a
+    /// connection of its own, held until it is rolled back.
+    async fn table_taken(&self, lock: &'static str) -> sqlx::PgConnection {
+        let mut taken = self.own_connection().await;
+        sqlx::query("begin").execute(&mut taken).await.unwrap();
+        sqlx::query(lock)
+            .execute(&mut taken)
+            .await
+            .unwrap();
+        taken
+    }
+
+    /// How many sessions wait for table `table`, asked on `on`.
+    async fn waiting_on(on: &mut sqlx::PgConnection, table: &str) -> i64 {
+        sqlx::query_scalar(
+            "select count(distinct pid) from pg_locks where not granted and relation = $1::regclass",
+        )
+        .bind(table)
+        .fetch_one(on)
+        .await
+        .unwrap()
+    }
+}
+
+/// The rail and a list drawn at the same moment read the mirror's records
+/// and when the source last synced once (#3064): a page's first paint asks
+/// both, of the same kinds. While the runs table is taken, one session
+/// waits for it, not two, and both draws land once it is free, each drawn
+/// from the same records.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rail_and_a_list_drawn_at_once_read_the_records_once() {
+    let yard = Arc::new(Yard::synced("handed-records-once").await);
+    let mut taken = yard
+        .table_taken("lock table knobas.sync_run in access exclusive mode")
+        .await;
+    let rail = tokio::spawn({
+        let yard = Arc::clone(&yard);
+        async move { yard.rail().await }
+    });
+    let list = tokio::spawn({
+        let yard = Arc::clone(&yard);
+        async move { yard.first(&PageAddress::new(PAGE, "")).await }
+    });
+    let mut watch = yard.own_connection().await;
+    let started = std::time::Instant::now();
+    while Yard::waiting_on(&mut watch, "knobas.sync_run").await == 0 {
+        assert!(started.elapsed().as_secs() < 20, "nothing reads the runs");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // Both draws have had their time to ask.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        Yard::waiting_on(&mut watch, "knobas.sync_run").await,
+        1,
+        "one read of when the source last synced"
+    );
+    sqlx::query("rollback").execute(&mut taken).await.unwrap();
+    let (rail, list) = (rail.await.unwrap(), list.await.unwrap());
+    assert!(list.drawn, "the mirror's draw");
+    assert_eq!(
+        of_kind(&yard.handed(&list.view).await, "lane"),
+        yard.live_of("lane").await
+    );
+    let drawn: Vec<u64> = pills(&list.view)[..3].iter().map(|(_, n)| *n).collect();
+    assert_eq!(drawn, rail_counts(&rail.rows[0].counts));
+}

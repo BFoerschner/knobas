@@ -2146,7 +2146,7 @@ pub async fn page_rail_drawn(
     let lent = live
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
-    Ok(super::page_draw::rail(pool, live.counts_under_way(), &lent.source, source_id, page).await)
+    Ok(super::page_draw::rail(pool, live.draw_reads(), &lent.source, source_id, page).await)
 }
 
 /// What the page draws of `address` on source `source_id` before the
@@ -2231,7 +2231,7 @@ pub async fn page_held(
     let drawn = if overtaken {
         super::page_draw::draw(
             pool,
-            live.counts_under_way(),
+            live.draw_reads(),
             &lent.source,
             source_id,
             &address,
