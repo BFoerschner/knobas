@@ -5509,6 +5509,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Transfer".into(),
@@ -5520,6 +5521,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Lane".into(),
@@ -5528,6 +5530,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Container".into(),
@@ -5536,6 +5539,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Step".into(),
@@ -5547,6 +5551,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Moves".into(),
@@ -5555,6 +5560,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Started".into(),
@@ -5563,6 +5569,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Took".into(),
@@ -5571,6 +5578,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Manifest".into(),
@@ -5579,6 +5587,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Called".into(),
@@ -5587,6 +5596,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                     TableColumn {
                         label: "Ran".into(),
@@ -5595,6 +5605,7 @@ mod tests {
                         grain: None,
                         searched: false,
                         since: None,
+                        align: None,
                     },
                 ],
                 rows: vec![TableRow {
