@@ -9,7 +9,8 @@
 //! could not have declared them (`source::descriptor` drops `web_sign_in`
 //! the same way). 1.8.0's descriptor constants (#2654: a kind's editor name
 //! and the source's search aliases) are dropped here too, and a kind's
-//! `searchable` from a component built before 1.20.0 (#3050). A later
+//! `searchable` from a component built before 1.20.0 (#3050), and a kind's
+//! `leaves_with_parent` from one built before 1.21.0 (#2855). A later
 //! declared path or descriptor key joins [`trim`].
 
 use knobas_source::SourceDescriptor;
@@ -24,9 +25,22 @@ pub(crate) const SEARCHABLE_FROM: Version = Version {
     patch: 0,
 };
 
+/// The interface version a kind may say its items leave with their parent
+/// from (#2855): an older component's items stay, whatever its JSON says.
+pub(crate) const LEAVES_WITH_PARENT_FROM: Version = Version {
+    major: 1,
+    minor: 21,
+    patch: 0,
+};
+
 /// Drop from `descriptor` each declared path a component built against
 /// `version` could not have declared.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
+    if version.before(LEAVES_WITH_PARENT_FROM) {
+        for paths in &mut descriptor.payload_paths {
+            paths.leaves_with_parent = false;
+        }
+    }
     if version.before(SEARCHABLE_FROM) {
         for kind in &mut descriptor.entity_kinds {
             kind.searchable = true;
@@ -99,6 +113,28 @@ mod tests {
         }];
         descriptor.search_aliases = vec!["berth".into()];
         descriptor
+    }
+
+    /// A 1.20.0 component's items stay when their parent leaves, whatever
+    /// its descriptor says; a 1.21.0 component's leave with it (#2855).
+    #[test]
+    fn a_component_before_1_21_declares_no_kind_that_leaves_with_its_parent() {
+        for (minor, kept) in [(20, false), (21, true)] {
+            let mut descriptor = declaring();
+            descriptor.payload_paths[0].leaves_with_parent = true;
+            trim(
+                Version {
+                    major: 1,
+                    minor,
+                    patch: 0,
+                },
+                &mut descriptor,
+            );
+            assert_eq!(
+                descriptor.payload_paths[0].leaves_with_parent, kept,
+                "1.{minor}.0"
+            );
+        }
     }
 
     /// A 1.7.0 component's thread, mentions, parent key, links, address,

@@ -49,7 +49,9 @@
 /// component, and the items handed beside a kind's items by a key its
 /// payload builds, `opens_at.beside` (#3066), which the host drops for an
 /// older component, inside the descriptor's JSON.
-/// 1.21.0 adds no file and no function. Each
+/// 1.21.0 adds no file and no function, only a kind's `leaves_with_parent`
+/// inside the descriptor's JSON (#2855), which the host drops for an older
+/// component. Each
 /// declares the family's interfaces and two worlds, `<family>-imports`, which
 /// `hosted` includes, and `<family>-exports`, which `adapter` includes, so a
 /// function joins its family by an edit to that family's file alone. When the

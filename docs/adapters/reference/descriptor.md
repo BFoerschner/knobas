@@ -451,6 +451,24 @@ knobas enforces it, since your adapter has no view of the mirror: after each run
 
 `expiry::check` holds it at install (the *expiry* rule) and in the battery, clause 30: a declared kind, a finished path, at least one resting state, each a value of the kind's own state map and none twice, and a group, where declared, with a label of at most 32 characters and a path. The first sync checks the paths on real records, as for a role's: a finished instant no resting record resolves, or a group no record resolves, turns expiry off for the kind and the source's health line names the path; the battery refuses the same on its corpus. A component built against 1.8.0 or earlier has `expiry` dropped.
 
+#### A kind whose items leave with their parent
+
+Read since 1.21.0 (#2855, [ADR-0068](../../adr/0068-a-kind-may-declare-that-its-items-expire.md#an-item-may-leave-with-its-parent)). Items with no life of their own, such as the messages kept of a process, leave the mirror when their parent does. The kind's `KindPaths` says `leaves_with_parent` beside its `parent`:
+
+```json
+{"kind": "slip",
+ "parent": [{"kind": "transfer", "at": ["transfer"], "names": [["key"]], "key": [["key"]]}],
+ "leaves_with_parent": true}
+```
+
+After each run of the source, knobas expires every live item of the kind whose parent has expired or is tombstoned, in that run or an earlier one. The parent is the item whose key stands at the first `key` path that reads. The item leaves as an expired one does (above), whatever its own state, and the kind needs no `expiry`. A kind that declares both leaves at whichever comes first.
+
+- An item the reader linked or put in a job stays. A linked parent does not expire, so its items stay with it.
+- An item whose parent key names nothing in the mirror stays.
+- A parent that is live again brings nothing back. An item under it is live again when you hand it again.
+
+`expiry::check_leaves_with_parent` holds it at install (the *leaves with parent* rule) and in the battery, clause 56: a declared kind, with a `parent` that has an `at` and a `key`. A component built against 1.20.0 or earlier has `leaves_with_parent` dropped.
+
 #### Where a kind's items open
 
 Read since 1.9.0 (spec #2719, #2740). An item has one place. A kind whose items your page draws may say that they open there, at an address built from the item's key, rather than on their detail. Its `KindPaths` carries `opens_at`:

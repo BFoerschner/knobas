@@ -160,6 +160,9 @@
 //!   From the 1.16.0 build, **`"traces": true`** keeps each ended
 //!   transfer's trace as an item of its own under it ([`traces`], #2937),
 //!   which a read and a draw of the transfer's address are handed.
+//!   From the 1.21.0 build, **`"slips": true`** hands each ended transfer's
+//!   slip, an item under it that leaves the mirror with it ([`slips`],
+//!   #2855).
 //!   **`"draw_handed": true`** adds a section `handed` to every page drawn
 //!   from the mirror, a text of the ids of the records the draw was handed,
 //!   one a line, in their order (#3054): what a test reads the draw's
@@ -274,6 +277,8 @@ mod monitors;
 mod pictures;
 #[cfg(since_1_16)]
 mod recovery;
+#[cfg(since_1_21)]
+mod slips;
 #[cfg(since_1_5)]
 mod tickets;
 #[cfg(since_1_16)]
@@ -474,6 +479,10 @@ pub struct Fixture {
     /// build on.
     #[cfg_attr(not(since_1_16), allow(dead_code))]
     traces: bool,
+    /// Whether a run hands each ended transfer's slip, when the config says
+    /// `"slips": true` (#2855, [`slips`]), from the 1.21.0 build on.
+    #[cfg_attr(not(since_1_21), allow(dead_code))]
+    slips: bool,
     /// How many fields a lane's *Settings* form holds when the config's
     /// `"form_fields"` asks for more than its own (#2878); 0 for its own.
     #[cfg_attr(not(since_1_15), allow(dead_code))]
@@ -641,6 +650,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "monitor",
                 "lanes",
                 "traces",
+                "slips",
                 "form_fields",
                 "form_message_lines",
                 "breaks_view",
@@ -1023,6 +1033,12 @@ impl Fixture {
                 let kept = traces::kept_items(&self.id, &walk, now);
                 walk.extend(kept);
             }
+            // The slip of each ended transfer it hands (#2855).
+            #[cfg(since_1_21)]
+            if self.slips {
+                let slips = slips::items(&self.id, &walk);
+                walk.extend(slips);
+            }
             // What it kept of each failed transfer's message it no longer
             // has (#2843).
             #[cfg(since_1_13)]
@@ -1202,6 +1218,10 @@ impl Adapter for Fixture {
                 .unwrap_or(false),
             traces: config
                 .get("traces")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            slips: config
+                .get("slips")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
             mirror_fetch: config
@@ -1384,6 +1404,19 @@ impl Adapter for Fixture {
             entity_kinds.push(traces::kind());
             payload_paths.push(traces::payload_paths());
         }
+        // A transfer's slip, which leaves with it (#2855), and the page
+        // drawn from the slips too.
+        #[cfg(since_1_21)]
+        {
+            entity_kinds.push(slips::kind());
+            payload_paths.push(slips::payload_paths());
+            roles[0] = roles[0].clone().with_page_draws(&[
+                lanes::TRANSFER,
+                channels::CHANNEL,
+                lanes::LANE,
+                slips::SLIP,
+            ]);
+        }
         let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
             adapter_kind: KIND.into(),
@@ -1519,6 +1552,7 @@ impl Adapter for Fixture {
             properties["monitor"] = serde_json::json!({ "type": "boolean" });
             properties["lanes"] = serde_json::json!({ "type": "boolean" });
             properties["traces"] = serde_json::json!({ "type": "boolean" });
+            properties["slips"] = serde_json::json!({ "type": "boolean" });
             properties["now"] = serde_json::json!({ "type": "string", "format": "date-time" });
             // The harbours the source syncs (#2686), the key the board
             // declares as naming its projects.
