@@ -215,38 +215,47 @@ pub(crate) fn server_log(trace: &[Entry], path: &str) -> Option<Value> {
 }
 
 /// The other transfers of `t`'s lane the yard holds, as a table (`id`
-/// `lane`), one line each: when it started, its state, and its flow and
-/// key; each opens its own *Trace*, so `J` and `K` walk them there.
+/// `lane`), one line each: when it started, its state, its flow and key,
+/// and from the 1.21.0 build on the step it stands at, at the row's end
+/// (#3014); each opens its own *Trace*, so `J` and `K` walk them there.
 fn same_lane(t: &Held, yard: &[Held]) -> Value {
     let rows: Vec<Value> = yard
         .iter()
         .filter(|other| other.lane_key == t.lane_key && other.key != t.key)
         .map(|other| {
+            let mut cells = vec![
+                json!({ "type": "instant", "at": crate::lanes::spelled(other.started) }),
+                json!({ "type": "state", "word": other.state, "tone": crate::family::pages::tone(other.state) }),
+                // No address of its own: a press is the row's, so `J` and `K` walk the lane.
+                json!({ "type": "chip", "context": other.flow, "name": other.key }),
+            ];
+            if cfg!(since_1_21) {
+                cells.push(json!({ "type": "text", "text": other.step_name }));
+            }
             json!({
                 "key": other.key,
                 "path": format!("transfer/{}", other.key),
                 "state": { "tab": [crate::family::pages::TRACE_TAB] },
-                "cells": [
-                    { "type": "instant", "at": crate::lanes::spelled(other.started) },
-                    { "type": "state", "word": other.state, "tone": crate::family::pages::tone(other.state) },
-                    // No address of its own: a press is the row's, so `J` and `K` walk the lane.
-                    { "type": "chip", "context": other.flow, "name": other.key },
-                ],
+                "cells": cells,
             })
         })
         .collect();
     let count = rows.len();
+    let mut columns = vec![
+        json!({ "label": "", "kind": "instant", "grain": "second", "width": { "type": "pixels", "px": 72 } }),
+        json!({ "label": "", "kind": "state", "width": { "type": "pixels", "px": 26 } }),
+        json!({ "label": "", "kind": "chip", "width": null }),
+    ];
+    if cfg!(since_1_21) {
+        columns.push(json!({ "label": "", "kind": "text", "align": "end", "width": { "type": "pixels", "px": 72 } }));
+    }
     json!({
         "type": "panel", "heading": format!("With the same lane, {}", t.lane),
         "sub": format!("{count} {}", if count == 1 { "transfer" } else { "transfers" }),
         "foot": format!("The other transfers of the {} the yard holds.", t.lane),
         "block": {
             "type": "table", "id": "lane",
-            "columns": [
-                { "label": "", "kind": "instant", "grain": "second", "width": { "type": "pixels", "px": 72 } },
-                { "label": "", "kind": "state", "width": { "type": "pixels", "px": 26 } },
-                { "label": "", "kind": "chip", "width": null },
-            ],
+            "columns": columns,
             "rows": rows,
             "empty": "No other transfer of the lane is in the yard.",
             "no_match": null,

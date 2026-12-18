@@ -5,6 +5,7 @@
  * leaves the glyph shape and colour untouched.
  *
  * Its lengths and its instants since a start say hundredths of a second, and a length that runs whole seconds (#2992).
+ * Its times are said in the zone the view names (#3002), and a text column stands at the right where it says so (#3014).
  */
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -41,7 +42,7 @@ const STATE_COLUMNS: TableColumn[] = [
   { label: "Process", kind: "text", width: { type: "fraction", fr: 1 } },
 ];
 
-function draw(rows: TableRow[], columns = STATE_COLUMNS) {
+function draw(rows: TableRow[], columns = STATE_COLUMNS, host = HOST) {
   const block: ViewBlock = {
     type: "table",
     columns,
@@ -50,7 +51,7 @@ function draw(rows: TableRow[], columns = STATE_COLUMNS) {
     no_match: null,
   };
   if (drawn !== null) unmount(drawn);
-  drawn = mount(TfBlocks, { target, props: { blocks: [block], host: HOST } });
+  drawn = mount(TfBlocks, { target, props: { blocks: [block], host } });
   flushSync();
 }
 
@@ -168,4 +169,36 @@ test("a length and an instant since a start say hundredths, and a length that st
     ["+14.64 s", "0 s"],
     ["+1 min 12 s", "2 s"],
   ]);
+});
+
+test("a table's times and a span's words are said in the zone the view names, each grain, the reader's clock beside it (#3002)", () => {
+  const columns: TableColumn[] = [
+    { label: "At", kind: "instant", width: null },
+    { label: "Logged", kind: "instant", width: null, grain: "second" },
+    { label: "Ran", kind: "span", width: null },
+  ];
+  // 13:15 on 16 December in Berlin (`test-clock.ts`), 01:15 on the 17th in Auckland: 11:45Z is 00:45 there, 10:45Z yesterday.
+  const row = (key: string, at: string, to: string | null): TableRow => ({ key, path: null, cells: [{ type: "instant", at }, { type: "instant", at }, { type: "span", from: at, to }], actions: [] });
+  draw([row("a", "2026-12-16T11:45:10Z", "2026-12-16T11:50:00Z"), row("b", "2026-12-16T10:45:10Z", null)], columns, { ...HOST, zone: () => "Pacific/Auckland" });
+  const said = [...target.querySelectorAll(".tf-vt-body > [role=row]")].map((one) => [...one.querySelectorAll("time")].map((time) => [time.textContent, time.title]));
+  expect(said).toEqual([
+    [["00:45", "today 00:45 Pacific/Auckland · today 12:45 here"], ["00:45:10", "today 00:45:10 Pacific/Auckland · today 12:45:10 here"]],
+    [["yesterday 23:45", "yesterday 23:45 Pacific/Auckland · today 11:45 here"], ["yesterday 23:45:10", "yesterday 23:45:10 Pacific/Auckland · today 11:45:10 here"]],
+  ]);
+  expect([...target.querySelectorAll(".tf-vt-span title")].map((one) => one.textContent)).toEqual([
+    "00:45 to 00:50 Pacific/Auckland · 12:45 to 12:50 here",
+    "yesterday 23:45 Pacific/Auckland · 11:45 here, to now, running",
+  ]);
+});
+
+test("a text and a mono column stand at the right where they say so, header and cells, and at the left where not (#3014)", () => {
+  const columns: TableColumn[] = [
+    { label: "Flow", kind: "text", width: null },
+    { label: "Step", kind: "text", width: null, align: "end" },
+    { label: "Id", kind: "mono", width: null, align: "end" },
+  ];
+  draw([{ key: "a", path: null, cells: ["Load", "Lash", "c4"].map((text, n) => ({ type: n === 2 ? ("mono" as const) : ("text" as const), text })), actions: [] }], columns);
+  const right = (selector: string) => [...target.querySelectorAll(selector)].map((cell) => cell.classList.contains("tf-vt-right"));
+  expect(right("[role=columnheader]")).toEqual([false, true, true]);
+  expect(right("[role=gridcell]")).toEqual([false, true, true]);
 });

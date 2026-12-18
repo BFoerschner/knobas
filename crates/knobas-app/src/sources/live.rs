@@ -2171,6 +2171,7 @@ mod tests {
     #[test]
     fn a_held_view_reads_back_plain_or_with_the_standing_said() {
         let view = SourceView {
+            zone: None,
             sections: Vec::new(),
             actions: Vec::new(),
         };

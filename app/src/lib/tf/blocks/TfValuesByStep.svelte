@@ -21,6 +21,7 @@
   A block over part of a longer whole says which entries it covers.
 -->
 <script lang="ts">
+  import type { ViewZone } from "../../time/zone";
   import { untrack } from "svelte";
   import type { PageLink } from "../../ipc/entity";
   import type { ValuesView } from "../../ipc/sources";
@@ -49,6 +50,7 @@
     loose = null,
     hrefOf,
     hrefAt,
+    zone = null,
   }: {
     block: ValuesBlock;
     /** The address's view state, where the block's `pick` holds the open step (#2942); `null` on a detail, which has none. */
@@ -65,6 +67,8 @@
     hrefOf: (opens: PageLink) => string | null;
     /** The address with a column's view state in place of its own; `null` on a detail, which has no view state. */
     hrefAt: ((state: Record<string, string[]>) => string) | null;
+    /** The zone the view says its times in (#3002), `null` for the reader's clock. */
+    zone?: ViewZone;
   } = $props();
 
   /** The switches of *Step by step*'s toolbar (#2944) and of *Changes*' (#2948): the page's, or this block's own on a detail. */
@@ -133,7 +137,7 @@
 
 <div class="tf-vbs">
   {#if fixed === STEP_BY_STEP}
-    <TfStepByStep block={nested} {place} {keys} {item} {hrefOf} {switches} {onvalue} />
+    <TfStepByStep block={nested} {place} {keys} {item} {hrefOf} {switches} {onvalue} {zone} />
   {:else if fixed === LIVES && (rows.length > 0 || (nested.unset ?? []).length > 0)}
     <!-- Each name's life (#2972); a name opens the value dialog, as in the other views. -->
     {#if block.window !== undefined}<div class="tf-vbs-bar"><TfWindowPart part={block.window} earlier={block.earlier} later={block.later} {hrefAt} /></div>{/if}
@@ -168,12 +172,12 @@
           <TfValuesAtStep columns={block.columns} {before} {rows} {changes} {at} {stands} onpick={(n) => (picked = block.columns[n]?.last ?? -1)} {onvalue} {hrefOf} {hrefAt} />
         {:else}
           <!-- The page's keys only where the block fixes *Changes*: elsewhere J and K stay with the items (story 75, #2943; ruled on spec #2939's early review, S3). -->
-          <TfChanges block={nested} {changes} {place} keys={fixed === CHANGES ? keys : null} {item} {switches} bind:filter {onvalue} {hrefOf} />
+          <TfChanges block={nested} {changes} {place} keys={fixed === CHANGES ? keys : null} {item} {switches} bind:filter {onvalue} {hrefOf} {zone} />
         {/if}
       </div>
     </div>
   {/if}
   {#if dialog !== null}
-    {#key dialog}<TfValueDialog block={nested} ask={dialog} {item} {loose} {hrefOf} onclose={closeDialog} />{/key}
+    {#key dialog}<TfValueDialog block={nested} ask={dialog} {item} {loose} {hrefOf} {zone} onclose={closeDialog} />{/key}
   {/if}
 </div>

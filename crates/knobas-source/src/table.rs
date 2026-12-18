@@ -441,6 +441,48 @@ pub struct TableColumn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub since: Option<String>,
+    /// Where the column's header and cells stand (#3014,
+    /// `knobas:adapter@1.21.0` and later): [`ALIGN_END`] sets them at its
+    /// right edge, as a log says each entry's step at the row's end. A text
+    /// too long is still cut at its end. Only on a `text` or a `mono`
+    /// column, and only that word (battery clause 48); a column of figures
+    /// stands at the right by itself. `None`, the default, sets them at the
+    /// left. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub align: Option<String>,
+}
+
+/// The one [`TableColumn::align`] there is (#3014): a `text` or a `mono`
+/// column whose header and cells stand at its right edge.
+pub const ALIGN_END: &str = "end";
+
+/// Whether `column`'s `align` is one there is, on a column that holds text
+/// (#3014, battery clause 48).
+///
+/// # Errors
+///
+/// An align other than [`ALIGN_END`], or one on a column of another kind,
+/// in words.
+pub fn check_align(column: &TableColumn) -> Result<(), String> {
+    let Some(align) = &column.align else {
+        return Ok(());
+    };
+    if !matches!(column.kind, ColumnKind::Text | ColumnKind::Mono) {
+        return Err(format!(
+            "column {:?} has an `align` and is no `text` or `mono` column: only text is set at the \
+             right, and a column of figures stands there by itself",
+            column.label
+        ));
+    }
+    if align != ALIGN_END {
+        return Err(format!(
+            "column {:?} has align {align:?}: the one align there is is \"{ALIGN_END}\", or leave it \
+             out to stand at the left",
+            column.label
+        ));
+    }
+    Ok(())
 }
 
 /// The one [`TableColumn::grain`] there is (#2976): an `instant` column

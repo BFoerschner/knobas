@@ -80,7 +80,7 @@
   /** The most steps drawn as a mark each; past it a run of steps is one bar that fills. */
   export const MAX_STEP_MARKS = 10;
 
-  /** Whether a column of `kind` aligns right: figures, read down a column by their last digit. */
+  /** Whether a column of `kind` aligns right by itself: figures, read down a column by their last digit. A text column does where its `align` says so (#3014). */
   export const alignsRight = (kind: ColumnKind) => kind === "number" || kind === "instant" || kind === "duration" || kind === "size" || kind === "length";
 
   /** The most chips of a chips cell drawn (#2972); the rest are said `+n`, and every chip is named in the cell's title. */
@@ -124,8 +124,9 @@
   import { Picks, picking } from "./picks.svelte";
   import { bulkOffers, leftWords, offerDisabled, offerLabel, type BulkOffer } from "./bulk";
   import { chipHref } from "./chip-href";
-  import { lengthWords, sinceWords } from "./step-by-step";
-  import { entryClock } from "./timeline";
+  import { sinceWords } from "./step-by-step";
+  import { entryClock, entryTitle } from "./timeline";
+  import { bothClocks, type ViewZone } from "../../time/zone";
   import TfChip from "./TfChip.svelte";
   import { isPlain, plainValue } from "./TfPlainValue.svelte";
   import { spanBar, spanScale, type SpanScale } from "./span";
@@ -136,6 +137,8 @@
   let { block, host }: { block: Extract<ViewBlock, { type: "table" }>; host: BlockHost } = $props();
 
   const columns = $derived(block.columns.slice(0, MAX_COLUMNS));
+  /** The zone the view says its times in (#3002), `null` for the reader's clock: its rows read by a later read too. */
+  const zone = $derived(host.zone?.() ?? null);
   /** Which table of the view this is (#2773): what its page's reads of its rows name. */
   const table = $derived(block.id ?? "");
   /** Whether the table reads its rows past the mirror (#2747): it says so, and stands on a page that reads them. */
@@ -318,11 +321,12 @@
     return scales;
   });
 
-  /** A span's words, read on hover: when it ran, or that it runs, and in how many passes. */
+  /** A span's words, read on hover: when it ran, or that it runs, on both clocks where the view names a zone (#3002), and in how many passes. */
   function spanWords(span: Extract<ViewValue, { type: "span" }>): string {
-    const end = span.to === null ? "now, running" : clockLabel(span.to, new Date(), true);
+    const ran = (of: ViewZone) => [span.from, ...(span.to === null ? [] : [span.to])].map((at) => clockLabel(at, new Date(), true, of)).join(" to ");
+    const when = zone === null ? ran(null) : bothClocks(ran(zone), zone, ran(null));
     const passes = (span.pieces ?? []).length;
-    return `${clockLabel(span.from, new Date(), true)} to ${end}${passes > 0 ? `, ${thousands(passes)} ${passes === 1 ? "pass" : "passes"}` : ""}`;
+    return `${when}${span.to !== null ? "" : zone === null ? " to now, running" : ", to now, running"}${passes > 0 ? `, ${thousands(passes)} ${passes === 1 ? "pass" : "passes"}` : ""}`;
   }
 
   /** One height for every row: two lines where a column holds a key and its second line, or pairs (#2974). */
@@ -614,14 +618,7 @@
     <!-- Said from its column's start (#2972), as *Step by step* says a *Began*: `+40 ms`, the clock time in its title. -->
     {@const since = columns[c]?.since ?? value.at}
     {@const clock = entryClock(value.at)}
-    <time datetime={value.at} title="{clock.clock}{clock.ms}">{sinceWords(Date.parse(value.at), { from: Date.parse(since) })}</time>
-  {:else if value.type === "length"}
-    <!-- To the millisecond, in *Step by step*'s words (#2972); one still running counts on from its start. -->
-    {#if value.since !== undefined}
-      <span class="tf-vt-running">{lengthWords(Math.max(value.ms, runClock.now - Date.parse(value.since)), true)}</span>
-    {:else}
-      {lengthWords(value.ms)}
-    {/if}
+    <time datetime={value.at} title={entryTitle(value.at, zone) ?? `${clock.clock}${clock.ms}`}>{sinceWords(Date.parse(value.at), { from: Date.parse(since) })}</time>
   {:else if value.type === "chips"}
     <!-- Several chips (#2972): the first three, then how many more, every chip named in the cell's title. -->
     {@const more = value.chips.length - CHIPS_DRAWN}
@@ -641,7 +638,7 @@
     </span>
   {:else if isPlain(value)}
     <!-- A state, a figure, a time, a length or a size, said as a call tree's row says it too (#2982). -->
-    {@render plainValue(value, columns[c]?.grain ?? null, maxPx(columns[c]?.width))}
+    {@render plainValue(value, columns[c]?.grain ?? null, maxPx(columns[c]?.width), zone)}
   {:else if value.type === "chip"}
     {@const href = chipHref(value, host.hrefOfPath)}
     <TfChip
@@ -727,7 +724,7 @@
     {/if}
     {#each columns as column, c (c)}
       <!-- A row in the error's or the warning's tone says its word before its first words (#2972), as *Step by step*'s line does. -->
-      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} class:tf-vt-lead={c === leadColumn} class:tf-vt-strong={c === strongColumn} role="gridcell"
+      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind) || column.align === "end"} class:tf-vt-lead={c === leadColumn} class:tf-vt-strong={c === strongColumn} role="gridcell"
         >{#if c === leadColumn && (row.tone === "err" || row.tone === "warn")}<span class="tf-sr">{row.tone === "err" ? "Error: " : "Warning: "}</span>{/if}{@render cell(row.cells[c], row, c, marked)}</div
       >
     {/each}
@@ -793,7 +790,7 @@
         </div>
       {/if}
       {#each columns as column, c (c)}
-        <div class="tf-vt-cell" class:tf-vt-right={alignsRight(column.kind)} role="columnheader">{column.label}</div>
+        <div class="tf-vt-cell" class:tf-vt-right={alignsRight(column.kind) || column.align === "end"} role="columnheader">{column.label}</div>
       {/each}
       {#if linking}<div class="tf-vt-cell" role="columnheader"><span class="tf-sr">Links</span></div>{/if}
       {#if acting}<div class="tf-vt-cell" role="columnheader"><span class="tf-sr">Actions</span></div>{/if}
