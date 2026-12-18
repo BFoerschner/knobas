@@ -1,7 +1,7 @@
 // `?fake-real=<port>&fake-real-lanes=<n>` (#3048): the calls to the windowless backend spread over n ports, so headless
 // Chrome's six connections a port do not hold a page's call behind reads the stand-in holds.
 import { afterEach, expect, it, vi } from "vitest";
-import { realBackend } from "./fake-tauri";
+import { pickableValues, realBackend } from "./fake-tauri";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -25,4 +25,14 @@ it("sends every call to the one port without lanes", async () => {
   await backend.sync_status!({});
   await backend.page_view!({});
   expect(ports(fetch)).toEqual(["5431", "5431"]);
+});
+
+it("leaves the reader to pick a values by step block's view (`?fake-page-views`), over the real backend too", async () => {
+  const block = { type: "values_by_step", view: "step_by_step", pick: "step", columns: [], writes: [] };
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: { sections: [{ blocks: [block] }] } }))));
+  const backend = pickableValues(realBackend(5431, {}));
+  const left = { sections: [{ blocks: [{ type: "values_by_step", columns: [], writes: [] }] }] };
+  expect(await backend.page_view!({})).toEqual(left);
+  expect(await backend.page_held!({})).toEqual(left);
+  expect(await backend.page_rail!({}), "only a page's view is changed").toEqual({ sections: [{ blocks: [block] }] });
 });

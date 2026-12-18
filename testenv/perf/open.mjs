@@ -40,6 +40,7 @@ import { attach, failedLine, isStalled, launch, runCase, sizeFrom, tracer, unles
 import * as bigFolders from "./big-folders.mjs";
 import * as bigCompare from "./big-compare.mjs";
 import * as extremes from "./extremes.mjs";
+import { longTransfer, pickValuesView } from "./long-transfer.mjs";
 import { looseDrawn } from "./loose-drawn.mjs";
 import { judge } from "./open-check.mjs";
 
@@ -95,13 +96,18 @@ const PAGE = "wasm-fixture.survey-desk";
 const YARD = `#/${PAGE}/perf-yard`;
 /** A loose file drawn in a file list's viewer. */
 const MESSAGE_DRAWN = looseDrawn(shown);
+/** The yard's transfer of 527 trace entries (#2868). */
+const LONG = `${YARD}/transfer/${longTransfer()}`;
+/** Its *Variables* tab pressed on its *Overview*: in the view `view`, picked on the page before, or as the fixture fixes it. */
+const variables = (name, view, useful) => ({ name, rounds: ["first", "return"], start: LONG, ...(view === null ? {} : { view, params: "fake-page-views" }), press: `${shown} .tf-tabs a[href*="tab=variables"]`, hash: `${YARD}/`, useful: `${shown} ${useful}`, min: 1, back: `${shown} .tf-tabs a:first-child` });
 
 /**
  * The places. `start`: the address the app is opened at for a first visit; `press`: what is pressed (a selector,
  * the first visible match in the shown page or the nav); `useful`: the selector whose `min` visible matches are the
  * place's useful content; `away`: the nav entry pressed to leave before a return; `back`: for a place opened from a
  * row, the press that shows the row again before the return's press; `backGo`: the address that does, where `Esc` goes
- * elsewhere (up the page's own section, #2576).
+ * elsewhere (up the page's own section, #2576); `params`: what the app is loaded with beside `--app`'s own; `view`: the
+ * view of *Variables* picked on the backend before.
  */
 const PLACES = [
   { name: "inbox", start: "#/time", press: nav("inbox"), hash: "#/inbox", useful: ".tf-ib", min: 5, away: "time" },
@@ -174,6 +180,16 @@ const PLACES = [
   // The same tab opened on a message that is drawn: the invoice's row in *Overview*'s short list (#2847), useful once the
   // XML view shows its lines, as the Code page does a file's.
   { name: "adapter-message-xml", rounds: ["first", "return"], start: YARD, before: `${shown} .tf-vt-body [role=row].tf-row`, press: `${shown} a[href*="-m3"][href*="tab=messages"]`, hash: `${YARD}/`, useful: `${shown} .tf-loose[data-shows=xml] .tf-code > div`, min: 4, back: `${shown} .tf-tabs a:first-child` },
+  // The transfer of 527 trace entries over 130 passes (spec #2857, #2868), opened by its address: its *Trace* tab, whose
+  // timeline holds the newest 500; a tick of its steps bar in the middle of them, useful once the entry it leads to is
+  // drawn and marked; and its *Variables* tab in each view. The fixture fixes *Step by step* (#2942), so the other three
+  // load the app with `?fake-page-views` and pick their view on the backend first.
+  { name: "adapter-long-trace", rounds: ["first", "return"], start: LONG, press: `${shown} .tf-tabs a[href*="tab=trace"]`, hash: `${YARD}/`, useful: `${shown} .tf-tl-e`, min: 1, back: `${shown} .tf-tabs a:first-child` },
+  { name: "adapter-long-tick", rounds: ["first", "return"], start: LONG, press: `${shown} [aria-label="Steps"] a[href*="entry=272&"]`, hash: `${YARD}/`, useful: `${shown} .tf-tl-e[aria-current="true"]`, min: 1, back: `${shown} .tf-tabs a:first-child` },
+  variables("adapter-values-grid", "grid", ".tf-vbs-grid .tf-vbs-c"),
+  variables("adapter-values-at-step", "at_step", ".tf-vbs-tbl tbody td"),
+  variables("adapter-values-changes", "changes", ".tf-chg-row"),
+  variables("adapter-values-steps", null, ".tf-sbs-row"),
   // A failed transfer's *Overview* (spec #2784, story 79, #2817): a row of the yard narrowed to *Failed* pressed, useful
   // once its problem block is drawn. Back by the narrowed yard's address, so the return presses a failed row again.
   { name: "adapter-problem", rounds: ["first", "return"], start: `${YARD}?state=failed`, press: `${shown} .tf-vt-body [role=row].tf-row`, hash: `${YARD}/`, useful: `${shown} .tf-problem`, min: 1, backGo: `${YARD}?state=failed` },
@@ -366,13 +382,13 @@ async function quiet(ms = 1200, limit = 20000) {
   await js(`new Promise((res) => { let last = performance.now(); const o = new MutationObserver(() => { last = performance.now(); }); o.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true }); const t0 = performance.now(); const tick = () => { if (performance.now() - last >= ${ms} || performance.now() - t0 > ${limit}) { o.disconnect(); res(1); } else setTimeout(tick, 50); }; tick(); })`, limit + 5000);
 }
 
-/** A fresh app at `hash`, drawn and quiet. */
-async function fresh(hash, soon = null) {
+/** A fresh app at `hash`, drawn and quiet; `params` after the app's own (a place's `params`). */
+async function fresh(hash, soon = null, params = null) {
   const blank = c.once("Page.loadEventFired");
   await c.send("Page.navigate", { url: "about:blank" });
   await blank;
   const loaded = c.once("Page.loadEventFired");
-  await c.send("Page.navigate", { url: `${base}${hash}` });
+  await c.send("Page.navigate", { url: `${base}${params === null ? "" : `&${params}`}${hash}` });
   await loaded;
   for (let i = 0; i < 300; i++) { if (await js("!!document.querySelector('.tf-nav')").catch(unlessStalled(false))) break; await sleep(50); }
   // `soon`: on as soon as what it names is drawn and `ms` more, not once the page has been quiet.
@@ -508,7 +524,8 @@ for (const rate of throttles) {
       }
       try {
         await cpu(1);
-        await fresh(place.start, place.soon ?? null);
+        if (place.view) await pickValuesView(new URL(base).searchParams.get("fake-real"), place.view);
+        await fresh(place.start, place.soon ?? null, place.params ?? null);
         if (place.setup) { await press(place.setup); await quiet(1200); }
         if (place.before) { await press(place.before); await quiet(1200); }
         // `soon`: pressed as soon as the page is drawn, its start-up reads still out, not after a person's look.

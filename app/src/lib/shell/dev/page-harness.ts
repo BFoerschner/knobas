@@ -22,7 +22,7 @@ import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
 import { pageSwitches } from "../../tf/adapter-page/page-switches.svelte";
 import { until as waitUntil } from "../test-wait";
 import { dialog } from "../test-dom";
-import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
+import { demoHandlers, installFakeTauri, unfixedValues, type Handler } from "./fake-tauri";
 import { attach as attachMoves } from "./fake/moves";
 
 /** The fixture's page, as its nav entry addresses it. */
@@ -604,18 +604,15 @@ export const viewPicked = (view: ValuesView) => (handlers: Handlers): Handlers =
   page_values_view: (args: Record<string, unknown>) => (args["page"] === "wasm-fixture:survey-desk" ? view : null),
 });
 /**
- * `view` with every values by step block's `view` and `pick` dropped (#2942), and where `older`, everything else
- * 1.16.0 adds too: a column's number, kind and instants, a loop's nested passes (#2946), a step's parameters and the panel's names (#2944), as an
+ * `view` with every values by step block's `view` and `pick` dropped (#2942), and everything else 1.16.0 adds too: a
+ * column's number, kind and instants, a loop's nested passes (#2946), a step's parameters and the panel's names (#2944), as an
  * adapter before 1.16.0 hands it.
  */
-function withoutStepByStep<T>(view: T, older: boolean): T {
+function withoutStepByStep<T>(view: T): T {
   if (view === null || typeof view !== "object") return view;
-  for (const section of (view as { sections?: { blocks: ViewBlock[] }[] }).sections ?? []) {
+  for (const section of (unfixedValues(view) as { sections?: { blocks: ViewBlock[] }[] }).sections ?? []) {
     for (const block of section.blocks) {
       if (block.type !== "values_by_step") continue;
-      delete block.view;
-      delete block.pick;
-      if (!older) continue;
       // A loop's passes were columns of their own (#2946); the fixture's `Lash`, a loop of one pass, and its `Seal`, of
       // none, were steps.
       // A tally's unnamed pass (#2962) was labelled by its number.
@@ -644,9 +641,9 @@ const answering = (change: <T>(view: T) => T) => (handlers: Handlers): Handlers 
  * The fake's page as an adapter before 1.16.0 draws it (#2942): every values by step block offers the reader's pick
  * among the grid, *At a step* and *Changes*, and carries no parameter, as an older build of the fixture draws *Variables*.
  */
-export const pickedViews = answering((view) => withoutStepByStep(view, true));
+export const pickedViews = answering(withoutStepByStep);
 /** The fake's page with its values by step blocks naming no `view` nor `pick`, but all else 1.16.0 adds (#2942). */
-export const unfixedViews = answering((view) => withoutStepByStep(view, false));
+export const unfixedViews = answering(unfixedValues);
 /** Opens transfer `id`'s *Variables* tab in *Step by step* (#2942), `state` set beside its tab, once its steps are drawn. */
 export async function openStepByStep(id: string, state = "", change?: (handlers: Handlers) => Handlers): Promise<void> {
   await openPage(`${YARD}/transfer/${id}?${state === "" ? "" : `${state}&`}tab=variables`, change);

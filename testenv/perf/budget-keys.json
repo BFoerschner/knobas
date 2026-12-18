@@ -408,6 +408,20 @@
      "moved": 0
     }
    },
+   "adapter-values-at-step": {
+    "1": {
+     "rowsMs": 100,
+     "moved": 0
+    },
+    "4": {
+     "rowsMs": 200,
+     "moved": 0
+    },
+    "6": {
+     "rowsMs": 200,
+     "moved": 0
+    }
+   },
    "adapter-walk-j": {
     "1": {
      "rowsMs": 100,
