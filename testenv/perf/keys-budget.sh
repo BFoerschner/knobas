@@ -8,7 +8,8 @@
 #
 # --real <port>  the windowless backend on the saved scale database (examples/headless_ipc.rs): the keys are its
 #                projects and priorities, so there is no fixture run. The fixture adapter is installed into that copy
-#                first, with a source whose page is the yard (`fixture-page.mjs`, #2755), for the adapter page's keys
+#                first, with a source whose page is the yard (`fixture-page.mjs`, #2755), for the adapter page's keys, and
+#                an asset tree imported (`perf-estate.mjs`, #2763), for its *Find an asset*
 # --sizes        the keys pressed again at these sizes, at 4x and 6x, against the same lines (the sizes pass,
 #                2026-11-15): by default a 4K screen at 200 % (1920x1080@2, the most device pixels) and a 1440p screen
 #                at 125 % (2560x1440@1.25, the most CSS pixels at a fractional scale); `none` runs 1440x868@1 alone
@@ -24,10 +25,10 @@ while [ $# -gt 0 ]; do
     --repeat) repeat=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
     --sizes) sizes=$2; shift 2 ;;
-    *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
-[ -n "$real" ] || { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ -n "$real" ] || { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 out=${out:-$(mktemp -d "${TMPDIR:-/tmp}/knobas-keys-budget.XXXXXX")}
 mkdir -p "$out"
 port=${KNOBAS_PERF_PORT:-5363}
@@ -35,6 +36,8 @@ KNOBAS_PERF=1 "$root/testenv/ui-checks/build-app.sh" "$root" "$out/app" || exit 
 # An adapter page's keys (spec #2719, #2755): the fixture installed into the backend's copy through its own install command.
 env -C "$root" just wasm-fixture > "$out/wasm-fixture.log" 2>&1 || { tail -20 "$out/wasm-fixture.log" >&2; exit 1; }
 node "$here/fixture-page.mjs" --port "$real" --root "$root" || exit 1
+# The asset tree's keys (`assets-letter`, `assets-two-letters`) need an estate to find in (#2763).
+node "$here/perf-estate.mjs" --port "$real" || exit 1
 "$root/testenv/ui-checks/with-built.sh" "$out/app" "$port" node "$here/keys.mjs" \
   --app "http://127.0.0.1:$port/?fake-ipc&fake-real=$real#/tickets" --out "$out/keys.json" \
   --throttle "$throttle" --repeat "$repeat" ${only:+--only "$only"} --check "$here/budget-keys.json" --lines real

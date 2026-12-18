@@ -137,6 +137,7 @@ an SSH tunnel.
 | `frame-budget.sh` | what `just frame-budget` runs |
 | `open.mjs`, `open-probe.js` | how long a press takes to show a page's content, first visit to after a sync (below) |
 | `budget-open.json`, `open-budget.sh` | the opens' lines and what `just open-budget` runs (`--inner`, `--forge`: below) |
+| `fixture-page.mjs`, `perf-estate.mjs` | what the budgets load into their copy of the saved home before they measure: the fixture's page (*Opening a page*) and the asset tree (*The perf estate*) |
 | `open-cold.sh` | Recent's first open on a cold start, a fresh backend each round (`just open-cold`, *Opening a page*, below) |
 | `inner-items.json`, `slow-forge.mjs` | the inner pages' items per throttle, and the proxy that slows the forge (below) |
 | `extremes.mjs`, `extremes-items.json` | the extremes an `--extremes` run seeds, syncs, presses and removes (*The extremes*, below) |
@@ -268,6 +269,9 @@ HOME="$TMPDIR/home" cargo run --release -p knobas-app --features test-util --exa
 just open-budget --real 5411
 curl -X POST http://127.0.0.1:5411/quit
 ```
+
+The run itself loads what the saved home lacks into the copy: the fixture's page (*An adapter page*, below) and the perf
+estate (*The perf estate*, under *On a real database*, which also has the whole run step by step).
 
 Every place above reloads the page on a backend that has been up for minutes, which no start of the app does: its
 bring-up work (the fills, the picker's names, the sync engine's first runs) has long ended. `just open-cold --backend
@@ -883,7 +887,8 @@ the cores. Read a miss of a few ms against the machine's load and the backend's 
 **An adapter page's keys** (spec #2719, #2755): `adapter-pill` presses a pill of the fixture's yard with `Enter`,
 `adapter-pick` picks the next row with `↓`, `adapter-tick` ticks the focused row's box with `x` (#2799), and `adapter-walk-j` and `adapter-walk-k` step from a transfer's address to the
 next and the previous row's. `keys-budget.sh` installs the fixture into the backend's copy first (`fixture-page.mjs`,
-*Opening a page*). Each is timed by a `ready` predicate: a pill's, the table holding other rows than before the key;
+*Opening a page*), and imports the asset tree `assets-letter` and `assets-two-letters` search (*The perf estate*).
+Each is timed by a `ready` predicate: a pill's, the table holding other rows than before the key;
 `J`'s and `K`'s, the next transfer's title drawn; `x`'s, the focused row's box ticked. `adapter-trace-show` (#2806)
 presses `Enter` on a button of a transfer's *Trace* filter (*Everything*, *Steps*, *Problems*), ready when the
 timeline shows another list than before the key. Its transfer is the first of the yard's rows that came to rest, since a
@@ -1149,6 +1154,82 @@ curl -X POST http://127.0.0.1:5411/quit
 
 The scenarios name the saved scale database's pages (`#/page/live-confluence%3A362334`, `#/docs/space/SCLENG`,
 a TeamCity pipeline); on the fixture those find nothing and are left out of its lines.
+
+### The perf estate
+
+The saved home holds no asset. The Assets places press, search and scroll a tree made for them, the perf estate: one
+site, 8 hypervisors, 60 VMs on each, 300 containers on the first VM and 4 on every other. That is 2,705 assets, every id
+starting `asset:perf-`. Until #2763 nothing loaded it, and the open budget failed 18 lines with "never useful" and
+"nothing to press".
+
+```sh
+node testenv/perf/perf-estate.mjs --port 5411
+```
+
+It imports `testenv/estate.json` (20 assets) and then the perf estate, through the running backend, and ends with
+`perf-estate: ready`. Run again on the same copy, it says both are there already and writes nothing. It takes both
+because the tree needs two roots: the app opens a lone root by itself, so `asset` would press a row that is open already
+and time nothing. It writes to whatever home the backend has open, so start the backend on a copy, never on the saved
+home.
+
+| Budget, with `--real <port>` | Its Assets places | Runs the step itself |
+|---|---|---|
+| `just open-budget` | `assets`, `asset`, `asset-long` | yes |
+| `just keys-budget` | `assets-letter`, `assets-two-letters` | yes |
+| `just frame-budget` | `assets-column`, `assets-filter` and the switch to `#/assets`, not in a plain run: ask for them with `--only assets`, or `--all`. The scrollers' audit of every run opens the long column too | yes |
+| `just moves` | `assets`, `assets-nav`, `asset`, `cols-assets-column`, all optional | no: run it by hand first to have them |
+
+**The Assets places from nothing**, for somebody who has never run a budget. You need the saved home (above), Google
+Chrome, `just`, rustup, a newer bash than macOS's own (`brew install bash`) and `npm ci` run in `app/`. Use one terminal
+throughout, at the root of the checkout you want to measure. Each block waits for the one before.
+
+1. Build the backend.
+
+   ```sh
+   env -u RUSTUP_TOOLCHAIN cargo build --release -p knobas-app --features test-util --example headless_ipc
+   ```
+
+2. Copy the saved home into a new folder, and move its secrets out so that nothing syncs while you measure.
+
+   ```sh
+   run=$(mktemp -d)
+   data="$run/home/Library/Application Support/dev.knobas.desktop"
+   cp -cR ~/Library/Caches/knobas-perf/scale-db/final-home "$run/home"
+   mv "$data/demo/dev-secrets.json" "$run/"
+   ```
+
+3. Start the backend on the copy. Its first start migrates the copy to the checkout's schema, so give it a minute.
+
+   ```sh
+   HOME="$run/home" KNOBAS_UPDATE=off target/release/examples/headless_ipc --data-dir "$data" --port 5411 --timings "$run/ipc.jsonl" > "$run/backend.log" 2>&1 &
+   ```
+
+   Run this until it prints `{"ok":[]}`, an empty asset tree; until then the backend refuses the connection or answers
+   with an error. If a few minutes pass, read `"$run/backend.log"`.
+
+   ```sh
+   curl -X POST http://127.0.0.1:5411/invoke -d '{"cmd":"asset_tree","args":{}}'
+   ```
+
+4. Run the places. The run loads the fixture's page and the perf estate first, so look for `perf-estate: ready`. Leave
+   `--only ...` out for every place.
+
+   ```sh
+   uptime
+   just open-budget --real 5411 --only assets,asset,asset-long --out "$run/results"
+   uptime
+   ```
+
+5. Stop the backend, keep what you want from `"$run/results"`, and delete the folder.
+
+   ```sh
+   curl -X POST http://127.0.0.1:5411/quit
+   wait
+   rm -rf "$run"
+   ```
+
+`nothing to press` or `never useful` means the tree isn't in the copy. A line over its budget is a timing, and counts
+only from a quiet machine, so write both `uptime` loads beside the numbers.
 
 ## In Edge or WebView2 on Windows
 

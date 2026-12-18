@@ -3,6 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { judge } from "./open-check.mjs";
+// The perf estate the budgets load (#2763), run here too: the gate names its test files one by one, and this is one of them.
+import "./perf-estate.test.mjs";
 
 const open = (usefulMs, more = {}) => ({ usefulMs, drawnMs: usefulMs === null ? null : usefulMs + 8, settledMs: 900, moved: 0, ...more });
 const LINES = { "1": { usefulMs: 100, moved: 0 }, "4": { usefulMs: 200, moved: 0 }, "6": { usefulMs: 300, drawnMs: 300, moved: 0 } };
