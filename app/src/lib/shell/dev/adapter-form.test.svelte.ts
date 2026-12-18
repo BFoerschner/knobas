@@ -171,7 +171,7 @@ test("Save queues one write of the changed values, echoed queued then sent, and 
   await advanceWatch(0);
   // Each changed value beside its value as read (#2935), so the adapter can refuse where one moved on the source since.
   expect(writes).toEqual([
-    { SourceAction: { entity: "a-yard:lane-reefer", id: "save_lane_settings", fields: { speed: "30", mode: "rush", "knobas:read": '{"speed":"25","mode":"steady"}' } } },
+    { SourceAction: { entity: "a-yard:lane-reefer", id: "save_lane_settings", fields: { speed: "30", mode: "rush", "knobas:read": '{"speed":"25","mode":"steady"}', "knobas:labels": '{"speed":"Speed limit","mode":"Mode"}' } } },
   ]);
   expect(echo()).toBe("Save queued");
 

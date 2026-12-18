@@ -13,9 +13,9 @@
 
   *Save* is a source action pressed as any other is (`host.act`): queued on the form's item, or on the address it
   stands on where it names none, with the changed fields' new values by field id and their values as read under
-  `knobas:read` (#2935), so the adapter can refuse one that moved on the source since, and echoed beside it, *queued* then
-  *sent*, as a page head's write is. A read that lands keeps each edit that still differs from the value read, so once a
-  saved value is read back its mark goes.
+  `knobas:read` (#2935), so the adapter can refuse one that moved on the source since. Their labels go along for the held
+  panel (#2967). It is echoed beside the form, *queued* then *sent*, as a page head's write is. A read that lands keeps
+  each edit that still differs from the value read, so once a saved value is read back its mark goes.
 
   **Under the watch** (#2873, ADR-0067) a read lands field by field, while the reader types or picks too: the form holds its
   fields' words itself (`data-own-words` on its box, so every control it draws, #2913), and the page keeps no part of
@@ -373,7 +373,7 @@
   const doing = $derived(directOnly ? doingOf(block.save.label) : SAVING);
   /** How many values the reader changed, as the foot says it; a typed secret counts. */
   const countLine = $derived(changedLine(edits.size));
-  /** *Save* as the source action it queues, with the changed values and their values as read (#2935); where it is pressed, for its echo. */
+  /** *Save* as the source action it queues, with the changed values, their values as read (#2935) and their labels (#2967); where it is pressed, for its echo. */
   const action = $derived<ViewAction>({
     write_op: "source_action",
     label: saveLabel,

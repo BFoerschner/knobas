@@ -120,6 +120,7 @@ test("Preview fills proposed values without sending or asking, brings the form i
           note: "Checked before revert",
           speed: "25",
           "knobas:read": JSON.stringify({ note: "", speed: "30" }),
+          "knobas:labels": JSON.stringify({ note: "Note", speed: "Speed limit" }),
         },
       },
     },

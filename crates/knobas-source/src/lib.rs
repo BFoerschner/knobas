@@ -1574,17 +1574,18 @@ pub enum WriteOp {
         id: String,
         /// The answers of the dialog the adapter declared, by field name. The
         /// shell copies `id` and these from the action and never reads them,
-        /// but for [`ADDRESS_FIELD`] and [`READ_FIELD`], which are knobas's
-        /// own.
+        /// but for [`ADDRESS_FIELD`], [`READ_FIELD`] and [`LABELS_FIELD`],
+        /// which are knobas's own.
         ///
         /// An action pressed on a page's address, where it targets no item
         /// (#2749, ADR-0066 *Writes from a page*), also carries that address
         /// here, under [`ADDRESS_FIELD`]; [`WriteOp::address`] reads it and
         /// [`WriteOp::source_action_at`] builds such a write. A form's queued
         /// *Save* carries its changed fields' values as read under
-        /// [`READ_FIELD`] (#2935). Each in a field and not a field of the
-        /// variant's own, so that Rust code built against an earlier SDK that
-        /// names this variant's fields still builds.
+        /// [`READ_FIELD`] (#2935), and their labels under [`LABELS_FIELD`],
+        /// which no component is handed (#2967). Each in a field and not a
+        /// field of the variant's own, so that Rust code built against an
+        /// earlier SDK that names this variant's fields still builds.
         #[serde(default)]
         fields: std::collections::BTreeMap<String, String>,
     },
@@ -1683,6 +1684,19 @@ pub fn address_field(address: &page::PageAddress) -> String {
 /// drops it. Absent from every other write. A form's field is never named
 /// this: the `knobas:` prefix is knobas's own (battery clause 46).
 pub const READ_FIELD: &str = "knobas:read";
+
+/// The key of [`WriteOp::SourceAction`]'s `fields` that carries, for a
+/// form's *Save* queued through the write queue (#2967), each changed
+/// field's label: one JSON object of text by field id, as [`READ_FIELD`]
+/// holds their values as read. It is for the shell's write queue alone,
+/// which names each changed value of a held save by it, as the adapter's own
+/// words for the other side do.
+///
+/// No component is ever handed it, whatever version it was built against:
+/// the host drops it before `write`. Absent from a save queued before it was
+/// sent, and from every other write. A form's field is never named this: the
+/// `knobas:` prefix is knobas's own (battery clause 46).
+pub const LABELS_FIELD: &str = "knobas:labels";
 
 /// `values` as [`READ_FIELD`] holds them: one JSON object, by field id.
 #[must_use]
@@ -4419,6 +4433,40 @@ pub(crate) mod tests {
             None,
             "a field that holds no object"
         );
+    }
+
+    /// #2967: a queued form *Save* carries each changed field's label under
+    /// [`LABELS_FIELD`], beside its value as read and in the same shape, and
+    /// neither what was read nor what moved counts it.
+    #[test]
+    fn a_queued_save_carries_its_changed_fields_labels() {
+        let wire = serde_json::json!({ "SourceAction": {
+            "entity": "yard:lane-feeder", "id": "save_lane_settings",
+            "fields": {
+                "speed": "30",
+                "knobas:read": r#"{"speed":"25"}"#,
+                "knobas:labels": r#"{"speed":"Speed limit"}"#,
+            },
+        } });
+        let op: WriteOp = serde_json::from_value(wire.clone()).unwrap();
+        let WriteOp::SourceAction { fields, .. } = &op else {
+            panic!("a source action");
+        };
+        assert_eq!(
+            fields.get(LABELS_FIELD).map(String::as_str),
+            Some(r#"{"speed":"Speed limit"}"#)
+        );
+        assert_eq!(serde_json::to_value(&op).unwrap(), wire);
+        assert_eq!(
+            op.values_as_read(),
+            Some([("speed".to_owned(), "25".to_owned())].into())
+        );
+        let Some(SourceError::Moved { base, .. }) =
+            op.moved_since_read(|_| Some(("Speed limit", "35".to_owned())))
+        else {
+            panic!("moved");
+        };
+        assert_eq!(base, r#"{"speed":"35"}"#);
     }
 
     /// #2935: a changed field whose value on the source is neither the one
