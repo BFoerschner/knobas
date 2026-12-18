@@ -55,7 +55,7 @@ Invoke `mattpocock-skills:tdd` before writing code.
 
 ## Finishing
 
-The merge-manager runs the ticket's only full gate and its only review; you run neither.
+The merge-manager runs the ticket's only full gate and its only review; you run neither. A check that passed on this code is not run again because a step names it (Björn, 2026-12-18; `docs/agents/working-model.md`, *The gate*): quote the run and its SHA.
 
 1. Push and open the PR as a draft: `gh pr create --draft --title "<imperative subject>" --body-file <scratchpad>/pr-<N>.md`.
 2. `just pre-gate` (runs `cargo fmt --all`), then the tests beside your change: the vitest files you touched or reach, and the Rust test files and filters that exercise what you wrote or touched (`cargo test -p <crate> --test <binary> <filter>`, `--lib <module>`), never a crate's whole suite. **Tests beside the change, not whole suites (Björn, 2026-11-29).** The merge-manager's or merger's gate runs the changed crates whole on nearly the same tree, and only that run counts; implementers who ran whole suites first (all of `knobas-app`'s ~1400 integration tests, 500–800 s, plus host, source and SDK) paid for that run twice. A live run your change owes (*Live suites*) still stands, and a self-merge still runs its own full gate (*Self-merge* below). A frontend-only diff runs `just check-front` instead, a scripts-only one `just check-scripts`, a comment-only one `just check-comments` or `just check-doc-comments` (after the first two when the scope reads `front+…` or `scripts+…`). Foreground. Push fixes.
