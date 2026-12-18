@@ -573,7 +573,9 @@ shell:
 # bundled TALA, a watermark or a failed render replaces nothing, against a stub `d2`.
 # And the press trips' time limit: a stuck trip fails by name and the run goes on.
 # And the wall-clock guard's (#2921): a read in test code fails, a listed one
-# within its count passes, and a stale entry fails.
+# within its count passes, and a stale entry fails. And the Orchestra open
+# budget's pieces (#3048), node's own runner, about a second: the stand-in that
+# holds every read, the sample multiplied, the owed lines' check, the IPC lanes.
 witness-unit:
     testenv/desktop-witness-test.sh
     scripts/bash-guard-test.sh
@@ -598,6 +600,7 @@ witness-unit:
     testenv/seed-teamcity-builds-test.sh
     testenv/pleasant/test.sh
     testenv/ui-checks/trip-runner-test.sh
+    node --test testenv/perf/standin-hold.test.mjs testenv/perf/orchestra-mirror.test.mjs testenv/perf/open-check.test.mjs testenv/perf/ipc-lanes.test.mjs
 
 # The step before every `just check` (issue #736): the mechanical misses that
 # failed gates in the #701 wave, found in about a minute instead of a gate's.
@@ -1499,7 +1502,9 @@ frame-budget *args:
 # request's tabs and a run's tabs against the live forge instead, and `--inner --forge <ms>` with every request held
 # that long (the inner-pages pass, 2026-11-12; the README's *The inner pages*). `--extremes` presses the worst shapes
 # a real team's data has, seeded on the live products for the run and removed after (the extremes pass, 2026-11-13;
-# the README's *The extremes*).
+# the README's *The extremes*). `--orchestra` opens the Orchestra places alone on the adapter's mirror sample multiplied to
+# a real server's counts, every read of the source held by a stand-in, at 1x, 4x and 6x (spec #3047, #3048; the README's
+# *The Orchestra places*); it starts its own backend.
 open-budget *args:
     testenv/perf/open-budget.sh {{args}}
 
