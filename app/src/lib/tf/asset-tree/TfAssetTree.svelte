@@ -84,7 +84,7 @@
   };
 </script>
 
-<div class="tf-full">
+<div class="tf-full tf-tall">
   <!-- Always drawn, so the first click in a column does not move the tree under the pointer. -->
   {#if head === "assets"}
     <TfCrumbs parts={[{ name: sectionName("assets") }]} {back} />

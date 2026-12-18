@@ -257,8 +257,13 @@
 .tf-findhold > .tf-findbar { position: static; border: 1px solid var(--rule); border-top: 0; border-radius: 0 0 4px 4px; margin-right: 12px; }
 .tf-findhold > .tf-findbar .tf-findx { margin-left: 0; }
 .tf-findbar.tf-findwide .tf-findn { width: 22ch; }
-::highlight(tf-find) { background-color: var(--mark); }
-::highlight(tf-find-now) { background-color: var(--fill); color: var(--on-fill); }
+/* Named on `<html>`, as selected text is (`tokens.css`): where highlights inherit (Chromium, so WebView2) every element's
+   takes its parent's. A bare `::highlight(…)` names every element's, and Chromium worked out a style for each of the
+   three names for every element drawn: 91 a row of the XML view for its 24 elements, on each row a scroll brought
+   (#2887). An engine whose highlights do not inherit (WebKit) gets `data-hl-each` with the first marks drawn
+   (`theme/selection.ts`), and the rules for every element. */
+:root::highlight(tf-find), :root[data-hl-each] ::highlight(tf-find) { background-color: var(--mark); }
+:root::highlight(tf-find-now), :root[data-hl-each] ::highlight(tf-find-now) { background-color: var(--fill); color: var(--on-fill); }
 /* A comment that names the reader, edged as a ticket's is, where *For you* brings the page (F-431). */
 .tf-msg.tf-mention .tf-cmt-body { box-shadow: inset 3px 0 0 var(--mark); padding-left: 10px; }
 /* The title takes focus only by script: a closed find bar hands it there, with nothing to draw. */

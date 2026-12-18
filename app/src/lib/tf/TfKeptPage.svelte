@@ -134,7 +134,7 @@
 <div class="tf-kept" hidden={!visible} bind:this={wrapper}>
   <div class="tf-keptpage">
     {#if page.crumbs && route.view === "full"}
-      <div class="tf-full">
+      <div class="tf-full" class:tf-tall={page.tall}>
         <TfCrumbs parts={shellCrumbs(route)} back={ctx.back} sectionTop />
         <Page {...pageProps} {...frameProps} />
       </div>

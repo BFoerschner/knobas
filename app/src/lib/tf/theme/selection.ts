@@ -30,3 +30,15 @@ export function selectionInherits(doc: Document | undefined = typeof document ==
     style.remove();
   }
 }
+
+let asked = false;
+
+/**
+ * Called before the first marks are drawn (`find-text.ts`, `launcher/marks.ts`): an engine whose highlights do not
+ * inherit gets `data-hl-each` on `<html>`, and with it the `::highlight(…)` rules for every element. Asked once.
+ */
+export function readyMarks(): void {
+  if (asked) return;
+  asked = true;
+  if (!selectionInherits()) document.documentElement.setAttribute("data-hl-each", "");
+}
