@@ -97,8 +97,9 @@ test("the tab already open, pressed in the gap, takes the step back too, though 
   expect(location.hash).toBe(at(LOAD, "trace"));
   // The page hears of no new address, so there is no draw to wait for: both changes' events are.
   await heard;
-  press(tab("messages"));
-  await walksFromLoad(next!);
+  key("j");
+  expect(location.hash, "the walk stands at the row left, so J steps on from it").toBe(at(next!, "trace"));
+  await drawn(next!, "trace");
 });
 
 test("a tab pressed once the next row has drawn keeps the walk at that row", async () => {
