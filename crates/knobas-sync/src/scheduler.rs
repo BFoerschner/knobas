@@ -2017,6 +2017,11 @@ impl WeakScheduler {
 struct RunEntry {
     watchers: Arc<Watchers>,
     first_run_claimed: bool,
+    /// The run has its verdict and is only being closed: [`Inner::end_run`]
+    /// sets it before the row says "finished". Such a run has read its source
+    /// already, so a press that finds it is not joined to it (#3127), see
+    /// [`must_wait_out`](Self::must_wait_out).
+    verdict_in: bool,
     /// How the run may be stopped so a landed write's item goes first
     /// ([`Scheduler::stand_aside`]); `None` for a run a person pressed or
     /// joined, a first sync or a backfill, which never stand aside.
@@ -2041,11 +2046,35 @@ struct StandAside {
 impl RunEntry {
     /// The run's stop, while it is going and may still stand aside. The entry
     /// outlives its run (ADR-0005): `attach(None)` asks without enrolling
-    /// anyone.
+    /// anyone. A run with its verdict has let go of the lock already.
     fn may_stand_aside(&self) -> Option<&StandAside> {
         self.aside.as_ref().filter(|aside| {
-            !aside.token.is_cancelled() && self.watchers.attach(None) == Attach::Joined
+            !self.verdict_in
+                && !aside.token.is_cancelled()
+                && self.watchers.attach(None) == Attach::Joined
         })
+    }
+
+    /// Whether a caller with this trigger waits until the run is closed and
+    /// asks again, instead of being handed it (#3127, ruled by Fable
+    /// 2026-12-19). Every press does: it asks for work, and this run has done
+    /// its reading.
+    ///
+    /// Two callers are answered with the run as it is:
+    ///
+    /// * the ticker, whose triggers are `Schedule` and a `FirstRun` with no
+    ///   channel. A source stays due until its row is closed, so a ticker
+    ///   that waited would start a second scheduled run after each run it
+    ///   found here, past a backoff the first one is about to set;
+    /// * whoever asks about the source's first sync while nobody has claimed
+    ///   it: that is this run, and its ending is the answer (ADR-0005).
+    fn must_wait_out(&self, trigger: SyncTrigger, asks_for_the_first_sync: bool) -> bool {
+        self.verdict_in
+            && match trigger {
+                SyncTrigger::Schedule => false,
+                SyncTrigger::FirstRun => asks_for_the_first_sync && self.first_run_claimed,
+                SyncTrigger::Manual | SyncTrigger::Backfill => true,
+            }
     }
 }
 
@@ -2272,7 +2301,9 @@ impl Scheduler {
     ///
     /// A source already running is not started again -- the id of the run in
     /// flight comes back instead, which makes a double-click on *Sync now*
-    /// harmless. **The caller's sink comes with it** (ADR-0005): whichever of
+    /// harmless. A run that has its verdict and is only being closed is not
+    /// "already running" (#3127): a press waits the few milliseconds until it
+    /// is closed and gets a run that began after it asked. **The caller's sink comes with it** (ADR-0005): whichever of
     /// those two things happened, the id it is handed is one it can watch, and
     /// it will be told how that run ended. A caller that never learns is a
     /// caller with no way to tell a working sync from a hung one, which is why
@@ -2516,10 +2547,7 @@ impl Scheduler {
     /// Ask for a manual sync, wait for its ending, and say whether the run was
     /// this caller's own or one it was enrolled in.
     async fn trigger_and_wait(&self, source_id: &str) -> Result<Triggered, TriggerError> {
-        let (done, wait) = tokio::sync::oneshot::channel();
-        let sink = Arc::new(RunEnded {
-            done: std::sync::Mutex::new(Some(done)),
-        });
+        let (sink, wait) = RunEnded::sink();
         // The run after a write may stand aside for the next write's
         // item, as a scheduled one may: create-then-merge would
         // otherwise wait out the create's whole run (the pr-state fix).
@@ -2954,6 +2982,15 @@ struct RunEnded {
     done: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
+impl RunEnded {
+    /// The sink, and what resolves when the run it is enrolled in has ended.
+    fn sink() -> (Arc<dyn ProgressSink>, tokio::sync::oneshot::Receiver<()>) {
+        let (done, ended) = tokio::sync::oneshot::channel();
+        let done = std::sync::Mutex::new(Some(done));
+        (Arc::new(RunEnded { done }), ended)
+    }
+}
+
 impl ProgressSink for RunEnded {
     fn report(&self, progress: SyncProgress) {
         if !matches!(progress.phase, SyncPhase::Finished | SyncPhase::Failed) {
@@ -3013,19 +3050,48 @@ impl Inner {
         // RunMode`. This is what makes "the log says `backfill`" and "the run
         // was forbidden to sweep" the same statement.
         let mode = RunMode::from(trigger);
-        // Held until the run is in `tasks`: see `door`.
-        let _door = self.door.read().await;
-        if self.cancel.is_cancelled() {
-            return Err(TriggerError::ShuttingDown);
-        }
         // *This* caller is asking about the source's first sync rather than for
         // a sync: the spelling says which, and the channel says there is
         // somebody to answer. See [`RunEntry`] for why it is spent on the live
         // join as well as on the served-from-record one.
         let asks_for_the_first_sync = trigger == SyncTrigger::FirstRun && progress.is_some();
-        // The whole check-and-claim under one lock: two `sync_now` calls
-        // arriving together must not both decide the source is idle.
-        let mut claims = self.claims.lock().await;
+        // Held until the run is in `tasks`: see `door`. And the whole
+        // check-and-claim under one lock: two `sync_now` calls arriving
+        // together must not both decide the source is idle.
+        let (_door, mut claims) = loop {
+            let door = self.door.read().await;
+            if self.cancel.is_cancelled() {
+                return Err(TriggerError::ShuttingDown);
+            }
+            let claims = self.claims.lock().await;
+            // **A run that is being closed takes no press in** (#3127): it
+            // has read the source already, and its id would answer a *Sync
+            // now* with nothing read. This caller waits for the run's ending,
+            // on a sink of its own so the caller's hears only the run it is
+            // given, and looks again: it starts that run, joins the one
+            // another waiter started, or finds the source deleted. Neither
+            // lock is held meanwhile, since the ending needs the claims and
+            // the quit needs the door. Only local statements are left to wait
+            // for, and the watchers always close ([`Closing`]).
+            let ended = claims
+                .runs
+                .get(source_id)
+                .filter(|entry| entry.must_wait_out(trigger, asks_for_the_first_sync))
+                .and_then(|entry| {
+                    let (sink, ended) = RunEnded::sink();
+                    (entry.watchers.attach(Some(sink)) == Attach::Joined).then_some(ended)
+                });
+            let Some(ended) = ended else {
+                break (door, claims);
+            };
+            drop(claims);
+            drop(door);
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return Err(TriggerError::ShuttingDown),
+                _ = ended => {}
+            }
+        };
         if let Some(entry) = claims.runs.get_mut(source_id) {
             let run_id = entry.watchers.run_id();
             // Enrolled or not, under the run's own lock -- so a sink offered a
@@ -3085,6 +3151,7 @@ impl Inner {
                 // wizard that got here first is watching the run it asked for,
                 // and its *Retry* must not be handed this one back.
                 first_run_claimed: asks_for_the_first_sync,
+                verdict_in: false,
                 aside: (may_stand_aside
                     && matches!(trigger, SyncTrigger::Schedule | SyncTrigger::Manual))
                 .then(|| aside.clone()),
@@ -3306,6 +3373,20 @@ impl Inner {
         watchers: &Watchers,
         started: std::time::Instant,
     ) {
+        // **First, and before the row says "finished"** (#3127): from here on
+        // a press waits for the ending below and gets a run of its own. By
+        // the run's id, because a source deleted and added again has another
+        // run under this id.
+        if let Some(entry) = self
+            .claims
+            .lock()
+            .await
+            .runs
+            .get_mut(source_id)
+            .filter(|entry| entry.watchers.run_id() == run_id)
+        {
+            entry.verdict_in = true;
+        }
         settle(&self.deps, source_id, run_id, result).await;
         // Only a run that committed changed the mirror. Not awaited: the
         // pass is a background task, and the run's ending must not wait on it.

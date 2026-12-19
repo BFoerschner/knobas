@@ -27,3 +27,14 @@ status: accepted
 ## Amendment (2026-11-22, ux31)
 
 The first-run wizard is gone (`docs/decisions/2026-11-22-no-first-run-screen.md`), and with it `sync_now_with_progress`, the one command that triggered `FirstRun` with a channel. The contract stands: a source's page attaches to the run in flight with `watch_sync` and gets its ending whoever started it, and the wake after *Add a source* still logs the first sync as `first_run`. The engine's claim on a source's first sync (`Scheduler::trigger` with `FirstRun` and a sink) is kept and tested in `knobas-sync`, though no app command asks that way today. The "mirrored N items" sentence went with the wizard; a source's row and page read the corpus from `SourceSummary.item_count` as before.
+
+## Amendment (2026-12-19, #3127, ruled by Fable)
+
+**A run that has its verdict takes no press in.** Between the moment a run's row says "finished" and the moment its source is let go there are a few milliseconds (3 to 64 measured). A trigger that landed there was joined to a run that had read its source already: *Sync now* read nothing, *Accept removal* carried nothing out and *Backfill* read nothing again. Now such a trigger waits until the run is closed, on a sink of its own, and asks again. It is handed a run that began after it asked: one it starts, or the one another waiting press started. The wait is for local statements only, it has no timeout because the watchers always close, and the quit cuts it.
+
+- The verdict is the first step of `Inner::end_run`, before anything a reader could take for "over" is written.
+- The ticker does not wait. A source stays due until its row is closed, so a waiting ticker would sync it twice in a row and past a backoff.
+- A caller that asks about the source's first sync, which nobody has claimed, is still given that run and its ending.
+- A trigger that finds a run still reading is joined to it, as before.
+
+Turned down: a second run beside the one being closed (two open rows, and the purge of a deleted source could be claimed by the wrong run); letting the source go before the row is written (a caller is told "over" while the record says "running"); and each caller asking again for itself, which this decision rejected the first time.
