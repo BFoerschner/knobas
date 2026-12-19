@@ -614,8 +614,9 @@ pub async fn target_of(pool: &PgPool, entity: &EntityRef) -> Result<Option<Targe
 /// judgement, `"set_parameter"`, which overwrites a value, and `"source_action"`
 /// (#1194), whose effect knobas cannot know, but for a form's *Save* whose
 /// adapter compares the values as read (**Liveness alone**, below). Any
-/// change to the target at all holds the write. `"edit_pull_request"` takes this shape only when it
-/// changes the pull request's state; see **Per field** below.
+/// change to the target at all holds the write. `"edit_pull_request"` takes
+/// this shape only when it changes the pull request's state; see **Per
+/// field** below.
 ///
 /// * `"merge_pull_request"` because it acts on a specific state of the pull
 ///   request (issue #667): a merge lands whatever the pull request carries *at the flush*, so

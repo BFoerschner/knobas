@@ -2819,6 +2819,10 @@ async fn check_direct_actions(s: &dyn crate::Source, d: &crate::SourceDescriptor
 /// values `save` was read as. One field at a time, so an adapter that checks
 /// some fields and not others is caught.
 ///
+/// The value made up is a line of text whatever the field's kind. Compare a
+/// value as read as the text it is: an adapter that reads it as a number
+/// first, and refuses it as none, fails here.
+///
 /// [`battery`] never performs a declared write, as it may run against a live
 /// server, so this is a call of its own, for a **test instance**: an adapter
 /// that breaks the promise stores `save`. Hand it a save that changes every

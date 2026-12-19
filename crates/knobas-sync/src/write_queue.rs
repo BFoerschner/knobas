@@ -1005,9 +1005,11 @@ async fn address_snapshot(
 ///
 /// It is the one decider of how a write is delivered, and it reads every
 /// answer off [`WriteOp::delivery`] (ADR-0006, amended 2026-10-19): the
-/// target it projects, the projection a hold compares, whether a send that
-/// got no answer may go again, and, through [`unclaimed`], whether a
-/// withdrawal in flight is disclosed.
+/// target it projects, whether a send that got no answer may go again, and,
+/// through [`unclaimed`], whether a withdrawal in flight is disclosed. The
+/// projection a hold compares is the delivery's too, but for a form's *Save*
+/// whose adapter compares the values as read ([`WriteOp::projection`],
+/// #2966).
 ///
 /// # Resending a send that got no answer (#1125)
 ///
