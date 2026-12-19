@@ -578,6 +578,8 @@ shell:
 # holds every read, the sample multiplied, the owed lines' check, the IPC lanes.
 # And the released interface minor's guard (#2968): a new version gate on the
 # released minor fails by name, the next minor passes, a released gate never moves.
+# And the patched crates' guard (#3122), on small repositories and on this one: a
+# `[patch.crates-io]` folder that `Cargo.lock` doesn't build fails.
 witness-unit:
     testenv/desktop-witness-test.sh
     scripts/bash-guard-test.sh
@@ -594,6 +596,7 @@ witness-unit:
     scripts/docs-check-test.sh
     scripts/update-artifacts-test.sh
     scripts/licence-guard-test.sh
+    scripts/patches-used-test.sh
     scripts/test-clock-test.sh
     scripts/interface-gates-test.sh
     testenv/live-test.sh

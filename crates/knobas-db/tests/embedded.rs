@@ -2,6 +2,8 @@
 #[cfg(unix)]
 #[path = "embedded/app_end.rs"]
 mod app_end;
+#[path = "embedded/called_off.rs"]
+mod called_off;
 #[path = "embedded/link.rs"]
 mod link;
 #[path = "embedded/locale.rs"]
@@ -481,8 +483,12 @@ fn running_url(root_dir: &std::path::Path) -> String {
 
 /// The same, against the `postgres` maintenance database -- the one that stays
 /// connectable while `knobas` is being dropped or created.
+///
+/// It names the address as knobas's own connections do, since sqlx would dial
+/// `PGHOSTADDR` from the environment before the URL's host (#3122).
+/// [`database_url`] doesn't: what is handed that URL has to see to it.
 fn maintenance_url(root_dir: &std::path::Path) -> String {
-    database_url(root_dir, "postgres")
+    format!("{}?hostaddr=127.0.0.1", database_url(root_dir, "postgres"))
 }
 
 fn database_url(root_dir: &std::path::Path, database: &str) -> String {
