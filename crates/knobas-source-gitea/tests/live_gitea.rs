@@ -1489,7 +1489,8 @@ async fn the_seeded_trees_are_walked_and_a_seeded_file_is_drawn() {
         "{path} holds the message of the commit that wrote it"
     );
 
-    let logo = read(entity.clone(), "file:assets/logo.bin".into()).await;
+    // At the default branch, which a re-seed of an older volume tops up too.
+    let logo = read(repo.clone(), "file:assets/logo.bin".into()).await;
     assert!(
         matches!(&logo, Block::File { binary: true, text, .. } if text.is_empty()),
         "the seeded binary is drawn as one, with no text: {logo:?}"
