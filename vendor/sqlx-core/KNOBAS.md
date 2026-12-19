@@ -1,6 +1,6 @@
-# sqlx-core 0.9.0, patched for knobas (ux28)
+# sqlx-core 0.9.1, patched for knobas (ux28)
 
-This is the published `sqlx-core` 0.9.0 (MIT OR Apache-2.0, see `LICENSE-MIT`
+This is the published `sqlx-core` 0.9.1 (MIT OR Apache-2.0, see `LICENSE-MIT`
 and `LICENSE-APACHE`) with one change, so that knobas can reach its own
 embedded PostgreSQL over a Unix-domain socket on Windows. A firewall rule or
 security software that blocks the app's loopback TCP connect (os error 10013,
@@ -23,7 +23,7 @@ Nothing else differs from the registry copy (`Cargo.toml.orig`, `Cargo.lock`,
 
 ## On an upgrade
 
-Cargo refuses to resolve a newer `sqlx` while this copy is 0.9.0, so an
+Cargo refuses to resolve a newer `sqlx` while this copy is 0.9.1, so an
 upgrade fails loudly. Copy the new `sqlx-core` from the registry here, apply
 the same change, and run the Windows socket test (a scratch start on Windows
 whose log says `link=socket`). A tokio or mio upgrade can break the reactor
