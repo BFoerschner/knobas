@@ -1390,12 +1390,12 @@ pub enum Written {
     Many,
 }
 
-/// The most items an author can have written and still be read off the mirror
-/// ([`Written::Few`]). More are asked of the search copy.
+/// The most items the named authors can have written together and still be read off
+/// the mirror ([`Written::Few`]). More are asked of the search copy.
 ///
 /// Up to here the mirror's read is the cheaper one for every word but the rarest,
-/// and this is the most the count costs, where no vacuum has marked the items'
-/// pages since they were written (Fable's ruling of 2026-12-19, with the numbers in
+/// and this is the most the count costs for each name, where no vacuum has marked
+/// the items' pages since they were written (Fable's ruling of 2026-12-19, with the numbers in
 /// `docs/decisions/2026-12-18-a-word-with-an-author.md`). **It decides a cost and
 /// no answer**, as long as it is no more than [`crate::sql::RANKED_WHOLE`]: up to
 /// that many matches are ranked whole off either.

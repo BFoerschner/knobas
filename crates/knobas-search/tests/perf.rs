@@ -1028,8 +1028,11 @@ async fn a_word_with_an_author_reads_what_a_word_in_a_source_reads() {
 ///   pages, for a later one. That is the first state here, as `prepare` leaves a
 ///   hundred changed items. `index_cleanup on` makes the second.
 ///
-/// The Docs search is held to the same two. It makes no coverage read, so a name
-/// nobody has is the count and what every Docs search reads beside its words.
+/// * **The count alone** stops at its bound, stamped and vacuumed, under a plan made
+///   for the name and one made for any, and a search counts no further than that.
+///
+/// The Docs search is held to the same in both states. It makes no coverage read, so
+/// a name nobody has is the count and what every Docs search reads beside its words.
 #[tokio::test]
 #[ignore = "needs a mirror large enough for a probe a match to show"]
 async fn a_rare_author_reads_their_own_items() {
@@ -1181,7 +1184,8 @@ async fn a_rare_author_reads_their_own_items() {
         }
     }
     // And a search counts no further: beside a word no row holds, an author of a
-    // third of the rows costs the count and a search of the copy that finds nothing.
+    // third of the rows costs the count and a search of the copy that finds nothing,
+    // about 27. The count is measured here, since her items share pages.
     sqlx::query("update sync.item set synced_at = now()")
         .execute(&pool)
         .await
@@ -1190,6 +1194,15 @@ async fn a_rare_author_reads_their_own_items() {
         .execute(&one)
         .await
         .unwrap();
+    let hers = ["mara.lindqvist".to_owned()];
+    corpus::written(&one, &hers, corpus::WRITTEN_FEW)
+        .await
+        .unwrap();
+    let before = touched(&one).await;
+    corpus::written(&one, &hers, corpus::WRITTEN_FEW)
+        .await
+        .unwrap();
+    let most = touched(&one).await - before + 50;
     let mut beside = Vec::new();
     for raw in ["by:nobody zzzznothing", "by:mara.lindqvist zzzznothing"] {
         searcher.search(q(raw)).await.unwrap();
@@ -1197,10 +1210,10 @@ async fn a_rare_author_reads_their_own_items() {
         searcher.search(q(raw)).await.unwrap();
         beside.push(touched(&one).await - before);
     }
-    let (hers, most) = (beside[1] - beside[0], few + 1 + 100);
-    println!("count of a search, stamped {hers:>6} buffers of {most}");
-    if hers > most {
-        over.push(format!("a search counts {hers} of {most}"));
+    let counted = beside[1] - beside[0];
+    println!("count of a search, stamped {counted:>6} buffers of {most}");
+    if counted > most {
+        over.push(format!("a search counts {counted} of {most}"));
     }
     assert!(over.is_empty(), "the count reads past its bound: {over:#?}");
 }
