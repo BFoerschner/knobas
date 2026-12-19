@@ -1129,10 +1129,17 @@ async fn a_rare_author_reads_their_own_items() {
     // The count itself, for authors of none, of a hundred, of one less than the
     // bound and of a third of the rows. On pages a sync has just stamped it reads
     // each counted item once, and never more items than the bound and one.
+    let few = i64::from(corpus::WRITTEN_FEW);
+    sqlx::query(
+        "update sync.item set author = 'busy.person'
+          where entity_id in (select 'bench:' || g * 100 + 1 from generate_series(1, $1) g)",
+    )
+    .bind(few - 1)
+    .execute(&pool)
+    .await
+    .unwrap();
     for statement in [
         "alter table sync.item set (autovacuum_enabled = false)",
-        "update sync.item set author = 'busy.person'
-          where entity_id in (select 'bench:' || g * 50 + 1 from generate_series(1, 1999) g)",
         "update sync.item set synced_at = now()",
         "analyze sync.item",
     ] {
@@ -1154,11 +1161,11 @@ async fn a_rare_author_reads_their_own_items() {
             for (author, wrote, items) in [
                 ("nobody", corpus::Written::Nothing, 0),
                 ("rare.person", corpus::Written::Few, 102),
-                ("busy.person", corpus::Written::Few, 1_999),
-                ("mara.lindqvist", corpus::Written::Many, 2_001),
+                ("busy.person", corpus::Written::Few, few - 1),
+                ("mara.lindqvist", corpus::Written::Many, few + 1),
             ] {
                 let names = [author.to_owned()];
-                let count = || corpus::written(&one, &names, sql::RANKED_WHOLE);
+                let count = || corpus::written(&one, &names, corpus::WRITTEN_FEW);
                 count().await.unwrap();
                 let before = touched(&one).await;
                 assert_eq!(count().await.unwrap(), wrote, "{state} {author}");
@@ -1172,6 +1179,28 @@ async fn a_rare_author_reads_their_own_items() {
                 }
             }
         }
+    }
+    // And a search counts no further: beside a word no row holds, an author of a
+    // third of the rows costs the count and a search of the copy that finds nothing.
+    sqlx::query("update sync.item set synced_at = now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("set plan_cache_mode = auto")
+        .execute(&one)
+        .await
+        .unwrap();
+    let mut beside = Vec::new();
+    for raw in ["by:nobody zzzznothing", "by:mara.lindqvist zzzznothing"] {
+        searcher.search(q(raw)).await.unwrap();
+        let before = touched(&one).await;
+        searcher.search(q(raw)).await.unwrap();
+        beside.push(touched(&one).await - before);
+    }
+    let (hers, most) = (beside[1] - beside[0], few + 1 + 100);
+    println!("count of a search, stamped {hers:>6} buffers of {most}");
+    if hers > most {
+        over.push(format!("a search counts {hers} of {most}"));
     }
     assert!(over.is_empty(), "the count reads past its bound: {over:#?}");
 }

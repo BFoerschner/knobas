@@ -410,7 +410,10 @@ impl Searcher {
         if !filters.filters_by_author() || !stored.authors {
             return Ok(Some(stored));
         }
-        let wrote = corpus::written(&self.pool, &filters.authors(), self.bounds.0).await?;
+        // No further than what is ranked whole, or the two reads could answer
+        // differently: a test's bound can be the smaller one.
+        let few = corpus::WRITTEN_FEW.min(self.bounds.0);
+        let wrote = corpus::written(&self.pool, &filters.authors(), few).await?;
         Ok(match wrote {
             corpus::Written::Nothing => None,
             corpus::Written::Few => Some(stored.by_their_items()),
