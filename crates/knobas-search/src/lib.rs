@@ -933,9 +933,7 @@ impl Searcher {
         let corrected_rows = corrected_rows?;
         // The key's answer, where it holds a row: the text found something,
         // so no word of it is corrected.
-        let keyed_rows = keyed_rows?
-            .map(|(keyed, _)| keyed)
-            .filter(|keyed| keyed.iter().any(RawHit::is_hit));
+        let keyed_rows = keyed_rows?.filter(|(keyed, _)| keyed.iter().any(RawHit::is_hit));
         let mut needles = query::needles(&parsed.query.text);
         let mut needles_of = |asked: &str| {
             for needle in query::needles(asked) {
@@ -951,6 +949,9 @@ impl Searcher {
             (rows, order) = answer;
             needles_of(corrected);
         }
+        // Where the words found no row, the text's rows on the page are the longer
+        // forms' or the key's, and so is what the answer says of them (#3119).
+        let found = rows.iter().any(RawHit::is_hit);
         // The picker's names join the text's own answer (D6), and the rows of
         // the longer words follow in the room both leave (D10): a name the
         // second ask also found stands where the merge put it, not after a
@@ -975,13 +976,19 @@ impl Searcher {
             rows = group::with_names(rows, picked, &named, PER_GROUP, query.limit);
             filed = Some((last, found));
         }
-        if let Some((parted, _)) = parted?.filter(|(parted, _)| !parted.is_empty()) {
+        if let Some((parted, parts_order)) = parted?.filter(|(parted, _)| !parted.is_empty()) {
+            if !found {
+                order = parts_order;
+            }
             if let Some(asked) = reading.parts.as_deref() {
                 needles_of(asked);
             }
             rows = group::filled(rows, parted, PER_GROUP, query.limit);
         }
-        if let (Some(keyed), Some(answer)) = (keyed.as_deref(), keyed_rows) {
+        if let (Some(keyed), Some((answer, keyed_order))) = (keyed.as_deref(), keyed_rows) {
+            if !found {
+                order = keyed_order;
+            }
             needles_of(keyed);
             rows = group::keyed_first(answer, rows, PER_GROUP, query.limit);
         }

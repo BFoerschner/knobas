@@ -727,6 +727,17 @@
     document.getElementById(id)?.scrollIntoView?.({ block: "nearest" });
   }
 
+  /**
+   * An arrow that reaches the last row shows what stands under it too (#3119: the line of a cut answer, the files still to
+   * read), which no arrow can go to. Not a pointer: the list would move under it.
+   */
+  async function showTheEnd() {
+    if (session.selected !== session.rows.length - 1) return;
+    await tick();
+    const list = document.getElementById(resultsId);
+    if (list) list.scrollTop = list.scrollHeight;
+  }
+
   /** The shell's inbox, which `#i` answers from (#2423). */
   $effect.pre(() => {
     session.extras = { inbox: inbox ?? null, places: places ?? placeActions(), widens: true };
@@ -1146,6 +1157,7 @@
     if (step !== 0) {
       event.preventDefault();
       session.move(step);
+      void showTheEnd();
       return;
     }
     switch (event.key) {

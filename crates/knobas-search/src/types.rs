@@ -186,8 +186,9 @@ pub struct SearchResponse {
 ///
 /// Read off the way the search took, so a filter that comes to be answered
 /// another way says so with no change here. It is the answer to the words as
-/// typed, or as corrected where nobody wrote them: the rows of a word's longer
-/// forms, of a typed key, of the picker and of the files join it and don't say.
+/// typed, or as corrected where nobody wrote them. Rows of a word's longer forms
+/// and of a typed key that join those don't say, and do where the words found
+/// none. The picker's and the files' never do.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS,
 )]

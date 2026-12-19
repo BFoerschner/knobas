@@ -242,16 +242,20 @@ async fn an_answer_says_how_its_rows_were_chosen() {
         ("name:*a* payout", false, 1, Whole),
         ("-status:done payout", false, 1, Whole),
         ("#t", false, 1, Whole),
-        // Nothing found, by words and by letters.
-        ("nobodywrotethis", false, 1, Whole),
-        ("xq", true, 1, Whole),
     ] {
         let answer = bounded(&pool, &s, raw, titles, (bound, 500), 40).await;
+        assert!(answer.total > 0, "{raw:?}, titles: {titles}, at {bound}");
         assert_eq!(
             answer.order, order,
             "{raw:?}, titles: {titles}, at {bound}, {} rows",
             answer.total
         );
+    }
+
+    // Nothing found, by words and by letters.
+    for (raw, titles) in [("nobodywrotethis", false), ("xq", true)] {
+        let answer = bounded(&pool, &s, raw, titles, (1, 500), 40).await;
+        assert_eq!((answer.total, answer.order), (0, Whole), "{raw:?}");
     }
 
     // On the wire by its name, and an answer without one ranked every match.

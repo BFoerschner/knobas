@@ -138,6 +138,26 @@ test("as it comes and goes while somebody types, no row moves: it is after every
   expect(seen).toBeGreaterThan(0);
 });
 
+test("an arrow to the last row brings the line into sight, and an arrow or a pointer on another row doesn't move the list", async () => {
+  open((query) => response(query.raw, "newest", 3));
+  await type("payout");
+  Object.defineProperty(list(), "scrollHeight", { value: 900, configurable: true });
+  const down = async () => {
+    target.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true, cancelable: true }));
+    await vi.advanceTimersByTimeAsync(20);
+    flushSync();
+  };
+  await down();
+  expect(list().scrollTop).toBe(0);
+  const options = [...list().querySelectorAll('[role="option"]')];
+  options.at(-1)!.dispatchEvent(new Event("pointermove", { bubbles: true }));
+  flushSync();
+  expect(list().scrollTop).toBe(0);
+  await down();
+  expect(options.at(-1)!.getAttribute("aria-selected")).toBe("true");
+  expect(list().scrollTop).toBe(900);
+});
+
 test("the words stay those of the answer on the screen until the other scope has answered", async () => {
   open((query) => response(query.raw, "newest", 3), { waits: 100 });
   await type("payout");

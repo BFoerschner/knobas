@@ -217,6 +217,32 @@ async fn a_word_nobody_wrote_finds_the_rows_that_say_the_nearest_one() {
     assert_eq!(ids(&r), std::slice::from_ref(&scheduler));
 }
 
+/// **A page that only a word's longer forms filled says how those were chosen**
+/// (#3119): `zorblatt` is written on a page, and among the tickets only inside
+/// `ADZorblatt`. With a row of the word as typed, the answer is that word's.
+#[tokio::test]
+async fn an_answer_of_longer_words_alone_says_how_they_were_chosen() {
+    let pool = pool().await;
+    let s = source("longer");
+    item(&pool, &s, "page", "1", "Notes", "a zorblatt", at(0)).await;
+    let inside = item(&pool, &s, "ticket", "2", "Setup", "the ADZorblatt", at(0)).await;
+    let picker = picker(&pool).await;
+    for (raw, bound, order) in [
+        ("#t zorblatt", 1, AnswerOrder::Whole),
+        ("#t zorblatt", 0, AnswerOrder::Newest),
+        ("zorblatt", 1, AnswerOrder::Whole),
+    ] {
+        let r = Searcher::new(pool.clone())
+            .with_picker(picker.clone())
+            .bounded_at(bound, 500)
+            .search(query(&s, raw, false))
+            .await
+            .unwrap();
+        assert!(ids(&r).contains(&inside), "{raw} at {bound}: {r:?}");
+        assert_eq!(r.order, order, "{raw} at {bound}");
+    }
+}
+
 /// The words `dl<tag>w0000` to `dl<tag>w0999`: zero-padded, so their order as
 /// strings is their order as numbers.
 fn numbered(tag: &str) -> Vec<String> {
