@@ -29,7 +29,8 @@ const KINDS: &str = "case when g % 1000 < 410 then 'message' when g % 1000 < 780
 async fn pool(label: &str) -> PgPool {
     let pool = knobas_db::test_util::scratch_database(label)
         .await
-        .pool(4)
+        // One connection, so [`touched`] can have it tell what it did.
+        .pool(1)
         .await
         .expect("a pool on the scratch database");
     // No autovacuum: each test says itself what its tables have been through.
@@ -89,19 +90,29 @@ async fn one_connection(pool: &PgPool, mode: &str) -> PgPool {
         .unwrap()
 }
 
-/// How many buffers `one`'s connection has touched so far, found in the cache
-/// or read from disk.
-async fn touched(one: &PgPool) -> i64 {
-    // The counts reach the view when a statement ends, at most once a second
-    // unless the next flush is forced.
-    sqlx::query("select pg_stat_force_next_flush()")
-        .execute(one)
-        .await
-        .unwrap();
+/// How many blocks of the mirror's tables and their indexes have been touched so
+/// far, found in the cache or read from disk.
+///
+/// Not the catalog's: a connection whose caches the server threw away, as it does
+/// to one that fell behind on what other databases' tests create and drop, reads
+/// the catalog again, some 200 blocks that no look asked for. The counts are the
+/// whole database's, which here is `pool`'s one connection and `one`'s, with
+/// autovacuum off.
+async fn touched(pool: &PgPool, one: &PgPool) -> i64 {
+    // A connection tells what it counted at most once a second, and up to ten
+    // seconds late, unless it is made to.
+    for connection in [pool, one] {
+        sqlx::query("select pg_stat_force_next_flush()")
+            .execute(connection)
+            .await
+            .unwrap();
+    }
     sqlx::query_scalar(
-        "select (sum(hits) + sum(read_bytes) / current_setting('block_size')::int)::bigint
-           from pg_stat_get_backend_io(pg_backend_pid())
-          where object = 'relation'",
+        "select sum(heap_blks_hit + heap_blks_read
+                    + coalesce(idx_blks_hit + idx_blks_read, 0)
+                    + coalesce(toast_blks_hit + toast_blks_read, 0)
+                    + coalesce(tidx_blks_hit + tidx_blks_read, 0))::bigint
+           from pg_statio_user_tables",
     )
     .fetch_one(one)
     .await
@@ -115,23 +126,21 @@ fn owned(names: &[&str]) -> Vec<String> {
 /// What the looks at `sources` touch for a query with these kinds, by author or
 /// by `under:` alone, once warm, and the sources they leave to be read whole.
 async fn reads(
+    pool: &PgPool,
     one: &PgPool,
     sources: &[&str],
     kinds: &[&str],
     by_author: bool,
 ) -> (i64, Vec<String>) {
     let (ids, kinds, hidden) = (owned(sources), owned(kinds), owned(&["commit"]));
-    // The counter's own first call on a connection reads the catalog, some 200
-    // buffers, and the next call would count them.
-    touched(one).await;
     testing::left_for_the_grouped_read(one, &ids, &kinds, &hidden, by_author)
         .await
         .unwrap();
-    let before = touched(one).await;
+    let before = touched(pool, one).await;
     let left = testing::left_for_the_grouped_read(one, &ids, &kinds, &hidden, by_author)
         .await
         .unwrap();
-    (touched(one).await - before, left)
+    (touched(pool, one).await - before, left)
 }
 
 /// The sources, each with how many of its kinds hold withdrawn named rows, and
@@ -181,7 +190,7 @@ async fn held(pool: &PgPool, cases: &[Case]) {
                 let most =
                     ONE_SOURCE * i64::try_from(sources.len()).unwrap() + WITHDRAWN_KIND * withdrawn;
                 for by_author in [true, false] {
-                    let (buffers, left) = reads(&one, sources, kinds, by_author).await;
+                    let (buffers, left) = reads(pool, &one, sources, kinds, by_author).await;
                     let line = format!(
                         "{sources:?} kinds {kinds:?}, by author {by_author}, {state}, {mode}: \
                          {buffers} buffers of {most}, left to read whole {left:?}"
@@ -289,33 +298,45 @@ async fn withdrawn_named_items_are_looked_at_up_to_a_bound() {
     held(&pool, &[(&["within"], &[], 1)]).await;
 
     let one = one_connection(&pool, "auto").await;
-    let (_, left) = reads(&one, &["past", "within"], &[], true).await;
+    let (_, left) = reads(&pool, &one, &["past", "within"], &[], true).await;
     assert_eq!(left, ["past"], "a look that stopped short is no proof");
 }
 
-/// Blocks of `item_named_idx` touched by running `sql`. A plan over the table is
-/// made first: a connection's first one reads each index's first page, whatever
-/// the statement does. For an insert that is a plan in its triggers, since the
-/// table inserted into is not planned over.
+/// Blocks of `item_named_idx` that running `sql` touches for its own sake.
+///
+/// Counted by the connection that runs it, inside its transaction, so no other
+/// connection is in it. And less what it reads of `item_witness_idx`
+/// ([`with_a_witness`]): a plan over the table reads the first page of each of
+/// its indexes, once, and once more whenever the server has thrown the
+/// connection's caches away.
 async fn index_blocks(pool: &PgPool, sql: &'static str) -> i64 {
-    let read = "select (idx_blks_hit + idx_blks_read)::bigint from pg_statio_all_indexes
-                 where schemaname = 'sync' and indexrelname = 'item_named_idx'";
     let one = one_connection(pool, "auto").await;
-    let count = async || -> i64 {
-        touched(&one).await;
-        sqlx::query_scalar(read)
-            .fetch_optional(&one)
-            .await
-            .unwrap()
-            .expect("the index of the named items")
-    };
-    sqlx::query("explain select from sync.item")
-        .execute(&one)
+    let mut tx = one.begin().await.unwrap();
+    let read = "select pg_stat_get_xact_blocks_fetched('sync.item_named_idx'::regclass)
+                     - pg_stat_get_xact_blocks_fetched('sync.item_witness_idx'::regclass)";
+    let before: i64 = sqlx::query_scalar(read).fetch_one(&mut *tx).await.unwrap();
+    sqlx::query(sql).execute(&mut *tx).await.unwrap();
+    // What would wait for the commit is part of it.
+    sqlx::query("set constraints all immediate")
+        .execute(&mut *tx)
         .await
         .unwrap();
-    let before = count().await;
-    sqlx::query(sql).execute(&one).await.unwrap();
-    count().await - before
+    let after: i64 = sqlx::query_scalar(read).fetch_one(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    after - before
+}
+
+/// An index of `sync.item` that holds one row, which no statement here writes:
+/// all that is ever read of it is what planning reads of any index. Made after
+/// `item_named_idx`, so a plan reads it second, and caches thrown away between
+/// the two can only make the difference smaller.
+async fn with_a_witness(pool: &PgPool) {
+    sqlx::query(
+        "create index item_witness_idx on sync.item (source_id) where entity_id = 'nobody:2000'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 /// What the index costs a sync: nothing for an item that names nobody and for
@@ -325,6 +346,7 @@ async fn an_item_that_names_nobody_costs_the_index_of_the_named_nothing() {
     let pool = pool("coverage-writes").await;
     seed(&pool, "nobody", 2_000, 0).await;
     seed(&pool, "named", 2_000, 2_000).await;
+    with_a_witness(&pool).await;
     sqlx::query("vacuum (analyze) sync.item")
         .execute(&pool)
         .await
