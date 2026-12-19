@@ -23,9 +23,16 @@ Nothing else differs from the registry copy (`Cargo.toml.orig`, `Cargo.lock`,
 
 ## On an upgrade
 
-Cargo refuses to resolve a newer `sqlx` while this copy is 0.9.1, so an
-upgrade fails loudly. Copy the new `sqlx-core` from the registry here, apply
-the same change, and see the Windows socket test pass: `windows.yml` runs it on
-every pull request that changes this folder (#3122). A tokio or mio upgrade can break the reactor
+Copy the new `sqlx-core` from the registry here, apply the same change, raise
+`sqlx` in the workspace's `Cargo.toml` to the same version and move the
+lockfile (`cargo update sqlx --precise <version>`).
+
+Cargo doesn't hold the two together. Where this copy isn't the version
+`Cargo.lock` wants, it warns that the patch "was not used in the crate graph",
+downloads the published crate and builds that, and no test on a Mac or Linux
+fails for it. `scripts/patches-used.py` does, in every gate (#3122).
+
+Then see the Windows socket test pass: `windows.yml` runs it on every pull
+request that changes this folder. A tokio or mio upgrade can break the reactor
 half: knobas then falls back to TCP at connect time, and the Windows check is
 owed at each tokio bump too.

@@ -35,7 +35,7 @@ ts-rs = { version = "=12.0.1", features = ["chrono-impl", "uuid-impl"] }
 # embeds `migrations/` in the binary -- sqlx 0.9 moved both behind these gates.
 # Neither implies compile-time-checked queries: no `query!`, no DATABASE_URL,
 # no offline cache in M0 (runtime-checked `query`/`query_as` only).
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-none", "postgres", "migrate", "derive", "macros", "uuid", "chrono", "json"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-none", "postgres", "migrate", "derive", "macros", "uuid", "chrono", "json"] }
 
 # The adapter HTTP stack (roadmap §4), shared by `knobas-http`'s three
 # consumers (Jira, Gitea, TeamCity) and pinned here so they cannot drift.
@@ -109,7 +109,8 @@ opt-level = 3
 # sqlx-core 0.9.1 with one patch (ux28, `vendor/sqlx-core/KNOBAS.md`): its
 # `connect_uds` reaches an AF_UNIX socket on Windows too, so knobas can reach
 # its own PostgreSQL where a firewall rule or security software blocks the
-# loopback TCP connect (os error 10013). Remade on every sqlx upgrade: Cargo
-# refuses to resolve a newer sqlx until it is.
+# loopback TCP connect (os error 10013). Remade on every sqlx upgrade: where its
+# version isn't the one `Cargo.lock` wants, cargo warns and builds the published
+# crate without the patch. `scripts/patches-used.py` fails on that (#3122).
 [patch.crates-io]
 sqlx-core = { path = "vendor/sqlx-core" }
