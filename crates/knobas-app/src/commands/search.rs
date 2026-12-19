@@ -233,7 +233,7 @@ pub async fn launcher_home(lifecycle: State<'_, Lifecycle>) -> Result<LauncherHo
     launcher_home_inner(&lifecycle.pool()?, lifecycle.registry()).await
 }
 
-/// Every saved list, with its count or the reason it needs attention.
+/// Every saved list, with its text or the reason it needs attention.
 ///
 /// Settings reads it to know whether there is any list to share; the launcher
 /// finds lists through `search` (`#l`, #2423).
@@ -250,11 +250,10 @@ pub async fn smart_lists(
 
 /// Save the launcher's current query as a smart list (#506, story 56).
 ///
-/// `label` is what the rail shows; `query` is the **raw box text**, which is
+/// `label` is the list's name; `query` is the **raw box text**, which is
 /// the whole of §4's grammar -- the prefix, the chips and the terms are all in
-/// it, and the backend is what parses it (ruling P2). Answers with the row as
-/// the rail draws it, so the caller need not re-read the board to show what it
-/// just made.
+/// it, and the backend is what parses it (ruling P2). Answers with the list it
+/// made.
 ///
 /// # Errors
 ///
@@ -537,7 +536,7 @@ pub async fn filter_suggestions(
 ///
 /// **One function for both copies** (the deputy's ruling of 2026-10-12 on
 /// #627): `Searcher::declaring` keeps the templates in memory for the path
-/// line and coverage, and writes the same list to `sync.parent_declaration`,
+/// line, coverage and the words of each kind (#2931), and writes the same list to `sync.parent_declaration`,
 /// from which the database keeps `sync.item_parent` -- what `under:` reads.
 /// Bring-up calls this before the first sync, and every command calls it
 /// again, so the stored copy is always the running process's. A call that changes

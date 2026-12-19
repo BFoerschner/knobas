@@ -258,11 +258,15 @@ pub async fn seed_corpus(pool: &PgPool, rows: i64) -> Result<(), SearchError> {
 /// empty-table estimate and choosing a plan nobody will ever run in
 /// production.
 ///
+/// The two tables a search matches in as well (#3062): since migrations `0077`
+/// and `0093` it reads `sync.item_search` and `sync.item_initial`, and the app
+/// analyzes both after a sync as it does `sync.item` (`knobas_sync::analyze`).
+///
 /// # Errors
 ///
 /// [`SearchError::Db`] if the statement fails.
 pub async fn prepare(pool: &PgPool) -> Result<(), SearchError> {
-    sqlx::query("vacuum (analyze) sync.item")
+    sqlx::query("vacuum (analyze) sync.item, sync.item_search, sync.item_initial")
         .execute(pool)
         .await?;
     sqlx::query("analyze knobas.entity").execute(pool).await?;
@@ -546,7 +550,9 @@ pub async fn dirty_the_pending_list(pool: &PgPool, rows: i64) -> Result<(), Sear
     .await?;
     // The half of `prepare` that is *not* the vacuum, so the planner is honest
     // and the only difference left is the pending list.
-    sqlx::query("analyze sync.item").execute(pool).await?;
+    sqlx::query("analyze sync.item, sync.item_search, sync.item_initial")
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -928,11 +934,5 @@ pub async fn seed_orchestra(pool: &PgPool, items: i64) -> Result<(), SearchError
             .await?;
         done += batch;
     }
-    sqlx::query("vacuum (analyze) sync.item_search")
-        .execute(pool)
-        .await?;
-    sqlx::query("vacuum (analyze) sync.item_initial")
-        .execute(pool)
-        .await?;
     prepare(pool).await
 }

@@ -14,7 +14,8 @@
 //! narrow table alone ([`corpus::LIVE_ITEM_FILLED`]): the columns held to the
 //! mirror as the vector is, the stage to the one that joins the mirror
 //! ([`LIVE_ITEM`]), and a search to the same answer while some copies are
-//! not filled yet.
+//! not filled yet. The author is a seventh since `0122`, filled with a mark of
+//! its own, since a null is also an item nobody is named on.
 //!
 //! The database is shared by this crate's tests, so each test reads the rows
 //! of a source it made, except the one check that is true of every row at
@@ -244,10 +245,10 @@ async fn out_of_step(pool: &sqlx::PgPool, source: Option<&str>) -> i64 {
                  or s.fts_a is distinct from ts_filter(i.fts, '{a}')
                  or (s.kind is not null
                      and (s.kind, s.source_id, s.item_updated_at,
-                          s.title_words, s.title_tail_words, s.key_words)
+                          s.title_words, s.title_tail_words, s.key_words, s.author)
                          is distinct from
                          (i.kind, i.source_id, i.item_updated_at,
-                          i.title_words, i.title_tail_words, i.key_words)))",
+                          i.title_words, i.title_tail_words, i.key_words, i.author)))",
     )
     .bind(source)
     .fetch_one(pool)
@@ -317,6 +318,24 @@ async fn the_copy_follows_the_mirror_under_every_write() {
             "a date that went",
             "update sync.item set item_updated_at = null where source_id = $1 and kind = 'page'",
         ),
+        // The author alone (`0122`): an item written before its person was
+        // known is given one, it moves to another, and goes again.
+        (
+            "an author where there was none",
+            "update sync.item set author = 'mara' where source_id = $1 and kind <> 'page'",
+        ),
+        (
+            "another author",
+            "update sync.item set author = 'jonas' where source_id = $1 and kind = 'ticket'",
+        ),
+        (
+            "an author with a new title",
+            "update sync.item set author = 'priya', title = title || ' zzagain' where source_id = $1 and kind = 'pr'",
+        ),
+        (
+            "an author that went",
+            "update sync.item set author = null where source_id = $1 and kind = 'pr'",
+        ),
         (
             "another kind",
             "update sync.item set kind = 'pull_request' where source_id = $1 and kind = 'pr'",
@@ -342,6 +361,14 @@ async fn the_copy_follows_the_mirror_under_every_write() {
     .await
     .unwrap();
     assert_eq!(moved, 60);
+    let jonas: i64 = sqlx::query_scalar(
+        "select count(*) from sync.item_search where entity_id like $1 || ':%' and author = 'jonas'",
+    )
+    .bind(&source)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(jonas, 60);
     let versions = |pool: sqlx::PgPool, source: String| async move {
         sqlx::query_scalar::<_, Vec<String>>(
             "select array_agg(s.ctid::text || ' ' || s.xmin::text order by s.entity_id)
@@ -431,4 +458,196 @@ async fn the_fill_fills_every_copy_once() {
     assert_eq!(out_of_step(&pool, None).await, 0);
     assert!(corpus::mirror(&pool).await.unwrap().relation_is_narrowed());
     assert_eq!(knobas_core::item_search::fill(&pool).await.unwrap(), 0);
+}
+
+/// What `raw` answers over `source`: each kind's total, and its rows with their
+/// ranks in order. Asked at a bound fewer items than Mara wrote below, so her
+/// searches are the copy's to answer ([`corpus::written`]), and more than hold
+/// any of the words with her, so each is ranked whole before the fill and after.
+async fn answered(pool: &sqlx::PgPool, source: &str, raw: &str) -> String {
+    let searcher = knobas_search::Searcher::new(pool.clone()).bounded_at(200, 500);
+    super::one_letter::said(
+        &searcher
+            .search(super::one_letter::query(source, raw, false))
+            .await
+            .unwrap(),
+    )
+}
+
+/// What an author is asked with below: a word many of the rows hold, one few
+/// do, two, a kind beside it, a word's first characters, and no word at all.
+const BY_MARA: &[&str] = &[
+    "by:mara payout",
+    "by:mara iban",
+    "by:mara retry queue",
+    "by:mara #t ledger",
+    "by:mara pa",
+    "by:mara p",
+    "by:mara",
+    "by:nobody payout",
+    // Beside what the copy does not hold, the mirror's own row still.
+    "by:mara name:*payout* payout",
+    "by:mara status:open payout",
+    "by:mara -status:open payout",
+    "by:mara under:nothing payout",
+    "by:mara reach:PAY-1 payout",
+];
+
+/// Every third row is Mara's, every third Jonas's, and the last third nobody's.
+async fn give_authors(pool: &sqlx::PgPool, source: &str) {
+    sqlx::query(
+        "update sync.item i set author = case n.n % 3 when 0 then 'mara' when 1 then 'jonas' end
+           from (select entity_id, row_number() over (order by entity_id) as n
+                   from sync.item where source_id = $1) n
+          where i.entity_id = n.entity_id",
+    )
+    .bind(source)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// **A database at the migration before `0122` starts under this build, and an
+/// author's searches answer the same before the fill and after it.** The
+/// migration writes no row of the copy. The fill gives each copy its author a
+/// batch at a time behind the app, steps past an item a sync holds, goes on
+/// where it was cut off, and has nothing to do once the mark is set.
+#[tokio::test]
+async fn an_older_mirror_is_given_its_authors_behind_the_app() {
+    let pool = knobas_db::test_util::scratch_database("item_search_author")
+        .await
+        .pool(4)
+        .await
+        .expect("a pool on the scratch database");
+    let stored = corpus::stored(&pool).await.unwrap();
+    assert!(
+        stored.authors && stored.whole(),
+        "a mirror that holds nothing at the migration is whole at once"
+    );
+
+    // An install that predates `0122`: everything the migrations made taken
+    // away, then the ones before it run again, and a mirror written under them.
+    for statement in [
+        "drop schema knobas cascade",
+        "drop schema sync cascade",
+        "drop extension if exists pg_trgm cascade",
+        "delete from public._sqlx_migrations",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let mut before = sqlx::migrate!("../knobas-db/migrations");
+    before.migrations = before
+        .migrations
+        .iter()
+        .filter(|migration| migration.version < 122)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    knobas_db::migrate::run_with(&before, &pool).await.unwrap();
+    let mirrored = seed_scale_words(&pool, 450).await;
+    give_authors(&pool, &mirrored).await;
+    let rows: i64 = sqlx::query_scalar("select count(*) from sync.item_search")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let versions = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "select ctid::text || ' ' || xmin::text from sync.item_search order by entity_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        corpus::written(&pool, &["mara".to_owned()], 200)
+            .await
+            .unwrap(),
+        corpus::Written::Many,
+        "her searches are not read from her own items"
+    );
+    let before = versions().await;
+    knobas_db::migrate::run(&pool)
+        .await
+        .expect("a database at the migration before 0122 starts");
+    assert_eq!(versions().await, before, "the migration writes no copy");
+
+    let stored = corpus::stored(&pool).await.unwrap();
+    assert!(!stored.authors, "not whole until the fill has passed");
+    assert!(stored.whole(), "the plain word does not wait for it");
+    let mut whole = Vec::new();
+    for raw in BY_MARA {
+        whole.push(answered(&pool, &mirrored, raw).await);
+    }
+    assert!(whole[0].contains(&mirrored), "{}", whole[0]);
+
+    // One batch while a sync holds an item it wrote: that one is stepped past.
+    let held: String = sqlx::query_scalar(
+        "select entity_id from sync.item where author = 'mara' order by entity_id limit 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut sync = pool.begin().await.unwrap();
+    sqlx::query("select 1 from sync.item where entity_id = $1 for update")
+        .bind(&held)
+        .execute(&mut *sync)
+        .await
+        .unwrap();
+    let (last, skipped): (Option<String>, i32) =
+        sqlx::query_as("select last, skipped from sync.fill_item_search_author_beside('', 100)")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(last.is_some());
+    assert_eq!(skipped, 1);
+    let of_held: Option<String> =
+        sqlx::query_scalar("select author from sync.item_search where entity_id = $1")
+            .bind(&held)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        of_held, None,
+        "the one a sync holds is left to another pass"
+    );
+    sync.rollback().await.unwrap();
+    // Cut off there: what is done stays, and no search takes it for whole.
+    let done: i64 =
+        sqlx::query_scalar("select count(*) from sync.item_search where author is not null")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(done > 0 && done < rows, "{done}");
+    assert!(!corpus::stored(&pool).await.unwrap().authors);
+
+    let batches = knobas_core::item_search::fill(&pool).await.unwrap();
+    assert!(batches > 0);
+    assert_eq!(out_of_step(&pool, None).await, 0);
+    assert!(corpus::stored(&pool).await.unwrap().authors);
+    for (raw, expected) in BY_MARA.iter().zip(&whole) {
+        assert_eq!(&answered(&pool, &mirrored, raw).await, expected, "{raw}");
+    }
+    assert_eq!(knobas_core::item_search::fill(&pool).await.unwrap(), 0);
+
+    // What is purged leaves no copy, and what is mirrored again is whole.
+    sqlx::query("delete from sync.item where source_id = $1")
+        .bind(&mirrored)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let left: i64 = sqlx::query_scalar("select count(*) from sync.item_search")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    let again = seed_scale_words(&pool, 60).await;
+    give_authors(&pool, &again).await;
+    assert_eq!(out_of_step(&pool, None).await, 0);
+    assert!(
+        corpus::stored(&pool).await.unwrap().authors,
+        "whole stays whole"
+    );
 }

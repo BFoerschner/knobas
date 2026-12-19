@@ -3,10 +3,8 @@
 //!
 //! A **saved smart list is a launcher query somebody wrote down**. Migration
 //! `0025`'s `knobas.smart_list` holds the raw box text and the name they gave
-//! it; everything else on the launcher's rail -- the count, the change badge,
-//! the rows, the badge clearing on open -- is computed the same way a built-in
-//! computes it, which is the whole point of `CONTEXT.md`'s **Smart list**
-//! entry naming both in one sentence.
+//! it. What it answers with is asked when it is applied, and not before: no
+//! read here touches the mirror (#3110).
 //!
 //! # Why the *text* is stored and not a parse of it
 //!
@@ -15,18 +13,18 @@
 //! story 60 -- *"a saved list whose query the grammar no longer accepts shows
 //! **needs attention** rather than an error"* -- would be unreachable, because
 //! a parse has by construction already been accepted. Keeping the text means
-//! the parser of the day is the judge, every time the rail is drawn.
+//! the parser of the day is the judge, every time the list is read.
 //!
 //! # The two answers a saved row can give
 //!
-//! [`plan`] runs the stored text through the same `query::parse` +
-//! `query::merge` a keystroke goes through, and comes back with either
-//! something to run or a [`Refusal`]. There is no third answer and no error
-//! arm: a row this module cannot make sense of becomes one *needs attention*
-//! line on the rail, and the board still draws.
+//! [`check`] runs the stored text through the same `query::parse` +
+//! `query::merge` a keystroke goes through, and says whether the launcher can
+//! run it or gives a [`Refusal`]. There is no third answer and no error arm: a
+//! row this module cannot make sense of is a list that *needs attention*, and
+//! the others are unmoved.
 //!
 //! **A refusal is not reachable through [`create`].** Creating a list runs
-//! [`plan`] first and refuses a query it could not run, so a stored row was
+//! [`check`] first and refuses a query it could not run, so a stored row was
 //! always runnable *when it was stored*. That is what makes *needs attention*
 //! mean the world changed under a saved list rather than that knobas wrote
 //! down something it never understood -- and it is why the test for it inserts
@@ -42,28 +40,23 @@
 //!
 //! # What is *not* a refusal
 //!
-//! A database fault. [`summaries`] propagates [`SearchError::Db`] with `?` on
-//! all three of its reads, so a statement that fails surfaces as `internal`
-//! and the launcher says so. A rail of *needs attention* rows means the
-//! grammar refused those queries and nothing else; it is never how a broken
-//! database looks.
+//! A database fault. [`summaries`] propagates [`SearchError::Db`], so a read
+//! that fails surfaces as `internal` and the launcher says so. A *needs
+//! attention* row means the grammar refused that query and nothing else; it is
+//! never how a broken database looks.
 //!
 //! # What this module deliberately does not do
 //!
 //! * **No `list:` inside a saved query.** A saved list of a saved list is an
 //!   alias nobody asked for, and one that could be made to point at itself.
-//!   [`create`] refuses it and [`plan`] reads an old one as a refusal.
+//!   [`create`] refuses it and [`check`] reads an old one as a refusal.
 //! * **No share export.** The archive's `smart_lists` part and the toggle the
 //!   dialog shows once a saved list exists are #507's, and `CONTEXT.md`'s
 //!   **Share** entry says so.
 
-use std::collections::HashMap;
-
 use sqlx::PgPool;
 
-use crate::corpus;
-use crate::query::{self, EffectiveFilters};
-use crate::sql::{self, SavedQuery};
+use crate::query;
 use crate::types::{Prefix, SearchFilters};
 use crate::vocab::Vocabulary;
 use crate::{MAX_FILTER_VALUES, SearchError};
@@ -75,6 +68,8 @@ use crate::{MAX_FILTER_VALUES, SearchError};
 /// One kind of list since #2423: the built-in ones are gone, so nothing tells
 /// a saved list from another, and nothing badges one (`changed` and `saved`
 /// went with them). In the launcher a list is a `list` hit, found behind `#l`.
+/// Nor does it count what a list holds: nothing draws the number, and reading
+/// it was a search a list (#3110).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "search.ts")]
 pub struct SmartListSummary {
@@ -82,18 +77,15 @@ pub struct SmartListSummary {
     /// hit's entity id.
     pub id: String,
     pub label: String,
-    /// How many items the list answers with right now.
-    pub count: i64,
     /// The query the list stands for, or the reason it needs attention.
     pub description: String,
     /// The saved query cannot be run by today's grammar (#506, story 60).
-    /// [`Self::count`] is `0` on such a row -- nothing was asked -- and
-    /// [`Self::description`] carries [`NEEDS_ATTENTION`] and the rule that
+    /// [`Self::description`] then carries [`NEEDS_ATTENTION`] and the rule that
     /// refused it.
     pub needs_attention: bool,
 }
 
-/// What the rail says instead of a count when a saved query no longer runs.
+/// How a saved query that no longer runs is named.
 ///
 /// Public so that this module and the seam tests compare against **one**
 /// wording. The launcher draws none of it as its own literal: a `list` hit
@@ -110,116 +102,15 @@ const MAX_ID_CHARS: usize = 48;
 
 /// How many saved lists one installation may keep.
 ///
-/// Every one of them is a `count(*)` over the corpora on the launcher's board
-/// path (`sql::saved_summary_sql` folds them into one round trip, which saves
-/// the latency and not the scans). The cap is here so that the board's cost
-/// has a stated ceiling rather than an unbounded one.
+/// Eight, a bound and not a measurement. It was read off a curve while every
+/// list was counted on the launcher's board: 64 at first, sixteen when that was
+/// timed (#533), eight when held runs read sixteen inside their own spread of
+/// the 100 ms budget (#653). Nothing counts a list since #3110. The number
+/// stays, as `CONTEXT.md`'s **Smart list** states it, and `#l` reads the table
+/// with no index.
 ///
-/// # Sixteen was a measured number (#533)
-///
-/// It was **64**, chosen as generous on the reasoning that nobody curates
-/// sixty-four saved lists. `knobas-search`'s perf gate now fills the rail
-/// through [`create`] over the launcher's own query shapes and times
-/// `smart_lists` and `launcher_board` at 100 k items -- spec §14's corpus, and
-/// the size the 100 ms budget names. `launcher_board` p90 in milliseconds, on
-/// an unloaded machine, 2026-09-08:
-///
-/// ```text
-/// saved lists       0    1    2    4    8   16   32   64
-/// the run at 64    41   53   55   60   81   84  132  212
-/// the run at 16    42   56   59   66   88   90    -    -
-/// ```
-///
-/// **Two runs and not one**, because no run can reach past the cap it is taken
-/// at -- [`create`] refuses the row. The first was taken with this constant
-/// still at 64, on a quiet machine, and is what condemned it; the second at
-/// sixteen, with another agent's suite on the same Mac. They agree to
-/// within 7 ms, and the gate passed in both.
-///
-/// 64 costs **212 ms**, twice the budget, so the guess was wrong by a factor
-/// of two and nothing measured it until now. A saved list costs **about 3 ms**
-/// on top of an empty board's 41 to 42, which leaves room for **about twenty**;
-/// sixteen is that with margin.
-///
-/// **Eight would not have been meaningfully cheaper** -- 81 and 88 ms, against
-/// sixteen's 84 and 90 -- because what a rail costs depends on the *shapes* on
-/// it as much as on how many: one saved browse over a whole source outweighs
-/// several saved searches for a word. Halving the allowance to buy three
-/// milliseconds is the trade this number declined; the first cap with real
-/// slack is four, at 66, and that is a worse product for a benchmark's
-/// comfort.
-///
-/// Lowering it stays cheap and raising it is not: the budget does not move, so
-/// a larger rail is a cheaper statement's to earn, not a constant's.
-///
-/// # Re-read on 2026-10-12 (#629): not reproduced
-///
-/// `launcher_board` at sixteen was reported at 96 and 108 ms from runs taken
-/// without the #533 re-run standard's four conditions
-/// (`docs/archive/2026-09-v1-5-unattended-rulings.md`, `## #533`). Five runs
-/// that met (b)-(d), with (a) shown by a 5-second process and gate-slot monitor
-/// over each whole run rather than an orchestrator hold (one further run was
-/// discarded on its evidence; ruling on #629, admitted for this not-reproduced
-/// verdict only), on `a4723a7b`, read the gate's asserted figure -- the size
-/// curve's `board, 16 saved` at 100 k -- at **86, 87, 83, 84 and 87 ms**: a
-/// spread of 4 ms against at least 13 ms of clearance, so that ruling's step
-/// to eight does not fire. The rail table is a separate timing of the same
-/// board, and reads 87 at sixteen in all five; lowest and highest per column:
-///
-/// ```text
-/// saved lists       0    1    2    4    8   16
-/// lowest           40   52   55   59   80   87
-/// highest          42   54   57   63   84   87
-/// ```
-///
-/// # Stepped to eight on 2026-10-12 (#653)
-///
-/// Five `just search-perf` runs on `d6673e60`, each under an orchestrator
-/// hold (no other agent, gate or cargo build on the machine for the whole run)
-/// and a 5-second process and gate-slot monitor, each with load1 under 12 at
-/// start and end, a monotonic rail in both columns, and its whole transcript
-/// quoted on PR #656 -- all four of #533's conditions. The gate asserts four
-/// figures at the cap. The size curve's `board, 16 saved` at 100 k -- the
-/// one #629 tabled -- read **87, 89, 95, 92 and 98 ms**: a spread of 11
-/// against 2 ms of clearance; its `lists, 16 saved` read 87, 87, 94, 90 and
-/// 90. The rail table's last row, a separate timing of the same board, read
-/// 89, 93, 90, 90 and **102** for `launcher_board` and 88, **100**, 89, 89
-/// and 91 for `smart_lists`, so two of the five held runs failed the gate
-/// outright. Under
-/// #533's rule -- a quiet run clearing the budget by less than its own spread
-/// steps the constant to eight without a ruling -- it stepped.
-///
-/// No fix to one commit could have kept sixteen. Five held runs of
-/// `1f1de04b`, the code #629 read at 83 to 87, put the size curve's figure at
-/// 86 to 89 -- so something since may have added a few milliseconds there --
-/// but put the rail's `launcher_board` at sixteen at **105**, 87, 87, 86 and
-/// 88: a held red before #630, #645, #647 or #650 landed. Undoing their cost
-/// would leave code the same rule already steps to eight, so the bisect
-/// stopped at a midpoint (`fb3133c7`, size curve 88 to 90, rail 87 to 93) and
-/// the small drift was left unlocated. The cap comes down; the budget and the
-/// summary statement do not move.
-///
-/// At eight, five held runs on the commit that stepped it read the size
-/// curve's `board, 8 saved` at **85, 85, 85, 85 and 84 ms** (spread 1,
-/// clearance 15), and the rail at 100 k items, lowest and highest per column
-/// over the five:
-///
-/// ```text
-/// saved lists              0    1    2    4    8
-/// smart_lists lowest      40   52   55   61   82
-/// smart_lists highest     41   54   56   64   84
-/// launcher_board lowest   42   53   57   62   84
-/// launcher_board highest  43   55   58   66   90
-/// ```
-///
-/// The rail's `launcher_board` at eight spans 84 to 90, a spread of 6 against
-/// at least 10 ms of clearance, so eight holds under the same rule. The section
-/// above that called eight "not meaningfully cheaper" was right about the
-/// milliseconds -- in the same run's rail, `launcher_board` at eight read 2 to
-/// 16 ms below sixteen -- and is overtaken by the rule: the margin is for the
-/// clock, and at sixteen the clock's own spread ate it. A database restored
-/// with more than eight saved lists keeps them all; [`create`] refuses the
-/// next one until the count is below eight again.
+/// A database restored with more keeps them all; [`create`] refuses the next
+/// one until there are fewer than eight again.
 pub const MAX_SAVED_LISTS: i64 = 8;
 
 /// One row of `knobas.smart_list`.
@@ -266,7 +157,7 @@ pub enum Refusal {
     /// The prefix names no corpus at all -- `t `, `>`, `?` (`empty_corpus`).
     ///
     /// Carries the prefix so that [`Refusal::on_create`] can name the one the
-    /// reader typed; the rail's [`Refusal::description`] does not need it.
+    /// reader typed; [`Refusal::description`] does not need it.
     NotASearch(Prefix),
     /// Neither text nor a filter survived the parse, which is the board's
     /// question and not a query.
@@ -274,7 +165,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// The sentence the rail shows under the list's name.
+    /// The sentence a stored list that needs attention says.
     ///
     /// Begins with [`NEEDS_ATTENTION`] so that the words a reader sees and the
     /// words a test asserts on are the same string, produced once.
@@ -302,7 +193,7 @@ impl Refusal {
     /// at creation time does not exist. This one names the rule and stops. The
     /// two refusals the box can reach (an opened list, a `t ` query) get a
     /// sentence of their own; the rest are refusals the box has already shown
-    /// on the keystroke, and keep the rail's reason as a sentence.
+    /// on the keystroke, and keep the reason as a sentence.
     #[must_use]
     pub fn on_create(&self) -> String {
         match self {
@@ -356,25 +247,14 @@ impl Refusal {
     }
 }
 
-/// A saved query the engine can answer, as the SQL layer wants it.
-#[derive(Debug, Clone)]
-pub struct Runnable {
-    /// The search terms, or `None` for a query that is nothing but chips.
-    pub text: Option<String>,
-    pub filters: EffectiveFilters,
-    /// The parse, echoed back so that opening a saved list draws the chips the
-    /// saved query meant -- story 56's *"keeping its text, chips and
-    /// prefixes"*.
-    pub interpreted: crate::types::ParsedQuery,
-}
-
-/// Read a saved query the way a keystroke is read.
+/// Read a saved query the way a keystroke is read, and say whether the
+/// launcher can run it.
 ///
 /// # Errors
 ///
-/// Never fails: a query this cannot run comes back as a [`Refusal`], which is
-/// what keeps one bad row from taking the launcher's board down with it.
-pub fn plan(raw: &str, vocab: &Vocabulary) -> Result<Runnable, Refusal> {
+/// The [`Refusal`] a query this cannot run comes back as, which is what keeps
+/// one bad row from failing the read of the others.
+pub fn check(raw: &str, vocab: &Vocabulary) -> Result<(), Refusal> {
     // The engine's own bounds, applied to the stored text before the parser
     // sees it -- and applied by *calling* `crate::validate` rather than by
     // restating what it checks, so a bound added there reaches a saved list on
@@ -433,35 +313,16 @@ pub fn plan(raw: &str, vocab: &Vocabulary) -> Result<Runnable, Refusal> {
         }
     }
 
-    let text = (!parsed.query.text.is_empty()).then(|| parsed.query.text.clone());
-    if text.is_none() && filters.is_empty() {
+    if parsed.query.text.is_empty() && filters.is_empty() {
         return Err(Refusal::NothingToSearchFor);
     }
-    // What the box answers when the text is applied (#2422,
-    // `crate::frames`): pipelines under the shell's word, no runs or commits,
-    // so a list's count is the answer Enter puts in front of the reader.
-    let frames = crate::frames::LauncherFrames::of(&vocab.declarations);
-    let filters = EffectiveFilters {
-        pipeline_kinds: frames.pipelines,
-        hidden_kinds: frames.left_out,
-        ..filters
-    };
-
-    Ok(Runnable {
-        interpreted: crate::types::ParsedQuery {
-            filters: filters.echo(),
-            ..parsed.query
-        },
-        text,
-        filters,
-    })
+    Ok(())
 }
 
-/// Every saved list, in the order the rail draws them.
+/// Every saved list, in the order they were saved.
 ///
 /// Creation order, and `id` breaks the tie a shared timestamp would leave: a
-/// reader's lists stay where they were put, and a rail that re-ordered itself
-/// between two openings would be one nobody could learn.
+/// reader's lists stay where they were put.
 ///
 /// # Errors
 ///
@@ -511,15 +372,14 @@ pub async fn create(
         return Err(SearchError::Invalid("a saved list needs a name".to_owned()));
     }
     // Trimmed here and not at the caller, so it is true of every caller: the
-    // stored text is the list's own blurb on the rail, and trailing space in
-    // it is invisible there and carried into every count the list is ever
-    // asked for.
+    // stored text is the list's path line, and trailing space in it is
+    // invisible there.
     let raw = raw.trim();
     // Refused here rather than stored and shown as *needs attention*: the box
     // has just answered this query, so a query that cannot run is a caller
     // bug, and a row nothing could have produced is a state no reader should
     // ever meet.
-    if let Err(refusal) = plan(raw, vocab) {
+    if let Err(refusal) = check(raw, vocab) {
         return Err(SearchError::Invalid(refusal.on_create()));
     }
 
@@ -592,94 +452,36 @@ pub async fn delete(pool: &PgPool, id: &str) -> Result<(), SearchError> {
     Ok(())
 }
 
-/// One row of `sql::saved_summary_sql`.
-#[derive(sqlx::FromRow)]
-struct SavedCount {
-    list_id: String,
-    total: i64,
-}
-
-/// Every saved list's summary.
-///
-/// **One round trip to read the table, and one more only if it had anything in
-/// it**: the counts, one statement for every runnable list however many there
-/// are, `union all`-ed by [`sql::saved_summary_sql`]. A list whose query is
-/// refused is not in the counting statement at all, which is what makes one
-/// broken row cheap rather than fatal.
+/// Every saved list's summary: one read of the table, and the grammar over each
+/// text. Nothing is asked of the mirror (#3110).
 ///
 /// # Errors
 ///
-/// [`SearchError::Db`] if the table or the counts cannot be read.
+/// [`SearchError::Db`] if the table cannot be read.
 pub async fn summaries(
     pool: &PgPool,
     vocab: &Vocabulary,
-    corpora: &[&corpus::Corpus],
 ) -> Result<Vec<SmartListSummary>, SearchError> {
-    let rows = all(pool).await?;
-    if rows.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let planned: Vec<(SavedList, Result<Runnable, Refusal>)> = rows
+    Ok(all(pool)
+        .await?
         .into_iter()
-        .map(|row| {
-            let plan = plan(&row.query, vocab);
-            (row, plan)
-        })
-        .collect();
-
-    let queries: Vec<SavedQuery<'_>> = planned
-        .iter()
-        .filter_map(|(row, plan)| {
-            plan.as_ref().ok().map(|runnable| SavedQuery {
-                id: &row.id,
-                text: runnable.text.as_deref(),
-                filters: &runnable.filters,
-            })
-        })
-        .collect();
-
-    // What a list holds is items: the lists' own corpus (#2423) is left out,
-    // or a list would count itself and every list whose text shares a word.
-    let items: Vec<&corpus::Corpus> = corpora
-        .iter()
-        .copied()
-        .filter(|corpus| corpus.kind != corpus::SAVED_LIST.kind)
-        .collect();
-    let mut counted: HashMap<String, SavedCount> = HashMap::new();
-    if let Some(built) = sql::saved_summary_sql(&items, &queries) {
-        for row in sql::query_as_with::<SavedCount>(built)
-            .fetch_all(pool)
-            .await?
-        {
-            counted.insert(row.list_id.clone(), row);
-        }
-    }
-
-    Ok(planned
-        .into_iter()
-        .map(|(row, plan)| match plan {
-            // The query itself is the description: a saved list's blurb is
-            // what it searches for, and a reader who has forgotten what
-            // `#@me updated:7d` meant is one glance from the answer.
-            Ok(_) => SmartListSummary {
-                count: counted.get(&row.id).map_or(0, |row| row.total),
-                description: row.query,
-                id: row.id,
-                label: row.label,
-                needs_attention: false,
-            },
-            Err(refusal) => SmartListSummary {
-                id: row.id,
-                label: row.label,
-                // Nothing was asked, so there is nothing to count. A `0` here
-                // means *not measured*, and the description is what says so.
-                count: 0,
-                description: refusal.description(),
-                needs_attention: true,
-            },
-        })
+        .map(|list| summary(list, vocab))
         .collect())
+}
+
+/// One saved list as the bridge carries it.
+#[must_use]
+pub fn summary(list: SavedList, vocab: &Vocabulary) -> SmartListSummary {
+    let refused = check(&list.query, vocab).err();
+    SmartListSummary {
+        id: list.id,
+        label: list.label,
+        needs_attention: refused.is_some(),
+        // The query itself is the description: a saved list's blurb is what it
+        // searches for, and a reader who has forgotten what `#@me updated:7d`
+        // meant is one glance from the answer.
+        description: refused.map_or(list.query, |refusal| refusal.description()),
+    }
 }
 
 /// The id a label becomes: lower case, one hyphen between runs of letters and
@@ -788,24 +590,24 @@ mod tests {
     fn a_list_saved_under_the_old_grammar_needs_attention() {
         let v = Vocabulary::fixture();
         assert_eq!(
-            plan("list:payouts", &v).unwrap_err(),
+            check("list:payouts", &v).unwrap_err(),
             Refusal::NamesAnotherList
         );
         assert_eq!(
-            plan("  LIST:payouts sepa", &v).unwrap_err(),
+            check("  LIST:payouts sepa", &v).unwrap_err(),
             Refusal::NamesAnotherList
         );
         assert_eq!(
-            plan("/ji sepa", &v).unwrap_err(),
+            check("/ji sepa", &v).unwrap_err(),
             Refusal::OldSourceMarker("/ji".to_owned())
         );
         assert_eq!(
-            plan("sepa /gitea", &v).unwrap_err(),
+            check("sepa /gitea", &v).unwrap_err(),
             Refusal::OldSourceMarker("/gitea".to_owned())
         );
-        assert!(plan("/nowhere sepa", &v).is_ok());
-        assert!(plan("source:ji sepa", &v).is_ok());
-        assert!(plan("#t sepa", &v).is_ok());
+        assert!(check("/nowhere sepa", &v).is_ok());
+        assert!(check("source:ji sepa", &v).is_ok());
+        assert!(check("#t sepa", &v).is_ok());
         let said = Refusal::OldSourceMarker("/ji".to_owned()).description();
         assert!(
             said.contains("`/ji`") && said.contains("`source:ji`"),

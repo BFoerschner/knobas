@@ -81,7 +81,7 @@ pub use types::{
     ParentSuggestion, ParsedQuery, Prefix, ResultGroup, SearchFilters, SearchHit, SearchQuery,
     SearchResponse, Segment, SourceAnswer, SourceSuggestion,
 };
-pub use vocab::{KindCatalog, SourceVocab, Vocabulary};
+pub use vocab::{KindCatalog, SourceVocab, Vocabulary, identity};
 
 /// Longest raw query the launcher will parse.
 ///
@@ -260,11 +260,9 @@ pub struct Searcher {
 }
 
 impl Searcher {
-    /// A searcher with **derived** kind metadata.
-    ///
-    /// The honest default while nothing wires the adapter registry through
-    /// (open question **E-Q2**): a group is labelled from its kind id, which
-    /// is what a kind no compiled-in adapter declares needs anyway (spec §3a).
+    /// A searcher that has heard from no adapter: a group is labelled from
+    /// its kind id, as a kind no adapter declares is anyway (spec §3a).
+    /// [`Self::with_payload_paths`] gives it the adapters' words.
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
         Self {
@@ -400,6 +398,29 @@ impl Searcher {
         self
     }
 
+    /// `stored` as a search with these filters reads it, or `None` where its authors
+    /// wrote nothing, so that nothing can answer. How much they wrote is counted
+    /// first ([`corpus::written`]), and only where the copy would be asked for them:
+    /// it holds the author and no index of it, so it is the read for many items.
+    async fn read_for_authors(
+        &self,
+        stored: corpus::Stored,
+        filters: &EffectiveFilters,
+    ) -> Result<Option<corpus::Stored>, sqlx::Error> {
+        if !filters.filters_by_author() || !stored.authors {
+            return Ok(Some(stored));
+        }
+        // No further than what is ranked whole, or the two reads could answer
+        // differently: a test's bound can be the smaller one.
+        let few = corpus::WRITTEN_FEW.min(self.bounds.0);
+        let wrote = corpus::written(&self.pool, &filters.authors(), few).await?;
+        Ok(match wrote {
+            corpus::Written::Nothing => None,
+            corpus::Written::Few => Some(stored.by_their_items()),
+            corpus::Written::Many => Some(stored),
+        })
+    }
+
     /// The corpora a statement is built over: [`corpus::ALL`], less notes
     /// while they are hidden.
     fn corpora(&self) -> &'static [&'static corpus::Corpus] {
@@ -433,7 +454,8 @@ impl Searcher {
     /// payloads -- their **templates**, since where a source keeps its parent
     /// is a property of the adapter kind and not of the instance (#277's
     /// reading, which `knobas_app::sources::paths` makes too). Their search
-    /// aliases too (#2654).
+    /// aliases too (#2654), and the words they declare for their kinds, which
+    /// a group and a `kind:` suggestion are labelled with (#2931).
     #[must_use]
     pub fn with_payload_paths(
         mut self,
@@ -464,10 +486,15 @@ impl Searcher {
                 )
             })
             .collect();
+        let mut kinds = Vec::new();
         self.payload_paths = templates
             .into_iter()
-            .map(|template| (template.adapter_kind, template.payload_paths))
+            .map(|template| {
+                kinds.extend(template.entity_kinds);
+                (template.adapter_kind, template.payload_paths)
+            })
             .collect();
+        self.kinds = KindCatalog::from_infos(kinds);
         self
     }
 
@@ -746,6 +773,13 @@ impl Searcher {
             ..parsed.query.clone()
         };
 
+        // What the authors asked for wrote decides how they are read (#3110).
+        let read = self.read_for_authors(stored, &filters).await?;
+        // Nothing can answer: a parent with nothing admitted beneath it, or a
+        // name no item carries.
+        let admits_nothing = known_under.admits_nothing || read.is_none();
+        let stored = read.unwrap_or(stored);
+
         let text = (!parsed.query.text.is_empty()).then_some(parsed.query.text.as_str());
 
         // An empty box is the *board's* job (see `launcher_board`), and so is
@@ -766,7 +800,7 @@ impl Searcher {
         let picking = self
             .picker
             .as_ref()
-            .filter(|picker| picker.holds_names() && !known_under.admits_nothing)
+            .filter(|picker| picker.holds_names() && !admits_nothing)
             .and(text)
             .and_then(|typed| {
                 picker::Typed::read(typed)
@@ -793,7 +827,7 @@ impl Searcher {
         // nothing, it reads the whole mirror twice, for the live items and
         // for the run logs (#2495).
         let ask = async |text: Option<&str>, prefix_last: bool| {
-            if known_under.admits_nothing {
+            if admits_nothing {
                 return Ok::<Vec<RawHit>, SearchError>(Vec::new());
             }
             // A word's first characters are read off the stored ones only
@@ -817,6 +851,13 @@ impl Searcher {
                         corpus::searched(self.corpora(), filters.titles, !filters.no_logs),
                         stored.mirror,
                     );
+                    // An author who wrote much is a filter of the copy, once every
+                    // copy holds its item's (migration `0122`). A word's first
+                    // characters with one are ranked whole still: the names'
+                    // index holds no author (ruling 11 of 2026-11-16).
+                    let author_bounded = !filters.filters_by_author()
+                        || (stored.authors
+                            && !text.is_some_and(|typed| prefix_last && named_by_its_start(typed)));
                     let rows = self
                         .rows_by_words(
                             &corpora,
@@ -824,7 +865,7 @@ impl Searcher {
                             prefix_last,
                             &filters,
                             query.limit,
-                            by_name && stored.whole(),
+                            by_name && stored.whole() && author_bounded,
                         )
                         .await?;
                     match words {
@@ -849,7 +890,7 @@ impl Searcher {
             .files
             .as_ref()
             .filter(|files| files.holds_files())
-            .filter(|_| !filters.titles && !file_reads.none() && !known_under.admits_nothing)
+            .filter(|_| !filters.titles && !file_reads.none() && !admits_nothing)
             .filter(|_| {
                 let kinds = filters.kind_scope();
                 kinds.is_empty() || kinds.iter().any(|kind| kind == "repo")
@@ -877,9 +918,7 @@ impl Searcher {
         };
         let parts = async {
             match reading.parts.as_deref() {
-                Some(parts) if !known_under.admits_nothing => {
-                    ask(Some(parts), false).await.map(Some)
-                }
+                Some(parts) if !admits_nothing => ask(Some(parts), false).await.map(Some),
                 _ => Ok::<Option<Vec<RawHit>>, SearchError>(None),
             }
         };
@@ -888,11 +927,9 @@ impl Searcher {
         // a word nobody wrote waits for one round trip, not two.
         let corrected = async {
             match reading.corrected.as_deref() {
-                Some(corrected) if !known_under.admits_nothing => {
-                    ask(Some(corrected), parsed.prefix_last_term)
-                        .await
-                        .map(Some)
-                }
+                Some(corrected) if !admits_nothing => ask(Some(corrected), parsed.prefix_last_term)
+                    .await
+                    .map(Some),
                 _ => Ok::<Option<Vec<RawHit>>, SearchError>(None),
             }
         };
@@ -1223,11 +1260,11 @@ impl Searcher {
     /// Both run under one plan a connection ([`sql::fetch_kept`]).
     ///
     /// `bounded` says the stored reads those statements take are whole
-    /// (`corpus::Stored::whole`) and a word's first characters are answered
-    /// by names: where it is false, and for a browse or a query that asks
-    /// what the narrow relations do not hold (an author, a parent, a reach,
-    /// a name glob, a ticket key), [`sql::search_sql`] answers, planned for
-    /// the query, as before.
+    /// (`corpus::Stored::whole`, and `Stored::authors` for a query with one)
+    /// and a word's first characters are answered by names: where it is false,
+    /// and for a browse or a query that asks what the narrow relations do not
+    /// hold (a parent, a reach, a name glob, a ticket key),
+    /// [`sql::search_sql`] answers, planned for the query, as before.
     async fn rows_by_words(
         &self,
         corpora: &[&'static corpus::Corpus],
@@ -1288,8 +1325,8 @@ impl Searcher {
     /// read whole for a single character
     /// ([`sql::fetch_matched_by_a_letter`]), as the planner chooses for a
     /// browse. A single character reaches it from the Docs search, and from
-    /// the launcher only where no name holds it or it is a finished word
-    /// ([`Self::rows_by_name`]).
+    /// the launcher only where no name holds it, it is a finished word, or an
+    /// author is asked with it ([`Self::rows_by_name`]).
     async fn rows_of(
         &self,
         built: sql::SearchSql,
@@ -1459,6 +1496,9 @@ impl Searcher {
             });
         }
         let stored = corpus::stored(&self.pool).await?;
+        let Some(stored) = self.read_for_authors(stored, &filters).await? else {
+            return Ok(Some(answer(Vec::new(), 0)));
+        };
         let whole = || {
             sql::search_sql(
                 &[stored.mirror],
@@ -1846,25 +1886,24 @@ impl Searcher {
     }
 
     /// Every list a reader saved (#506), in the order they were saved, each
-    /// with its count, or the reason it needs attention.
+    /// with its text, or the reason it needs attention.
     ///
-    /// Two round trips: the vocabulary, then [`saved::summaries`]. Not on the
-    /// `⌘K` path since #2423: the board draws no lists, and `#l` finds them
-    /// through [`Self::search`].
+    /// The vocabulary, then [`saved::summaries`]: neither asks the mirror what
+    /// a list holds (#3110). Not on the `⌘K` path since #2423: the board draws
+    /// no lists, and `#l` finds them through [`Self::search`].
     ///
     /// # Errors
     ///
     /// [`SearchError::Db`] if the summary cannot be read.
     pub async fn smart_lists(&self) -> Result<Vec<SmartListSummary>, SearchError> {
         let vocab = self.vocabulary().await?;
-        saved::summaries(&self.pool, &vocab, self.corpora()).await
+        saved::summaries(&self.pool, &vocab).await
     }
 
     /// Save the launcher's current query as a smart list (story 56).
     ///
-    /// Answers with the row as the rail will draw it, so a caller that has
-    /// just saved one has the count and the badge without re-reading the
-    /// board.
+    /// Answers with the row as [`Self::smart_lists`] reads it, so a caller that
+    /// has just saved one holds its id without reading them all.
     ///
     /// # Errors
     ///
@@ -1874,15 +1913,7 @@ impl Searcher {
     pub async fn save_list(&self, label: &str, raw: &str) -> Result<SmartListSummary, SearchError> {
         let vocab = self.vocabulary().await?;
         let created = saved::create(&self.pool, &vocab, label, raw).await?;
-        // Read back through the same function the rail reads, rather than
-        // assembling a summary here: a second way to build this row is a
-        // second answer to "what does a saved list look like", and the one the
-        // caller gets on save is the one it would get on the next opening.
-        saved::summaries(&self.pool, &vocab, self.corpora())
-            .await?
-            .into_iter()
-            .find(|list| list.id == created.id)
-            .ok_or_else(|| SearchError::UnknownList(created.id))
+        Ok(saved::summary(created, &vocab))
     }
 
     /// Give a saved list a different name (story 58). The id does not move.
@@ -2071,15 +2102,15 @@ impl knobas_core::mini_board::CardsNarrowing for Narrowing {
 /// A saved list whose text today's grammar refuses says so (#2423): its
 /// state is the refusal, in the warning tone, so the row is coloured by it and
 /// the launcher refuses to apply it with the reason. Read here and not in the
-/// corpus's SQL because the grammar is this crate's Rust ([`saved::plan`]),
-/// and a list hit's path line is the text it plans.
+/// corpus's SQL because the grammar is this crate's Rust ([`saved::check`]),
+/// and a list hit's path line is the text it checks.
 fn flag_lists_needing_attention(groups: &mut [ResultGroup], vocab: &Vocabulary) {
     for group in groups.iter_mut().filter(|group| group.kind == "list") {
         for hit in &mut group.hits {
             let Some(text) = hit.row.path.as_deref() else {
                 continue;
             };
-            if let Err(refusal) = saved::plan(text, vocab) {
+            if let Err(refusal) = saved::check(text, vocab) {
                 hit.row.state = Some(knobas_core::payload::StateChip {
                     text: refusal.description(),
                     tone: Some(knobas_core::tone::Tone::Warn),

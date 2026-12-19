@@ -117,7 +117,7 @@ export function launcherHome(): Promise<LauncherHome> {
   return invoke<LauncherHome>("launcher_home");
 }
 
-/** Every smart list — built-in and saved — with its count and change badge. */
+/** Every saved list, with its text or the reason it needs attention. */
 export function smartLists(): Promise<SmartListSummary[]> {
   return invoke<SmartListSummary[]>("smart_lists");
 }
@@ -126,8 +126,8 @@ export function smartLists(): Promise<SmartListSummary[]> {
  * Save the box's current query as a smart list (#506, story 56).
  *
  * `query` is the **raw box text**: the prefix, the chips and the terms are all
- * in it, and the backend is what parses them (ruling P2). Answers with the row
- * as the rail draws it.
+ * in it, and the backend is what parses them (ruling P2). Answers with the
+ * list it made.
  */
 export function createSmartList(label: string, query: string): Promise<SmartListSummary> {
   return invoke<SmartListSummary>("create_smart_list", { label, query });

@@ -41,7 +41,8 @@ sqlx.workspace = true
 # #1325): `Segment` rides inline in the entity barrel's `DocSnippet` (#1326).
 ts-rs.workspace = true
 thiserror.workspace = true
-# `try_join!` only: the rail's two halves are read at once (#1855).
+# `try_join!` only: a search reads the vocabulary and what the database stores
+# of the mirror at once.
 tokio.workspace = true
 
 [dev-dependencies]

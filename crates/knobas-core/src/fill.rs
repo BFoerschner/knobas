@@ -53,7 +53,8 @@ pub(crate) async fn walk_owed(
 }
 
 /// A rewrite behind the app that runs once, after the migration that owes
-/// it (`0114`'s first-letter rows, `0117`'s vectors): its statements.
+/// it (`0114`'s first-letter rows, `0117`'s vectors, `0122`'s authors): its
+/// statements.
 pub(crate) struct Rewrite {
     /// `select <bool>`: whether it is still owed, its marker not yet set.
     pub(crate) owed: &'static str,

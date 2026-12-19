@@ -7,13 +7,13 @@
  * the only one that can be right about a kind knobas has never seen — and it
  * is why `kinds.ts` has three layers with the adapter's on top.
  *
- * ## Asked once
+ * ## Asked once, and again when the adapters change
  *
- * `list_adapters` is static per build (the descriptor is a `fn() ->
- * SourceDescriptor` over a compiled-in table) and answers *before* the
- * database is up, touching no keychain. So it is read once at shell start and
- * cached — with one exception: a **failed** read is not cached, because
- * `invoke` rejects on the first frames before Tauri has injected its
+ * `list_adapters` answers *before* the database is up, touching no keychain,
+ * and changes only when an adapter is installed, updated or removed. So it is
+ * read once at shell start and cached, and read again after each of those
+ * ({@link KindRegistry.reload}, #2931). A **failed** read is not cached,
+ * because `invoke` rejects on the first frames before Tauri has injected its
  * internals, and caching that would leave the whole session with no kind
  * metadata.
  *
@@ -39,8 +39,8 @@ export interface KindRegistry {
   /**
    * What any adapter declares about this kind, first declaration winning.
    *
-   * "First" is a stable answer, not a race: `list_adapters` answers from a
-   * fixed table in a fixed order.
+   * "First" is a stable answer, not a race: `list_adapters` answers the
+   * compiled-in table in a fixed order, then the installed adapters.
    */
   info(kind: string): KindInfo | null;
   /** What *this* adapter declares about this kind. */
@@ -85,6 +85,11 @@ export interface KindRegistry {
   frameKinds(role: string, frame: Frame): string[] | null;
   /** Read the registry. Idempotent after a success; retryable after a failure. */
   load(): Promise<void>;
+  /**
+   * Read it again, for a change to the installed adapters. What was read
+   * stays until the new answer lands, and stays if the read fails.
+   */
+  reload(): Promise<void>;
   /** Forget what was read, and drop any read still out, so the next {@link load} asks again. */
   reset(): void;
 }
@@ -96,8 +101,27 @@ export function createKindRegistry(ports?: KindRegistryPorts): KindRegistry {
   let loaded = false;
   /** The in-flight read, so three components mounting at once ask once. */
   let inFlight: Promise<void> | null = null;
-  /** Bumped by `reset`, so a read that was out across it lands nowhere. */
+  /** Bumped by `reset` and `reload`, so a read that was out across it lands nowhere. */
   let epoch = 0;
+
+  function read(): Promise<void> {
+    const mine = epoch;
+    inFlight = io
+      .listAdapters()
+      .then((adapters) => {
+        if (mine !== epoch) return;
+        state.adapters = adapters;
+        loaded = true;
+      })
+      .catch(() => {
+        // Not cached: every caller's fallback is §3a's humaniser, so the
+        // shell still draws, and the next mount gets another go.
+      })
+      .finally(() => {
+        if (mine === epoch) inFlight = null;
+      });
+    return inFlight;
+  }
 
   return {
     info(kind: string) {
@@ -136,23 +160,11 @@ export function createKindRegistry(ports?: KindRegistryPorts): KindRegistry {
     },
     load() {
       if (loaded) return Promise.resolve();
-      if (inFlight) return inFlight;
-      const mine = epoch;
-      inFlight = io
-        .listAdapters()
-        .then((adapters) => {
-          if (mine !== epoch) return;
-          state.adapters = adapters;
-          loaded = true;
-        })
-        .catch(() => {
-          // Not cached: every caller's fallback is §3a's humaniser, so the
-          // shell still draws, and the next mount gets another go.
-        })
-        .finally(() => {
-          if (mine === epoch) inFlight = null;
-        });
-      return inFlight;
+      return inFlight ?? read();
+    },
+    reload() {
+      epoch++;
+      return read();
     },
     reset() {
       epoch++;
@@ -168,6 +180,6 @@ export function createKindRegistry(ports?: KindRegistryPorts): KindRegistry {
  *
  * Module-level, like `toasts` and `health`, because the room, the tiles, the
  * detail header and the launcher rows all read it and threading a context to
- * each would be ceremony around a table that never changes.
+ * each would be ceremony around one table.
  */
 export const kindRegistry = createKindRegistry();

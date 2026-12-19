@@ -1052,7 +1052,7 @@
       // (#2423, spec #2419 story 14): the filters and words go back into the
       // box, with the space after them, and run; the reader stays in the box
       // to see and change them. One whose text today's grammar refuses
-      // carries the reason as its state (`saved::plan`), and says it instead
+      // carries the reason as its state (`saved::check`), and says it instead
       // of applying.
       if (subject.refusal !== null) {
         push({ text: subject.refusal });
