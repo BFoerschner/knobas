@@ -955,7 +955,7 @@ async fn read_whole(
 
 /// **The looks say what reading everything says**, over sixty sources drawn by
 /// a hash: up to 511 items each of up to four kinds, named, blank or not, their
-/// newest withdrawn in runs of every length. Ten or so leave a look at 64 withdrawn
+/// newest withdrawn in runs of every length. Thirteen leave a look at 64 withdrawn
 /// items, with each of the three verdicts behind it. Each source is asked alone and
 /// all of them together.
 #[tokio::test]

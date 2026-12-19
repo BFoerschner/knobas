@@ -302,6 +302,7 @@ pub async fn under_coverage_plan(
         crate::coverage::UNDER_COVERAGE_SQL,
         &[ids],
         cache.mode(),
+        None,
     )
     .await
 }
@@ -320,10 +321,11 @@ pub async fn coverage_look_plans(
     cache: PlanCache,
 ) -> Result<[String; 2], sqlx::Error> {
     let arrays = [ids, kinds, hidden];
-    let mode = cache.mode();
+    let (mode, under) = (cache.mode(), Some(crate::coverage::LOOK_PLANNING));
+    let [named, kept] = [crate::coverage::NAMED_SQL, crate::coverage::KEPT_SQL];
     Ok([
-        crate::sql::explain_prepared(pool, crate::coverage::NAMED_SQL, &arrays, mode).await?,
-        crate::sql::explain_prepared(pool, crate::coverage::KEPT_SQL, &arrays, mode).await?,
+        crate::sql::explain_prepared(pool, named, &arrays, mode, under).await?,
+        crate::sql::explain_prepared(pool, kept, &arrays, mode, under).await?,
     ])
 }
 

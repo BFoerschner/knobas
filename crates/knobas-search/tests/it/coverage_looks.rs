@@ -121,6 +121,9 @@ async fn reads(
     by_author: bool,
 ) -> (i64, Vec<String>) {
     let (ids, kinds, hidden) = (owned(sources), owned(kinds), owned(&["commit"]));
+    // The counter's own first call on a connection reads the catalog, some 200
+    // buffers, and the next call would count them.
+    touched(one).await;
     testing::left_for_the_grouped_read(one, &ids, &kinds, &hidden, by_author)
         .await
         .unwrap();
@@ -140,8 +143,10 @@ type Case = (&'static [&'static str], &'static [&'static str], i64);
 /// vacuum left it: the stamp takes the pages off the visibility map, an index
 /// read goes to the table for each entry, and the next analyze tells the planner
 /// so. A count in #3110 that stopped at its limit on a vacuumed table read all of
-/// a stamped one, because the plan had changed.
-const STATES: [(&str, &str); 4] = [
+/// a stamped one, because the plan had changed. A mirror's first searches come
+/// before any vacuum at all.
+const STATES: [(&str, &str); 5] = [
+    ("as the writes left them, never vacuumed", "select 1"),
     (
         "vacuumed, no statistics",
         "vacuum sync.item, knobas.entity, knobas.source_config",
@@ -228,8 +233,9 @@ async fn a_source_that_names_nobody_is_settled_without_reading_it() {
 }
 
 /// A source with many named items has left the mirror, and the index of the named
-/// keeps the size it had. The looks still ask it, and not another index with the
-/// author as a filter, which reads all of a source that names nobody.
+/// keeps the size it had, with the ten entries of another source in it. The looks
+/// still ask it, and not another index with the author as a filter, which reads all
+/// of a source that names nobody.
 #[tokio::test]
 async fn an_index_a_purge_left_nearly_empty_is_still_asked() {
     let pool = pool("coverage-purged").await;
@@ -285,9 +291,10 @@ async fn withdrawn_named_items_are_looked_at_up_to_a_bound() {
     assert_eq!(left, ["past"], "a look that stopped short is no proof");
 }
 
-/// Blocks of `item_named_idx` touched by running `sql`. It is planned once
-/// before: a connection's first plan over a table reads each index's first
-/// page, whatever the statement does.
+/// Blocks of `item_named_idx` touched by running `sql`. A plan over the table is
+/// made first: a connection's first one reads each index's first page, whatever
+/// the statement does. For an insert that is a plan in its triggers, since the
+/// table inserted into is not planned over.
 async fn index_blocks(pool: &PgPool, sql: &'static str) -> i64 {
     let read = "select (idx_blks_hit + idx_blks_read)::bigint from pg_statio_all_indexes
                  where schemaname = 'sync' and indexrelname = 'item_named_idx'";
@@ -300,7 +307,7 @@ async fn index_blocks(pool: &PgPool, sql: &'static str) -> i64 {
             .unwrap()
             .expect("the index of the named items")
     };
-    sqlx::query(sqlx::AssertSqlSafe(format!("explain {sql}")))
+    sqlx::query("explain select from sync.item")
         .execute(&one)
         .await
         .unwrap();
@@ -320,6 +327,7 @@ async fn an_item_that_names_nobody_costs_the_index_of_the_named_nothing() {
         .execute(&pool)
         .await
         .unwrap();
+    let mut over = Vec::new();
     for (what, most, sql) in [
         (
             "new items, nobody named",
@@ -370,7 +378,11 @@ async fn an_item_that_names_nobody_costs_the_index_of_the_named_nothing() {
         ),
     ] {
         let blocks = index_blocks(&pool, sql).await;
-        println!("{what}: {blocks} blocks of {most}");
-        assert!(blocks <= most, "{what}: {blocks} blocks, {most} allowed");
+        let line = format!("{what}: {blocks} blocks of {most}");
+        println!("{line}");
+        if blocks > most {
+            over.push(line);
+        }
     }
+    assert!(over.is_empty(), "{}", over.join("\n"));
 }

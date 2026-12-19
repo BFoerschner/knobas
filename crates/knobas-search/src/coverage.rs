@@ -74,9 +74,9 @@
 //! 4. **[`UNDER_COVERAGE_SQL`], for `under:` alone.** An index range per source,
 //!    looked at from its far end first.
 //!
-//! The looks cost some buffers for each kind a source holds, whatever its size and
-//! however old the item that answers. Withdrawn items at the head of a kind cost
-//! about five each, 64 at most. `tests/it/coverage_looks.rs` holds a source to 150,
+//! The looks cost some buffers for each kind a source holds, however many items it
+//! has and however old the one that answers. Withdrawn items at the head of a kind
+//! cost about five each, 64 at most. `tests/it/coverage_looks.rs` holds a source to 150,
 //! and to 500 more for a kind with a run of withdrawn named items. Until #3115 the looks were at each source's newest 64 items and
 //! each kind's, where an absence proves nothing, so a source that names nobody was
 //! read whole on every `author:` keystroke: 55,869 buffers for 302,000 items of an
@@ -88,6 +88,10 @@
 //! entity says it is withdrawn. A look that stopped short says so and is never
 //! taken for a proof. Ending that takes the live state stored per source and kind,
 //! with a move in every writer of an item and of its tombstone.
+//!
+//! **What a look walks past** is an index entry whose item no search can see yet or
+//! any more: those of a source's first sync until it commits, and those of deleted
+//! items until something clears them. The grouped read had to pass them too.
 //!
 //! The grouped read is over `sync.live_item` and not `sync.item`, which is cheaper:
 //! dropping the tombstone join would let an authored item a source has since
@@ -222,16 +226,30 @@ select look.source_id     as source_id,
     };
 }
 
+/// What the looks are planned under, for their transaction alone: no sort, no bitmap
+/// and no scan of a table, so each takes the index whose order it asks for
+/// (`tests/it/coverage_looks.rs` holds it in every state the tables can be in).
+///
+/// Left to its estimates the planner may sort instead. On a mirror of 16,000 items,
+/// vacuumed and never analyzed, it took `item_source_updated_idx`, whose order begins
+/// as the look's does, sorted each source's items by the rest of it, and read the
+/// source once for each of its kinds: 1,384 buffers for 4,000 items. It did not on the
+/// larger mirrors measured (#3115), which is an estimate's luck and no promise.
+pub(crate) const LOOK_PLANNING: &str = "select set_config('enable_sort', 'off', true), \
+     set_config('enable_incremental_sort', 'off', true), \
+     set_config('enable_bitmapscan', 'off', true), \
+     set_config('enable_seqscan', 'off', true)";
+
 /// The look at the items that name somebody. The predicate is `item_named_idx`'s,
 /// letter for letter, or the planner could not use it. Blank is nobody, as in
 /// [`AUTHOR_COVERAGE_SQL`].
 ///
 /// **A kind is asked for in the index's whole order**, though any item of it would
 /// do. `item_kind_newest_idx` leads with the source and the kind too, so ordered by
-/// those alone it fits as well, with the author left to a filter. An index keeps its
-/// size when a source leaves the mirror, and `item_named_idx`, mostly empty then,
-/// looks the dearer of the two: every item of a source that names nobody would be
-/// read to find none.
+/// those alone it needs no sort either, with the author left to a filter. An index
+/// keeps its size when a source leaves the mirror, and `item_named_idx`, mostly empty
+/// then, may look the dearer of the two: every item of a source that names nobody
+/// would be read to find none.
 pub(crate) const NAMED_SQL: &str = look_sql!(
     "
                and nullif(i.author, '') is not null",
@@ -439,9 +457,10 @@ fn settle(ids: &[String], named: &[Look], kept: &[Look]) -> (Vec<SourceProbe>, V
     (probes, unsettled)
 }
 
-/// Ask one of the looks about these sources.
+/// Ask one of the looks about these sources, on a transaction that has set
+/// [`LOOK_PLANNING`].
 async fn look(
-    pool: &PgPool,
+    tx: &mut sqlx::PgTransaction<'_>,
     statement: &'static str,
     ids: &[String],
     kinds: &[String],
@@ -454,7 +473,7 @@ async fn look(
         .bind(ids)
         .bind(kinds)
         .bind(hidden)
-        .fetch_all(pool)
+        .fetch_all(&mut **tx)
         .await?)
 }
 
@@ -468,8 +487,10 @@ pub(crate) async fn look_at_sources(
     hidden: &[String],
     by_author: bool,
 ) -> Result<(Vec<SourceProbe>, Vec<String>), SearchError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(LOOK_PLANNING).execute(&mut *tx).await?;
     let named = if by_author {
-        look(pool, NAMED_SQL, ids, kinds, hidden).await?
+        look(&mut tx, NAMED_SQL, ids, kinds, hidden).await?
     } else {
         Vec::new()
     };
@@ -478,7 +499,8 @@ pub(crate) async fn look_at_sources(
         .filter(|id| !named.iter().any(|look| look.live && look.source_id == **id))
         .cloned()
         .collect();
-    let kept = look(pool, KEPT_SQL, &rest, kinds, hidden).await?;
+    let kept = look(&mut tx, KEPT_SQL, &rest, kinds, hidden).await?;
+    tx.commit().await?;
     Ok(settle(ids, &named, &kept))
 }
 
