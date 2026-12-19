@@ -1,0 +1,65 @@
+# Throwaway (#3121): the Windows executable as it ships, before and after. Never merged.
+name: scratch-run
+on:
+  push:
+    branches: ['scratch-*']
+permissions:
+  contents: read
+jobs:
+  exe:
+    name: ${{ matrix.leg }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: before, ref: a886790b70452660bacbc0e608c4b98806f3f77f, reserve: 1048576 }
+          - { leg: after, ref: bb5df22a7b9aa700ae488cd9d5eef39df58004c7, reserve: 8388608 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+      # The check and the evidence scripts, the same for both legs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .ev
+      - id: toolchain
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 (same commit as master)
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # From here to the build: the steps of release-bundle.yml's Windows leg.
+      - shell: bash
+        run: cd app && npm ci
+      - shell: bash
+        run: scripts/fetch-postgres.sh
+      - shell: bash
+        run: scripts/fetch-vineflower.sh
+      - name: tauri build
+        shell: bash
+        run: |
+          cd crates/knobas-app
+          node ../../app/node_modules/@tauri-apps/cli/tauri.js build
+      - name: The Windows executable has its main thread's stack (as release-bundle.yml runs it)
+        if: matrix.leg == 'after'
+        shell: pwsh
+        run: ./scripts/check-main-stack.ps1
+      - name: evidence
+        shell: pwsh
+        run: ./.ev/.scratch/evidence.ps1 -Leg ${{ matrix.leg }} -Reserve ${{ matrix.reserve }}
+      - name: Keep the app's log and a picture of the screen
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: out-${{ matrix.leg }}
+          path: out
+          if-no-files-found: ignore
+          retention-days: 7
