@@ -3136,6 +3136,8 @@ async fn explain_on(
 /// execute` are the way to reach it, and `execute` takes no bind, so each array
 /// is written out as a `text[]` literal.
 ///
+/// `planning` is the settings the statement runs under, if it has any.
+///
 /// Here for the reason [`explain`] is: `AssertSqlSafe` is confined to this
 /// module. The statement and the mode are `&'static str` and nothing outside the
 /// crate can call it, so the arrays are all it formats, and only `testing`'s plan
@@ -3150,6 +3152,7 @@ pub(crate) async fn explain_prepared(
     statement: &'static str,
     arrays: &[&[String]],
     plan_cache_mode: &'static str,
+    planning: Option<&'static str>,
 ) -> Result<String, sqlx::Error> {
     let types = vec!["text[]"; arrays.len()].join(", ");
     let args = arrays
@@ -3157,28 +3160,29 @@ pub(crate) async fn explain_prepared(
         .map(|values| format!("'{{{}}}'::text[]", values.join(",")))
         .collect::<Vec<_>>()
         .join(", ");
-    let mut connection = pool.acquire().await?;
+    let mut tx = pool.begin().await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "set plan_cache_mode = {plan_cache_mode}"
+        "set local plan_cache_mode = {plan_cache_mode}"
     )))
-    .execute(&mut *connection)
+    .execute(&mut *tx)
     .await?;
+    if let Some(planning) = planning {
+        sqlx::query(planning).execute(&mut *tx).await?;
+    }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "prepare explained ({types}) as {statement}"
     )))
-    .execute(&mut *connection)
+    .execute(&mut *tx)
     .await?;
     let plan = sqlx::query_as::<Postgres, (String,)>(sqlx::AssertSqlSafe(format!(
         "explain (analyze, buffers, costs off) execute explained({args})"
     )))
-    .fetch_all(&mut *connection)
+    .fetch_all(&mut *tx)
     .await?;
     sqlx::query("deallocate explained")
-        .execute(&mut *connection)
+        .execute(&mut *tx)
         .await?;
-    sqlx::query("reset plan_cache_mode")
-        .execute(&mut *connection)
-        .await?;
+    tx.commit().await?;
     Ok(plan
         .into_iter()
         .map(|(line,)| line)

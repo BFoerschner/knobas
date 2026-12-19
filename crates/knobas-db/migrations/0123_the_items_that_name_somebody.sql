@@ -1,0 +1,43 @@
+-- 0123_the_items_that_name_somebody.sql -- one index, of the items that carry
+-- an author, by the source and the kind they are of (#3115).
+--
+-- Single-writer, like every migration. Announced under *Frozen surface* in
+-- the PR, as `docs/contract.md` section 10.8 says.
+--
+-- ## Why
+--
+-- A search with an author says of each source whether it names anybody at
+-- all, so that an empty answer can say *this source names nobody*
+-- (`knobas_search::coverage`). A source none of whose items does was proved
+-- so by reading every one of them, on every such search: 55,869 buffers for
+-- 302,000 items of an Orchestra server. `item_author_idx` (`0074`) leads with
+-- the author, so it cannot answer for a source.
+--
+-- ## What is stored
+--
+-- `item_named_idx`: an entry for each item with an author that is not blank,
+-- and none for any other. A source that names nobody is an empty range. The
+-- kind comes second, since a search leaves kinds out, and then the newest
+-- first. The date and the id make that order the values' own: entries that
+-- are equal stand in the order of the rows' places in the table, which a
+-- plan's cost must not hang on
+-- (`docs/decisions/2026-11-23-the-coverage-plans-line-counts-the-heads-run.md`).
+--
+-- It holds withdrawn items too. Whether an item is withdrawn is its entity's
+-- to say, and the reader asks it.
+--
+-- Nothing else is stored. Whether a source holds any item of a kind is read
+-- off `item_kind_newest_idx` (`0113`).
+--
+-- ## What it costs
+--
+-- An item that names nobody adds no entry. One that does adds one when it is
+-- written and when it changes, as it does to `item_author_idx`. The stamp of
+-- `synced_at` alone stays a heap-only update: no index holds that column.
+--
+-- The first start builds it before the window opens: one read of `sync.item`,
+-- and a sort of the items that name somebody. No table is rewritten.
+
+create index item_named_idx
+  on sync.item (source_id, kind, item_updated_at desc nulls last, entity_id)
+  where nullif(author, '') is not null;

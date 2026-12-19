@@ -326,54 +326,35 @@ pub async fn under_coverage_plan(
         crate::coverage::UNDER_COVERAGE_SQL,
         &[ids],
         cache.mode(),
+        None,
     )
     .await
 }
 
-/// The plan of the coverage probe's bounded walk over these sources.
+/// The plans of the coverage's two looks over these sources, the one at who they
+/// name first.
 ///
 /// # Errors
 ///
-/// [`sqlx::Error`] if the statement cannot be planned.
-pub async fn newest_rows_plan(
+/// [`sqlx::Error`] if a statement cannot be planned.
+pub async fn coverage_look_plans(
     pool: &PgPool,
     ids: &[String],
     kinds: &[String],
     hidden: &[String],
     cache: PlanCache,
-) -> Result<String, sqlx::Error> {
-    crate::sql::explain_prepared(
-        pool,
-        crate::coverage::NEWEST_ROWS_SQL,
-        &[ids, kinds, hidden],
-        cache.mode(),
-    )
-    .await
+) -> Result<[String; 2], sqlx::Error> {
+    let arrays = [ids, kinds, hidden];
+    let (mode, under) = (cache.mode(), Some(crate::coverage::LOOK_PLANNING));
+    let [named, kept] = [crate::coverage::NAMED_SQL, crate::coverage::KEPT_SQL];
+    Ok([
+        crate::sql::explain_prepared(pool, named, &arrays, mode, under).await?,
+        crate::sql::explain_prepared(pool, kept, &arrays, mode, under).await?,
+    ])
 }
 
-/// The plan of the coverage probe's look at each kind's newest rows.
-///
-/// # Errors
-///
-/// [`sqlx::Error`] if the statement cannot be planned.
-pub async fn newest_of_each_kind_plan(
-    pool: &PgPool,
-    ids: &[String],
-    kinds: &[String],
-    hidden: &[String],
-    cache: PlanCache,
-) -> Result<String, sqlx::Error> {
-    crate::sql::explain_prepared(
-        pool,
-        crate::coverage::NEWEST_OF_EACH_KIND_SQL,
-        &[ids, kinds, hidden],
-        cache.mode(),
-    )
-    .await
-}
-
-/// The sources the coverage probe's bounded reads leave for the grouped read,
-/// which reads each of them whole. What a query pays depends on who is in this
+/// The sources the coverage's looks leave for the grouped read, which reads
+/// each of them whole. What a query pays depends on who is in this
 /// list, and no answer does, so no verdict test can see it.
 ///
 /// # Errors
@@ -386,7 +367,8 @@ pub async fn left_for_the_grouped_read(
     hidden: &[String],
     by_author: bool,
 ) -> Result<Vec<String>, SearchError> {
-    let (_, unsettled) = crate::coverage::walk_sources(pool, ids, kinds, hidden, by_author).await?;
+    let (_, unsettled) =
+        crate::coverage::look_at_sources(pool, ids, kinds, hidden, by_author).await?;
     Ok(unsettled)
 }
 
