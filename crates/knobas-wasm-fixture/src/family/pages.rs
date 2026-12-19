@@ -910,6 +910,14 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     descriptor
         .source_actions
         .extend([crate::lane_settings::SAVE, crate::lane_settings::REVERT].map(str::to_owned));
+    // Its *Save* is refused where a changed setting moved since the form was
+    // read (#2935), so the queue leaves that to it (#2966). Declared by every
+    // build that has the form: the host reads it from a 1.21.0 component and
+    // drops it from the older ones.
+    #[cfg(since_1_15)]
+    descriptor
+        .compares_read
+        .push(crate::lane_settings::SAVE.to_owned());
     // A lane's *Test*, a direct check (#2874).
     #[cfg(since_1_15)]
     {

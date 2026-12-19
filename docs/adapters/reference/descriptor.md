@@ -134,6 +134,7 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `roles` | array of `RoleClaim` | no | `[]` |
 | `source_actions` | array of string | no | `[]` |
 | `direct_actions` | array of `DirectDecl` | no | `[]`; read since 1.15.0, from a component that exports `direct-action` |
+| `compares_read` | array of string | no | `[]`; read since 1.21.0 |
 | `clone_from` | array of `CloneFrom` | no | `[]` |
 | `url_forms` | array of `UrlForm` | no | `[]` |
 | `code_pages` | `CodePages` object | no | absent |
@@ -656,6 +657,18 @@ Source: `SourceDescriptor::source_actions`, `SOURCE_ACTION` and `SOURCE_ACTION_I
 The source actions that may be sent **directly**, at once and never queued, through `direct-action` (1.15.0): each `{"id": "test_lane_settings", "check": true}`, where `check` (left out when `false`) says it changes nothing at the source, as a form's *Test*. Each id is one of `source_actions`, named once: install refuses a list that breaks either (the **direct actions** rule). knobas calls `direct-action` only for an id listed here and refuses any other by name without a call. The battery, clause 47, holds these rules and sends `direct-action` every source action not listed, expecting `Protocol` with no status. A form's `test` must be listed as a check, and on a form with a `secret` field its `save` must be listed without `check`, `{"id": "save_lane_settings"}` (clause 46). A component that does not export `direct-action`, any built against 1.14.0 or earlier, has the list dropped. From 1.16.0 an entry may say `"only": true` (left out when `false`), **direct only**: the action is never queued, so a form whose `save` it is always sends it directly, whatever changed, the write queue refuses it, and no row, toolbar or block action may offer it; a direct-only action is no `check`, which install refuses too (the **direct actions** rule, clause 49). A component built against 1.15.0 or earlier has `only` dropped. See [interface.md](interface.md#interface-direct-actions-exported-optional-since-1150).
 
 Source: `SourceDescriptor::direct_actions`, `SourceDescriptor::declares_direct` and `SourceDescriptor::direct_only` in `crates/knobas-source/src/lib.rs`; `DirectDecl`, `check` and `check_only` in `crates/knobas-source/src/direct.rs`; `check_direct_actions` in `crates/knobas-source/src/contract.rs`.
+
+### `compares_read`
+
+Read since 1.21.0 (#2966). The source actions whose *Save* you compare with the values it was read as, `["save_lane_settings"]`. Listing one is a promise: your `write` refuses a form's *Save* of it with `Moved` where your server holds a changed field as neither the value under `"knobas:read"` nor the one to store, and it checks every field the save carries. `WriteOp::moved_since_read` does that ([pages.md](../pages.md#save-queued)).
+
+In return the write queue stops holding such a save on a change to the mirrored record. It holds it only where the item left the mirror, and your answer is the hold. So a save goes through although somebody changed another field of the entry, and *Send mine anyway* isn't held a second time once the mirror has caught up with the change the reader already agreed to overwrite. That covers only a save that carries `"knobas:read"` with a value for every field it sets; any other write of the action holds on the whole record, as every source action you don't list does.
+
+**Don't list an action you don't compare.** knobas can't tell, and a change nobody was shown would be overwritten. `knobas_source::contract::refuses_a_moved_save(&source, save)` shows that you do, against a test instance ([testing.md](../testing.md#writes)).
+
+Each id is one of `source_actions`, named once: install refuses a list that breaks either (the **compares read** rule), and the battery, clause 59, fails it. A component built against 1.20.0 or earlier has the list dropped.
+
+Source: `SourceDescriptor::compares_read` and `WriteOp::projection` in `crates/knobas-source/src/lib.rs`; `check_compares_read` and `refuses_a_moved_save` in `crates/knobas-source/src/contract.rs`.
 
 ### `clone_from`
 

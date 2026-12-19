@@ -63,6 +63,7 @@ impl knobas_sync::scheduler::AdapterRegistry for WithCustom {
             tree_sections: None,
             held_shape: None,
             direct_actions: Vec::new(),
+            compares_read: Vec::new(),
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,

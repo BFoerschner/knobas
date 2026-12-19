@@ -101,6 +101,7 @@ impl Source for Wiki {
             write_ops: Vec::new(),
             held_shape: None,
             direct_actions: Vec::new(),
+            compares_read: Vec::new(),
             entity_kinds: vec![KindInfo {
                 id: "page".into(),
                 label: "page".into(),
