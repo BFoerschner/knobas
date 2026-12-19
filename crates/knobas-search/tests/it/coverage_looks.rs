@@ -27,11 +27,14 @@ const KINDS: &str = "case when g % 1000 < 410 then 'message' when g % 1000 < 780
                      else 'health_check' end";
 
 async fn pool(label: &str) -> PgPool {
-    knobas_db::test_util::scratch_database(label)
+    let pool = knobas_db::test_util::scratch_database(label)
         .await
         .pool(4)
         .await
-        .expect("a pool on the scratch database")
+        .expect("a pool on the scratch database");
+    // No autovacuum: each test says itself what its tables have been through.
+    knobas_db::plan_shape::never_analyzed(&pool).await;
+    pool
 }
 
 /// `items` of `source`, one a second back from a fixed instant, shaped like an
@@ -124,18 +127,37 @@ async fn reads(one: &PgPool, sources: &[&str], kinds: &[&str]) -> (i64, Vec<Stri
 /// the kind scope: what [`held`] asks in every state the planner can be in.
 type Case = (&'static [&'static str], &'static [&'static str], i64);
 
-/// Hold every case to its bound, with none left to be read whole: before the
-/// tables have statistics and after, with custom plans and generic ones. #2500
-/// is why: a probe that held without statistics became a scan of the table
-/// with them.
+/// What the tables have been through when a case is asked, one after the other.
+/// A sync stamps `synced_at` on every item it sees, so a mirror is seldom as a
+/// vacuum left it: the stamp takes the pages off the visibility map, an index
+/// read goes to the table for each entry, and the next analyze tells the planner
+/// so. A count in #3110 that stopped at its limit on a vacuumed table read all of
+/// a stamped one, because the plan had changed.
+const STATES: [(&str, &str); 4] = [
+    (
+        "vacuumed, no statistics",
+        "vacuum sync.item, knobas.entity, knobas.source_config",
+    ),
+    (
+        "vacuumed and analyzed",
+        "vacuum (analyze) sync.item, knobas.entity, knobas.source_config",
+    ),
+    (
+        "stamped by a sync",
+        "update sync.item set synced_at = synced_at + interval '1 minute'",
+    ),
+    (
+        "stamped, then only analyzed",
+        "analyze sync.item, knobas.entity, knobas.source_config",
+    ),
+];
+
+/// Hold every case to its bound, with none left to be read whole, in each of
+/// [`STATES`], with custom plans and generic ones. #2500 is the other reason: a
+/// probe that held without statistics became a scan of the table with them.
 async fn held(pool: &PgPool, cases: &[Case]) {
     let mut over = Vec::new();
-    for analyzed in [false, true] {
-        let sql = if analyzed {
-            "vacuum (analyze) sync.item, knobas.entity, knobas.source_config"
-        } else {
-            "vacuum sync.item, knobas.entity, knobas.source_config"
-        };
+    for (state, sql) in STATES {
         sqlx::query(sql).execute(pool).await.unwrap();
         for (mode, cache) in [
             ("force_custom_plan", PlanCache::Custom),
@@ -147,7 +169,7 @@ async fn held(pool: &PgPool, cases: &[Case]) {
                     ONE_SOURCE * i64::try_from(sources.len()).unwrap() + WITHDRAWN_KIND * withdrawn;
                 let (buffers, left) = reads(&one, sources, kinds).await;
                 let line = format!(
-                    "{sources:?} kinds {kinds:?}, analyzed {analyzed}, {mode}: \
+                    "{sources:?} kinds {kinds:?}, {state}, {mode}: \
                      {buffers} buffers of {most}, left to read whole {left:?}"
                 );
                 println!("{line}");
@@ -169,9 +191,9 @@ async fn held(pool: &PgPool, cases: &[Case]) {
     assert!(over.is_empty(), "{}", over.join("\n"));
 }
 
-/// A source that names nobody, and one that does so only in its oldest rows,
-/// are settled by a look, alone and side by side; and so is a kind neither
-/// holds, which puts them out of the corpus.
+/// A source that names nobody, one that names somebody only in its oldest rows
+/// and one that always does are settled by a look, alone and side by side; and so
+/// is a kind a source doesn't hold, which puts it out of the corpus.
 #[tokio::test]
 async fn a_source_that_names_nobody_is_settled_without_reading_it() {
     let pool = pool("coverage-nobody").await;
@@ -180,6 +202,7 @@ async fn a_source_that_names_nobody_is_settled_without_reading_it() {
         ("nobody-b", 0),
         ("old-a", 10),
         ("old-b", 10),
+        ("named", 4_000),
     ] {
         seed(&pool, source, 4_000, named).await;
     }
@@ -188,6 +211,8 @@ async fn a_source_that_names_nobody_is_settled_without_reading_it() {
         &[
             (&["nobody-a"], &[], 0),
             (&["old-a"], &[], 0),
+            (&["named"], &[], 0),
+            (&["named"], &["process"], 0),
             (&["nobody-a", "nobody-b", "old-a", "old-b"], &[], 0),
             (&["nobody-a"], &["ticket"], 0),
             (&["nobody-a"], &["process"], 0),

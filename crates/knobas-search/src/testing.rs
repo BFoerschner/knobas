@@ -319,17 +319,16 @@ pub async fn coverage_look_plans(
     hidden: &[String],
     cache: PlanCache,
 ) -> Result<[String; 2], sqlx::Error> {
-    let plan = |statement| {
-        crate::sql::explain_prepared(pool, statement, &[ids, kinds, hidden], cache.mode())
-    };
+    let arrays = [ids, kinds, hidden];
+    let mode = cache.mode();
     Ok([
-        plan(crate::coverage::NAMED_SQL).await?,
-        plan(crate::coverage::KEPT_SQL).await?,
+        crate::sql::explain_prepared(pool, crate::coverage::NAMED_SQL, &arrays, mode).await?,
+        crate::sql::explain_prepared(pool, crate::coverage::KEPT_SQL, &arrays, mode).await?,
     ])
 }
 
-/// The sources the coverage's looks leave for the grouped read,
-/// which reads each of them whole. What a query pays depends on who is in this
+/// The sources the coverage's looks leave for the grouped read, which reads
+/// each of them whole. What a query pays depends on who is in this
 /// list, and no answer does, so no verdict test can see it.
 ///
 /// # Errors
