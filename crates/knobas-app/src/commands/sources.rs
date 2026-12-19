@@ -1643,7 +1643,9 @@ pub async fn watch_sync<R: tauri::Runtime>(
 /// [`Scheduler::backfill`](knobas_sync::scheduler::Scheduler::backfill).
 ///
 /// # Errors
-/// As [`sync_now`].
+/// As [`sync_now`], and [`Conflict`](crate::IpcErrorCode::Conflict) while an
+/// ordinary sync of the source is reading (#3135): nothing is started, and the
+/// id answered is always a backfill's.
 #[tauri::command]
 pub async fn backfill_source<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,

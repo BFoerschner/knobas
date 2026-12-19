@@ -632,6 +632,9 @@ export function watchSync(sourceId: string, progress: Channel<SyncProgress>): Pr
  * it appears in {@link listSyncRuns} under its own trigger, `"backfill"`,
  * rather than as a `"manual"` run: it is the one run whose `swept` counts no
  * sweep, only what expired (#2770), so the log has to say which run it was.
+ *
+ * Rejects with `conflict` while an ordinary sync of the source is reading
+ * (#3135): nothing is started, and the id is always a backfill's.
  */
 export function backfillSource(sourceId: string): Promise<number> {
   return invoke<number>("backfill_source", { sourceId });
