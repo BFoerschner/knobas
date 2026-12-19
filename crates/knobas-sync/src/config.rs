@@ -897,6 +897,8 @@ pub async fn clear_backoff(pool: &PgPool, id: &str) -> Result<(), sqlx::Error> {
 /// lateral is for. The behaviour itself is pinned by
 /// `a_run_still_in_flight_does_not_reset_the_schedule`, which asserts the
 /// outcome and not this clause.
+///
+/// `$1` is the one source to ask about, or null for all of them.
 const DUE: &str = r#"
 select c.id,
        f.last_finished_at is null as first_run
