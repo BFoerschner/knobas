@@ -156,6 +156,10 @@ fetch script first; without it the bundle still works and downloads on a
 machine's first start. Moving to another PostgreSQL version is
 `PG_VERSION_REQ` in `knobas-db` plus the three lines of `archives.sha256`.
 
+On Windows `scripts/check-main-stack.ps1` then reads the built executable's
+header and fails the run unless its main thread gets 8 MB of stack
+(`docs/decisions/2026-11-19-a-search-fits-the-windows-main-thread.md`).
+
 Each platform runs as an independent leg (`bundle-macos` → `publish-macos`,
 `bundle-windows` → `publish-windows`, `bundle-linux` → `publish-linux`), each
 needing only `draft`, so a stalled or failing runner on one platform never holds
