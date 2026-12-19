@@ -13,7 +13,7 @@
 use knobas_search::testing::{self, PlanCache};
 use sqlx::PgPool;
 
-/// What the coverage of one source may touch, whatever it holds.
+/// What the looks at one source may touch, however many items it holds.
 const ONE_SOURCE: i64 = 150;
 
 /// What one kind's 64 withdrawn named rows may add to it.
@@ -108,16 +108,24 @@ async fn touched(one: &PgPool) -> i64 {
     .unwrap()
 }
 
-/// What the coverage of `sources` touches for an author query with these kinds,
-/// once warm, and the sources it leaves to be read whole.
-async fn reads(one: &PgPool, sources: &[&str], kinds: &[&str]) -> (i64, Vec<String>) {
-    let owned = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+fn owned(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+/// What the looks at `sources` touch for a query with these kinds, by author or
+/// by `under:` alone, once warm, and the sources they leave to be read whole.
+async fn reads(
+    one: &PgPool,
+    sources: &[&str],
+    kinds: &[&str],
+    by_author: bool,
+) -> (i64, Vec<String>) {
     let (ids, kinds, hidden) = (owned(sources), owned(kinds), owned(&["commit"]));
-    testing::left_for_the_grouped_read(one, &ids, &kinds, &hidden, true)
+    testing::left_for_the_grouped_read(one, &ids, &kinds, &hidden, by_author)
         .await
         .unwrap();
     let before = touched(one).await;
-    let left = testing::left_for_the_grouped_read(one, &ids, &kinds, &hidden, true)
+    let left = testing::left_for_the_grouped_read(one, &ids, &kinds, &hidden, by_author)
         .await
         .unwrap();
     (touched(one).await - before, left)
@@ -167,23 +175,21 @@ async fn held(pool: &PgPool, cases: &[Case]) {
             for (sources, kinds, withdrawn) in cases {
                 let most =
                     ONE_SOURCE * i64::try_from(sources.len()).unwrap() + WITHDRAWN_KIND * withdrawn;
-                let (buffers, left) = reads(&one, sources, kinds).await;
-                let line = format!(
-                    "{sources:?} kinds {kinds:?}, {state}, {mode}: \
-                     {buffers} buffers of {most}, left to read whole {left:?}"
-                );
-                println!("{line}");
-                if buffers > most || !left.is_empty() {
-                    let owned =
-                        |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
-                    let (ids, kinds) = (owned(sources), owned(kinds));
-                    for plan in testing::coverage_look_plans(pool, &ids, &kinds, &[], cache)
-                        .await
-                        .unwrap()
-                    {
-                        println!("{plan}");
+                for by_author in [true, false] {
+                    let (buffers, left) = reads(&one, sources, kinds, by_author).await;
+                    let line = format!(
+                        "{sources:?} kinds {kinds:?}, by author {by_author}, {state}, {mode}: \
+                         {buffers} buffers of {most}, left to read whole {left:?}"
+                    );
+                    println!("{line}");
+                    if buffers > most || !left.is_empty() {
+                        over.push(line);
+                        let (ids, kinds) = (owned(sources), owned(kinds));
+                        let plans = testing::coverage_look_plans(pool, &ids, &kinds, &[], cache);
+                        for plan in plans.await.unwrap() {
+                            println!("{plan}");
+                        }
                     }
-                    over.push(line);
                 }
             }
         }
@@ -221,6 +227,30 @@ async fn a_source_that_names_nobody_is_settled_without_reading_it() {
     .await;
 }
 
+/// A source with many named items has left the mirror, and the index of the named
+/// keeps the size it had. The looks still ask it, and not another index with the
+/// author as a filter, which reads all of a source that names nobody.
+#[tokio::test]
+async fn an_index_a_purge_left_nearly_empty_is_still_asked() {
+    let pool = pool("coverage-purged").await;
+    seed(&pool, "purged", 20_000, 20_000).await;
+    seed(&pool, "nobody", 4_000, 0).await;
+    seed(&pool, "old", 4_000, 10).await;
+    sqlx::query("delete from sync.item where source_id = 'purged'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    held(
+        &pool,
+        &[
+            (&["nobody"], &[], 0),
+            (&["old"], &[], 0),
+            (&["nobody"], &["process"], 0),
+        ],
+    )
+    .await;
+}
+
 /// Withdraw the named items of `source`, as a sweep does: the mirror keeps the
 /// rows.
 async fn withdraw_the_named(pool: &PgPool, source: &str) {
@@ -251,7 +281,7 @@ async fn withdrawn_named_items_are_looked_at_up_to_a_bound() {
     held(&pool, &[(&["within"], &[], 1)]).await;
 
     let one = one_connection(&pool, "auto").await;
-    let (_, left) = reads(&one, &["past", "within"], &[]).await;
+    let (_, left) = reads(&one, &["past", "within"], &[], true).await;
     assert_eq!(left, ["past"], "a look that stopped short is no proof");
 }
 

@@ -425,7 +425,7 @@ async fn an_author_a_source_has_deleted_does_not_count() {
 
 /// More items than a look reads of a kind before it stops and leaves the source
 /// to be read whole (`coverage::KEPT_SQL`'s 64).
-const PAST_THE_WALK: i64 = 70;
+const PAST_A_LOOK: i64 = 70;
 
 /// `count` rows of one shape, all newer than anything [`seed_item`] writes, so
 /// they are what a look at their kind meets first.
@@ -483,7 +483,10 @@ struct Shape {
 ///
 /// The probe stops early on purpose, and every shape here is one where stopping
 /// early would be wrong: what decides the verdict is older than what a bounded
-/// read of the source sees first. `commit` is the kind the launcher always
+/// read of the source's newest items sees. Since #3115 the looks are at the named
+/// items and at the kinds a query keeps, so most of these no longer stop one short;
+/// [`withdrawn_rows_on_top_of_a_source_vouch_for_nothing_and_hide_nothing`] has the
+/// shapes that do. `commit` is the kind the launcher always
 /// leaves out (`frames::ALWAYS_LEFT_OUT`). The expected values are written by
 /// hand from the module docs' rules, not read off either statement, and this
 /// table passed against the grouped aggregate alone before any look existed.
@@ -491,7 +494,7 @@ struct Shape {
 async fn the_verdict_does_not_depend_on_how_far_back_the_deciding_row_sits() {
     use FilterAnswer::{Answered, NoValues};
     const SOMEONE: Option<&str> = Some("mara.lindqvist");
-    let n = PAST_THE_WALK;
+    let n = PAST_A_LOOK;
     let shapes = [
         Shape {
             case: "left-out rows on top, an authored row beneath",
@@ -653,16 +656,87 @@ async fn the_verdict_does_not_depend_on_how_far_back_the_deciding_row_sits() {
 async fn withdrawn_rows_on_top_of_a_source_vouch_for_nothing_and_hide_nothing() {
     use FilterAnswer::{Answered, NoValues};
     const SOMEONE: Option<&str> = Some("mara.lindqvist");
-    let n = PAST_THE_WALK;
+    let n = PAST_A_LOOK;
+    // (case, withdrawn authored tickets, a live unauthored row of another kind
+    // beside them, the ticket beneath, the verdict)
     let cases = [
-        ("an authored row beneath", n, Some(SOMEONE), Some(Answered)),
-        ("an unauthored row beneath", n, Some(None), Some(NoValues)),
-        ("nothing beneath", n, None, None),
-        ("a few, read to the end, nothing beneath", 3, None, None),
+        (
+            "an authored row beneath",
+            n,
+            false,
+            Some(SOMEONE),
+            Some(Answered),
+        ),
+        (
+            "an unauthored row beneath",
+            n,
+            false,
+            Some(None),
+            Some(NoValues),
+        ),
+        ("nothing beneath", n, false, None, None),
+        (
+            "a few, read to the end, nothing beneath",
+            3,
+            false,
+            None,
+            None,
+        ),
+        // The look is full, and the row that decides is the first past it.
+        (
+            "exactly a look, an authored row beneath",
+            64,
+            false,
+            Some(SOMEONE),
+            Some(Answered),
+        ),
+        (
+            "exactly a look, an unauthored row beneath",
+            64,
+            false,
+            Some(None),
+            Some(NoValues),
+        ),
+        (
+            "one fewer, an authored row beneath",
+            63,
+            false,
+            Some(SOMEONE),
+            Some(Answered),
+        ),
+        // In the corpus by the row beside, and still open on who is named.
+        (
+            "a row beside, an authored one beneath",
+            n,
+            true,
+            Some(SOMEONE),
+            Some(Answered),
+        ),
+        (
+            "a row beside, an unauthored one beneath",
+            n,
+            true,
+            Some(None),
+            Some(NoValues),
+        ),
+        (
+            "a row beside, nothing beneath",
+            n,
+            true,
+            None,
+            Some(NoValues),
+        ),
+        (
+            "exactly a look, a row beside, an authored one beneath",
+            64,
+            true,
+            Some(SOMEONE),
+            Some(Answered),
+        ),
     ];
     let pool = pool().await;
     let s = searcher(&pool);
-    for (case, count, older, expected) in cases {
+    for (case, count, beside, older, expected) in cases {
         let t = token("withdrawn");
         let source = format!("src-{t}");
         seed_source(&pool, &source, "teamcity", "Source", None).await;
@@ -672,6 +746,10 @@ async fn withdrawn_rows_on_top_of_a_source_vouch_for_nothing_and_hide_nothing() 
             .execute(&pool)
             .await
             .unwrap();
+        if beside {
+            let id = format!("{source}:beside");
+            seed_item(&pool, &id, "pr", &source, &format!("{t} beside"), None).await;
+        }
         if let Some(author) = older {
             let id = format!("{source}:older");
             seed_item(&pool, &id, "ticket", &source, &format!("{t} older"), author).await;
@@ -687,14 +765,12 @@ async fn withdrawn_rows_on_top_of_a_source_vouch_for_nothing_and_hide_nothing() 
     }
 }
 
-/// **What a source keeps beneath its left-out rows decides its verdict, whether a
-/// look at that kind's newest rows can see it or not.** A kind of its own is at the
-/// top of the kind's index, so the look sees it, and it vouches only for what it is:
-/// a withdrawn row for nothing, and an unauthored or blank one for the corpus and
-/// not for an author. A kind another source holds more newly is out of the look's
-/// reach, and seeing nothing there must send the source on, not read as nothing kept.
+/// **What a source keeps beneath its left-out rows decides its verdict, whoever else
+/// holds that kind.** It vouches only for what it is: a withdrawn row for nothing, and
+/// an unauthored or blank one for the corpus and not for an author. A look is at one
+/// source's items, so another source with newer ones of the kind changes nothing.
 #[tokio::test]
-async fn a_kept_row_beneath_left_out_rows_decides_whether_a_look_at_its_kind_sees_it_or_not() {
+async fn a_kept_row_beneath_left_out_rows_decides_whoever_else_holds_its_kind() {
     use FilterAnswer::{Answered, NoValues};
     const SOMEONE: Option<&str> = Some("mara.lindqvist");
     // (case, the source's own kept rows as (author, withdrawn), the verdict)
@@ -722,14 +798,14 @@ async fn a_kept_row_beneath_left_out_rows_decides_whether_a_look_at_its_kind_see
             let t = token("kept");
             let source = format!("src-{t}");
             seed_source(&pool, &source, "teamcity", "Source", None).await;
-            seed_newest_rows(&pool, &source, "commit", SOMEONE, PAST_THE_WALK).await;
+            seed_newest_rows(&pool, &source, "commit", SOMEONE, PAST_A_LOOK).await;
             let own_kind = format!("kind-{t}");
             let kind = if crowded { "ticket" } else { own_kind.as_str() };
             if crowded {
-                // Newer than the source's own tickets, and more than a look reads.
+                // Newer than the source's own tickets, and more than one look reads.
                 let other = format!("other-{t}");
                 seed_source(&pool, &other, "teamcity", "Other", None).await;
-                seed_newest_rows(&pool, &other, kind, SOMEONE, PAST_THE_WALK).await;
+                seed_newest_rows(&pool, &other, kind, SOMEONE, PAST_A_LOOK).await;
             }
             for (index, (author, withdrawn)) in kept.iter().enumerate() {
                 let id = format!("{source}:kept-{index}");
@@ -766,7 +842,7 @@ async fn the_verdict_follows_the_first_named_item_and_the_last_one() {
     let t = token("follows");
     let source = format!("src-{t}");
     seed_source(&pool, &source, "teamcity", "Source", Some("mara.lindqvist")).await;
-    seed_newest_rows(&pool, &source, "ticket", None, PAST_THE_WALK).await;
+    seed_newest_rows(&pool, &source, "ticket", None, PAST_A_LOOK).await;
     let id = format!("{source}:named");
     seed_item(&pool, &id, "ticket", &source, &format!("{t} named"), None).await;
 
@@ -799,7 +875,7 @@ async fn the_verdict_follows_the_first_named_item_and_the_last_one() {
         ),
         (
             "withdrawn",
-            "update knobas.entity set deleted_at = now() where id = $1",
+            "update knobas.entity set deleted_at = timestamptz '2026-12-02' where id = $1",
             Some(NoValues),
         ),
         (
@@ -824,7 +900,7 @@ async fn the_verdict_follows_the_first_named_item_and_the_last_one() {
         ),
         (
             "the source withdrawn whole",
-            "update knobas.entity set deleted_at = now()
+            "update knobas.entity set deleted_at = timestamptz '2026-12-02'
               where id like split_part($1, ':', 1) || ':%'",
             None,
         ),
@@ -878,14 +954,14 @@ async fn read_whole(
 }
 
 /// **The looks say what reading everything says**, over sixty sources drawn by
-/// a hash: up to 150 items each of up to four kinds, named, blank or not, and
-/// withdrawn in runs from the newest, so some stop a look short.
+/// a hash: up to 511 items each of up to four kinds, named, blank or not, their
+/// newest withdrawn in runs of every length. Ten or so leave a look at 64 withdrawn
+/// items, with each of the three verdicts behind it. Each source is asked alone and
+/// all of them together.
 #[tokio::test]
 async fn every_verdict_is_what_reading_the_whole_mirror_says() {
     let pool = pool().await;
     let t = token("drawn");
-    // Each source's shape is three bytes of its hash: how many items, how many
-    // of the newest are withdrawn, and which share of them names somebody.
     sqlx::query(
         "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind, enabled)
          select $1 || '-' || s, 'teamcity', 'Source ' || s, 'http://x', 'Pat', s % 15 <> 0
@@ -895,16 +971,21 @@ async fn every_verdict_is_what_reading_the_whole_mirror_says() {
     .execute(&pool)
     .await
     .unwrap();
+    // A source's bytes: its items, how many kinds they are of, the share of them
+    // withdrawn from the newest (or all), the share that carries an author, and
+    // whether some have no date.
     let drawn = "from generate_series(1, 60) s
-                cross join lateral (select decode(md5('source' || s), 'hex') as h) d
-                cross join lateral generate_series(1, 1 + get_byte(d.h, 0) % 150) g
+                cross join lateral (select decode(md5('drawn' || s), 'hex') as h) d
+                cross join lateral (select 1 + 2 * get_byte(d.h, 0) as items) n
+                cross join lateral generate_series(1, n.items) g
                 cross join lateral (select decode(md5('item' || s || '.' || g), 'hex') as i) r
                 cross join lateral (select (array['ticket', 'pr', 'commit', 'build'])
                                              [1 + get_byte(r.i, 0) % (1 + get_byte(d.h, 1) % 4)] as kind) k";
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "insert into knobas.entity (id, kind, title, deleted_at)
          select $1 || '-' || s || ':' || g, k.kind, 'Drawn',
-                case when g <= get_byte(d.h, 2) % 160 then timestamptz '2026-12-02 00:00:00+00' end
+                case when get_byte(d.h, 5) % 10 = 0 or g * 256 <= get_byte(d.h, 2) * n.items
+                     then timestamptz '2026-12-02 00:00:00+00' end
            {drawn}"
     )))
     .bind(&t)
@@ -915,9 +996,9 @@ async fn every_verdict_is_what_reading_the_whole_mirror_says() {
         "insert into sync.item (entity_id, source_id, kind, title, body_text, author,
                                 item_updated_at, synced_at, payload)
          select $1 || '-' || s || ':' || g, $1 || '-' || s, k.kind, 'Drawn', '',
-                case when get_byte(r.i, 1) % 8 < get_byte(d.h, 3) % 4
+                case when get_byte(r.i, 1) % 8 < (array[0, 1, 4, 8])[1 + get_byte(d.h, 3) % 4]
                      then (array['mara.lindqvist', '', 'jonas.k'])[1 + get_byte(r.i, 2) % 3] end,
-                case when g % 11 <> 0
+                case when get_byte(d.h, 4) % 4 <> 0 or g % 11 <> 0
                      then timestamptz '2026-12-01 00:00:00+00' - make_interval(mins => g) end,
                 timestamptz '2026-12-01 00:00:00+00', '{{}}'::jsonb
            {drawn}"
@@ -927,24 +1008,52 @@ async fn every_verdict_is_what_reading_the_whole_mirror_says() {
     .await
     .unwrap();
 
+    let sources: Vec<String> = (1..=60).map(|n| format!("{t}-{n}")).collect();
+    let short = knobas_search::testing::left_for_the_grouped_read(
+        &pool,
+        &sources,
+        &[],
+        &["commit".to_owned()],
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(
+        short.len() >= 8,
+        "looks that stop short are drawn: {short:?}"
+    );
+
     let s = searcher(&pool);
     let mut seen = std::collections::BTreeMap::new();
     for kind in [None, Some("ticket"), Some("pr"), Some("build")] {
         let whole = read_whole(&pool, &t, kind).await;
-        for source in (1..=60).map(|n| format!("{t}-{n}")) {
-            let scope = kind.map(|kind| format!("kind:{kind} ")).unwrap_or_default();
+        let scope = kind.map(|kind| format!("kind:{kind} ")).unwrap_or_default();
+        for source in &sources {
             let raw = format!("{scope}author:nobody.at.all source:{source}");
             let response = s.search(q(&raw)).await.unwrap();
-            let answer = answer_for(&response, &source);
-            assert_eq!(answer, whole.get(&source).copied(), "{raw}");
-            *seen.entry(format!("{answer:?}")).or_insert(0) += 1;
+            let answer = answer_for(&response, source);
+            assert_eq!(answer, whole.get(source).copied(), "{raw}");
+            let how = if short.contains(source) {
+                "short"
+            } else {
+                "settled"
+            };
+            *seen.entry(format!("{how} {answer:?}")).or_insert(0) += 1;
         }
+        let response = s
+            .search(q(&format!("{scope}author:nobody.at.all")))
+            .await
+            .unwrap();
+        let together: std::collections::BTreeMap<String, FilterAnswer> = response.coverage[0]
+            .sources
+            .iter()
+            .filter(|source| source.source_id.starts_with(&format!("{t}-")))
+            .map(|source| (source.source_id.clone(), source.answer))
+            .collect();
+        assert_eq!(together, whole, "every source at once, kind {kind:?}");
     }
-    // A fixture that drew only one verdict would prove nothing.
-    assert!(
-        seen.len() == 3 && seen.values().all(|n| *n >= 10),
-        "every verdict is drawn: {seen:?}"
-    );
+    // A fixture that drew only the easy ones would prove nothing.
+    assert_eq!(seen.len(), 6, "every verdict is drawn, both ways: {seen:?}");
 }
 
 /// An author column that is present and blank is nobody.
@@ -1033,16 +1142,11 @@ async fn a_source_whose_authored_items_did_not_match_still_answered() {
 ///
 /// # The two directions, and why both are printed
 ///
-/// The probe is cheap exactly when it finds what it is looking for. So the
-/// fixture measures both:
-///
-/// * **`answered`** -- a source whose corpus carries authors. A walk of its
-///   newest rows settles it, and the reading is a fixed small cost whatever the
-///   corpus size.
-/// * **`no_values`** -- the case #141 exists for. There is no row to stop at,
-///   so proving the absence reads that source's rows. This is the expensive
-///   direction, it is the one that will actually be hit by a TeamCity, and it
-///   is the number worth watching.
+/// * **`answered`** -- a source whose corpus carries authors.
+/// * **`no_values`** -- the case #141 exists for, a TeamCity that names nobody.
+///   There is no row to stop at. Until #3115 proving that read every row of the
+///   source, and this was the number worth watching. Now an index says it, and
+///   neither should grow with the corpus.
 ///
 /// The gate is on the sum against the launcher's own budget (spec §14: local
 /// search under 100 ms), because the user does not experience the probe on its

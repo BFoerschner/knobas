@@ -69,14 +69,15 @@
 //!    `item_kind_newest_idx`, over the sources the first did not answer for. It is
 //!    what tells a source that names nobody from one with nothing in this corpus.
 //! 3. **[`AUTHOR_COVERAGE_SQL`], one grouped read over the sources still open**, each
-//!    read whole. Skipped when there are none, which is the case but for the one
-//!    below.
+//!    read whole. Nearly always there are none, and it is skipped. What leaves one
+//!    open is below.
 //! 4. **[`UNDER_COVERAGE_SQL`], for `under:` alone.** An index range per source,
 //!    looked at from its far end first.
 //!
-//! A look costs some buffers a kind the source holds, whatever the source's size
-//! and however old the item that answers: `tests/it/coverage_looks.rs` holds it to
-//! 150 a source. Until #3115 the looks were at each source's newest 64 items and
+//! The looks cost some buffers for each kind a source holds, whatever its size and
+//! however old the item that answers. Withdrawn items at the head of a kind cost
+//! about five each, 64 at most. `tests/it/coverage_looks.rs` holds a source to 150,
+//! and to 500 more for a kind with a run of withdrawn named items. Until #3115 the looks were at each source's newest 64 items and
 //! each kind's, where an absence proves nothing, so a source that names nobody was
 //! read whole on every `author:` keystroke: 55,869 buffers for 302,000 items of an
 //! Orchestra server.
@@ -118,9 +119,10 @@ use crate::vocab::{SourceVocab, Vocabulary};
 /// * `more`: some kind ended the look with no live item seen and more behind it,
 ///   so the source may have one all the same.
 ///
-/// Neither means it has none. `$named` is the items looked at and `$newest` the
-/// order within a kind, each an index's own ([`NAMED_SQL`], [`KEPT_SQL`]). `$2` and
-/// `$3` are [`AUTHOR_COVERAGE_SQL`]'s.
+/// With both false the source has none. `$named` says which items are looked at.
+/// `$newest` is the order within a kind and `$first` what it adds to the order a kind
+/// is asked for in, each an index's own ([`NAMED_SQL`], [`KEPT_SQL`]). `$2` and `$3`
+/// are [`AUTHOR_COVERAGE_SQL`]'s.
 ///
 /// * **The kinds are read off the index**, one descent each, and not off the
 ///   declarations: an item of a kind nothing declares is in the corpus too.
@@ -144,7 +146,7 @@ use crate::vocab::{SourceVocab, Vocabulary};
 /// withdrawn ones may cost, about five buffers an item, before the source is read
 /// whole instead.
 macro_rules! look_sql {
-    ($named:literal, $newest:literal) => {
+    ($named:literal, $first:literal, $newest:literal) => {
         concat!(
             r"
 with recursive kinds(source_id, kind) as (
@@ -154,7 +156,9 @@ with recursive kinds(source_id, kind) as (
              where i.source_id >= s.id and i.source_id <= s.id",
             $named,
             r"
-             order by i.source_id, i.kind
+             order by i.source_id, i.kind",
+            $first,
+            r"
              limit 1)
       from unnest($1::text[]) s(id)
      where coalesce((select c.enabled from knobas.source_config c where c.id = s.id), true)
@@ -166,7 +170,9 @@ with recursive kinds(source_id, kind) as (
                and i.source_id <= k.source_id",
             $named,
             r"
-             order by i.source_id, i.kind
+             order by i.source_id, i.kind",
+            $first,
+            r"
              limit 1)
       from kinds k
      where k.kind is not null
@@ -219,14 +225,23 @@ select look.source_id     as source_id,
 /// The look at the items that name somebody. The predicate is `item_named_idx`'s,
 /// letter for letter, or the planner could not use it. Blank is nobody, as in
 /// [`AUTHOR_COVERAGE_SQL`].
+///
+/// **A kind is asked for in the index's whole order**, though any item of it would
+/// do. `item_kind_newest_idx` leads with the source and the kind too, so ordered by
+/// those alone it fits as well, with the author left to a filter. An index keeps its
+/// size when a source leaves the mirror, and `item_named_idx`, mostly empty then,
+/// looks the dearer of the two: every item of a source that names nobody would be
+/// read to find none.
 pub(crate) const NAMED_SQL: &str = look_sql!(
     "
                and nullif(i.author, '') is not null",
+    ", i.item_updated_at desc nulls last, i.entity_id",
     "i.item_updated_at desc nulls last"
 );
 
 /// The look at every item, in the order of `item_kind_newest_idx`.
-pub(crate) const KEPT_SQL: &str = look_sql!("", "coalesce(i.item_updated_at, i.changed_at) desc");
+pub(crate) const KEPT_SQL: &str =
+    look_sql!("", "", "coalesce(i.item_updated_at, i.changed_at) desc");
 
 /// One row per named source that put **anything** into this query's corpus. Asked
 /// only for the sources the looks left open, because it reads all their rows.
@@ -313,7 +328,8 @@ select i.source_id                            as source_id,
 ///   the first 220 rows it reads. Fewer than that can miss them: over 750 run lengths
 ///   the last row written sat up to 221 rows in, past a budget of 64 in 71% of them,
 ///   128 in 41%, 200 in 9% and 222 in none. A budget too small only costs this one
-///   shape a slower read. The budget is only spent on withdrawn rows: the look stops at the first live one.
+///   shape a slower read. The budget is only spent on withdrawn rows: the look stops
+///   at the first live one.
 /// * **No grouped join behind the look,** which is what #2504 proposed. It reads
 ///   every child row of the source and has nothing to stop it at the first live one,
 ///   so it would read a source's whole range to answer for one with a short run of
@@ -393,9 +409,9 @@ struct Look {
 /// * Any other is in the corpus if `kept` saw a live item of it, and out of it, with no
 ///   probe at all, if that look ran out: that is how [`coverage_of`] knows to leave it
 ///   out.
-/// * A look that stopped short proves no absence. The source can be both then: in the
-///   corpus with no named item seen yet. Its probe says so until the grouped read says
-///   otherwise.
+/// * A look that stopped short proves no absence, so the source goes to the grouped
+///   read. If `kept` saw a live item of it, it has a probe already, which says nobody is
+///   named until that read says otherwise.
 ///
 /// For `under:` alone nobody is looked for, and `named` is empty.
 fn settle(ids: &[String], named: &[Look], kept: &[Look]) -> (Vec<SourceProbe>, Vec<String>) {
@@ -663,7 +679,7 @@ mod tests {
         }
     }
 
-    fn look(source_id: &str, live: bool, more: bool) -> Look {
+    fn seen(source_id: &str, live: bool, more: bool) -> Look {
         Look {
             source_id: source_id.to_owned(),
             live,
@@ -678,15 +694,15 @@ mod tests {
         let (probes, unsettled) = settle(
             &ids,
             &[
-                look("named", true, true),
-                look("short", false, true),
-                look("nobody", false, false),
+                seen("named", true, true),
+                seen("short", false, true),
+                seen("nobody", false, false),
             ],
             &[
-                look("nobody", true, true),
-                look("out", false, false),
-                look("short", true, false),
-                look("held-short", false, true),
+                seen("nobody", true, true),
+                seen("out", false, false),
+                seen("short", true, false),
+                seen("held-short", false, true),
             ],
         );
         assert_eq!(

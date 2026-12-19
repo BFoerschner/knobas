@@ -1523,8 +1523,9 @@ async fn under_is_under_the_same_budget_beside_a_hundred_thousand_items() {
 
     // #2503's row. A Gitea whose newest rows are commits, which the launcher leaves
     // out, with what it keeps beneath them. The six rows above cannot see this: the
-    // fixture cycles five kinds through every source. Read whole, this source costs
-    // the grouped read on every keystroke, `under:` and `author:` alike.
+    // fixture cycles five kinds through every source, so each has a kept kind's item
+    // among its newest. Read whole, this source costs the grouped read on every
+    // keystroke, `under:` and `author:` alike.
     let under_its_commits = "gitea-under-its-commits";
     add_gitea(&pool, under_its_commits).await;
     add_rows(
