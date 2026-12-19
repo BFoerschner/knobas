@@ -1398,11 +1398,19 @@ pub enum Written {
 /// scan that would meet its limit soon. An equality makes the order redundant and
 /// drops it. A range does not, and the index alone gives it without reading
 /// everything first (`crate::coverage`'s walk has the same reason).
+///
+/// **The limit is a subquery so that the planner does not see its size.** The
+/// name is not known to it either, so it expects a fixed 0.5 % of the table in
+/// the range: 500 rows of 100,000. Beside a limit of 2,001 in the open that is a
+/// read with nothing to cut, and on pages a sync had just written it took every
+/// row the author has and sorted them, 16,694 buffers for `@me`. Of a limit it
+/// can't read it expects a tenth of the rows, whatever the table holds, and
+/// only a walk of the index in order gives a tenth for less than the whole.
 pub const WRITTEN_SQL: &str = "\
 select count(*) from unnest($1::text[]) a(name) \
  cross join lateral (select from sync.item i \
                       where i.author >= a.name and i.author <= a.name \
-                      order by i.author limit $2::bigint + 1) own";
+                      order by i.author limit (select $2::bigint + 1)) own";
 
 /// How much `authors` wrote, counted no further than one past `bound`.
 ///

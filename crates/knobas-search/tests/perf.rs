@@ -668,7 +668,7 @@ async fn the_match_set_is_not_joined_row_by_row() {
 /// No worker starts for it: a worker counts its buffers under its own process,
 /// and the plan is the same with the leader doing their share.
 async fn one_connection(pool: &sqlx::PgPool) -> sqlx::PgPool {
-    sqlx::postgres::PgPoolOptions::new()
+    let one = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect_with(
             (*pool.connect_options())
@@ -676,7 +676,11 @@ async fn one_connection(pool: &sqlx::PgPool) -> sqlx::PgPool {
                 .options([("max_parallel_workers", "0")]),
         )
         .await
-        .unwrap()
+        .unwrap();
+    // The first reading pays for planning itself, and it would be counted against
+    // whatever is measured first: about 156 buffers.
+    touched(&one).await;
+    one
 }
 
 /// How many buffers `one`'s connection has touched so far, found in the cache
@@ -1051,8 +1055,8 @@ async fn a_rare_author_reads_their_own_items() {
     let one = one_connection(&pool).await;
     let searcher = Searcher::new(one.clone());
     let words = ["ledger", "payout", "settlement", "tombstone", "b"];
-    // The coverage read is planned anew for its first five executions on a
-    // connection, which the first word measured would pay for.
+    // Past the coverage read's sixth execution on the connection, which makes the
+    // plan it keeps and reads the catalog for it.
     for _ in 0..6 {
         searcher.search(q("by:nobody settlement")).await.unwrap();
     }
@@ -1122,23 +1126,54 @@ async fn a_rare_author_reads_their_own_items() {
         "read past what the author wrote: {over:#?}"
     );
 
-    // And the count stays on its index for an author of a third of the rows.
-    for author in ["nobody", "rare.person", "mara.lindqvist"] {
-        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "explain (costs off) {}",
-            corpus::WRITTEN_SQL
-        )))
-        .bind(vec![author.to_owned()])
-        .bind(i64::from(sql::RANKED_WHOLE))
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        let plan = plan.join("\n");
-        assert!(
-            plan.contains("Index Only Scan using item_author_idx") && !plan.contains("Seq Scan"),
-            "{author}:\n{plan}"
-        );
+    // The count itself, for authors of none, of a hundred, of one less than the
+    // bound and of a third of the rows. On pages a sync has just stamped it reads
+    // each counted item once, and never more items than the bound and one.
+    for statement in [
+        "alter table sync.item set (autovacuum_enabled = false)",
+        "update sync.item set author = 'busy.person'
+          where entity_id in (select 'bench:' || g * 50 + 1 from generate_series(1, 1999) g)",
+        "update sync.item set synced_at = now()",
+        "analyze sync.item",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
     }
+    for state in ["stamped", "vacuumed"] {
+        if state == "vacuumed" {
+            sqlx::query("vacuum (index_cleanup on) sync.item")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for mode in ["force_custom_plan", "force_generic_plan"] {
+            sqlx::query("select set_config('plan_cache_mode', $1, false)")
+                .bind(mode)
+                .execute(&one)
+                .await
+                .unwrap();
+            for (author, wrote, items) in [
+                ("nobody", corpus::Written::Nothing, 0),
+                ("rare.person", corpus::Written::Few, 102),
+                ("busy.person", corpus::Written::Few, 1_999),
+                ("mara.lindqvist", corpus::Written::Many, 2_001),
+            ] {
+                let names = [author.to_owned()];
+                let count = || corpus::written(&one, &names, sql::RANKED_WHOLE);
+                count().await.unwrap();
+                let before = touched(&one).await;
+                assert_eq!(count().await.unwrap(), wrote, "{state} {author}");
+                let buffers = touched(&one).await - before;
+                let most = 8 + if state == "stamped" { items } else { 0 };
+                println!("count {state:<9} {mode:<18} {author:<15} {buffers:>6} buffers of {most}");
+                if buffers > most {
+                    over.push(format!(
+                        "count, {state}, {mode}, {author}: {buffers} of {most}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(over.is_empty(), "the count reads past its bound: {over:#?}");
 }
 
 /// A date that moves is a heap-only update of the search copy, where its page has
