@@ -25,6 +25,10 @@ async fn a_transaction_called_off_as_it_begins_is_not_the_next_borrower_s() {
     // One connection, so the next borrower is handed this very one.
     let pool = connector.pool(1).await.unwrap();
     let mut conn = pool.acquire().await.unwrap();
+    let lent: i32 = sqlx::query_scalar("select pg_backend_pid()")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
     // Polled once, `BEGIN` is sent and its answer waited for. A server that
     // has answered by then began the transaction whole: rolled back, and
     // tried again.
@@ -46,10 +50,12 @@ async fn a_transaction_called_off_as_it_begins_is_not_the_next_borrower_s() {
     );
     drop(conn);
 
-    sqlx::query("insert into called_off values (1)")
-        .execute(&pool)
-        .await
-        .unwrap();
+    let borrowed: i32 =
+        sqlx::query_scalar("insert into called_off values (1) returning pg_backend_pid()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(borrowed, lent, "the same connection, lent again");
     let seen: i64 = sqlx::query_scalar("select count(*) from called_off")
         .fetch_one(&other)
         .await

@@ -13,44 +13,41 @@ Usage: patches-used.py [ROOT]      (default: this repository)
 """
 
 import os
-import re
 import sys
+import tomllib
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def read(*path):
-    with open(os.path.join(ROOT, *path), encoding="utf-8") as file:
-        return file.read()
+def toml(*path):
+    with open(os.path.join(ROOT, *path), "rb") as file:
+        return tomllib.load(file)
 
 
-def section(text, header):
-    """The lines of `[header]`, up to the next table."""
-    found = re.search(r"^\[%s\]\n(.*?)(?=^\[|\Z)" % re.escape(header), text, re.M | re.S)
-    return found.group(1) if found else ""
-
-
-def value(text, key):
-    found = re.search(r'^%s = "([^"]*)"' % key, text, re.M)
-    return found.group(1) if found else None
-
-
-patches = re.findall(r'^([\w-]+) = \{[^}\n]*\bpath = "([^"]+)"', section(read("Cargo.toml"), "patch.crates-io"), re.M)
-locked = [block.split("\n\n")[0] for block in read("Cargo.lock").split("[[package]]\n")[1:]]
-failures = []
-for name, folder in patches:
-    version = value(section(read(folder, "Cargo.toml"), "package"), "version")
-    copies = [(value(block, "version"), value(block, "source")) for block in locked if value(block, "name") == name]
-    if copies != [(version, None)]:
-        said = ", ".join(f"{at} from {source or 'a folder'}" for at, source in copies) or "none"
-        failures.append(
-            f"{folder} is {name} {version}, and Cargo.lock holds {said}: the patch isn't built. Move the crates "
-            f"that ask for {name} to the version that wants {version} (`cargo update <crate> --precise <version>`)"
-        )
+patches = [(key, spec) for table in toml("Cargo.toml").get("patch", {}).values() for key, spec in table.items()]
+locked = toml("Cargo.lock").get("package", [])
+failures, used = [], []
+for key, spec in patches:
+    name = spec.get("package", key)
+    if "path" not in spec:
+        failures.append(f"the patch of {name} names no folder, and this check reads folders alone: teach it, or vendor the crate")
+        continue
+    folder = spec["path"]
+    version = toml(folder, "Cargo.toml")["package"]["version"]
+    copies = [(crate["version"], crate.get("source")) for crate in locked if crate["name"] == name]
+    if copies == [(version, None)]:
+        used.append(name)
+        continue
+    said = " and ".join(f"{at} from {source or 'a folder'}" for at, source in copies) or "none"
+    failures.append(
+        f"{folder} is {name} {version}, and Cargo.lock holds {said}, so knobas builds one without the patch. After an "
+        f"upgrade, make {folder} again from the version the lockfile wants (its KNOBAS.md says how); otherwise move "
+        f"the lockfile to {version}"
+    )
 if not patches:
-    failures.append("Cargo.toml names no patched crate with a path: remove this check with the last patch")
+    failures.append("Cargo.toml patches no crate: remove this check with the last patch")
 for failure in failures:
     print(f"patches-used: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print(f"patches-used: ok, {', '.join(name for name, _ in patches)} built from its folder")
+print(f"patches-used: ok, {', '.join(used)} built from its folder")

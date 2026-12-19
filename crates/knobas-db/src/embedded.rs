@@ -343,6 +343,18 @@ impl Connector {
         {
             options = options.socket(dir);
         }
+        // sqlx 0.9.1 dials `PGHOSTADDR` from the environment, as libpq does,
+        // ahead of the host the URL names (#3122). A URL that names an address
+        // is dialed there: knobas's own server's always does, and its login
+        // is for no other. `hostaddr=` in the URL is the URL's own word.
+        if !names_hostaddr(url)
+            && let Ok(address) = options
+                .get_host()
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+        {
+            options = options.hostaddr(address);
+        }
         Ok(Connector {
             options,
             password: password_of(url),
@@ -461,6 +473,9 @@ impl Connector {
     pub(crate) fn libpq_env(&self) -> Vec<(&'static str, String)> {
         let mut env = vec![
             ("PGHOST", self.libpq_host()),
+            // libpq dials this ahead of `PGHOST`, and the child inherits the
+            // reader's own. Empty is as good as none.
+            ("PGHOSTADDR", String::new()),
             ("PGPORT", self.options.get_port().to_string()),
             ("PGUSER", self.options.get_username().to_owned()),
         ];
@@ -652,6 +667,11 @@ fn windows_socket_host(url: &str) -> Option<PathBuf> {
         && bytes[1] == b':'
         && (bytes[2] == b'\\' || bytes[2] == b'/');
     absolute.then(|| PathBuf::from(host.into_owned()))
+}
+
+/// Whether a URL says itself which address to dial (`hostaddr=`).
+fn names_hostaddr(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| url.query_pairs().any(|(key, _)| key == "hostaddr"))
 }
 
 /// Take one connection out of `pool`, under [`FIRST_CONNECT_TIMEOUT`]: for
@@ -3748,6 +3768,38 @@ fn server_answers(data_dir: &Path, port: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3122: the address a URL names is the one dialed, whatever
+    /// `PGHOSTADDR` says in the environment. sqlx reads that variable before
+    /// the URL and dials it first, so the connector states the address itself.
+    /// A `pg_dump` it starts is told there is none.
+    #[test]
+    fn a_url_s_own_address_is_dialed_whatever_the_environment_says() {
+        use sqlx::ConnectOptions as _;
+        let dialed = |url: &str| {
+            let connector = Connector::parse(url).unwrap();
+            let url = connector.options.to_url_lossy();
+            url.query_pairs()
+                .find(|(key, _)| key == "hostaddr")
+                .map(|(_, address)| address.into_owned())
+        };
+        for (url, address) in [
+            ("postgresql://knobas@127.0.0.1:5433/knobas", "127.0.0.1"),
+            ("postgresql://knobas@[::1]:5433/knobas", "::1"),
+            (
+                "postgresql://knobas@127.0.0.1/knobas?hostaddr=192.0.2.7",
+                "192.0.2.7",
+            ),
+        ] {
+            assert_eq!(dialed(url).as_deref(), Some(address), "{url}");
+        }
+        let connector = Connector::parse("postgresql://knobas@127.0.0.1/knobas").unwrap();
+        assert!(
+            connector
+                .libpq_env()
+                .contains(&("PGHOSTADDR", String::new()))
+        );
+    }
 
     /// ux28: a route on which a PostgreSQL answered and refused ends the
     /// search with that answer (another route reaches the same server, so it

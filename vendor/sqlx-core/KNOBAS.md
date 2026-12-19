@@ -30,9 +30,11 @@ lockfile (`cargo update sqlx --precise <version>`).
 Cargo doesn't hold the two together. Where this copy isn't the version
 `Cargo.lock` wants, it warns that the patch "was not used in the crate graph",
 downloads the published crate and builds that, and no test on a Mac or Linux
-fails for it. `scripts/patches-used.py` does, in every gate (#3122).
+fails for it. `scripts/patches-used.py` does (#3122), in `just witness-unit`,
+which every full gate runs.
 
 Then see the Windows socket test pass: `windows.yml` runs it on every pull
 request that changes this folder. A tokio or mio upgrade can break the reactor
-half: knobas then falls back to TCP at connect time, and the Windows check is
-owed at each tokio bump too.
+half: knobas then falls back to TCP at connect time. So the Windows check is
+owed at each tokio bump too, where nothing starts it by itself:
+`gh workflow run windows.yml --ref <branch>`.

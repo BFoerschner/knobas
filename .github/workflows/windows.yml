@@ -23,8 +23,9 @@
 # moves the working tree's stamp by Windows's file metadata.
 #
 # And since 2026-12-19, the database reached over its Unix-domain socket
-# (ADR-0053): the patch in `vendor/sqlx-core` is Windows code, which no other
-# runner compiles, and it is made again on every sqlx upgrade (#3122).
+# (ADR-0053): the patch in `vendor/sqlx-core` is Windows code, which the gate
+# never compiles and a release only builds, and it is made again on every sqlx
+# upgrade (#3122).
 #
 # Narrow on purpose, unlike `check.yml`: one crate's tests filtered to these,
 # on a pull request that changes what they cover or this file, or by hand.
