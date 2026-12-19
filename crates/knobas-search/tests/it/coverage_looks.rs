@@ -189,8 +189,10 @@ async fn held(pool: &PgPool, cases: &[Case]) {
                     println!("{line}");
                     if buffers > most || !left.is_empty() {
                         over.push(line);
-                        let (ids, kinds) = (owned(sources), owned(kinds));
-                        let plans = testing::coverage_look_plans(pool, &ids, &kinds, &[], cache);
+                        let (ids, kinds, hidden) =
+                            (owned(sources), owned(kinds), owned(&["commit"]));
+                        let plans =
+                            testing::coverage_look_plans(&one, &ids, &kinds, &hidden, cache);
                         for plan in plans.await.unwrap() {
                             println!("{plan}");
                         }

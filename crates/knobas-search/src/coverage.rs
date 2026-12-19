@@ -226,9 +226,10 @@ select look.source_id     as source_id,
     };
 }
 
-/// What the looks are planned under, for their transaction alone: no sort, no bitmap
-/// and no scan of a table, so each takes the index whose order it asks for
-/// (`tests/it/coverage_looks.rs` holds it in every state the tables can be in).
+/// What the looks are planned under, for their transaction alone: no sort, bitmap or
+/// scan of a table where an index gives the order asked for, whatever the estimates
+/// say. `tests/it/coverage_looks.rs` holds what that reads in the five states of the
+/// tables it lists.
 ///
 /// Left to its estimates the planner may sort instead. On a mirror of 16,000 items,
 /// vacuumed and never analyzed, it took `item_source_updated_idx`, whose order begins
