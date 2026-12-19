@@ -151,13 +151,14 @@ the runner's platform, checks it against
 `crates/knobas-app/postgresql/archives.sha256` and puts it in that folder,
 which `tauri.conf.json` bundles whole. After the build,
 `scripts/check-bundled-postgres.sh` (`.ps1` on Windows) opens every bundle and
-fails the run if one lacks the archive. On Windows
-`scripts/check-main-stack.ps1` then reads the built executable's header and
-fails the run unless its main thread gets 8 MB of stack
-(`docs/decisions/2026-11-19-a-search-fits-the-windows-main-thread.md`). To build a bundle by hand, run the
+fails the run if one lacks the archive. To build a bundle by hand, run the
 fetch script first; without it the bundle still works and downloads on a
 machine's first start. Moving to another PostgreSQL version is
 `PG_VERSION_REQ` in `knobas-db` plus the three lines of `archives.sha256`.
+
+On Windows `scripts/check-main-stack.ps1` then reads the built executable's
+header and fails the run unless its main thread gets 8 MB of stack
+(`docs/decisions/2026-11-19-a-search-fits-the-windows-main-thread.md`).
 
 Each platform runs as an independent leg (`bundle-macos` → `publish-macos`,
 `bundle-windows` → `publish-windows`, `bundle-linux` → `publish-linux`), each
