@@ -95,7 +95,9 @@ async fn one_connection(pool: &PgPool, mode: &str) -> PgPool {
 ///
 /// Not the catalog's: a connection whose caches the server threw away, as it does
 /// to one that fell behind on what other databases' tests create and drop, reads
-/// the catalog again, some 200 blocks that no look asked for. The counts are the
+/// the catalog again, some 200 blocks that no look asked for. What such a
+/// connection's next plans read again of the mirror's indexes, the first page of
+/// each, is still counted, and the bounds have room for it. The counts are the
 /// whole database's, which here is `pool`'s one connection and `one`'s, with
 /// autovacuum off.
 async fn touched(pool: &PgPool, one: &PgPool) -> i64 {
@@ -308,12 +310,16 @@ async fn withdrawn_named_items_are_looked_at_up_to_a_bound() {
 /// connection is in it. And less what it reads of `item_witness_idx`
 /// ([`with_a_witness`]): a plan over the table reads the first page of each of
 /// its indexes, once, and once more whenever the server has thrown the
-/// connection's caches away.
+/// connection's caches away. The once is done before the count begins.
 async fn index_blocks(pool: &PgPool, sql: &'static str) -> i64 {
     let one = one_connection(pool, "auto").await;
     let mut tx = one.begin().await.unwrap();
     let read = "select pg_stat_get_xact_blocks_fetched('sync.item_named_idx'::regclass)
                      - pg_stat_get_xact_blocks_fetched('sync.item_witness_idx'::regclass)";
+    sqlx::query("explain select from sync.item")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let before: i64 = sqlx::query_scalar(read).fetch_one(&mut *tx).await.unwrap();
     sqlx::query(sql).execute(&mut *tx).await.unwrap();
     // What would wait for the commit is part of it.
@@ -328,8 +334,10 @@ async fn index_blocks(pool: &PgPool, sql: &'static str) -> i64 {
 
 /// An index of `sync.item` that holds one row, which no statement here writes:
 /// all that is ever read of it is what planning reads of any index. Made after
-/// `item_named_idx`, so a plan reads it second, and caches thrown away between
-/// the two can only make the difference smaller.
+/// `item_named_idx`, so a plan opens it second: caches thrown away between the
+/// two make it read this one again at once and the other only at the next plan, so
+/// the difference is never too large for it. (Thrown away twice, just before the
+/// first is opened and again before the second, it could be, by one block.)
 async fn with_a_witness(pool: &PgPool) {
     sqlx::query(
         "create index item_witness_idx on sync.item (source_id) where entity_id = 'nobody:2000'",
