@@ -1262,8 +1262,8 @@ impl Searcher {
     /// `bounded` says the stored reads those statements take are whole
     /// (`corpus::Stored::whole`, and `Stored::authors` for a query with one)
     /// and a word's first characters are answered by names: where it is false,
-    /// and for a browse or a query that asks what the narrow relations do not
-    /// hold (a parent, a reach, a name glob, a ticket key),
+    /// and for a browse, a query that asks what the narrow relations do not hold
+    /// (a parent, a reach, a name glob) or one with a ticket key,
     /// [`sql::search_sql`] answers, planned for the query, as before.
     async fn rows_by_words(
         &self,
@@ -1326,7 +1326,7 @@ impl Searcher {
     /// ([`sql::fetch_matched_by_a_letter`]), as the planner chooses for a
     /// browse. A single character reaches it from the Docs search, and from
     /// the launcher only where no name holds it, it is a finished word, or an
-    /// author is asked with it ([`Self::rows_by_name`]).
+    /// author or a ticket key is asked with it ([`Self::rows_by_name`]).
     async fn rows_of(
         &self,
         built: sql::SearchSql,

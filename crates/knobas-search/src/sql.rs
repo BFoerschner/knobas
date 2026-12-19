@@ -182,9 +182,10 @@ pub fn search_sql(
 
 /// Whether a query asks only what the mirror's narrow relations hold
 /// (`sync.item_search`, `sync.item_initial`): the words, the scope, and the
-/// authors, sources, kinds and dates. A parent, a reach, a name glob or a
-/// ticket key reads the mirror's own row, and such a query is built by
-/// [`search_sql`] alone. An author is asked of a mirror whose copies all hold
+/// authors, sources, kinds and dates. A parent, a reach or a name glob reads the
+/// mirror's own row. A ticket key is matched in the copy ([`matched_narrowly`])
+/// and ranked whole all the same, planned for the query. Such a query is built
+/// by [`search_sql`] alone. An author is asked of a mirror whose copies all hold
 /// theirs (`crate::corpus::Stored::authors`), which is the caller's to know.
 fn asks_narrowly(filters: &EffectiveFilters) -> bool {
     !(filters.filters_by_under()
@@ -1990,24 +1991,41 @@ const WALK_PROBE_OF_I: &str = " cross join lateral (select i.entity_id as eid) o
 /// ticket key's fragment, and nothing for any other: a corpus with no such
 /// fragment answers each key with `false`, and a statement without a key
 /// reads no `o`.
+///
+/// A key's fragment reads the row as `i`. The search copy names its own `sx`
+/// (`crate::corpus::LIVE_ITEM_MATCH`), so its four columns are joined beside it
+/// under that name too, pulled up like `o`.
 fn walk_probe(corpus: &Corpus, bound: &BoundFilters) -> String {
     if bound.fields.is_empty() || corpus.fields.is_empty() {
         String::new()
     } else {
-        format!(" cross join lateral (select {} as eid) o", corpus.entity_id)
+        // Every other relation a key is asked of names its mirror row `i`.
+        let row = if corpus.entity_id == "i.entity_id" {
+            String::new()
+        } else {
+            format!(
+                " cross join lateral (select {} as entity_id, {} as source_id, {} as kind, \
+                 {} as item_updated_at) i",
+                corpus.entity_id, corpus.source_id, corpus.kind, corpus.updated_at
+            )
+        };
+        format!(
+            "{row} cross join lateral (select {} as eid) o",
+            corpus.entity_id
+        )
     }
 }
 
 /// Whether a query asks only what a corpus's narrower match relation holds
 /// (`Corpus::matched`): the words, the scope, the sources, kinds and dates, and
-/// an author where `narrower` holds one. A parent, a reach, a name glob or a
-/// ticket key reads the corpus's own row.
+/// an author or a ticket key where `narrower` answers one. A parent, a reach or
+/// a name glob reads the corpus's own row.
 fn matched_narrowly(bound: &BoundFilters, narrower: &Corpus) -> bool {
     (bound.authors.is_none() || narrower.author.is_some())
         && bound.under.is_none()
         && bound.reach.is_none()
         && bound.names.is_none()
-        && bound.fields.is_empty()
+        && (bound.fields.is_empty() || !narrower.fields.is_empty())
 }
 
 /// Allocate one statement's filter binds, in the order they are read.
@@ -2714,8 +2732,8 @@ const LETTER_PLANNING: &str = "select set_config('parallel_tuple_cost', '0', tru
 /// [`LETTER_PLANNING`] on Windows: **no worker** (the workers pass,
 /// 2026-11-16). The one character read whole reaches this only where the
 /// names do not answer it: the launcher while bring-up's fill of the names
-/// runs, once after an upgrade, and a character no page's name holds in
-/// the Docs search. On Björn's PC the fill-time `r` is 169 ms with none
+/// runs, once after an upgrade, or beside an author or a ticket key (#3110), and
+/// a character no page's name holds in the Docs search. On Björn's PC the fill-time `r` is 169 ms with none
 /// against 95 with three, and `x` 14 against 38: Fable's ruling took the
 /// longer wait for the seconds of the fill over a process start on every
 /// key, as the fill already answers *the same answers, a longer wait*.
@@ -3696,8 +3714,8 @@ mod tests {
             built.sql
         );
 
-        // An author, a parent, a reach, a name glob or a ticket key reads the
-        // mirror's own row, which the stored characters are not.
+        // An author, a parent, a reach, a name glob or a ticket key asks what
+        // the stored characters do not hold.
         use crate::query::{FieldFilter, FieldKey};
         let plain = EffectiveFilters::default();
         for asked in [
@@ -3952,8 +3970,8 @@ mod tests {
         assert!(!joined.matches_narrowly());
         assert!(joined.sql.contains("i.author = any("), "{}", joined.sql);
 
-        // A parent, a reach, a name glob or a ticket key reads the mirror's
-        // own row.
+        // A parent, a reach and a name glob read the mirror's own row, and a
+        // ticket key is ranked whole: none is counted and bounded.
         use crate::query::{FieldFilter, FieldKey};
         let plain = EffectiveFilters::default();
         for asked in [

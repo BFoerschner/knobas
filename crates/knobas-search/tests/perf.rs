@@ -30,8 +30,12 @@
 //! Every budget in this file is wall-clock. Load changes none of what
 //! [`the_match_set_is_not_joined_row_by_row`],
 //! [`the_saved_lists_are_read_and_not_counted`],
-//! [`a_word_with_an_author_reads_what_a_word_in_a_source_reads`] and the two after
-//! it count, buffers and rows, and all of the rest. On a machine carrying another agent's
+//! [`a_word_with_an_author_reads_what_a_word_in_a_source_reads`],
+//! [`a_rare_author_reads_their_own_items`],
+//! [`a_date_that_moves_writes_no_index_of_the_copy`],
+//! [`a_word_with_a_key_is_matched_in_the_search_copy`] and
+//! [`an_undeclared_key_opens_no_row`] count, buffers and rows, and all of the
+//! rest. On a machine carrying another agent's
 //! `just check` this file fails on cases that have never been near the budget:
 //! `browse, no text` was measured at 27 ms and at **429 ms** on the same tree
 //! within an hour of each other on 2026-09-08.
@@ -80,7 +84,8 @@
 //! (#541, #3062), so it now counts what the app's own searches touch.
 //!
 //! **One database, so what a test seeds the later ones inherit.**
-//! `knobas_db::test_util` gives this *binary* one database and libtest runs the
+//! `knobas_db::test_util` gives this *binary* one database (four tests take one
+//! of their own) and libtest runs the
 //! tests in name order, which puts the two budget gates and the estate test
 //! before the plan pin and
 //! [`the_plan_does_not_decay_after_the_fifth_execution`] after it. So the
@@ -577,10 +582,11 @@ async fn branch_total(pool: &sqlx::PgPool, branch: &corpus::Corpus, text: Option
 /// (`docs/decisions/2026-11-16-a-word-many-rows-hold.md`, ruling 7), and a
 /// ranked one counts all 20,000.
 ///
-/// A search with an author is held beside this
-/// ([`a_word_with_an_author_reads_what_a_word_in_a_source_reads`]). One with a
-/// parent, a reach, a name glob or a ticket key, and a Docs search within one
-/// space, are not: each still reads the mirror's own row of every match.
+/// A search with an author and one with a ticket key or a space are held beside
+/// this ([`a_word_with_an_author_reads_what_a_word_in_a_source_reads`],
+/// [`a_word_with_a_key_is_matched_in_the_search_copy`]). One with a parent, a
+/// reach or a name glob is not: it still reads the mirror's own row of every
+/// match.
 ///
 /// # The fixture
 ///
@@ -1258,6 +1264,127 @@ async fn a_date_that_moves_writes_no_index_of_the_copy() {
         (after.0 - before.0, after.1 - before.1),
         (1_000, 1_000),
         "updates of the copy, and the heap-only ones among them"
+    );
+}
+
+/// The paths Jira declares a ticket's fields at and Confluence a page's space,
+/// for each of the seed's three sources, which spread both kinds.
+fn declared() -> Vec<knobas_source::SourceDescriptor> {
+    let jira = knobas_source_jira::descriptor_template();
+    let mut paths = jira.payload_paths.clone();
+    paths.extend(knobas_source_confluence::descriptor_template().payload_paths);
+    ["jira", "gitea", "teamcity"]
+        .map(|adapter| knobas_source::SourceDescriptor {
+            adapter_kind: adapter.to_owned(),
+            payload_paths: paths.clone(),
+            ..jira.clone()
+        })
+        .to_vec()
+}
+
+/// A word with a ticket key, and a Docs search in one space, are matched in the
+/// search copy (#3110).
+///
+/// Until then each row that held the word cost its row of `sync.item` and of
+/// `knobas.entity`, and a rare word read the whole copy through its key: 67,182
+/// buffers for `status:open payout`, 353,954 with a word every row holds and
+/// 27,982 with one a hundred do. Two buffers a row of the word and 3,000 beside
+/// them leave room for the word's own rows and for the stored values of the
+/// key, read once; past 20,000 something is read for each row again.
+///
+/// The fixture is one of its own: these declarations would change what every
+/// other test of this file reads.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe a match to show"]
+async fn a_word_with_a_key_is_matched_in_the_search_copy() {
+    let pool = knobas_db::test_util::scratch_database("perf_keys")
+        .await
+        .pool(5)
+        .await
+        .expect("a pool on the scratch database");
+    testing::seed_sources(&pool).await.unwrap();
+    // Declared first, so each row is written with its stored values, as a sync
+    // writes it.
+    Searcher::declaring(pool.clone(), declared()).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone()).with_payload_paths(declared());
+    let mut over = Vec::new();
+
+    for word in ["ledger", "payout", "settlement", "tombstone"] {
+        let matches = testing::match_count(&pool, word).await.unwrap();
+        let most = (2 * matches + 3_000).min(20_000);
+        for key in ["status:open", "project:PAY", "-status:done"] {
+            let raw = format!("{key} {word}");
+            searcher.search(q(&raw)).await.unwrap();
+            let before = touched(&one).await;
+            let found = searcher.search(q(&raw)).await.unwrap();
+            let buffers = touched(&one).await - before;
+            println!(
+                "{raw:<28} {buffers:>7} buffers of {most:>6}, {} rows",
+                found.total
+            );
+            assert!(found.total > 0, "{raw} found nothing: the fixture moved");
+            if buffers > most {
+                over.push(format!("{raw}: {buffers} buffers, {most} allowed"));
+            }
+        }
+    }
+    // `payout`, `settlement` and `tombstone` are in tickets alone; `w101` is a
+    // filler word pages hold.
+    for word in ["ledger", "w101", "payout", "settlement", "tombstone"] {
+        let mut read = Vec::new();
+        for space in [None, Some(("jira", "PAY"))] {
+            searcher.page_search(word, space, 50).await.unwrap();
+            let before = touched(&one).await;
+            let found = searcher
+                .page_search(word, space, 50)
+                .await
+                .unwrap()
+                .unwrap();
+            read.push(touched(&one).await - before);
+            assert_eq!(
+                found.total > 0,
+                matches!(word, "ledger" | "w101"),
+                "{word} in {space:?}: the fixture moved"
+            );
+        }
+        println!(
+            "docs {word:<23} {:>7} in one space, {} in all",
+            read[1], read[0]
+        );
+        if read[1] > read[0] + 3_000 {
+            over.push(format!(
+                "docs {word}: {} in one space, {} in all",
+                read[1], read[0]
+            ));
+        }
+    }
+    assert!(over.is_empty(), "read past what the copy holds: {over:#?}");
+}
+
+/// A key no source declares opens no row (#3110): reading the word's 5,000 rows
+/// in the copy is about 10,000 buffers, as `in:jira payout` is, and a probe of
+/// `sync.item` for each would be 20,000 more: `status:` over a mirror whose
+/// declarations were never stored read every row of the word in `sync.item`, to
+/// find no path to read there.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe a match to show"]
+async fn an_undeclared_key_opens_no_row() {
+    let pool = pool().await;
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    searcher.search(q("status:open payout")).await.unwrap();
+    let before = touched(&one).await;
+    let found = searcher.search(q("status:open payout")).await.unwrap();
+    let buffers = touched(&one).await - before;
+    println!("status:open payout, undeclared: {buffers} buffers");
+    assert_eq!(found.total, 0, "nothing declares where a status is");
+    assert!(
+        buffers < 13_000,
+        "{buffers} buffers for a key nobody declares"
     );
 }
 

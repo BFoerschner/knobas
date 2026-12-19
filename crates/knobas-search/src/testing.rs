@@ -186,6 +186,17 @@ select 'bench:' || g,
        now() - make_interval(mins => (g % 100000)::int),
        now() - make_interval(secs => (g % 3600)::int),
        jsonb_build_object('n', g)
+         || case ($2::text[])[1 + (g % 5)]
+              when 'ticket' then jsonb_build_object('fields', jsonb_build_object(
+                'status', jsonb_build_object('name',
+                  (array['Open', 'In Progress', 'In Review', 'Done'])[1 + (g / 20) % 4]),
+                'project', jsonb_build_object(
+                  'key', (array['PAY', 'OPS', 'ENG'])[1 + (g / 5) % 3],
+                  'name', (array['Payments', 'Operations', 'Engineering'])[1 + (g / 5) % 3])))
+              when 'page' then jsonb_build_object('space', jsonb_build_object(
+                'key', (array['PAY', 'OPS', 'ENG'])[1 + (g / 5) % 3],
+                'name', (array['Payments', 'Operations', 'Engineering'])[1 + (g / 5) % 3]))
+              else '{}'::jsonb end
   from generate_series(1, $1) g
 on conflict (entity_id) do nothing";
 
@@ -205,6 +216,14 @@ const AUTHORS: [&str; 3] = ["mara.lindqvist", "jonas.becker", "priya.nair"];
 /// `VACUUM` cannot run inside a transaction block, which is the mechanical
 /// reason the plan's single-statement `analyze` was easier to write and the
 /// wrong thing to write.
+///
+/// **Each ticket's payload holds a status and a project and each page's a
+/// space** (#3110), at the paths Jira and Confluence declare them: four
+/// statuses, so `Open` is a quarter of the tickets and of those that hold `payout`
+/// or `settlement`, and half of those that hold `tombstone`, which are Open or In
+/// Review; and three projects that are the spaces too. The database stores
+/// them only where the declarations say where they are, so a searcher that
+/// declares nothing reads a mirror without them, as every reading before #3110 did.
 ///
 /// # Errors
 ///
@@ -261,12 +280,13 @@ pub async fn seed_corpus(pool: &PgPool, rows: i64) -> Result<(), SearchError> {
 /// The two tables a search matches in as well (#3062): since migrations `0077`
 /// and `0093` it reads `sync.item_search` and `sync.item_initial`, and the app
 /// analyzes both after a sync as it does `sync.item` (`knobas_sync::analyze`).
+/// And `sync.item_field`, which a ticket key and a Docs space are read from.
 ///
 /// # Errors
 ///
 /// [`SearchError::Db`] if the statement fails.
 pub async fn prepare(pool: &PgPool) -> Result<(), SearchError> {
-    sqlx::query("vacuum (analyze) sync.item, sync.item_search, sync.item_initial")
+    sqlx::query("vacuum (analyze) sync.item, sync.item_search, sync.item_initial, sync.item_field")
         .execute(pool)
         .await?;
     sqlx::query("analyze knobas.entity").execute(pool).await?;
@@ -568,7 +588,7 @@ pub async fn dirty_the_pending_list(pool: &PgPool, rows: i64) -> Result<(), Sear
     .await?;
     // The half of `prepare` that is *not* the vacuum, so the planner is honest
     // and the only difference left is the pending list.
-    sqlx::query("analyze sync.item, sync.item_search, sync.item_initial")
+    sqlx::query("analyze sync.item, sync.item_search, sync.item_initial, sync.item_field")
         .execute(pool)
         .await?;
     Ok(())

@@ -101,7 +101,9 @@
 ///
 /// The fields are the expressions the builder splices, not column names: each
 /// one is qualified with the alias [`Self::relation`] introduces, so a corpus
-/// can be a view, a join, or a table with a computed title.
+/// can be a view, a join, or a table with a computed title. A ticket key's
+/// ([`Self::fields`]) is the exception: it reads the row as `i`, which
+/// `crate::sql` joins beside a relation that calls it something else.
 pub struct Corpus {
     /// The `from` item, **including its alias** -- `"sync.live_item i"`.
     pub(crate) relation: &'static str,
@@ -454,6 +456,22 @@ macro_rules! walked_has {
     };
 }
 
+/// Whether the declarations name a path for `$field` of the row's source and kind,
+/// off `$paths`, the CTE that holds them: `fp` for a string, `lp` for a list
+/// ([`field_paths_ctes!`]). Asked before a payload is read: a row whose kind
+/// declares none is a miss without being opened (#3110).
+macro_rules! declares {
+    ($paths:literal, $field:literal) => {
+        concat!(
+            "(i.source_id, i.kind) in (select dp.source_id, dp.kind from ",
+            $paths,
+            " dp where dp.field = '",
+            $field,
+            "')"
+        )
+    };
+}
+
 /// Whether a row's stored string for `$field` is one of the values (`fd.v`),
 /// asked **as a set**: the stored rows that hold a value are read once a
 /// statement, through `item_field_value_idx` (migration `0078`), and each
@@ -471,7 +489,10 @@ macro_rules! walked_has {
 /// set is the stored value's test: the set pairs each stored row with the
 /// source and kind whose candidates it was stored under. Where the pair is
 /// not in `fsu`, nothing is stored and the row walks its payload, as
-/// [`stored_field_of!`] did.
+/// [`stored_field_of!`] did, **where the declarations name a path to walk**
+/// (`fp`). A row whose kind declares none is a miss without being read (#3110):
+/// `status:` over the search copy read each page's and build's row of
+/// `sync.item` to find no path there.
 ///
 /// **Asked of the pair, not of the row's paths** (the broad-filters pass,
 /// 2026-11-13): the test was `(i.kind, <paths>) in (...)` and then
@@ -490,7 +511,10 @@ macro_rules! stored_field_in {
             $field,
             "' and su.paths = f.paths where f.field = '",
             $field,
-            "' and lower(f.value) = any(fd.v)) else lower(",
+            "' and lower(f.value) = any(fd.v)) \
+              when ",
+            declares!("fp", $field),
+            " then lower(",
             walked!($crate::corpus::field_of!($field)),
             ") = any(fd.v) end)"
         )
@@ -500,8 +524,9 @@ macro_rules! stored_field_in {
 /// Whether a ticket's `$column` of its stored card is one of the values
 /// (`fd.v`), asked as a set of the cards [`FIELD_PATHS`]' `fcards` holds, and
 /// `$walk`, the payload read the key made before, for a row with no card
-/// under the bound declarations: not a ticket, not filled yet, or a source
-/// whose declarations the database did not store.
+/// under the bound declarations: not filled yet, or a source whose declarations
+/// the database did not store. `$column` is the declared field's name too, and a
+/// row whose kind declares no path for it is a miss without being read.
 ///
 /// A card's column is the payload macro's answer under those declarations
 /// (`knobas-app`'s `tests/it/item_card.rs`), so the two halves agree. The
@@ -513,7 +538,10 @@ macro_rules! card_text_in {
             "(case when i.entity_id in (select fc.entity_id from fcards fc) \
               then i.entity_id in (select fc.entity_id from fcards fc where lower(fc.",
             $column,
-            ") = any(fd.v)) else lower(",
+            ") = any(fd.v)) \
+              when ",
+            declares!("fp", $column),
+            " then lower(",
             walked!($($walk)+),
             ") = any(fd.v) end)"
         )
@@ -537,7 +565,10 @@ macro_rules! card_list_has {
             $column,
             ") as l(value) where ",
             $test,
-            ")) else ",
+            ")) \
+              when ",
+            declares!("lp", $column),
+            " then ",
             walked_has!($test, $($walk)+),
             " end)"
         )
@@ -633,7 +664,9 @@ pub(crate) const LIVE_ITEM_FIELDS: &[(crate::query::FieldKey, &str)] = {
             concat!(
                 "(case when i.entity_id in (select fc.entity_id from fcards fc) \
                   then i.entity_id in (select fc.entity_id from fcards fc where fc.sprint_active) \
-                  else ",
+                  when ",
+                declares!("lp", "sprint_state"),
+                " then ",
                 walked_has!("lower(l.value) = 'active'", list_of!("sprint_state")),
                 " end)"
             ),
@@ -757,7 +790,9 @@ pub(crate) const LIVE_ITEM_FIELDS_CARDED: &[(crate::query::FieldKey, &str)] = {
                 "(case when crd.entity_id is not null then crd.sprint_active else \
                   (case when i.entity_id in (select fc.entity_id from fcards fc) \
                   then i.entity_id in (select fc.entity_id from fcards fc where fc.sprint_active) \
-                  else ",
+                  when ",
+                declares!("lp", "sprint_state"),
+                " then ",
                 walked_has!("lower(l.value) = 'active'", list_of!("sprint_state")),
                 " end) end)"
             ),
@@ -1182,10 +1217,15 @@ pub(crate) const LIVE_ITEM_CARD: Corpus = Corpus {
 /// only of a mirror whose every copy holds its item's ([`Stored::authors`]):
 /// until then [`mirror`] hands out [`LIVE_ITEM_FILLED_UNAUTHORED`].
 ///
-/// **What it cannot answer.** It has no title text and no payload, so a query
-/// with `name:`, `under:`, `reach:` or a ticket key is matched through
-/// [`LIVE_ITEM`]'s own relation, as before (`crate::sql`'s match stage
-/// decides).
+/// **The ticket keys** are [`LIVE_ITEM_FIELDS`] (#3110). Each tests a row's id,
+/// source, kind and date, which the copy holds, against the values the database
+/// stored, read once a statement. `crate::sql` hands them the copy's row as `i`,
+/// the name they read it by. Only a row whose kind declares the key's path and
+/// that has no stored value under these declarations is read in `sync.item`.
+///
+/// **What it cannot answer.** It has no title text and no parents, so a query
+/// with `name:`, `under:` or `reach:` is matched through [`LIVE_ITEM`]'s own
+/// relation, as before (`crate::sql`'s match stage decides).
 pub const LIVE_ITEM_MATCH: Corpus = Corpus {
     relation: "sync.item_search sx",
     entity_id: "sx.entity_id",
@@ -1211,7 +1251,7 @@ pub const LIVE_ITEM_MATCH: Corpus = Corpus {
     cell: "null::text",
     scope: Some(knobas_core::live_by_exclusion!("sx")),
     under: None,
-    fields: &[],
+    fields: LIVE_ITEM_FIELDS,
     fields_carded: &[],
     matched: None,
 };
@@ -1230,8 +1270,9 @@ pub const LIVE_ITEM_MATCH: Corpus = Corpus {
 /// `under:`, `reach:` or a ticket key is not asked of it.
 pub const LIVE_ITEM_INITIAL: Corpus = Corpus {
     relation: "sync.item_initial sx",
-    // The stored characters hold none.
+    // The stored characters hold neither.
     author: None,
+    fields: &[],
     scope: Some(knobas_core::live_by_key!("sx")),
     ..LIVE_ITEM_MATCH
 };
@@ -1244,6 +1285,8 @@ pub const LIVE_ITEM_INITIAL: Corpus = Corpus {
 /// and no set built for the statement, as [`LIVE_ITEM_INITIAL`]'s is.
 pub const LIVE_ITEM_WALKED: Corpus = Corpus {
     scope: Some(knobas_core::live_by_key!("sx")),
+    // No walk is made with a ticket key (`crate::sql`'s `asks_narrowly`).
+    fields: &[],
     ..LIVE_ITEM_MATCH
 };
 

@@ -1213,9 +1213,9 @@ search-perf:
     #!/usr/bin/env bash
     set -euo pipefail
     # How many tests the three targets are pinned to run under `--ignored`:
-    # ten in `tests/perf.rs`, one in `tests/coverage.rs` and one in
+    # twelve in `tests/perf.rs`, one in `tests/coverage.rs` and one in
     # `tests/orchestra_perf.rs`. Moving it is the price of adding a benchmark.
-    expected=12
+    expected=14
     log=
     # shellcheck source=scripts/gate-slot.sh disable=SC1091
     . ./scripts/gate-slot.sh
