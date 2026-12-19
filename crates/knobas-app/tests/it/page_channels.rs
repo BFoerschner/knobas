@@ -41,11 +41,11 @@ pub(crate) async fn synced(state: &SourcesState) {
 /// Sync source `id` once: a run that began after this call, waited to its end,
 /// which must be a good one.
 ///
-/// **Not the run `trigger` names, whichever it is.** A run's row is closed a few
-/// statements before the scheduler lets the source go, and a trigger in between is
-/// answered with that run. It has an end already and read the source before this
-/// call, so waiting for it synced nothing: on a slow machine the mirror then held
-/// the state from before.
+/// **Not the run `trigger` names, whichever it is.** A trigger that finds a run
+/// still reading is joined to it, and that run may have read what the test is
+/// about before this call. Until #3127 a run that was only being closed was
+/// handed out too: waiting for it synced nothing, and on a slow machine the
+/// mirror then held the state from before.
 pub(crate) async fn synced_source(state: &SourcesState, id: &str) {
     let before: i64 =
         sqlx::query_scalar("select coalesce(max(id), 0) from knobas.sync_run where source_id = $1")

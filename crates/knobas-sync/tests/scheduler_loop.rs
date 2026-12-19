@@ -322,14 +322,15 @@ impl Heard {
 /// before the run tells anybody, so a test that waited on the row would pass
 /// over a caller that was never told -- which is precisely the defect.
 async fn await_ending(heard: &Arc<Heard>) -> SyncProgress {
-    for _ in 0..200 {
+    let deadline = tokio::time::Instant::now() + HANG_GUARD;
+    while tokio::time::Instant::now() < deadline {
         if let Some(ending) = heard.ending() {
             return ending;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!(
-        "no ending in five seconds; the caller was handed a run id it cannot \
+        "no ending within {HANG_GUARD:?}; the caller was handed a run id it cannot \
          observe. Heard: {:?}",
         heard.all()
     );
@@ -1112,7 +1113,7 @@ impl SyncEvents for HoldsTheEnding {
             // stops every query of the test until the hold runs out.
             tokio::task::block_in_place(|| {
                 let_go
-                    .recv_timeout(HANG_GUARD)
+                    .recv_timeout(4 * HANG_GUARD)
                     .expect("the test lets the run go before the guard")
             });
         }
@@ -1123,7 +1124,6 @@ impl SyncEvents for HoldsTheEnding {
 
 /// One source whose run is held in its ending, and the scheduler it runs on.
 struct BeingClosed {
-    _serial: tokio::sync::MutexGuard<'static, ()>,
     pool: PgPool,
     id: String,
     scheduler: Scheduler,
@@ -1131,6 +1131,9 @@ struct BeingClosed {
     /// The run that is being closed. Nobody is enrolled in it.
     over: i64,
     let_go: std::sync::mpsc::Sender<()>,
+    /// Last, so a test that fails drops its scheduler before the next one
+    /// starts.
+    _serial: tokio::sync::MutexGuard<'static, ()>,
 }
 
 /// Start a run with `trigger`, and come back once its row is closed and its
@@ -1153,13 +1156,13 @@ async fn a_run_being_closed(trigger: SyncTrigger) -> BeingClosed {
         "held after its row is closed: {row:?}"
     );
     BeingClosed {
-        _serial: serial,
         pool,
         id,
         scheduler,
         held,
         over,
         let_go,
+        _serial: serial,
     }
 }
 
@@ -1206,8 +1209,10 @@ async fn a_sync_asked_for_while_a_run_is_closed_gets_a_run_of_its_own() {
     let t = a_run_being_closed(SyncTrigger::Manual).await;
     let heard = Heard::new();
     let asked = t.ask(SyncTrigger::Manual, Some(&heard));
-    // It found the run that is being closed, whatever it makes of it.
+    // It found the run that is being closed, whatever it makes of it, and no
+    // second run was started beside that one.
     await_watching(&t.scheduler, &t.id, 1).await;
+    assert_eq!(t.runs().await.len(), 1, "{:?}", t.runs().await);
     t.let_go();
     let own = answer(asked).await.unwrap();
     assert_ne!(
@@ -1246,6 +1251,35 @@ async fn two_presses_while_a_run_is_being_closed_share_one_run() {
     assert_eq!(first, second, "each started a run");
     let runs = t.runs().await;
     assert_eq!(runs.len(), 2, "{runs:?}");
+    t.done().await;
+}
+
+/// **Two writes that ask for a sync while a run is being closed share one run
+/// too.** It began after both asked, so neither may take it for one that
+/// could have missed its write and ask for another, which reads the source
+/// over the network once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_syncs_after_a_write_while_a_run_is_being_closed_share_one_run() {
+    let t = a_run_being_closed(SyncTrigger::Schedule).await;
+    let after_a_write = || -> Asked {
+        let (scheduler, id) = (t.scheduler.clone(), t.id.clone());
+        tokio::spawn(async move {
+            let run = scheduler.sync_after_write(&id).await?;
+            Ok(run.expect("a scheduled source runs after a write"))
+        })
+    };
+    let (first, second) = (after_a_write(), after_a_write());
+    await_watching(&t.scheduler, &t.id, 2).await;
+    t.let_go();
+    // Both are in the run that follows before it may end.
+    await_inside(&t.held.inside).await;
+    await_watching(&t.scheduler, &t.id, 2).await;
+    t.held.door.open();
+    let (first, second) = (answer(first).await.unwrap(), answer(second).await.unwrap());
+    assert_ne!(first, t.over);
+    assert_eq!(first, second);
+    let runs = t.runs().await;
+    assert_eq!(runs.len(), 2, "a run nobody needed: {runs:?}");
     t.done().await;
 }
 

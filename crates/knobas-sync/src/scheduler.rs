@@ -2303,12 +2303,13 @@ impl Scheduler {
     /// flight comes back instead, which makes a double-click on *Sync now*
     /// harmless. A run that has its verdict and is only being closed is not
     /// "already running" (#3127): a press waits the few milliseconds until it
-    /// is closed and gets a run that began after it asked. **The caller's sink comes with it** (ADR-0005): whichever of
-    /// those two things happened, the id it is handed is one it can watch, and
-    /// it will be told how that run ended. A caller that never learns is a
-    /// caller with no way to tell a working sync from a hung one, which is why
-    /// there is no timeout anywhere below this line -- a long first sync of a
-    /// large Jira is indistinguishable from a hang by wall-clock.
+    /// is closed and gets a run that began after it asked. **The caller's sink
+    /// comes with it** (ADR-0005): whichever of those things happened, the id
+    /// it is handed is one it can watch, and it will be told how that run
+    /// ended. A caller that never learns is a caller with no way to tell a
+    /// working sync from a hung one, which is why there is no timeout anywhere
+    /// below this line -- a long first sync of a large Jira is
+    /// indistinguishable from a hang by wall-clock.
     ///
     /// [`SyncTrigger::FirstRun`] asks for something slightly different and says
     /// so by its spelling: *the source's first sync*, not *a sync*. If that has
@@ -2377,7 +2378,9 @@ impl Scheduler {
     /// that is slow (story 11).
     ///
     /// **What that costs, and who pays it.** The second run is paid whenever
-    /// one was in flight. `after_landing` asks for this once per landed
+    /// one that began before this call was still reading. One that was only
+    /// being closed is waited out by the trigger itself (#3127), and the run
+    /// handed out after that began after this call, whoever started it. `after_landing` asks for this once per landed
     /// write. A caller in `knobas-app` that looks for what its write made
     /// (start-work's link step, issue #44; #289's protocol publish; an action
     /// item's ticket) waits for that follow-up instead, and asks for a run of
@@ -2406,7 +2409,7 @@ impl Scheduler {
             return Ok(None);
         }
         match self.trigger_and_wait(source_id).await? {
-            Triggered::Started(run_id) => Ok(Some(run_id)),
+            Triggered::Fresh(run_id) => Ok(Some(run_id)),
             Triggered::Existing(_) => self
                 .trigger_and_wait(source_id)
                 .await
@@ -2544,8 +2547,8 @@ impl Scheduler {
         matches!(awaited, Ok(true))
     }
 
-    /// Ask for a manual sync, wait for its ending, and say whether the run was
-    /// this caller's own or one it was enrolled in.
+    /// Ask for a manual sync, wait for its ending, and say whether the run
+    /// began after this call.
     async fn trigger_and_wait(&self, source_id: &str) -> Result<Triggered, TriggerError> {
         let (sink, wait) = RunEnded::sink();
         // The run after a write may stand aside for the next write's
@@ -2814,7 +2817,8 @@ impl Scheduler {
     /// that hands one, [`sync_after_write`](Self::sync_after_write)) is one of
     /// them from the moment it joined, so a test reads here that a caller has
     /// joined before it lets the run end (#1927). A trigger without a sink
-    /// joins without being counted.
+    /// joins without being counted. One that waits until the run is closed
+    /// (#3127) is counted, sink or not, as long as it waits.
     pub async fn watching(&self, source_id: &str) -> usize {
         let claims = self.inner.claims.lock().await;
         claims
@@ -2961,14 +2965,17 @@ impl Drop for Waiting<'_> {
 /// way to know, and used to guess wrong one time in five (#358).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Triggered {
-    Started(i64),
+    /// The run began after the call: this caller's own, or one that another
+    /// caller started while both waited for the run before it to be closed
+    /// (#3127).
+    Fresh(i64),
     Existing(i64),
 }
 
 impl Triggered {
     fn run_id(self) -> i64 {
         match self {
-            Triggered::Started(id) | Triggered::Existing(id) => id,
+            Triggered::Fresh(id) | Triggered::Existing(id) => id,
         }
     }
 }
@@ -3058,6 +3065,7 @@ impl Inner {
         // Held until the run is in `tasks`: see `door`. And the whole
         // check-and-claim under one lock: two `sync_now` calls arriving
         // together must not both decide the source is idle.
+        let mut waited = false;
         let (_door, mut claims) = loop {
             let door = self.door.read().await;
             if self.cancel.is_cancelled() {
@@ -3089,7 +3097,7 @@ impl Inner {
             tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => return Err(TriggerError::ShuttingDown),
-                _ = ended => {}
+                _ = ended => waited = true,
             }
         };
         if let Some(entry) = claims.runs.get_mut(source_id) {
@@ -3107,7 +3115,13 @@ impl Inner {
                 if !may_stand_aside {
                     entry.aside = None;
                 }
-                return Ok(Triggered::Existing(run_id));
+                // A source has one run at a time, so the run in flight after
+                // the wait began after this call.
+                return Ok(if waited {
+                    Triggered::Fresh(run_id)
+                } else {
+                    Triggered::Existing(run_id)
+                });
             }
             let unclaimed = !entry.first_run_claimed;
             // That run is over, so the entry has no claim on the source any
@@ -3190,7 +3204,7 @@ impl Inner {
         });
         tasks.retain(|task| !task.is_finished());
         tasks.push(handle);
-        Ok(Triggered::Started(run_id))
+        Ok(Triggered::Fresh(run_id))
     }
 
     /// [`run_task`](Self::run_task) in [`knobas_http::Lane::Background`]:
