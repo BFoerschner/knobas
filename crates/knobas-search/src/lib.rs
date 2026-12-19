@@ -398,6 +398,29 @@ impl Searcher {
         self
     }
 
+    /// `stored` as a search with these filters reads it, or `None` where its authors
+    /// wrote nothing, so that nothing can answer. How much they wrote is counted
+    /// first ([`corpus::written`]), and only where the copy would be asked for them:
+    /// it holds the author and no index of it, so it is the read for many items.
+    async fn read_for_authors(
+        &self,
+        stored: corpus::Stored,
+        filters: &EffectiveFilters,
+    ) -> Result<Option<corpus::Stored>, sqlx::Error> {
+        if !filters.filters_by_author() || !stored.authors {
+            return Ok(Some(stored));
+        }
+        // No further than what is ranked whole, or the two reads could answer
+        // differently: a test's bound can be the smaller one.
+        let few = corpus::WRITTEN_FEW.min(self.bounds.0);
+        let wrote = corpus::written(&self.pool, &filters.authors(), few).await?;
+        Ok(match wrote {
+            corpus::Written::Nothing => None,
+            corpus::Written::Few => Some(stored.by_their_items()),
+            corpus::Written::Many => Some(stored),
+        })
+    }
+
     /// The corpora a statement is built over: [`corpus::ALL`], less notes
     /// while they are hidden.
     fn corpora(&self) -> &'static [&'static corpus::Corpus] {
@@ -750,6 +773,13 @@ impl Searcher {
             ..parsed.query.clone()
         };
 
+        // What the authors asked for wrote decides how they are read (#3110).
+        let read = self.read_for_authors(stored, &filters).await?;
+        // Nothing can answer: a parent with nothing admitted beneath it, or a
+        // name no item carries.
+        let admits_nothing = known_under.admits_nothing || read.is_none();
+        let stored = read.unwrap_or(stored);
+
         let text = (!parsed.query.text.is_empty()).then_some(parsed.query.text.as_str());
 
         // An empty box is the *board's* job (see `launcher_board`), and so is
@@ -770,7 +800,7 @@ impl Searcher {
         let picking = self
             .picker
             .as_ref()
-            .filter(|picker| picker.holds_names() && !known_under.admits_nothing)
+            .filter(|picker| picker.holds_names() && !admits_nothing)
             .and(text)
             .and_then(|typed| {
                 picker::Typed::read(typed)
@@ -797,7 +827,7 @@ impl Searcher {
         // nothing, it reads the whole mirror twice, for the live items and
         // for the run logs (#2495).
         let ask = async |text: Option<&str>, prefix_last: bool| {
-            if known_under.admits_nothing {
+            if admits_nothing {
                 return Ok::<Vec<RawHit>, SearchError>(Vec::new());
             }
             // A word's first characters are read off the stored ones only
@@ -821,6 +851,13 @@ impl Searcher {
                         corpus::searched(self.corpora(), filters.titles, !filters.no_logs),
                         stored.mirror,
                     );
+                    // An author who wrote much is a filter of the copy, once every
+                    // copy holds its item's (migration `0122`). A word's first
+                    // characters with one are ranked whole still: the names'
+                    // index holds no author (ruling 11 of 2026-11-16).
+                    let author_bounded = !filters.filters_by_author()
+                        || (stored.authors
+                            && !text.is_some_and(|typed| prefix_last && named_by_its_start(typed)));
                     let rows = self
                         .rows_by_words(
                             &corpora,
@@ -828,7 +865,7 @@ impl Searcher {
                             prefix_last,
                             &filters,
                             query.limit,
-                            by_name && stored.whole(),
+                            by_name && stored.whole() && author_bounded,
                         )
                         .await?;
                     match words {
@@ -853,7 +890,7 @@ impl Searcher {
             .files
             .as_ref()
             .filter(|files| files.holds_files())
-            .filter(|_| !filters.titles && !file_reads.none() && !known_under.admits_nothing)
+            .filter(|_| !filters.titles && !file_reads.none() && !admits_nothing)
             .filter(|_| {
                 let kinds = filters.kind_scope();
                 kinds.is_empty() || kinds.iter().any(|kind| kind == "repo")
@@ -881,9 +918,7 @@ impl Searcher {
         };
         let parts = async {
             match reading.parts.as_deref() {
-                Some(parts) if !known_under.admits_nothing => {
-                    ask(Some(parts), false).await.map(Some)
-                }
+                Some(parts) if !admits_nothing => ask(Some(parts), false).await.map(Some),
                 _ => Ok::<Option<Vec<RawHit>>, SearchError>(None),
             }
         };
@@ -892,11 +927,9 @@ impl Searcher {
         // a word nobody wrote waits for one round trip, not two.
         let corrected = async {
             match reading.corrected.as_deref() {
-                Some(corrected) if !known_under.admits_nothing => {
-                    ask(Some(corrected), parsed.prefix_last_term)
-                        .await
-                        .map(Some)
-                }
+                Some(corrected) if !admits_nothing => ask(Some(corrected), parsed.prefix_last_term)
+                    .await
+                    .map(Some),
                 _ => Ok::<Option<Vec<RawHit>>, SearchError>(None),
             }
         };
@@ -1227,11 +1260,11 @@ impl Searcher {
     /// Both run under one plan a connection ([`sql::fetch_kept`]).
     ///
     /// `bounded` says the stored reads those statements take are whole
-    /// (`corpus::Stored::whole`) and a word's first characters are answered
-    /// by names: where it is false, and for a browse or a query that asks
-    /// what the narrow relations do not hold (an author, a parent, a reach,
-    /// a name glob, a ticket key), [`sql::search_sql`] answers, planned for
-    /// the query, as before.
+    /// (`corpus::Stored::whole`, and `Stored::authors` for a query with one)
+    /// and a word's first characters are answered by names: where it is false,
+    /// and for a browse or a query that asks what the narrow relations do not
+    /// hold (a parent, a reach, a name glob, a ticket key),
+    /// [`sql::search_sql`] answers, planned for the query, as before.
     async fn rows_by_words(
         &self,
         corpora: &[&'static corpus::Corpus],
@@ -1292,8 +1325,8 @@ impl Searcher {
     /// read whole for a single character
     /// ([`sql::fetch_matched_by_a_letter`]), as the planner chooses for a
     /// browse. A single character reaches it from the Docs search, and from
-    /// the launcher only where no name holds it or it is a finished word
-    /// ([`Self::rows_by_name`]).
+    /// the launcher only where no name holds it, it is a finished word, or an
+    /// author is asked with it ([`Self::rows_by_name`]).
     async fn rows_of(
         &self,
         built: sql::SearchSql,
@@ -1463,6 +1496,9 @@ impl Searcher {
             });
         }
         let stored = corpus::stored(&self.pool).await?;
+        let Some(stored) = self.read_for_authors(stored, &filters).await? else {
+            return Ok(Some(answer(Vec::new(), 0)));
+        };
         let whole = || {
             sql::search_sql(
                 &[stored.mirror],

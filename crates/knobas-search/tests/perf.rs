@@ -28,9 +28,10 @@
 //! # Take it on a machine that is doing nothing else
 //!
 //! Every budget in this file is wall-clock. Load changes none of what
-//! [`the_match_set_is_not_joined_row_by_row`] and
-//! [`the_saved_lists_are_read_and_not_counted`] count, buffers and rows, and
-//! all of the rest. On a machine carrying another agent's
+//! [`the_match_set_is_not_joined_row_by_row`],
+//! [`the_saved_lists_are_read_and_not_counted`],
+//! [`a_word_with_an_author_reads_what_a_word_in_a_source_reads`] and the two after
+//! it count, buffers and rows, and all of the rest. On a machine carrying another agent's
 //! `just check` this file fails on cases that have never been near the budget:
 //! `browse, no text` was measured at 27 ms and at **429 ms** on the same tree
 //! within an hour of each other on 2026-09-08.
@@ -576,9 +577,10 @@ async fn branch_total(pool: &sqlx::PgPool, branch: &corpus::Corpus, text: Option
 /// (`docs/decisions/2026-11-16-a-word-many-rows-hold.md`, ruling 7), and a
 /// ranked one counts all 20,000.
 ///
-/// A search that also asks for an author, a parent, a reach, a name glob or a
-/// ticket key, and a Docs search within one space, are not pinned: each still
-/// reads the mirror's own row of every match.
+/// A search with an author is held beside this
+/// ([`a_word_with_an_author_reads_what_a_word_in_a_source_reads`]). One with a
+/// parent, a reach, a name glob or a ticket key, and a Docs search within one
+/// space, are not: each still reads the mirror's own row of every match.
 ///
 /// # The fixture
 ///
@@ -666,7 +668,7 @@ async fn the_match_set_is_not_joined_row_by_row() {
 /// No worker starts for it: a worker counts its buffers under its own process,
 /// and the plan is the same with the leader doing their share.
 async fn one_connection(pool: &sqlx::PgPool) -> sqlx::PgPool {
-    sqlx::postgres::PgPoolOptions::new()
+    let one = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect_with(
             (*pool.connect_options())
@@ -674,7 +676,11 @@ async fn one_connection(pool: &sqlx::PgPool) -> sqlx::PgPool {
                 .options([("max_parallel_workers", "0")]),
         )
         .await
-        .unwrap()
+        .unwrap();
+    // The first reading pays for planning itself, and it would be counted against
+    // whatever is measured first: about 156 buffers.
+    touched(&one).await;
+    one
 }
 
 /// How many buffers `one`'s connection has touched so far, found in the cache
@@ -942,6 +948,316 @@ async fn the_saved_lists_are_read_and_not_counted() {
         saves.iter().all(|touched| *touched < 500),
         "saving a list touched {saves:?} buffers: it reads more than the table \
          of them"
+    );
+}
+
+/// A word with an author reads what the word in one source reads (#3110, the bound
+/// as Fable ruled it on 2026-12-19).
+///
+/// Both are answered from the search copy alone. Until migration `0122` the copy
+/// had no author, so each row that held the word cost its row of `sync.item` and
+/// of `knobas.entity` before the author was asked: 47,529 buffers for `@me payout`
+/// against 10,240 for `in:jira payout`, and 233,146 for `@me ledger`.
+///
+/// **An author's search also asks which sources name anybody**
+/// (`knobas_search::coverage`, about 2,050 buffers for three sources), and how much
+/// the author wrote ([`corpus::written`]). Neither hangs on the word, so both are
+/// measured beside a word no row holds and taken off.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe a match to show"]
+async fn a_word_with_an_author_reads_what_a_word_in_a_source_reads() {
+    let pool = pool().await;
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    let read = async |raw: String, finds: bool| {
+        searcher.search(q(&raw)).await.unwrap();
+        let before = touched(&one).await;
+        let found = searcher.search(q(&raw)).await.unwrap();
+        let buffers = touched(&one).await - before;
+        assert_eq!(found.total > 0, finds, "{raw}: the fixture moved");
+        println!("{raw:<28} {buffers:>7} buffers, {} rows", found.total);
+        buffers
+    };
+    let beside = read("@me zzzznothing".to_owned(), false).await
+        - read("in:jira zzzznothing".to_owned(), false).await;
+    let mut over = Vec::new();
+    if beside >= 2_500 {
+        over.push(format!("{beside} buffers beside any word, 2,500 allowed"));
+    }
+    for word in ["ledger", "payout", "settlement", "tombstone"] {
+        let source = read(format!("in:jira {word}"), true).await;
+        for author in ["@me", "by:jonas.becker"] {
+            let buffers = read(format!("{author} {word}"), true).await;
+            let most = beside + source + source / 10;
+            if buffers > most {
+                over.push(format!(
+                    "{author} {word}: {buffers} buffers, {most} allowed"
+                ));
+            }
+            if word == "ledger" && buffers >= 12_000 {
+                over.push(format!(
+                    "{author} ledger: {buffers} buffers, 12,000 allowed"
+                ));
+            }
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "an author costs more than a source: {over:#?}"
+    );
+}
+
+/// An author who wrote little, and a name nobody has, cost their own items and not
+/// the word's rows (#3110, Fable's rulings of 2026-12-19).
+///
+/// Matched in the copy, a mistyped name read every row of the word to find none:
+/// 16,410 buffers for `by:nobody ledger`, where the mirror's read, which starts
+/// from the author's items, took 2,234. So the author's items are counted first.
+///
+/// * **A name nobody has** reads no more than it did then, 2,215 for the cheapest
+///   of the words. No search is sent for it.
+/// * **An author of a hundred items** reads what the mirror's own rows take, and 8
+///   buffers for the count. That reading is made here, with the authors' mark taken
+///   away: no copy is then asked for an author, and nothing counted.
+/// * **And their items once more, on pages not known to be all visible.** The count
+///   reads the index alone only where a vacuum has marked an item's page, and a
+///   write takes the mark away. A vacuum does not always give it back: with dead
+///   rows on fewer than 2 % of a table's pages it leaves the indexes, and so those
+///   pages, for a later one. That is the first state here, as `prepare` leaves a
+///   hundred changed items. `index_cleanup on` makes the second.
+///
+/// * **The count alone** stops at its bound, stamped and vacuumed, under a plan made
+///   for the name and one made for any, and a search counts no further than that.
+///
+/// The Docs search is held to the same in both states. It makes no coverage read, so
+/// a name nobody has is the count and what every Docs search reads beside its words.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe a match to show"]
+async fn a_rare_author_reads_their_own_items() {
+    // One of its own: it gives items another author, which no other test expects.
+    let pool = knobas_db::test_util::scratch_database("perf_rare_author")
+        .await
+        .pool(5)
+        .await
+        .expect("a pool on the scratch database");
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    // A hundred tickets of one person's, spread over the mirror, every one holding
+    // `payout` and some each of the other words, and two pages.
+    sqlx::query(
+        "update sync.item set author = 'rare.person'
+          where entity_id in (select 'bench:' || g * 200 from generate_series(1, 100) g)
+             or entity_id in ('bench:3', 'bench:8')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    testing::prepare(&pool).await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    let words = ["ledger", "payout", "settlement", "tombstone", "b"];
+    // Past the coverage read's sixth execution on the connection, which makes the
+    // plan it keeps and reads the catalog for it.
+    for _ in 0..6 {
+        searcher.search(q("by:nobody settlement")).await.unwrap();
+    }
+    let read = async |author: &str, word: &str| {
+        let raw = format!("by:{author} {word}");
+        searcher.search(q(&raw)).await.unwrap();
+        let before = touched(&one).await;
+        let found = searcher.search(q(&raw)).await.unwrap();
+        let buffers = touched(&one).await - before;
+        assert_eq!(found.total > 0, author != "nobody", "{raw}");
+        buffers
+    };
+    let docs = async |author: &str| {
+        let raw = format!("by:{author} ledger");
+        searcher.page_search(&raw, None, 50).await.unwrap();
+        let before = touched(&one).await;
+        let found = searcher.page_search(&raw, None, 50).await.unwrap().unwrap();
+        let buffers = touched(&one).await - before;
+        assert_eq!(found.total, if author == "nobody" { 0 } else { 2 }, "{raw}");
+        buffers
+    };
+    let mut over = Vec::new();
+    for (state, count) in [("changed", 8 + 102), ("all visible", 8)] {
+        if state == "all visible" {
+            sqlx::query("vacuum (index_cleanup on) sync.item")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let mut nobody = Vec::new();
+        let mut rare = Vec::new();
+        for word in words {
+            nobody.push(read("nobody", word).await);
+            rare.push(read("rare.person", word).await);
+        }
+        let (no_pages, her_pages) = (docs("nobody").await, docs("rare.person").await);
+        sqlx::query("delete from sync.item_search_author_whole")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut held = vec![
+            ("docs by:nobody".to_owned(), no_pages, 100),
+            (
+                "docs by:rare.person".to_owned(),
+                her_pages,
+                docs("rare.person").await + count,
+            ),
+        ];
+        for (n, word) in words.into_iter().enumerate() {
+            let mirror = read("rare.person", word).await;
+            held.push((format!("by:nobody {word}"), nobody[n], 2_215));
+            held.push((format!("by:rare.person {word}"), rare[n], mirror + count));
+        }
+        sqlx::query("insert into sync.item_search_author_whole default values")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (raw, buffers, most) in held {
+            println!("{state:<12} {raw:<28} {buffers:>7} buffers of {most}");
+            if buffers > most {
+                over.push(format!("{state}, {raw}: {buffers} buffers, {most} allowed"));
+            }
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "read past what the author wrote: {over:#?}"
+    );
+
+    // The count itself, for authors of none, of a hundred, of one less than the
+    // bound and of a third of the rows. On pages a sync has just stamped it reads
+    // each counted item once, and never more items than the bound and one.
+    let few = i64::from(corpus::WRITTEN_FEW);
+    sqlx::query(
+        "update sync.item set author = 'busy.person'
+          where entity_id in (select 'bench:' || g * 100 + 1 from generate_series(1, $1) g)",
+    )
+    .bind(few - 1)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for statement in [
+        "alter table sync.item set (autovacuum_enabled = false)",
+        "update sync.item set synced_at = now()",
+        "analyze sync.item",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    for state in ["stamped", "vacuumed"] {
+        if state == "vacuumed" {
+            sqlx::query("vacuum (index_cleanup on) sync.item")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for mode in ["force_custom_plan", "force_generic_plan"] {
+            sqlx::query("select set_config('plan_cache_mode', $1, false)")
+                .bind(mode)
+                .execute(&one)
+                .await
+                .unwrap();
+            for (author, wrote, items) in [
+                ("nobody", corpus::Written::Nothing, 0),
+                ("rare.person", corpus::Written::Few, 102),
+                ("busy.person", corpus::Written::Few, few - 1),
+                ("mara.lindqvist", corpus::Written::Many, few + 1),
+            ] {
+                let names = [author.to_owned()];
+                let count = || corpus::written(&one, &names, corpus::WRITTEN_FEW);
+                count().await.unwrap();
+                let before = touched(&one).await;
+                assert_eq!(count().await.unwrap(), wrote, "{state} {author}");
+                let buffers = touched(&one).await - before;
+                let most = 8 + if state == "stamped" { items } else { 0 };
+                println!("count {state:<9} {mode:<18} {author:<15} {buffers:>6} buffers of {most}");
+                if buffers > most {
+                    over.push(format!(
+                        "count, {state}, {mode}, {author}: {buffers} of {most}"
+                    ));
+                }
+            }
+        }
+    }
+    // And a search counts no further: beside a word no row holds, an author of a
+    // third of the rows costs the count and a search of the copy that finds nothing,
+    // about 27. The count is measured here, since her items share pages.
+    sqlx::query("update sync.item set synced_at = now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("set plan_cache_mode = auto")
+        .execute(&one)
+        .await
+        .unwrap();
+    let hers = ["mara.lindqvist".to_owned()];
+    corpus::written(&one, &hers, corpus::WRITTEN_FEW)
+        .await
+        .unwrap();
+    let before = touched(&one).await;
+    corpus::written(&one, &hers, corpus::WRITTEN_FEW)
+        .await
+        .unwrap();
+    let most = touched(&one).await - before + 50;
+    let mut beside = Vec::new();
+    for raw in ["by:nobody zzzznothing", "by:mara.lindqvist zzzznothing"] {
+        searcher.search(q(raw)).await.unwrap();
+        let before = touched(&one).await;
+        searcher.search(q(raw)).await.unwrap();
+        beside.push(touched(&one).await - before);
+    }
+    let counted = beside[1] - beside[0];
+    println!("count of a search, stamped {counted:>6} buffers of {most}");
+    if counted > most {
+        over.push(format!("a search counts {counted} of {most}"));
+    }
+    assert!(over.is_empty(), "the count reads past its bound: {over:#?}");
+}
+
+/// A date that moves is a heap-only update of the search copy, where its page has
+/// room (`0084`'s `fillfactor`): no index of the copy holds the date (#3110).
+///
+/// A thousand items, no two of which share a page of the copy: rows beside each
+/// other fill the page's free space between them, and then the count measures how
+/// wide a row is.
+#[tokio::test]
+#[ignore = "needs a copy of many pages"]
+async fn a_date_that_moves_writes_no_index_of_the_copy() {
+    let pool = knobas_db::test_util::scratch_database("perf_heap_only")
+        .await
+        .pool(2)
+        .await
+        .expect("a pool on the scratch database");
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    let one = one_connection(&pool).await;
+    let updates = async || -> (i64, i64) {
+        touched(&one).await;
+        sqlx::query_as(
+            "select n_tup_upd, n_tup_hot_upd from pg_stat_user_tables
+              where schemaname = 'sync' and relname = 'item_search'",
+        )
+        .fetch_one(&one)
+        .await
+        .unwrap()
+    };
+    let before = updates().await;
+    sqlx::query(
+        "update sync.item set item_updated_at = item_updated_at + interval '1 minute'
+          where entity_id in (select 'bench:' || g * 100 from generate_series(1, 1000) g)",
+    )
+    .execute(&one)
+    .await
+    .unwrap();
+    let after = updates().await;
+    assert_eq!(
+        (after.0 - before.0, after.1 - before.1),
+        (1_000, 1_000),
+        "updates of the copy, and the heap-only ones among them"
     );
 }
 
