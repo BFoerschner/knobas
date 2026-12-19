@@ -26,7 +26,7 @@ const link = (words: string) => [...(shown()?.querySelectorAll<HTMLAnchorElement
 test("a trace past the source's limit opens at its newest end and says which entries it shows", async () => {
   await openPage(TRACE);
   await until(() => timeline.elements().length === 500, "the trace never drew");
-  expect(timeline.line()).toBe("Showing entries 27 to 526 of 527. Read the 500 before");
+  expect(timeline.line()).toBe("Showing entries 27 to 526 of 527. Read the 500 before · Go to the last entry");
   expect(timeline()[0]!.words).toEqual(["Weigh", "Weigh worked"]);
   expect(timeline().at(-1)!.words[1]).toMatch(/^Weigh failed\./);
   press(timeline.show("Problems"));
@@ -53,7 +53,7 @@ test("Read the newest is the way back from a window before to the newest end", a
   press(link("Read the 500 before")!);
   await until(() => link("Read the newest") !== undefined, "the window before never offered the way back");
   press(link("Read the newest")!);
-  await until(() => timeline.line() === "Showing entries 27 to 526 of 527. Read the 500 before", "the newest end never drew");
+  await until(() => timeline.line() === "Showing entries 27 to 526 of 527. Read the 500 before · Go to the last entry", "the newest end never drew");
   expect(location.hash).toBe(TRACE);
   expect(timeline().at(-1)!.words[1]).toMatch(/^Weigh failed\./);
 });

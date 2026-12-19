@@ -5,6 +5,7 @@
 import type { EntryChange, HeldValue, TimelineEntry, ValueColumn, ValueWrite } from "../../ipc/entity";
 import { scrollerOf } from "../../shell/near-view";
 import { thousands } from "../counted";
+import { bothClocks, wallOf, type ViewZone } from "../../time/zone";
 import { windowWords, type ValuesBlock } from "./values-by-step";
 
 /** What the timeline shows: every entry, the headings, or the problems under their headings. */
@@ -45,6 +46,35 @@ export function shownEntries(entries: readonly TimelineEntry[], show: TimelineSh
   return kept;
 }
 
+/** The part of a timeline's kept entries that is drawn, by their places in it: from `from` to before `to`. */
+export interface Part {
+  from: number;
+  to: number;
+}
+
+/** How many entries above the one an address leads to are drawn with it, for a reader who scrolls back at once. */
+const ABOVE = 10;
+
+/**
+ * What the first frame draws of `many` entries for an address that leads to the one at `at` (#2868): from the top where
+ * that is among the first `usual` ones, as a list that leads nowhere draws, else the entry with a few above it. `view`
+ * entries fill the window, so the entry can stand at its top; near the end, where fewer follow it, more stand above it.
+ */
+export function firstPart(at: number, many: number, usual: number, view: number): Part {
+  if (at < usual) return { from: 0, to: Math.max(usual, at + view) };
+  const to = Math.min(many, at + view);
+  return { from: Math.min(at - ABOVE, to - usual), to };
+}
+
+/**
+ * The room in px `entries` take while they are not drawn (#2868), by what each holds, as `blocks.css` draws it at its own
+ * text size: what is drawn under them stands within a few px of its place, and {@link holdInView} takes up the rest.
+ */
+export function roomOf(entries: readonly TimelineEntry[]): number {
+  const height = ({ heading, changes = [] }: TimelineEntry) => 27 + (heading === true ? 11 : 0) + (changes.length === 0 ? 0 : 3 + 23 * changes.length);
+  return entries.reduce((sum, entry) => sum + height(entry), 0);
+}
+
 /**
  * Whether `el` stands wholly inside the window and every box that scrolls it up and down, as drawn now (#2810): the
  * page's scroller, and a side panel's where it stands in one. An entry the address leads to that does is left where it
@@ -69,13 +99,13 @@ const owed = new WeakMap<Element, number>();
  * Holds what a reader sees of `list` where it stands while entries leave or join above it (#2861, ADR-0067: nothing moves once
  * drawn): a running trace's window slides as it grows, and no browser the app runs in holds the place itself. Called
  * before the list is drawn anew, it answers what to call after. A reader who has not scrolled into the list watches it
- * slide: there is nothing above them to leave.
+ * slide: there is nothing above them to leave. The room of entries not drawn (`aria-hidden`) holds no place of theirs.
  */
 export function holdInView(list: Element): () => void {
   const scroller = scrollerOf(list);
   const port = scroller?.getBoundingClientRect();
   if (scroller === null || port === undefined || list.getBoundingClientRect().top >= port.top) return () => {};
-  const seen = [...list.children].flatMap((el): [Element, number][] => {
+  const seen = [...list.children].filter((el) => el.getAttribute("aria-hidden") !== "true").flatMap((el): [Element, number][] => {
     const { top, bottom } = el.getBoundingClientRect();
     return bottom > port.top && top < port.bottom ? [[el, top]] : [];
   });
@@ -107,13 +137,20 @@ export function wholeValue(value: Extract<HeldValue, { type: "text" }>): string 
 const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 
 /**
- * An entry's instant as the timeline says it, in the reader's clock: the time of day (`11:59:40`) and its milliseconds
- * (`.250`), drawn quieter. Empty for an instant that is not one.
+ * An entry's instant as the timeline says it, in the reader's clock or the zone the view names (`zone`, #3002): the time
+ * of day (`11:59:40`) and its milliseconds (`.250`), drawn quieter. Empty for an instant that is not one.
  */
-export function entryClock(at: string): { clock: string; ms: string } {
+export function entryClock(at: string, zone: ViewZone = null): { clock: string; ms: string } {
   const when = new Date(at);
   if (Number.isNaN(when.getTime())) return { clock: "", ms: "" };
-  return { clock: `${pad(when.getHours())}:${pad(when.getMinutes())}:${pad(when.getSeconds())}`, ms: `.${pad(when.getMilliseconds(), 3)}` };
+  const { hours, minutes, seconds, ms } = wallOf(when, zone);
+  return { clock: `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`, ms: `.${pad(ms, 3)}` };
+}
+
+/** What such a time says on hover where the view names another zone than the reader's: both clocks (#3002). `undefined` where it has one. */
+export function entryTitle(at: string, zone: ViewZone): string | undefined {
+  const [there, here] = [entryClock(at, zone), entryClock(at)];
+  return zone === null || there.clock === "" ? undefined : bothClocks(`${there.clock}${there.ms}`, zone, `${here.clock}${here.ms}`);
 }
 
 /**

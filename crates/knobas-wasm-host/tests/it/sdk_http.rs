@@ -27,10 +27,13 @@ struct Seen {
 /// - `/big`: 2048 bytes;
 /// - `/status/<n>`: status `n`, body `said <n>`;
 /// - `/hangup`: closes the connection without a word;
-/// - `/hold/<ms>`: `200 held` after `ms`.
+/// - `/hold/<ms>`: `200 held` after `ms`;
+/// - `/gather/<n>`: `200 held` once `n` requests have been unanswered at once.
 struct Listener {
     url: String,
     seen: Arc<Mutex<Vec<Seen>>>,
+    /// The requests unanswered now, and the most there were at once.
+    held: Arc<tokio::sync::watch::Sender<(usize, usize)>>,
 }
 
 impl Listener {
@@ -43,12 +46,22 @@ impl Listener {
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
+        let held = Arc::new(tokio::sync::watch::Sender::new((0, 0)));
+        let holding = Arc::clone(&held);
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                tokio::spawn(answer(socket, Arc::clone(&log)));
+                let (log, holding) = (Arc::clone(&log), Arc::clone(&holding));
+                tokio::spawn(async move {
+                    holding.send_modify(|(now, most)| {
+                        *now += 1;
+                        *most = (*most).max(*now);
+                    });
+                    answer(socket, log, &holding).await;
+                    holding.send_modify(|(now, _)| *now -= 1);
+                });
             }
         });
-        Self { url, seen }
+        Self { url, seen, held }
     }
 
     fn seen(&self) -> Vec<Seen> {
@@ -56,7 +69,11 @@ impl Listener {
     }
 }
 
-async fn answer(mut socket: tokio::net::TcpStream, log: Arc<Mutex<Vec<Seen>>>) {
+async fn answer(
+    mut socket: tokio::net::TcpStream,
+    log: Arc<Mutex<Vec<Seen>>>,
+    held: &tokio::sync::watch::Sender<(usize, usize)>,
+) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -98,6 +115,11 @@ async fn answer(mut socket: tokio::net::TcpStream, log: Arc<Mutex<Vec<Seen>>>) {
         p if p.starts_with("/status/") => {
             let status = p["/status/".len()..].parse().unwrap_or(500);
             (status, "", format!("said {status}"))
+        }
+        p if p.starts_with("/gather/") => {
+            let wanted = p["/gather/".len()..].parse().expect("a count");
+            let _ = held.subscribe().wait_for(|held| held.1 >= wanted).await;
+            (200, "", "held".into())
         }
         p => {
             let ms = p
@@ -377,4 +399,44 @@ async fn a_fault_in_one_request_of_a_set_keeps_the_others_answers() {
         "{answer}"
     );
     assert_eq!(answer[3]["body"], "landed", "{answer}");
+}
+
+/// **A component's requests have a built-in's places on a server nobody
+/// reads** (#2926). `wasi:http` drives them on tasks of their own, so the host
+/// takes the call's mark with it: five sent at once by a sync are all out
+/// together, and the same five sent by a page's read behind what it drew go
+/// two at a time. The sync's are answered only once all five are in, so a
+/// slow machine makes it late and not red; a page's third never comes early.
+#[tokio::test]
+async fn a_set_sent_behind_a_page_has_two_places_and_a_sync_s_has_more() {
+    async fn most_at_once(
+        listener: &Listener,
+        path: &str,
+        lane: impl AsyncFnOnce(&dyn Source),
+    ) -> usize {
+        let held = format!("{}{path}", listener.url);
+        let source = build(
+            &listener.url,
+            serde_json::json!({ "client_at_once": vec![held; 5] }),
+        );
+        lane(&*source).await;
+        assert_eq!(listener.seen().len(), 5);
+        listener.held.borrow().1
+    }
+
+    let synced = Listener::start().await;
+    let most = most_at_once(&synced, "/gather/5", async |source| {
+        knobas_http::on_lane(knobas_http::Lane::Background, asked(source))
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!(most, 5, "a sync's");
+
+    let page = Listener::start().await;
+    let most = most_at_once(&page, "/hold/200", async |source| {
+        knobas_http::behind(asked(source)).await.unwrap();
+    })
+    .await;
+    assert_eq!(most, 2, "a page's");
 }

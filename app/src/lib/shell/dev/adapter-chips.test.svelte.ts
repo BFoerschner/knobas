@@ -17,18 +17,20 @@ const chipOf = (key: string) => {
 };
 const spanOf = (key: string) => {
   const row = rowOf(key);
-  return row === undefined ? null : (cells(row)[headers().indexOf("Run")]?.querySelector<SVGElement>("[role=img]") ?? null);
+  return row === undefined ? null : (cells(row)[headers().indexOf("Run")]?.querySelector<HTMLElement>(".tf-span[role=img]") ?? null);
 };
 /** What a span says to a reader, on hover and to a screen reader: when it ran, or that it runs, and in how many passes. */
 const spanSays = (key: string): string => spanOf(key)?.getAttribute("aria-label") ?? "";
 /**
- * A span's bar as drawn: its left edge and its right one, in percent of the column's scale. Its edges are read from the
- * SVG's geometry: the bar says them in no word, and no stylesheet is drawn under test to measure it by.
+ * A span's bar as drawn: its left edge and its right one, in percent of the column's scale, a loop's from its first piece
+ * to its last. They are read as the stylesheet is handed them: the bar says them in no word, and no stylesheet is drawn
+ * under test to measure it by.
  */
 const barOf = (key: string) => {
-  const bar = spanOf(key)?.querySelector("rect + rect");
-  const x = Number(bar?.getAttribute("x"));
-  return { left: x, right: x + Number(bar?.getAttribute("width")), running: / to now, running(, |$)/.test(spanSays(key)) };
+  const pieces = [...(spanOf(key)?.querySelectorAll<HTMLElement>("i") ?? [])];
+  const edge = (piece: HTMLElement | undefined, name: string) => Number.parseFloat(piece?.style.getPropertyValue(name) ?? "");
+  const last = pieces.at(-1);
+  return { left: edge(pieces[0], "--tf-span-left"), right: edge(last, "--tf-span-left") + edge(last, "--tf-span-width"), running: / to now, running(, |$)/.test(spanSays(key)) };
 };
 const parts = (chip: Element | null) => [...(chip?.children ?? [])].map(text);
 
@@ -68,6 +70,8 @@ test("the span column draws every row on one scale, a running one reaching to no
   const running = barOf("reefer-89806319");
   expect(running.running).toBe(true);
   expect(running.right).toBeCloseTo(100, 5);
+  // A row with no tone of its own: the running bar is in the tone of a step that runs, the ended one in the quiet ink.
+  expect(spanOf("reefer-89806319")!.classList.contains("tf-span-info")).toBe(true);
   // The newest transfer that ended: it ended before now.
   const ended = drawnRows()
     .map((row) => lines(cells(row)[1])[0]!)
@@ -77,12 +81,15 @@ test("the span column draws every row on one scale, a running one reaching to no
 
   // The count that walked its twelve passes is drawn in twelve pieces.
   expect(spanSays("rail-89806299")).toMatch(/, 12 passes$/);
+  expect(spanOf("rail-89806299")!.querySelectorAll("i")).toHaveLength(12);
+  expect(spanOf(ended)!.querySelectorAll("i"), "one with no loop is one bar").toHaveLength(1);
+  expect(spanOf(ended)!.className).toBe("tf-span");
 
   // A minute on, the running span still reaches to now, and the ended one stands smaller on the longer scale.
   await advanceWatch(60_000);
   await until(() => barOf(ended).right < done.right - 0.5, "the ended span never shrank as the scale grew");
   expect(barOf("reefer-89806319").right).toBeCloseTo(100, 5);
-  expect(text(spanOf("reefer-89806319")?.querySelector("title"))).toMatch(/to now, running$/);
+  expect(spanOf("reefer-89806319")?.getAttribute("title")).toMatch(/to now, running$/);
 });
 
 test("an instant column whose grain is second says each time to the second, and one without says the minute (#2976)", async () => {

@@ -16,16 +16,12 @@ use super::*;
 ///
 /// `knobas_search::Vocabulary` is where "who am I" lives -- the union of every
 /// enabled source's configured username -- and the inbox is an identity
-/// feature, so it reads that and not a second mechanism. The kind catalog is
-/// the default one because the identity is the only field wanted here; loading
-/// it costs the same single query every search already makes.
+/// feature, so it reads that and not a second mechanism. It costs the same
+/// single query every search already makes.
 pub(super) async fn identity_of(pool: &PgPool) -> Result<Vec<String>, IpcError> {
-    Ok(
-        knobas_search::Vocabulary::load(pool, knobas_search::KindCatalog::default())
-            .await
-            .map_err(IpcError::internal)?
-            .identity,
-    )
+    knobas_search::identity(pool)
+        .await
+        .map_err(IpcError::internal)
 }
 
 /// [`inbox_items`], against a pool and a clock.

@@ -186,6 +186,14 @@ jobs:
         shell: pwsh
         run: ./scripts/check-bundled-postgres.ps1
 
+      # 8 MB of stack for the main thread, which `crates/knobas-app/build.rs` asks the linker for
+      # (docs/decisions/2026-11-19-a-search-fits-the-windows-main-thread.md). Without it the app builds,
+      # starts, and can end at the first command whose future is too large for the default 1 MB.
+      - name: The Windows executable has its main thread's stack
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-main-stack.ps1
+
       # The Mac's update artifact (docs/decisions/2026-11-21-knobas-updates-itself.md): the bundle as a tar.gz,
       # which a running knobas unpacks and swaps in. The script fails unless the archive holds the PostgreSQL
       # archive too, as every other bundle is checked to. Only with the signing secret.

@@ -1,7 +1,7 @@
 /**
  * The grid of a *values by step* block (#2862): what each cell of a row draws, how wide its columns are, and where a
  * read leaves its sideways scroll. The widths are numbers here, never measured, so a column that joins moves none of
- * those drawn and a landing reads no layout it doesn't need.
+ * those drawn, a landing reads no layout it doesn't need, and which columns are in view is known before any is drawn (#2868).
  */
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
 import { thousands } from "../counted";
@@ -67,6 +67,45 @@ export function gridCells(row: ValueRow, columns: number): GridCell[] {
   return cells;
 }
 
+/** A stretch of a grid's columns: from column `from` to before column `to`. */
+export interface Stretch {
+  from: number;
+  to: number;
+}
+
+/** Every column of a grid, however many it has. */
+export const WHOLE: Stretch = { from: 0, to: Infinity };
+
+/** A stretch of undrawn columns (#2868): room in a row for as many. `n` counts a row's own, so one keeps its element as it grows. */
+export interface Gap {
+  kind: "gap";
+  n: number;
+  span: number;
+}
+
+/**
+ * What a row of `columns` columns draws where only those of `parts` are drawn (#2868): each of `cells`, which are in order
+ * and may span columns, that reaches into one of them, whole, and the {@link Gap}s between. A value's line is one cell
+ * however long, so it is drawn whole too.
+ */
+export function drawnCells<T extends { at: number; span?: number }>(cells: readonly T[], columns: number, parts: readonly Stretch[]): (T | Gap)[] {
+  const drawn: (T | Gap)[] = [];
+  let next = 0;
+  let gaps = 0;
+  const gap = (to: number) => {
+    if (to > next) drawn.push({ kind: "gap", n: gaps++, span: to - next });
+  };
+  for (const cell of cells) {
+    const end = cell.at + (cell.span ?? 1);
+    if (!parts.some(({ from, to }) => cell.at < to && end > from)) continue;
+    gap(cell.at);
+    drawn.push(cell);
+    next = end;
+  }
+  gap(columns);
+  return drawn;
+}
+
 /** What a cell says on hover: its value, as much as a tip holds, and what it was. */
 export function cellTip(cell: GridCell): string | undefined {
   switch (cell.kind) {
@@ -126,6 +165,14 @@ export function columnEdges(tracks: GridTracks): { left: number; width: number }
 export function gridWidth(tracks: GridTracks): number {
   const last = columnEdges(tracks).at(-1);
   return NAMES + (last === undefined ? 0 : last.left + last.width);
+}
+
+/** The columns of a grid that stand over the pixels from `left` to `right`, counted from the names' column's end. */
+export function columnsOver(tracks: GridTracks, left: number, right: number): Stretch {
+  const edges = columnEdges(tracks);
+  const from = edges.findIndex((edge) => edge.left + edge.width > left);
+  const to = edges.findIndex((edge) => edge.left >= right);
+  return { from: from < 0 ? edges.length : from, to: to < 0 ? edges.length : to };
 }
 
 /** The most the last column gives up so that a grid a few pixels too wide fits without a scrollbar. */

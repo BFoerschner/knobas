@@ -101,7 +101,9 @@
 ///
 /// The fields are the expressions the builder splices, not column names: each
 /// one is qualified with the alias [`Self::relation`] introduces, so a corpus
-/// can be a view, a join, or a table with a computed title.
+/// can be a view, a join, or a table with a computed title. A ticket key's
+/// ([`Self::fields`]) is the exception: it reads the row as `i`, which
+/// `crate::sql` joins beside a relation that calls it something else.
 pub struct Corpus {
     /// The `from` item, **including its alias** -- `"sync.live_item i"`.
     pub(crate) relation: &'static str,
@@ -454,6 +456,22 @@ macro_rules! walked_has {
     };
 }
 
+/// Whether the declarations name a path for `$field` of the row's source and kind,
+/// off `$paths`, the CTE that holds them: `fp` for a string, `lp` for a list
+/// ([`field_paths_ctes!`]). Asked before a payload is read: a row whose kind
+/// declares none is a miss without being opened (#3110).
+macro_rules! declares {
+    ($paths:literal, $field:literal) => {
+        concat!(
+            "(i.source_id, i.kind) in (select dp.source_id, dp.kind from ",
+            $paths,
+            " dp where dp.field = '",
+            $field,
+            "')"
+        )
+    };
+}
+
 /// Whether a row's stored string for `$field` is one of the values (`fd.v`),
 /// asked **as a set**: the stored rows that hold a value are read once a
 /// statement, through `item_field_value_idx` (migration `0078`), and each
@@ -471,7 +489,10 @@ macro_rules! walked_has {
 /// set is the stored value's test: the set pairs each stored row with the
 /// source and kind whose candidates it was stored under. Where the pair is
 /// not in `fsu`, nothing is stored and the row walks its payload, as
-/// [`stored_field_of!`] did.
+/// [`stored_field_of!`] did, **where the declarations name a path to walk**
+/// (`fp`). A row whose kind declares none is a miss without being read (#3110):
+/// `status:` over the search copy read each page's and build's row of
+/// `sync.item` to find no path there.
 ///
 /// **Asked of the pair, not of the row's paths** (the broad-filters pass,
 /// 2026-11-13): the test was `(i.kind, <paths>) in (...)` and then
@@ -490,7 +511,10 @@ macro_rules! stored_field_in {
             $field,
             "' and su.paths = f.paths where f.field = '",
             $field,
-            "' and lower(f.value) = any(fd.v)) else lower(",
+            "' and lower(f.value) = any(fd.v)) \
+              when ",
+            declares!("fp", $field),
+            " then lower(",
             walked!($crate::corpus::field_of!($field)),
             ") = any(fd.v) end)"
         )
@@ -500,8 +524,9 @@ macro_rules! stored_field_in {
 /// Whether a ticket's `$column` of its stored card is one of the values
 /// (`fd.v`), asked as a set of the cards [`FIELD_PATHS`]' `fcards` holds, and
 /// `$walk`, the payload read the key made before, for a row with no card
-/// under the bound declarations: not a ticket, not filled yet, or a source
-/// whose declarations the database did not store.
+/// under the bound declarations: not filled yet, or a source whose declarations
+/// the database did not store. `$column` is the declared field's name too, and a
+/// row whose kind declares no path for it is a miss without being read.
 ///
 /// A card's column is the payload macro's answer under those declarations
 /// (`knobas-app`'s `tests/it/item_card.rs`), so the two halves agree. The
@@ -513,7 +538,10 @@ macro_rules! card_text_in {
             "(case when i.entity_id in (select fc.entity_id from fcards fc) \
               then i.entity_id in (select fc.entity_id from fcards fc where lower(fc.",
             $column,
-            ") = any(fd.v)) else lower(",
+            ") = any(fd.v)) \
+              when ",
+            declares!("fp", $column),
+            " then lower(",
             walked!($($walk)+),
             ") = any(fd.v) end)"
         )
@@ -537,7 +565,10 @@ macro_rules! card_list_has {
             $column,
             ") as l(value) where ",
             $test,
-            ")) else ",
+            ")) \
+              when ",
+            declares!("lp", $column),
+            " then ",
             walked_has!($test, $($walk)+),
             " end)"
         )
@@ -633,7 +664,9 @@ pub(crate) const LIVE_ITEM_FIELDS: &[(crate::query::FieldKey, &str)] = {
             concat!(
                 "(case when i.entity_id in (select fc.entity_id from fcards fc) \
                   then i.entity_id in (select fc.entity_id from fcards fc where fc.sprint_active) \
-                  else ",
+                  when ",
+                declares!("lp", "sprint_state"),
+                " then ",
                 walked_has!("lower(l.value) = 'active'", list_of!("sprint_state")),
                 " end)"
             ),
@@ -757,7 +790,9 @@ pub(crate) const LIVE_ITEM_FIELDS_CARDED: &[(crate::query::FieldKey, &str)] = {
                 "(case when crd.entity_id is not null then crd.sprint_active else \
                   (case when i.entity_id in (select fc.entity_id from fcards fc) \
                   then i.entity_id in (select fc.entity_id from fcards fc where fc.sprint_active) \
-                  else ",
+                  when ",
+                declares!("lp", "sprint_state"),
+                " then ",
                 walked_has!("lower(l.value) = 'active'", list_of!("sprint_state")),
                 " end) end)"
             ),
@@ -1178,10 +1213,19 @@ pub(crate) const LIVE_ITEM_CARD: Corpus = Corpus {
 /// its row would have no kind and match nothing. [`mirror`] says which the
 /// database is, and hands out [`LIVE_ITEM_FILLED`] or [`LIVE_ITEM`].
 ///
-/// **What it cannot answer.** It has no author, no title text and no
-/// payload, so a query with `by:`, `name:`, `under:`, `reach:` or a ticket
-/// key is matched through [`LIVE_ITEM`]'s own relation, as before
-/// (`crate::sql`'s match stage decides).
+/// **The author** is a column of the copy since migration `0122`, read here
+/// only of a mirror whose every copy holds its item's ([`Stored::authors`]):
+/// until then [`mirror`] hands out [`LIVE_ITEM_FILLED_UNAUTHORED`].
+///
+/// **The ticket keys** are [`LIVE_ITEM_FIELDS`] (#3110). Each tests a row's id,
+/// source, kind and date, which the copy holds, against the values the database
+/// stored, read once a statement. `crate::sql` hands them the copy's row as `i`,
+/// the name they read it by. Only a row whose kind declares the key's path and
+/// that has no stored value under these declarations is read in `sync.item`.
+///
+/// **What it cannot answer.** It has no title text and no parents, so a query
+/// with `name:`, `under:` or `reach:` is matched through [`LIVE_ITEM`]'s own
+/// relation, as before (`crate::sql`'s match stage decides).
 pub const LIVE_ITEM_MATCH: Corpus = Corpus {
     relation: "sync.item_search sx",
     entity_id: "sx.entity_id",
@@ -1199,7 +1243,7 @@ pub const LIVE_ITEM_MATCH: Corpus = Corpus {
     excerpt_line: "null::bigint",
     unless: None,
     drawn_as_mirror: false,
-    author: None,
+    author: Some("sx.author"),
     updated_at: "sx.item_updated_at",
     synced_at: "null::timestamptz",
     path: "null::text",
@@ -1207,7 +1251,7 @@ pub const LIVE_ITEM_MATCH: Corpus = Corpus {
     cell: "null::text",
     scope: Some(knobas_core::live_by_exclusion!("sx")),
     under: None,
-    fields: &[],
+    fields: LIVE_ITEM_FIELDS,
     fields_carded: &[],
     matched: None,
 };
@@ -1222,10 +1266,13 @@ pub const LIVE_ITEM_MATCH: Corpus = Corpus {
 /// (`knobas_core::live_by_key!`) and no set built for the statement.
 ///
 /// **What it cannot answer.** It holds a row's kind, source and date and no
-/// more, as [`LIVE_ITEM_MATCH`] does: a query with `by:`, `name:`, `under:`,
-/// `reach:` or a ticket key is not asked of it.
+/// more, not the author [`LIVE_ITEM_MATCH`] has: a query with `by:`, `name:`,
+/// `under:`, `reach:` or a ticket key is not asked of it.
 pub const LIVE_ITEM_INITIAL: Corpus = Corpus {
     relation: "sync.item_initial sx",
+    // The stored characters hold neither.
+    author: None,
+    fields: &[],
     scope: Some(knobas_core::live_by_key!("sx")),
     ..LIVE_ITEM_MATCH
 };
@@ -1238,6 +1285,8 @@ pub const LIVE_ITEM_INITIAL: Corpus = Corpus {
 /// and no set built for the statement, as [`LIVE_ITEM_INITIAL`]'s is.
 pub const LIVE_ITEM_WALKED: Corpus = Corpus {
     scope: Some(knobas_core::live_by_key!("sx")),
+    // No walk is made with a ticket key (`crate::sql`'s `asks_narrowly`).
+    fields: &[],
     ..LIVE_ITEM_MATCH
 };
 
@@ -1255,21 +1304,38 @@ pub(crate) const LIVE_ITEM_PICKED: Corpus = Corpus {
 
 /// [`LIVE_ITEM`] on a mirror whose every search copy holds its six columns
 /// (migration `0084`): the same rows, its match stage read off the copy alone
-/// ([`LIVE_ITEM_MATCH`]). What [`mirror`] hands out once the fill is done.
+/// ([`LIVE_ITEM_MATCH`]). What [`mirror`] hands out once every copy holds its
+/// author too (`0122`).
 pub const LIVE_ITEM_FILLED: Corpus = Corpus {
     matched: Some(&LIVE_ITEM_MATCH),
     ..LIVE_ITEM
 };
 
+/// [`LIVE_ITEM_FILLED`] while the copies' authors are not all filled (migration
+/// `0122`), and for authors who wrote [`Written::Few`] items: the same, but a
+/// query with an author is matched through [`LIVE_ITEM`]'s own relation.
+pub const LIVE_ITEM_FILLED_UNAUTHORED: Corpus = Corpus {
+    matched: Some(&LIVE_ITEM_MATCH_UNAUTHORED),
+    ..LIVE_ITEM
+};
+
+/// [`LIVE_ITEM_MATCH`] for a search that does not ask the copy for an author
+/// ([`LIVE_ITEM_FILLED_UNAUTHORED`] says when).
+const LIVE_ITEM_MATCH_UNAUTHORED: Corpus = Corpus {
+    author: None,
+    ..LIVE_ITEM_MATCH
+};
+
 /// The mirror as a search reads it on this database now: [`LIVE_ITEM_FILLED`]
-/// where every row of `sync.item_search` holds its six columns, and
-/// [`LIVE_ITEM`], the read before `0084`, while one written before that
-/// migration is still unfilled (bring-up fills them in the background,
+/// where every row of `sync.item_search` holds its six columns and its author,
+/// [`LIVE_ITEM_FILLED_UNAUTHORED`] while the authors are still to fill, and
+/// [`LIVE_ITEM`], the read before `0084`, while a row written before that
+/// migration is still unfilled (bring-up fills both in the background,
 /// `knobas_core::item_search::fill`).
 ///
 /// One probe of `item_search_unfilled_idx`, which holds the unfilled rows
-/// and so, on a filled mirror, nothing. **A row never goes back**: the
-/// triggers write the six columns with every copy they write, so a mirror
+/// and so, on a filled mirror, nothing, and one of the authors' mark. **A row
+/// never goes back**: the triggers write all seven with every copy they write, so a mirror
 /// found filled stays filled, and a statement built on this answer reads a
 /// mirror at least as filled as the one asked.
 ///
@@ -1281,7 +1347,7 @@ pub async fn mirror(pool: &sqlx::PgPool) -> Result<&'static Corpus, sqlx::Error>
 }
 
 /// What the database holds of the mirror's stored reads, as a search finds
-/// it now: one round trip, two probes.
+/// it now: one round trip, three probes.
 #[derive(Clone, Copy)]
 pub struct Stored {
     /// The mirror as the match stage reads it: [`mirror`]'s answer.
@@ -1294,6 +1360,13 @@ pub struct Stored {
     /// were before `0093`. **No item goes back**: the triggers write a new
     /// item's rows with it, so a table found whole stays whole.
     pub names: bool,
+    /// Whether a search with an author may ask the copy for it: every copy holds
+    /// its item's (migration `0122`), the fill behind the app having passed and
+    /// marked the table (`knobas_core::item_search::fill`). Until it has, and for
+    /// authors who wrote little ([`Self::by_their_items`]), such a search reads the
+    /// mirror's own rows. **No copy goes back**: every writer
+    /// of the copy writes the author.
+    pub authors: bool,
 }
 
 impl Stored {
@@ -1304,6 +1377,21 @@ impl Stored {
     pub fn whole(&self) -> bool {
         self.names && self.mirror.relation_is_narrowed()
     }
+
+    /// The same mirror for a search whose authors wrote few items: read as it is
+    /// before its copies hold an author.
+    #[must_use]
+    pub fn by_their_items(self) -> Self {
+        Self {
+            mirror: if self.mirror.relation_is_narrowed() {
+                &LIVE_ITEM_FILLED_UNAUTHORED
+            } else {
+                self.mirror
+            },
+            authors: false,
+            ..self
+        }
+    }
 }
 
 /// [`Stored`] of this database now.
@@ -1312,19 +1400,100 @@ impl Stored {
 ///
 /// [`sqlx::Error`] if the probe fails.
 pub async fn stored(pool: &sqlx::PgPool) -> Result<Stored, sqlx::Error> {
-    let (unfilled, names): (bool, bool) = sqlx::query_as(
+    let (unfilled, names, authors): (bool, bool, bool) = sqlx::query_as(
         "select exists (select from sync.item_search where kind is null), \
-                exists (select from sync.item_initial_whole)",
+                exists (select from sync.item_initial_whole), \
+                exists (select from sync.item_search_author_whole)",
     )
     .fetch_one(pool)
     .await?;
     Ok(Stored {
         mirror: if unfilled {
             &LIVE_ITEM
-        } else {
+        } else if authors {
             &LIVE_ITEM_FILLED
+        } else {
+            &LIVE_ITEM_FILLED_UNAUTHORED
         },
         names,
+        authors,
+    })
+}
+
+/// What the named authors' own items say of how a search with them is read
+/// (#3110).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// No item is theirs, a name nobody has: the answer is empty.
+    Nothing,
+    /// No more than the bound: the mirror's own rows answer, where the planner
+    /// can start from the authors' items (`item_author_idx`).
+    Few,
+    /// More than the bound: the search copy answers, off the word's index.
+    Many,
+}
+
+/// The most items the named authors can have written together and still be read off
+/// the mirror ([`Written::Few`]). More are asked of the search copy.
+///
+/// Up to here the mirror's read is the cheaper one for every word but the rarest,
+/// and this is the most the count costs for each name, where no vacuum has marked
+/// the items' pages since they were written (Fable's ruling of 2026-12-19, with the numbers in
+/// `docs/decisions/2026-12-18-a-word-with-an-author.md`). **It decides a cost and
+/// no answer**, as long as it is no more than [`crate::sql::RANKED_WHOLE`]: up to
+/// that many matches are ranked whole off either.
+pub const WRITTEN_FEW: u32 = 500;
+const _: () = assert!(WRITTEN_FEW <= crate::sql::RANKED_WHOLE);
+
+/// How many items the names in `$1` wrote, each counted no further than one past
+/// `$2`: [`written`]'s read, entries of `item_author_idx` and nothing else.
+///
+/// **The two comparisons and the `order by` are what keep it there.** As
+/// `author = any(...)` the planner takes `@me`, a third of the rows, for a table
+/// scan that would meet its limit soon. An equality makes the order redundant and
+/// drops it. A range does not, and the index alone gives it without reading
+/// everything first (`crate::coverage`'s walk has the same reason).
+///
+/// **The limit is a subquery so that the planner does not see its size.** The
+/// name is not known to it either, so it expects a fixed 0.5 % of the table in
+/// the range: 500 rows of 100,000. Beside a limit of 501 in the open that is a
+/// read with nothing to cut, and on pages a sync had just written it took every
+/// row the author has and sorted them, 16,694 buffers for `@me`. Of a limit it
+/// can't read it expects a tenth of the rows, whatever the table holds, and
+/// only a walk of the index in order gives a tenth for less than the whole.
+pub const WRITTEN_SQL: &str = "\
+select count(*) from unnest($1::text[]) a(name) \
+ cross join lateral (select from sync.item i \
+                      where i.author >= a.name and i.author <= a.name \
+                      order by i.author limit (select $2::bigint + 1)) own";
+
+/// How much `authors` wrote, counted no further than one past `bound`.
+///
+/// The search copy holds the author and no index of it, so it is read from the
+/// word's rows: right for `@me`, whose items are a large part of the mirror, and
+/// 12,000 buffers for a mistyped name beside a word 5,000 rows hold, where that
+/// name's own items, none, took 2,200 (#3110). **Few items are few matches**: a
+/// query can hold no more rows than its authors wrote, so within
+/// [`WRITTEN_FEW`] it is ranked whole by ruling 2 of 2026-11-16, off the mirror as
+/// off the copy, with the same answer.
+///
+/// # Errors
+///
+/// [`sqlx::Error`] if the read fails.
+pub async fn written(
+    pool: &sqlx::PgPool,
+    authors: &[String],
+    bound: u32,
+) -> Result<Written, sqlx::Error> {
+    let counted: i64 = sqlx::query_scalar(WRITTEN_SQL)
+        .bind(authors)
+        .bind(i64::from(bound))
+        .fetch_one(pool)
+        .await?;
+    Ok(match counted {
+        0 => Written::Nothing,
+        n if n <= i64::from(bound) => Written::Few,
+        _ => Written::Many,
     })
 }
 
@@ -1679,7 +1848,7 @@ pub const SET: Corpus = Corpus {
 /// kind tells it from anything else's id. Its **path line is its own text**,
 /// the query Enter puts back into the box; `state` is filled after the
 /// statement, by `Searcher::search`, for a text today's grammar refuses
-/// (`saved::plan`).
+/// (`saved::check`).
 ///
 /// No migration and no index: `fts` is computed in the derived table, the
 /// name at weight A (what *Titles* reads) and the text at B, because the

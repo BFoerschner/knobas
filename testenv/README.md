@@ -3160,7 +3160,7 @@ minutes on the Mac, and piped through `tail` it shows nothing until it ends, so 
 frame, from a list's first draw to settled, that fails if a drawn row moves, grows, leaves, or has one come in above it. It
 runs a page five ways: the first visit, a return, a return after a sync, a sync while shown, and arriving by the launcher.
 Three fixture switches feed it: `?fake-late=<command>:<ms>,…` (`*:<ms>` for every command) answers each read that late, so
-it lands after the first draw; `?fake-hooks` puts `window.__fake` in the page (`corpus`, `endRuns`, `inboxNew`, `runNew`,
+it lands after the first draw; `?fake-hooks` puts `window.__fake` in the page (`corpus`, `endRuns`, `startSync`, `endSync`, `inboxNew`, `runNew`,
 `monitorDown`), so a trip adds rows and ends a run that changed something; and `?fake-real=<port>` sends every command to
 the app's own backend running with no window (`crates/knobas-app/examples/headless_ipc.rs`), so the built front end draws
 a real database in headless Chrome:
@@ -3221,7 +3221,9 @@ testenv/ui-checks/with-built.sh "$TMPDIR/knobas-built" 5342 node testenv/ui-chec
 **Nested dialogs** (`nested-dialogs.mjs`, #3022): headless Chrome against knobas' own stylesheets, with the value
 dialog's and value viewer's markup cut down to their frames. It fails when a value viewer opened inside the value
 dialog (over its XML view, its plain value, or one level deeper) loses its body height, cuts its content, fails to
-scroll a long decoded value, runs past the window, or changes the outer value dialog's height. Needs no build or server:
+scroll a long decoded value, runs past the window, or changes the outer value dialog's height. It fails too when what
+the value dialog draws itself ends over 16 px above the dialog's foot or is cut, or when a short XML value stretches the
+dialog to its room and a long one, the schema explorer or a renderer's page doesn't (#3005). Needs no build or server:
 
 ```sh
 node testenv/ui-checks/nested-dialogs.mjs

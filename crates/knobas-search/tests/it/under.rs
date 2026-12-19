@@ -320,7 +320,7 @@ async fn a_plain_repo_name_finds_the_repo_and_not_its_contents() {
 }
 
 /// A saved list holding `under:` stores it as plain text and runs it like any
-/// query: the rail's count and the list's rows both come from the filter.
+/// query.
 #[tokio::test]
 async fn a_saved_list_holding_under_runs_it() {
     let pool = pool().await;
@@ -334,10 +334,7 @@ async fn a_saved_list_holding_under_runs_it() {
         .save_list(&format!("Everything in {name}"), &format!("under:{name}"))
         .await
         .unwrap();
-    assert_eq!(
-        saved.count, 4,
-        "the rail counts the repo and its three children"
-    );
+    assert_eq!(saved.description, format!("under:{name}"));
 
     // Applied the way the launcher applies one: its own text, searched.
     let opened = searcher(&pool)

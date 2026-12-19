@@ -213,7 +213,7 @@
       <TfPipeState what={name} running={steps} commands={commandSteps} />
     {:else}
       {#if notTaken !== null}<div class="tf-banner tf-info" role="status">{notTaken} does not take {drawn.path}: it is drawn as the Code page would draw it.</div>{/if}
-      <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} commands={ports.commands} frame={(doc) => ports.frame(doc)} room=".tf-try-view" />
+      <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} commands={ports.commands} frame={(doc) => ports.frame(doc)} />
     {/if}
   </div>
 </div>

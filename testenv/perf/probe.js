@@ -216,11 +216,12 @@
     /**
      * Scrolls `sel` (or the biggest scroller) from script at `pxPerSec` for `seconds`, down then back up when it hits
      * the end. `blank` also counts the frames where the middle of the box shows no row (elementFromPoint finds the box
-     * itself or a spacer): that read forces layout, so run it apart from the timing run.
+     * itself or a spacer): that read forces layout, so run it apart from the timing run. `sideways` scrolls it left to right.
      */
-    async autoScroll({ sel = null, pxPerSec = 3000, seconds = 4, blank = false, from = 0 } = {}) {
+    async autoScroll({ sel = null, pxPerSec = 3000, seconds = 4, blank = false, from = 0, sideways = false } = {}) {
       const el = fr.pick(sel);
-      el.scrollTop = from;
+      const at = sideways ? "scrollLeft" : "scrollTop";
+      el[at] = from;
       await fr.sleep(400);
       const r = el.getBoundingClientRect();
       let dir = 1, last = 0, blanks = 0, checked = 0, travelled = 0;
@@ -231,10 +232,10 @@
           if (now() >= until) return done();
           const dt = last ? Math.min(50, ts - last) : 0;
           last = ts;
-          const before = el.scrollTop;
-          el.scrollTop = before + dir * pxPerSec * dt / 1000;
-          travelled += Math.abs(el.scrollTop - before);
-          if (dt > 0 && Math.abs(el.scrollTop - before) < 0.5) dir = -dir;
+          const before = el[at];
+          el[at] = before + dir * pxPerSec * dt / 1000;
+          travelled += Math.abs(el[at] - before);
+          if (dt > 0 && Math.abs(el[at] - before) < 0.5) dir = -dir;
           if (blank) {
             checked++;
             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -246,7 +247,7 @@
       });
       const out = fr.stop();
       out.scroller = (typeof el.className === "string" ? el.className : el.tagName).trim().split(/\s+/).slice(0, 3).join(".");
-      out.range = el.scrollHeight - el.clientHeight;
+      out.range = sideways ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight;
       out.travelled = Math.round(travelled);
       if (blank) out.blank = { frames: blanks, of: checked };
       return out;

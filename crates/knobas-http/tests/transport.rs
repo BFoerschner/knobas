@@ -2884,7 +2884,8 @@ mod hung_up {
         .expect("client")
     }
 
-    /// The read that leaves a kept-alive connection in the client's pool.
+    /// The read that leaves a kept-alive connection for the client to pool,
+    /// which it may not have done yet ([`on_a_pooled_connection`]).
     async fn pool_a_connection(client: &HttpClient) {
         client
             .get_json::<serde_json::Value>("/first", &[])
@@ -2902,7 +2903,37 @@ mod hung_up {
         response
             .bytes()
             .await
-            .expect("read whole, so the connection is pooled");
+            .expect("read whole, so the connection can be pooled");
+    }
+
+    /// What `sent` ended in on a [`HangUp::OnReuse`] server, once its request
+    /// `line` went out on a connection the client had pooled, and that server.
+    ///
+    /// Reading an answer to its end does not put its connection back in the
+    /// pool: the client does that on a task of its own. A request sent before
+    /// that task has run may open a fresh connection, where the server answers
+    /// it and nothing is hung up on. How often that happens is the machine's
+    /// doing and says nothing about what a hang-up does, so `sent` runs again,
+    /// from its first request, on a server of its own.
+    ///
+    /// Only that is tried again: one sending, and no hang-up. Anything else,
+    /// a request sent twice above all, is handed back for the test to judge.
+    async fn on_a_pooled_connection<T>(
+        line: &str,
+        sent: impl AsyncFn(&HangUpServer) -> T,
+    ) -> (HangUpServer, T) {
+        // Far past any run of misses a slow machine makes, and an end for a
+        // client that never pools a connection at all.
+        const TRIES: usize = 100;
+        for _ in 0..TRIES {
+            let server = HangUpServer::new(HangUp::OnReuse);
+            let ended = sent(&server).await;
+            let on_a_fresh_one = server.hung_up().is_empty() && server.count(line) == 1;
+            if !on_a_fresh_one {
+                return (server, ended);
+            }
+        }
+        panic!("{line}: not once in {TRIES} on a pooled connection");
     }
 
     /// **A read the server hung up on as it reused a pooled connection is
@@ -2914,13 +2945,14 @@ mod hung_up {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_read_the_server_hung_up_on_is_sent_again() {
         for method in [Method::GET, Method::HEAD] {
-            let server = HangUpServer::new(HangUp::OnReuse);
-            let client = client(&server);
-            pool_a_connection(&client).await;
-
-            let answered = client.send(client.request(method.clone(), "/second")).await;
-
             let line = format!("{method} /second HTTP/1.1");
+            let (server, answered) = on_a_pooled_connection(&line, async |server| {
+                let client = client(server);
+                pool_a_connection(&client).await;
+                client.send(client.request(method.clone(), "/second")).await
+            })
+            .await;
+
             assert!(answered.is_ok(), "{method}: {answered:?}");
             assert_eq!(
                 server.hung_up(),
@@ -2942,23 +2974,26 @@ mod hung_up {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_write_the_server_hung_up_on_is_not_sent_again() {
         for no_retry in [true, false] {
-            let server = HangUpServer::new(HangUp::OnReuse);
-            let client = client(&server);
-            pool_a_write_connection(&client).await;
-
-            let request = client
-                .request(Method::POST, "/rest/api/2/issue")
-                .json(&serde_json::json!({ "fields": { "summary": "once" } }));
-            let request = if no_retry {
-                request.no_retry()
-            } else {
-                request
-            };
-            let error = client.send(request).await.expect_err("never answered");
-
             let line = "POST /rest/api/2/issue HTTP/1.1";
+            let (server, ended) = on_a_pooled_connection(line, async |server| {
+                let client = client(server);
+                pool_a_write_connection(&client).await;
+
+                let request = client
+                    .request(Method::POST, "/rest/api/2/issue")
+                    .json(&serde_json::json!({ "fields": { "summary": "once" } }));
+                let request = if no_retry {
+                    request.no_retry()
+                } else {
+                    request
+                };
+                client.send(request).await
+            })
+            .await;
+
             assert_eq!(server.hung_up(), [line], "no_retry {no_retry}");
             assert_eq!(server.count(line), 1, "no_retry {no_retry}: sent again");
+            let error = ended.expect_err("never answered");
             assert!(
                 matches!(error, SourceError::Unconfirmed { status: None, .. }),
                 "no_retry {no_retry}: {error:?}"
@@ -2974,14 +3009,16 @@ mod hung_up {
     /// The server hangs up on any request after a connection's first, so a
     /// write sent on the pooled connection would be hung up on, as
     /// `a_write_the_server_hung_up_on_is_not_sent_again` shows for one sent
-    /// at once. This one is answered.
+    /// at once. This one is answered. The pause is two seconds past the limit,
+    /// since the connection is idle only from when the client has pooled it,
+    /// which a busy machine does late.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_write_after_the_pool_idle_timeout_goes_out_on_a_fresh_connection() {
         let server = HangUpServer::new(HangUp::OnReuse);
         let client = client(&server);
         pool_a_write_connection(&client).await;
 
-        tokio::time::sleep(knobas_http::WRITE_POOL_IDLE + Duration::from_millis(500)).await;
+        tokio::time::sleep(knobas_http::WRITE_POOL_IDLE + Duration::from_secs(2)).await;
         let answered = client
             .send(client.request(Method::POST, "/second").no_retry())
             .await;
@@ -2997,18 +3034,19 @@ mod hung_up {
     /// does: `Unconfirmed` (#1821).
     #[tokio::test(flavor = "multi_thread")]
     async fn a_read_sent_with_no_retry_is_not_sent_again() {
-        let server = HangUpServer::new(HangUp::OnReuse);
-        let client = client(&server);
-        pool_a_connection(&client).await;
-
-        let error = client
-            .send(client.request(Method::GET, "/second").no_retry())
-            .await
-            .expect_err("never answered");
-
         let line = "GET /second HTTP/1.1";
+        let (server, ended) = on_a_pooled_connection(line, async |server| {
+            let client = client(server);
+            pool_a_connection(&client).await;
+            client
+                .send(client.request(Method::GET, "/second").no_retry())
+                .await
+        })
+        .await;
+
         assert_eq!(server.hung_up(), [line]);
         assert_eq!(server.count(line), 1, "sent again: {:?}", server.lines());
+        let error = ended.expect_err("never answered");
         assert!(
             matches!(error, SourceError::Unconfirmed { status: None, .. }),
             "{error:?}"
@@ -3044,24 +3082,28 @@ mod hung_up {
     /// waits for the rate limiter as every attempt does (#1630).
     ///
     /// One a second with a burst of two: `/first` and `/second` take the
-    /// burst, and `/second` sent again waits for the next token, about a
-    /// second -- not just the 250 ms backoff.
+    /// burst, and `/second` sent again waits for the next token, a second
+    /// after `/first` took its own -- not just the 250 ms backoff. Timed from
+    /// before `/first`, so it is a second or more however slow the machine is.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_read_sent_again_waits_for_the_rate_limiter() {
-        let server = HangUpServer::new(HangUp::OnReuse);
-        let client = client_at(&server, 1, 2);
-        pool_a_connection(&client).await;
+        let line = "GET /second HTTP/1.1";
+        let (server, took) = on_a_pooled_connection(line, async |server| {
+            let client = client_at(server, 1, 2);
+            let started = Instant::now();
+            pool_a_connection(&client).await;
 
-        let started = Instant::now();
-        client
-            .get_json::<serde_json::Value>("/second", &[])
-            .await
-            .expect("answered the second time");
-        let took = started.elapsed();
+            client
+                .get_json::<serde_json::Value>("/second", &[])
+                .await
+                .expect("answered the second time");
+            started.elapsed()
+        })
+        .await;
 
-        assert_eq!(server.count("GET /second HTTP/1.1"), 2);
+        assert_eq!(server.count(line), 2);
         assert!(
-            took >= Duration::from_millis(700),
+            took >= Duration::from_secs(1),
             "sent again after {took:?}: the retry skipped the limiter"
         );
     }
@@ -3078,22 +3120,25 @@ mod hung_up {
     #[tokio::test(start_paused = true)]
     async fn a_read_sent_again_stays_inside_the_send_budget() {
         let _clock = super::HeldClock::hold();
-        let server = HangUpServer::new(HangUp::OnReuse);
-        let client = client(&server).with_send_budget(Duration::from_millis(200));
-        pool_a_connection(&client).await;
+        let line = "GET /second HTTP/1.1";
+        let (server, ended) = on_a_pooled_connection(line, async |server| {
+            let client = client(server).with_send_budget(Duration::from_millis(200));
+            pool_a_connection(&client).await;
 
-        let error = super::real_backstop(
-            "the end of a call with no room to send again",
-            client.get_json::<serde_json::Value>("/second", &[]),
-        )
-        .await
-        .expect_err("no room to send it again");
+            super::real_backstop(
+                "the end of a call with no room to send again",
+                client.get_json::<serde_json::Value>("/second", &[]),
+            )
+            .await
+        })
+        .await;
+        let error = ended.expect_err("no room to send it again");
 
         assert!(
             matches!(error, SourceError::Protocol { status: None, .. }),
             "{error:?}"
         );
-        assert_eq!(server.count("GET /second HTTP/1.1"), 1);
+        assert_eq!(server.count(line), 1);
     }
 }
 
@@ -3238,6 +3283,154 @@ async fn a_sync_request_standing_aside_keeps_its_budget() {
     answered.expect("the person's read");
     sent.expect("the sync's request, sent once the person's answer was in");
     assert_eq!(synced.load(Ordering::SeqCst), 1, "it reached the server");
+}
+
+/// The sync's requests a [`HeldServer`] was sent.
+#[derive(Clone, Copy, Default)]
+struct Synced {
+    arrived: usize,
+    unanswered: usize,
+    /// The most there were unanswered.
+    most: usize,
+}
+
+/// A server whose answers to `/sync` wait until the test lets them go, and
+/// whose answers to anything else do not wait.
+struct HeldServer {
+    port: u16,
+    /// One permit answers one of the sync's requests.
+    answers: Arc<tokio::sync::Semaphore>,
+    synced: tokio::sync::watch::Receiver<Synced>,
+}
+
+impl HeldServer {
+    fn start() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        // Held for the rest of the process, as [`CountingServer`]'s is.
+        std::mem::forget(listener.try_clone().expect("hold the port"));
+        listener.set_nonblocking(true).expect("nonblocking");
+        let listener = tokio::net::TcpListener::from_std(listener).expect("tokio listener");
+        let answers = Arc::new(tokio::sync::Semaphore::new(0));
+        let (seen, synced) = tokio::sync::watch::channel(Synced::default());
+        let (seen, gate) = (Arc::new(seen), Arc::clone(&answers));
+        tauri_free_spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (seen, gate) = (Arc::clone(&seen), Arc::clone(&gate));
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buffer = [0u8; 2048];
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    if buffer[..read].starts_with(b"GET /sync ") {
+                        seen.send_modify(|synced| {
+                            synced.arrived += 1;
+                            synced.unanswered += 1;
+                            synced.most = synced.most.max(synced.unanswered);
+                        });
+                        gate.acquire().await.expect("never closed").forget();
+                        seen.send_modify(|synced| synced.unanswered -= 1);
+                    }
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        Self {
+            port,
+            answers,
+            synced,
+        }
+    }
+
+    fn client(&self) -> Arc<HttpClient> {
+        Arc::new(
+            HttpClient::new(HttpConfig {
+                requests_per_second: 100,
+                burst: 100,
+                ..config(format!("http://127.0.0.1:{}", self.port))
+            })
+            .expect("client"),
+        )
+    }
+
+    /// Wait until `arrived` of the sync's requests have come and
+    /// `unanswered` of them still are.
+    async fn sees(&self, arrived: usize, unanswered: usize) {
+        let mut synced = self.synced.clone();
+        let what = format!("{arrived} of the sync's requests, {unanswered} unanswered");
+        real_backstop(&what, async {
+            synced
+                .wait_for(|seen| (seen.arrived, seen.unanswered) == (arrived, unanswered))
+                .await
+                .expect("the server outlives its handle");
+        })
+        .await;
+    }
+}
+
+/// **A sync has up to eight requests on a server nobody reads, and two once
+/// somebody does** (#2926), through the client and over sockets, on a server
+/// that answers slowly.
+///
+/// Fourteen of a sync's requests: eight arrive. A person's read is answered
+/// with the eight still out, so it waits for none of them. Six answers leave
+/// two out, and nothing follows them, nor past the linger; the seventh lets
+/// one go. Once the quiet period has passed the last five go too, and the
+/// server never had more than eight.
+#[tokio::test(start_paused = true)]
+async fn a_sync_has_eight_requests_out_until_a_person_reads() {
+    let server = HeldServer::start();
+    let clock = HeldClock::hold();
+    let (person, sync) = (server.client(), server.client());
+    let mut synced = tokio::task::JoinSet::new();
+    for _ in 0..14 {
+        let sync = Arc::clone(&sync);
+        synced.spawn(knobas_http::on_lane(
+            knobas_http::Lane::Background,
+            async move {
+                sync.send(sync.request(Method::GET, "/sync"))
+                    .await
+                    .map(|_| ())
+            },
+        ));
+    }
+    server.sees(8, 8).await;
+
+    real_backstop("the person's answer", async {
+        person.send(person.request(Method::GET, "/page")).await
+    })
+    .await
+    .expect("the person's read");
+    server.sees(8, 8).await;
+
+    server.answers.add_permits(6);
+    server.sees(8, 2).await;
+    // Past the linger, well inside the quiet period.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    // A round trip of the person's: whatever the advance let go has had the
+    // time to arrive before its answer is back.
+    person
+        .send(person.request(Method::GET, "/page"))
+        .await
+        .expect("the person's second read");
+    server.sees(8, 2).await;
+
+    server.answers.add_permits(1);
+    server.sees(8, 1).await;
+    tokio::time::advance(knobas_http::INTERACTIVE_LINGER).await;
+    server.sees(9, 2).await;
+
+    tokio::time::advance(knobas_http::QUIET_PERIOD).await;
+    server.sees(14, 7).await;
+    server.answers.add_permits(7);
+    for sent in real_backstop("the sync's end", synced.join_all()).await {
+        sent.expect("every one of the sync's requests is answered");
+    }
+    assert_eq!(server.synced.borrow().most, 8, "the most at once");
+    drop(clock);
 }
 
 /// **A send on a task of its own marks the watch of the call it belongs

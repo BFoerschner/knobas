@@ -11,8 +11,8 @@
 //! Every fixture keeps the scheduler's own tick away, as `after_landing.rs`
 //! does: a day's interval, a run that just finished, and a tick an hour off.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -34,6 +34,8 @@ use serde_json::json;
 use tokio::sync::Semaphore;
 
 const SOURCE: &str = "refreshing";
+/// A second source of the same fake, for what must leave it alone.
+const OTHER: &str = "other";
 const TICKET: &str = "refreshing:PAY-1";
 const BUILD: &str = "refreshing:BUILD-1";
 const FILED: &str = "refreshing:PAY-9";
@@ -46,6 +48,8 @@ const PIPELINE: &str = "refreshing:CONF-1";
 const TRANSFER: &str = "refreshing:MOVE-1";
 /// A parent its source reads with what stands under it (ADR-0047).
 const REPO: &str = "refreshing:REPO-1";
+/// The source action the fake declares as a direct write (ADR-0056).
+const RETITLE: &str = "retitle";
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// How the fake answers a read of one item.
@@ -101,6 +105,50 @@ struct Remote {
     /// MOVE-1 as the source holds it: `running` or `done`, `None` once the
     /// source no longer has it.
     transfer: Mutex<Option<&'static str>>,
+    /// Holds the first build of the source after the next write it takes:
+    /// that write's read-back, begun and not yet asking for the run lock.
+    build_door: BuildDoor,
+    /// Whether the next read of one item waits at [`Remote::read_door`], the
+    /// run lock in its hands.
+    hold_read: AtomicBool,
+    read_door: Semaphore,
+}
+
+/// See [`Remote::build_door`]. A build runs on a blocking thread, so it waits
+/// on a [`Condvar`], and at most [`PATIENCE`]: a failed test must end.
+#[derive(Default)]
+struct BuildDoor {
+    after_the_write: AtomicBool,
+    next: AtomicBool,
+    held: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl BuildDoor {
+    /// The source took a write: the next build is that write's read-back.
+    fn written(&self) {
+        if self.after_the_write.swap(false, Ordering::SeqCst) {
+            self.next.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn pass(&self) {
+        if !self.next.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let mut held = self.held.lock().unwrap();
+        *held = true;
+        let (held, _) = self
+            .opened
+            .wait_timeout_while(held, PATIENCE, |held| *held)
+            .unwrap();
+        drop(held);
+    }
+
+    fn open(&self) {
+        *self.held.lock().unwrap() = false;
+        self.opened.notify_all();
+    }
 }
 
 fn ticket(key: &str, title: &str) -> SyncItem {
@@ -176,12 +224,16 @@ fn build() -> SyncItem {
     }
 }
 
-struct Fake(Arc<Remote>);
+/// The adapter of one source, by its id.
+struct Fake(Arc<Remote>, String);
 
 #[async_trait]
 impl Source for Fake {
     fn descriptor(&self) -> SourceDescriptor {
-        descriptor(*self.0.reads.lock().unwrap())
+        SourceDescriptor {
+            id: self.1.clone(),
+            ..descriptor(*self.0.reads.lock().unwrap())
+        }
     }
 
     async fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
@@ -212,6 +264,7 @@ impl Source for Fake {
     }
 
     async fn write(&self, op: WriteOp) -> Result<WriteReceipt, SourceError> {
+        self.0.build_door.written();
         match op {
             WriteOp::CreateTicket { .. } => {
                 *self.0.filed.lock().unwrap() = true;
@@ -228,6 +281,16 @@ impl Source for Fake {
         }
     }
 
+    /// The direct write changes PAY-1 as a comment does.
+    async fn direct_action(
+        &self,
+        _action: knobas_source::direct::DirectAction,
+    ) -> Result<knobas_source::direct::DirectAnswer, SourceError> {
+        self.0.build_door.written();
+        *self.0.title.lock().unwrap() = "after".to_owned();
+        Ok(knobas_source::direct::DirectAnswer::Done { line: None })
+    }
+
     async fn refresh(&self, entity: &str) -> Result<RefreshAnswer, SourceError> {
         self.0.refreshes.fetch_add(1, Ordering::SeqCst);
         self.0
@@ -235,6 +298,14 @@ impl Source for Fake {
             .lock()
             .unwrap()
             .push((entity.to_owned(), std::time::Instant::now()));
+        if self.0.hold_read.swap(false, Ordering::SeqCst) {
+            self.0
+                .read_door
+                .acquire()
+                .await
+                .expect("the door is never closed")
+                .forget();
+        }
         match *self.0.reads.lock().unwrap() {
             Reads::NotOffered => Ok(RefreshAnswer::NotOffered),
             Reads::Fails => Err(SourceError::Unreachable("no route".to_owned())),
@@ -355,7 +426,8 @@ fn descriptor(reads: Reads) -> SourceDescriptor {
         tree_shape: None,
         tree_sections: None,
         held_shape: None,
-        direct_actions: Vec::new(),
+        direct_actions: vec![knobas_source::direct::DirectDecl::new(RETITLE)],
+        compares_read: Vec::new(),
         credential_spelling: None,
         undeclared_reasons: Default::default(),
         code_pages: None,
@@ -441,9 +513,10 @@ impl AdapterRegistry for Registry {
 
     fn build(
         &self,
-        _instance: knobas_source::instance::SourceInstance,
+        instance: knobas_source::instance::SourceInstance,
     ) -> Result<Box<dyn Source>, SourceError> {
-        Ok(Box::new(Fake(Arc::clone(&self.0))))
+        self.0.build_door.pass();
+        Ok(Box::new(Fake(Arc::clone(&self.0), instance.id)))
     }
 }
 
@@ -512,6 +585,40 @@ impl Fixture {
         self.remote.door.add_permits(1_000);
     }
 
+    /// Hold the next write's read-back at building its source: its work has
+    /// begun, and it has not asked for the run lock.
+    fn hold_the_next_read_back(&self) {
+        let door = &self.remote.build_door;
+        door.after_the_write.store(true, Ordering::SeqCst);
+    }
+
+    async fn read_back_is_held(&self) {
+        until("the read-back is building its source", || async {
+            *self.remote.build_door.held.lock().unwrap()
+        })
+        .await;
+    }
+
+    fn let_the_read_back_on(&self) {
+        self.remote.build_door.open();
+    }
+
+    /// Start a run of [`SOURCE`] of its own and wait until it holds the run
+    /// lock, at the shut door.
+    async fn a_run_takes_the_lock(&self, trigger: knobas_sync::SyncTrigger) {
+        let entered = self.remote.syncs_entered.load(Ordering::SeqCst);
+        a_run_of_its_own(self, trigger).await;
+        self.a_run_entered(entered).await;
+    }
+
+    /// Wait until a run past the first `entered` holds its lock.
+    async fn a_run_entered(&self, entered: usize) {
+        until("a run holds the lock", || async {
+            self.remote.syncs_entered.load(Ordering::SeqCst) > entered
+        })
+        .await;
+    }
+
     fn heard(&self) -> Vec<RefreshEnded> {
         self.heard.0.lock().unwrap().clone()
     }
@@ -563,6 +670,9 @@ async fn fixture(name: &str) -> Fixture {
         waits: Mutex::new(Vec::new()),
         chain: Mutex::new(std::collections::BTreeMap::new()),
         transfer: Mutex::new(None),
+        build_door: BuildDoor::default(),
+        hold_read: AtomicBool::new(false),
+        read_door: Semaphore::new(0),
     });
     let registry: Arc<dyn AdapterRegistry> = Arc::new(Registry(Arc::clone(&remote)));
     let heard = Heard::default();
@@ -811,7 +921,9 @@ async fn a_landed_writes_read_back_stops_a_scheduled_run_in_its_way() {
     .unwrap();
     assert_eq!(
         aside,
-        Some(format!("{}{id}", knobas_sync::run_log::STOOD_ASIDE_PREFIX)),
+        Some(format!(
+            "stood aside: a landed write's read-back went first, write {id}"
+        )),
         "the stopped run's row says which write it stood aside for"
     );
     assert_eq!(
@@ -865,6 +977,668 @@ async fn a_landed_writes_read_back_waits_for_a_run_a_person_pressed() {
     assert_eq!(aside, 0, "the pressed run was not stopped");
     assert!(pressed >= 2, "the pressed runs finished: {pressed}");
     f.state.scheduler.shutdown().await;
+}
+
+/// Send PAY-1's direct write as a form's *Save* does, and wait for its answer.
+async fn retitled(f: &Fixture) -> knobas_app::sources::crud::DirectReply {
+    knobas_app::sources::crud::direct_action(
+        &f.state.pool,
+        &f.state.secrets,
+        &f.state.registry,
+        &f.state.live,
+        &f.state.scheduler,
+        knobas_source::direct::DirectAction {
+            id: RETITLE.to_owned(),
+            entity: TICKET.to_owned(),
+            address: None,
+            fields: Vec::new(),
+        },
+    )
+    .await
+    .expect("the source answers")
+}
+
+/// Every run of the source, oldest first: its trigger, and its error where
+/// it ended with one.
+async fn runs(pool: &sqlx::PgPool) -> Vec<(String, Option<String>)> {
+    sqlx::query_as("select trigger, error from knobas.sync_run where source_id = $1 order by id")
+        .bind(SOURCE)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// **A scheduled run stands aside for a direct write too** (#2908): the run
+/// holds the lock at the shut door, and the *Save* is answered all the same,
+/// its item read back. The stopped run's row says a direct write went first
+/// and names no queued write, since there is none. No run follows a direct
+/// write, so the stopped run itself is started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_write_stops_a_scheduled_run_in_its_way_which_then_starts_again() {
+    let f = fixture("direct_stands_aside").await;
+    mirrored(&f).await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+    a_run_of_its_own(&f, knobas_sync::SyncTrigger::Schedule).await;
+    until("the scheduled run holds the lock", || async {
+        f.remote.syncs_entered.load(Ordering::SeqCst) > entered
+    })
+    .await;
+
+    let reply = tokio::time::timeout(PATIENCE, retitled(&f))
+        .await
+        .expect("answered with the door still shut");
+    assert_eq!(
+        reply,
+        knobas_app::sources::crud::DirectReply::Done { line: None }
+    );
+    assert_eq!(
+        live_title(&f.state.pool, TICKET).await.as_deref(),
+        Some("after"),
+        "read back before the answer"
+    );
+    until("the stopped run is started again", || async {
+        f.remote.syncs_entered.load(Ordering::SeqCst) > entered + 1
+    })
+    .await;
+    let scheduled: Vec<Option<String>> = runs(&f.state.pool)
+        .await
+        .into_iter()
+        .filter(|(trigger, _)| trigger == "schedule")
+        .map(|(_, error)| error)
+        .collect();
+    assert_eq!(
+        scheduled,
+        [
+            None,
+            Some("stood aside: a direct write's item went into the mirror first".to_owned())
+        ],
+        "the fixture's own run, then the stopped one"
+    );
+    assert_eq!(
+        knobas_sync::run_log::failures_since_last_ok(&f.state.pool, SOURCE)
+            .await
+            .unwrap(),
+        0,
+        "standing aside is no failure of the source"
+    );
+
+    let before = finished_runs(&f.state.pool, SOURCE).await;
+    f.open_the_door();
+    until("the run started again finishes", || async {
+        finished_runs(&f.state.pool, SOURCE).await > before
+    })
+    .await;
+    f.state.scheduler.shutdown().await;
+}
+
+/// A run a person pressed is not stopped for a direct write either: the
+/// answer waits for it, and no run follows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_write_waits_for_a_run_a_person_pressed() {
+    let f = fixture("direct_waits_for_a_person").await;
+    mirrored(&f).await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+    a_run_of_its_own(&f, knobas_sync::SyncTrigger::Manual).await;
+    until("the pressed run holds the lock", || async {
+        f.remote.syncs_entered.load(Ordering::SeqCst) > entered
+    })
+    .await;
+    let before = runs(&f.state.pool).await;
+
+    let answer = retitled(&f);
+    tokio::pin!(answer);
+    tokio::select! {
+        reply = &mut answer => panic!("answered past the pressed run: {reply:?}"),
+        () = until("the read-back waits on the run's lock", || lock_awaited(&f.state.pool)) => {}
+    }
+    // A stop would come within milliseconds of the wait: give it room.
+    tokio::select! {
+        reply = &mut answer => panic!("answered past the pressed run: {reply:?}"),
+        () = tokio::time::sleep(Duration::from_millis(500)) => {}
+    }
+    f.open_the_door();
+    answer.await;
+    assert_eq!(
+        live_title(&f.state.pool, TICKET).await.as_deref(),
+        Some("after")
+    );
+    // A run started for the write would be a task here until it ended.
+    until("nothing is left running behind the answer", || async {
+        f.state.scheduler.background().running() == 0
+    })
+    .await;
+    assert_eq!(
+        runs(&f.state.pool).await,
+        before,
+        "the pressed run ended with no error, and no run followed"
+    );
+    f.state.scheduler.shutdown().await;
+}
+
+/// **Whoever waits for a queued write's follow-up waits for the run started
+/// again** (#2908). The comment's follow-up run is in flight when the direct
+/// write stops it: start-work, waiting to look for what its write made, is
+/// not let go on that run's ending, which brought nothing in, but on the
+/// ending of the run in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_waiting_for_a_follow_up_waits_for_the_run_started_again() {
+    use knobas_app::start_work::Steps as _;
+    let f = fixture("direct_stops_a_follow_up").await;
+    mirrored(&f).await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+    let id = write_queue::submit_in_background(&f.state, comment())
+        .await
+        .expect("queued")
+        .id;
+    assert_eq!(settled(&f.state, id).await, WriteState::Sent);
+    until("the follow-up run holds the lock", || async {
+        f.remote.syncs_entered.load(Ordering::SeqCst) > entered
+    })
+    .await;
+
+    let steps = knobas_app::start_work::queue::Queue { state: &f.state };
+    let waiting = steps.refresh(SOURCE);
+    tokio::pin!(waiting);
+    tokio::select! {
+        biased;
+        () = &mut waiting => panic!("let go with the follow-up run at the door"),
+        _ = retitled(&f) => {}
+    }
+    tokio::select! {
+        biased;
+        () = &mut waiting => panic!("let go on the stopped run's ending"),
+        () = async {
+            until("the stopped run is started again", || async {
+                f.remote.syncs_entered.load(Ordering::SeqCst) > entered + 1
+            })
+            .await;
+            // The comment's own follow-up is over by now, or within this.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        } => {}
+    }
+    f.open_the_door();
+    tokio::time::timeout(PATIENCE, waiting)
+        .await
+        .expect("let go once the run in its place ended");
+    f.state.scheduler.shutdown().await;
+}
+
+/// One write stops a run: of two that ask at once, one is told it did, and
+/// the run's row speaks of that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_writes_one_stops_the_run_and_its_row_speaks_of_that_one() {
+    use knobas_sync::run_log::{LandedWrite, RunResult};
+    let f = fixture("one_write_stops_a_run").await;
+    mirrored(&f).await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+    a_run_of_its_own(&f, knobas_sync::SyncTrigger::Schedule).await;
+    until("the scheduled run holds the lock", || async {
+        f.remote.syncs_entered.load(Ordering::SeqCst) > entered
+    })
+    .await;
+    let before = finished_runs(&f.state.pool, SOURCE).await;
+    let queued = LandedWrite::Queued(7);
+    let (direct_did, queued_did) = tokio::join!(
+        f.state.scheduler.stand_aside(SOURCE, LandedWrite::Direct),
+        f.state.scheduler.stand_aside(SOURCE, queued),
+    );
+    assert_ne!(direct_did, queued_did, "exactly one stopped it");
+    until("the stopped run's row ends", || async {
+        finished_runs(&f.state.pool, SOURCE).await > before
+    })
+    .await;
+    let stopper = if direct_did {
+        LandedWrite::Direct
+    } else {
+        queued
+    };
+    assert_eq!(
+        runs(&f.state.pool).await.pop().and_then(|(_, error)| error),
+        RunResult::stood_aside(stopper).error
+    );
+    f.state.scheduler.shutdown().await;
+}
+
+/// How many runs of `source` stood aside for a write.
+async fn stood_aside(pool: &sqlx::PgPool, source: &str) -> i64 {
+    sqlx::query_scalar(
+        "select count(*) from knobas.sync_run
+          where source_id = $1 and error like 'stood aside: %'",
+    )
+    .bind(source)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Runs of [`SOURCE`] that ended `ok`.
+async fn ok_runs(pool: &sqlx::PgPool) -> i64 {
+    sqlx::query_scalar(
+        "select count(*) from knobas.sync_run where source_id = $1 and outcome = 'ok'",
+    )
+    .bind(SOURCE)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// [`retitled`] in a task of its own.
+fn saving(f: &Arc<Fixture>) -> tokio::task::JoinHandle<knobas_app::sources::crud::DirectReply> {
+    let f = Arc::clone(f);
+    tokio::spawn(async move { retitled(&f).await })
+}
+
+/// A *Save* whose read-back is held before it asks for the run lock: its
+/// work has begun.
+async fn a_held_save(
+    f: &Arc<Fixture>,
+) -> tokio::task::JoinHandle<knobas_app::sources::crud::DirectReply> {
+    f.hold_the_next_read_back();
+    let save = saving(f);
+    f.read_back_is_held().await;
+    save
+}
+
+/// Room for a stop, which comes within milliseconds of the wait it is for.
+async fn room_for_a_stop() {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+/// **A run that starts after the read-back began is stopped for it too**
+/// (#3075). Nothing is in flight as the comment lands; its read-back is still
+/// building its source when a scheduled run starts and takes the lock.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_starts_after_a_read_back_began_is_stopped_for_it() {
+    let f = fixture("aside_for_a_later_run").await;
+    mirrored(&f).await;
+    f.hold_the_next_read_back();
+    let id = write_queue::submit_in_background(&f.state, comment())
+        .await
+        .expect("queued")
+        .id;
+    assert_eq!(settled(&f.state, id).await, WriteState::Sent);
+    f.read_back_is_held().await;
+    let ok_before = ok_runs(&f.state.pool).await;
+    f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
+        .await;
+
+    f.let_the_read_back_on();
+    until("the read-back goes first, the door still shut", || async {
+        live_title(&f.state.pool, TICKET).await.as_deref() == Some("after")
+    })
+    .await;
+    assert_eq!(
+        ok_runs(&f.state.pool).await,
+        ok_before,
+        "in the mirror before any run ended ok"
+    );
+    let aside = format!("stood aside: a landed write's read-back went first, write {id}");
+    until("the stopped run's row names the write", || async {
+        runs(&f.state.pool)
+            .await
+            .contains(&("schedule".to_owned(), Some(aside.clone())))
+    })
+    .await;
+
+    f.open_the_door();
+    run_after(&f.state.pool, SOURCE, id).await;
+    f.state.scheduler.shutdown().await;
+}
+
+/// The same for a direct write, and the run it stopped is started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_starts_after_a_direct_write_landed_is_stopped_and_started_again() {
+    let f = Arc::new(fixture("aside_direct_later_run").await);
+    mirrored(&f).await;
+    let save = a_held_save(&f).await;
+    f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
+        .await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+
+    f.let_the_read_back_on();
+    tokio::time::timeout(PATIENCE, save)
+        .await
+        .expect("answered with the door still shut")
+        .unwrap();
+    assert_eq!(
+        live_title(&f.state.pool, TICKET).await.as_deref(),
+        Some("after")
+    );
+    f.a_run_entered(entered).await;
+    assert!(
+        runs(&f.state.pool).await.contains(&(
+            "schedule".to_owned(),
+            Some("stood aside: a direct write's item went into the mirror first".to_owned())
+        )),
+        "the run started again begins once the stopped one's row has ended"
+    );
+    let ok_before = ok_runs(&f.state.pool).await;
+    f.open_the_door();
+    until("the run started again ends ok", || async {
+        ok_runs(&f.state.pool).await > ok_before
+    })
+    .await;
+    f.state.scheduler.shutdown().await;
+}
+
+/// **Two forms of one source saved at nearly the same time** (#3075): the
+/// first stops a run and starts it again. The second's work began while no
+/// run was in flight, and it stops the run started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_direct_write_stops_the_run_the_first_started_again() {
+    let f = Arc::new(fixture("aside_two_saves").await);
+    mirrored(&f).await;
+    f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
+        .await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+
+    // The first stops the run and is held at its read, the lock in its hands.
+    f.remote.hold_read.store(true, Ordering::SeqCst);
+    let first = saving(&f);
+    until("the first write reads its item", || async {
+        f.remote.refreshes.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    until("the stopped run has ended", || async {
+        stood_aside(&f.state.pool, SOURCE).await == 1
+    })
+    .await;
+    // The second begins now, and is held before it asks for the lock.
+    let second = a_held_save(&f).await;
+
+    f.remote.read_door.add_permits(1);
+    tokio::time::timeout(PATIENCE, first)
+        .await
+        .expect("the first is answered")
+        .unwrap();
+    f.a_run_entered(entered).await;
+
+    f.let_the_read_back_on();
+    tokio::time::timeout(PATIENCE, second)
+        .await
+        .expect("the second is answered with the door still shut")
+        .unwrap();
+    f.a_run_entered(entered + 1).await;
+    assert_eq!(stood_aside(&f.state.pool, SOURCE).await, 2);
+    let ok_before = ok_runs(&f.state.pool).await;
+    f.open_the_door();
+    until("a later run ends ok", || async {
+        ok_runs(&f.state.pool).await > ok_before
+    })
+    .await;
+    f.state.scheduler.shutdown().await;
+}
+
+/// **A run that waits for the lock behind a write is not in its way** (#3075):
+/// the direct write holds the lock, reading its item, when a scheduled run
+/// starts and waits for it. Neither the write's own look nor a stop asked for
+/// outright ends that run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waiting_behind_a_write_that_holds_the_lock_is_not_stopped() {
+    let f = Arc::new(fixture("aside_write_holds").await);
+    mirrored(&f).await;
+    let ok_before = ok_runs(&f.state.pool).await;
+    f.remote.hold_read.store(true, Ordering::SeqCst);
+    let save = saving(&f);
+    until("the write holds the lock, reading its item", || async {
+        f.remote.refreshes.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    a_run_of_its_own(&f, knobas_sync::SyncTrigger::Schedule).await;
+    until("the run waits behind the write", || {
+        lock_awaited(&f.state.pool)
+    })
+    .await;
+    room_for_a_stop().await;
+    let scheduler = &f.state.scheduler;
+    assert!(
+        scheduler.may_stand_aside(SOURCE).await,
+        "in flight, its leave kept"
+    );
+    assert!(!scheduler.run_awaited(SOURCE).await, "nobody waits for it");
+    assert!(
+        !scheduler
+            .stand_aside(SOURCE, knobas_sync::run_log::LandedWrite::Direct)
+            .await,
+        "a run without the lock is in nobody's way"
+    );
+
+    f.remote.read_door.add_permits(1);
+    tokio::time::timeout(PATIENCE, save)
+        .await
+        .expect("answered")
+        .unwrap();
+    f.open_the_door();
+    until("the run ends ok", || async {
+        ok_runs(&f.state.pool).await > ok_before
+    })
+    .await;
+    assert_eq!(stood_aside(&f.state.pool, SOURCE).await, 0);
+    f.state.scheduler.shutdown().await;
+}
+
+/// **Another source's lock is another source's business** (#3075): both
+/// sources have a run holding its lock and a session waits behind the other
+/// one's. The write to this source, not waiting yet, stops neither; once it
+/// waits, it stops its own source's run alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_for_another_sources_lock_stops_no_run() {
+    let f = Arc::new(fixture("aside_other_source").await);
+    mirrored(&f).await;
+    f.state
+        .secrets
+        .put(
+            &knobas_secrets::KeychainAccount::source(OTHER),
+            &Secret::just(AuthMethod::Pat, "a-token"),
+        )
+        .expect("the credential is stored");
+    sqlx::query(
+        "insert into knobas.source_config
+         select (jsonb_populate_record(c, jsonb_build_object('id', $2::text))).*
+           from knobas.source_config c where c.id = $1",
+    )
+    .bind(SOURCE)
+    .bind(OTHER)
+    .execute(&f.state.pool)
+    .await
+    .expect("the other source, holding a position");
+    not_due(&f.state.pool, OTHER).await;
+    let entered = f.remote.syncs_entered.load(Ordering::SeqCst);
+    f.state
+        .scheduler
+        .trigger(OTHER, knobas_sync::SyncTrigger::Schedule, None)
+        .await
+        .expect("a run starts");
+    f.a_run_entered(entered).await;
+    let connections = &f.state.scheduler.deps().connections;
+    let mut waiter = connections.open().await.expect("a connection");
+    let waiting = tokio::spawn(async move {
+        sqlx::query("select pg_advisory_xact_lock(hashtext($1::text))")
+            .bind(OTHER)
+            .execute(&mut waiter)
+            .await
+    });
+    until("a session waits behind the other source's run", || {
+        lock_awaited(&f.state.pool)
+    })
+    .await;
+    f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
+        .await;
+    let save = a_held_save(&f).await;
+    room_for_a_stop().await;
+    assert_eq!(
+        stood_aside(&f.state.pool, SOURCE).await,
+        0,
+        "the write does not wait yet"
+    );
+
+    f.let_the_read_back_on();
+    tokio::time::timeout(PATIENCE, save)
+        .await
+        .expect("answered with the door still shut")
+        .unwrap();
+    until("this source's run stood aside", || async {
+        stood_aside(&f.state.pool, SOURCE).await == 1
+    })
+    .await;
+    assert!(
+        f.state.scheduler.may_stand_aside(OTHER).await,
+        "the other source's run goes on"
+    );
+    f.open_the_door();
+    until("the other source's run ends", || async {
+        // The fixture's own finished run, and this one.
+        finished_runs(&f.state.pool, OTHER).await == 2
+    })
+    .await;
+    assert_eq!(stood_aside(&f.state.pool, OTHER).await, 0);
+    waiting.await.unwrap().expect("the lock, in its turn");
+    f.state.scheduler.shutdown().await;
+}
+
+/// The write looks for 3 s from when its work began: a run that begins after
+/// that is waited for, as it was before #3075.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_begins_past_the_writes_patience_is_not_stopped() {
+    let f = Arc::new(fixture("aside_past_patience").await);
+    mirrored(&f).await;
+    let save = a_held_save(&f).await;
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+    f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
+        .await;
+    not_stopped_for(&f, save).await;
+}
+
+/// Let the held read-back on behind the run holding the lock, and see that
+/// run through to its end: it did not stand aside, and `save` waited for it.
+async fn not_stopped_for(
+    f: &Fixture,
+    save: tokio::task::JoinHandle<knobas_app::sources::crud::DirectReply>,
+) {
+    f.let_the_read_back_on();
+    until("the read-back waits behind the run", || {
+        lock_awaited(&f.state.pool)
+    })
+    .await;
+    room_for_a_stop().await;
+    assert!(!save.is_finished(), "the save waits for the run");
+    let ok_before = ok_runs(&f.state.pool).await;
+    f.open_the_door();
+    tokio::time::timeout(PATIENCE, save)
+        .await
+        .expect("answered")
+        .unwrap();
+    until("the run ends ok", || async {
+        ok_runs(&f.state.pool).await > ok_before
+    })
+    .await;
+    assert_eq!(stood_aside(&f.state.pool, SOURCE).await, 0);
+    f.state.scheduler.shutdown().await;
+}
+
+/// A run a person pressed is theirs though it began after the write's work
+/// did.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_a_person_pressed_after_the_write_began_is_not_stopped() {
+    let f = Arc::new(fixture("aside_pressed_later").await);
+    mirrored(&f).await;
+    let save = a_held_save(&f).await;
+    f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Manual)
+        .await;
+    not_stopped_for(&f, save).await;
+}
+
+/// And so is a scheduled one they joined.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_a_person_joined_after_the_write_began_is_not_stopped() {
+    let f = Arc::new(fixture("aside_joined_later").await);
+    mirrored(&f).await;
+    let save = a_held_save(&f).await;
+    f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
+        .await;
+    let before = runs(&f.state.pool).await.len();
+    f.state
+        .scheduler
+        .trigger(SOURCE, knobas_sync::SyncTrigger::Manual, None)
+        .await
+        .expect("joined");
+    assert_eq!(runs(&f.state.pool).await.len(), before, "no run of its own");
+    not_stopped_for(&f, save).await;
+}
+
+/// **The look asks the database nothing while no run may stand aside**
+/// (#3075). Read off what every other session of the database last ran: with
+/// the read-back held and no run in flight nothing else runs, so one ask of
+/// `pg_locks` would stay to be seen. With a run in flight it is seen.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_look_for_a_run_costs_no_query_while_none_is_in_flight() {
+    let f = Arc::new(fixture("aside_costs_nothing").await);
+    mirrored(&f).await;
+    let connections = &f.state.scheduler.deps().connections;
+    let mut watcher = connections.open().await.expect("a connection");
+    let mut asked = async || -> bool {
+        sqlx::query_scalar(
+            "select exists (select 1 from pg_stat_activity
+                             where datname = current_database() and pid <> pg_backend_pid()
+                               and query like '%pg_locks%')",
+        )
+        .fetch_one(&mut watcher)
+        .await
+        .unwrap()
+    };
+    let save = a_held_save(&f).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!asked().await, "asked with no run in flight");
+
+    f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
+        .await;
+    tokio::time::timeout(PATIENCE, async {
+        while !asked().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("asked once a run is in flight");
+    f.open_the_door();
+    f.let_the_read_back_on();
+    save.await.unwrap();
+    f.state.scheduler.shutdown().await;
+}
+
+/// A run that may not stand aside for its source's sake (here: no position is
+/// stored, so it owes a full sync) loses its leave as the write's wait is
+/// first refused, so the look asks the database nothing more about it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_refused_for_its_sources_sake_loses_its_leave() {
+    let f = Arc::new(fixture("aside_no_position").await);
+    mirrored(&f).await;
+    sqlx::query("update knobas.source_config set cursor = null where id = $1")
+        .bind(SOURCE)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    f.a_run_takes_the_lock(knobas_sync::SyncTrigger::Schedule)
+        .await;
+    let save = a_held_save(&f).await;
+    assert!(f.state.scheduler.may_stand_aside(SOURCE).await);
+    f.let_the_read_back_on();
+    until("the run lost its leave", || async {
+        !f.state.scheduler.may_stand_aside(SOURCE).await
+    })
+    .await;
+    not_stopped_for(&f, save).await;
+}
+
+/// Whether anyone waits for an advisory lock of this database.
+pub(crate) async fn lock_awaited(pool: &sqlx::PgPool) -> bool {
+    sqlx::query_scalar(
+        "select exists (select 1 from pg_locks l join pg_database d on d.oid = l.database
+                         where l.locktype = 'advisory' and not l.granted
+                           and d.datname = current_database())",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 /// A refresh that fails is only a failed read: the write stays `sent`, the

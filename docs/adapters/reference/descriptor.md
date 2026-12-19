@@ -134,6 +134,7 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `roles` | array of `RoleClaim` | no | `[]` |
 | `source_actions` | array of string | no | `[]` |
 | `direct_actions` | array of `DirectDecl` | no | `[]`; read since 1.15.0, from a component that exports `direct-action` |
+| `compares_read` | array of string | no | `[]`; read since 1.21.0 |
 | `clone_from` | array of `CloneFrom` | no | `[]` |
 | `url_forms` | array of `UrlForm` | no | `[]` |
 | `code_pages` | `CodePages` object | no | absent |
@@ -451,6 +452,26 @@ knobas enforces it, since your adapter has no view of the mirror: after each run
 
 `expiry::check` holds it at install (the *expiry* rule) and in the battery, clause 30: a declared kind, a finished path, at least one resting state, each a value of the kind's own state map and none twice, and a group, where declared, with a label of at most 32 characters and a path. The first sync checks the paths on real records, as for a role's: a finished instant no resting record resolves, or a group no record resolves, turns expiry off for the kind and the source's health line names the path; the battery refuses the same on its corpus. A component built against 1.8.0 or earlier has `expiry` dropped.
 
+#### A kind whose items leave with their parent
+
+Read since 1.21.0 (#2855, [ADR-0068](../../adr/0068-a-kind-may-declare-that-its-items-expire.md#an-item-may-leave-with-its-parent)). Items with no life of their own, such as the messages kept of a process, leave the mirror when their parent does. The kind's `KindPaths` says `leaves_with_parent` beside its `parent`:
+
+```json
+{"kind": "slip",
+ "parent": [{"kind": "transfer", "at": ["transfer"], "names": [["key"]], "key": [["key"]]}],
+ "leaves_with_parent": true}
+```
+
+After each run of the source, knobas expires every live item of the kind whose parent has expired or is tombstoned, in that run or an earlier one. The parent is the item whose key stands at the first `key` path that reads. The item leaves as an expired one does (above), whatever its own state, and the kind needs no `expiry`. A kind that declares both leaves at whichever comes first.
+
+- An item the reader linked or put in a job stays. A linked parent does not expire, so its items stay with it.
+- An item whose parent key names nothing in the mirror stays, unless the same run handed that parent and knobas refused it on arrival, past its keep time (#3082). Then an item handed with the parent or after it is not written, and one the mirror already holds expires at the run's end.
+- Hand an item in a run that also hands its parent, the parent first. knobas remembers a refused parent for that run alone, so an item handed in a later run without it stays where the mirror never held the parent.
+- A parent that is live again brings nothing back. An item under it is live again when you hand it again.
+- An item you hand under a parent that left in an earlier run is written and leaves again in the same run. Hand each such item once, or with its parent, so that no run does that for nothing.
+
+`expiry::check_leaves_with_parent` holds it at install (the *leaves with parent* rule) and in the battery, clause 56: a declared kind, with a `parent` that has an `at` and a `key`. A component built against 1.20.0 or earlier has `leaves_with_parent` dropped.
+
 #### Where a kind's items open
 
 Read since 1.9.0 (spec #2719, #2740). An item has one place. A kind whose items your page draws may say that they open there, at an address built from the item's key, rather than on their detail. Its `KindPaths` carries `opens_at`:
@@ -485,6 +506,24 @@ knobas counts the kind's live items in each tone from the mirror, per source, an
 Only `warn` and `err` are drawn on the nav: another tone of the map (`info`, `ok`, `muted`) passes the checks and is never shown.
 
 `contract::check_nav_counts` holds it at install (the *nav counts* rule) and in the battery, clause 32: a declared kind, each tone one its own state map draws, none twice. A component built against 1.8.0 or earlier has `nav_counts` dropped.
+
+#### Items that can be read
+
+Read since 1.21.0 (#3020, [ADR-0073](../../adr/0073-an-adapter-s-item-is-unread-until-opened-or-marked.md)). A kind whose failed items the reader works through may say in which tones of its state chip an item **can be read**. Its `KindPaths` carries `unread`, a list of tones its own `state` map draws:
+
+```json
+{"kind": "transfer",
+ "state": [{"at": ["state"], "values": [{"value": "waiting", "tone": "warn"},
+                                       {"value": "failed", "tone": "err"}]}],
+ "nav_counts": ["warn", "err"],
+ "unread": ["err"]}
+```
+
+An item whose chip draws such a tone, the reader's own colour for the word included, is unread until the reader opens it or marks it. The mark is knobas' own: your adapter is neither asked nor told, and nothing reaches your server. An item is unread again when the mirror takes it with another state word, or with another finished instant where the kind declares `expiry.finished`, so a process restarted that fails again is new. Declare `expiry.finished` where you can: without it, a restart that fails again between two syncs is missed.
+
+The nav's count of such a tone counts the unread items. The tones you leave out count as before. A count of your rail follows the marks where it says so ([pages.md](../pages.md#a-count-the-reader-can-clear)).
+
+`contract::check_unread` holds it at install (the *unread* rule) and in the battery, clause 58: a declared kind, each tone one its own state map draws, none twice. A component built against 1.20.0 or earlier has `unread` dropped.
 
 ### Mentions
 
@@ -619,6 +658,18 @@ Source: `SourceDescriptor::source_actions`, `SOURCE_ACTION` and `SOURCE_ACTION_I
 The source actions that may be sent **directly**, at once and never queued, through `direct-action` (1.15.0): each `{"id": "test_lane_settings", "check": true}`, where `check` (left out when `false`) says it changes nothing at the source, as a form's *Test*. Each id is one of `source_actions`, named once: install refuses a list that breaks either (the **direct actions** rule). knobas calls `direct-action` only for an id listed here and refuses any other by name without a call. The battery, clause 47, holds these rules and sends `direct-action` every source action not listed, expecting `Protocol` with no status. A form's `test` must be listed as a check, and on a form with a `secret` field its `save` must be listed without `check`, `{"id": "save_lane_settings"}` (clause 46). A component that does not export `direct-action`, any built against 1.14.0 or earlier, has the list dropped. From 1.16.0 an entry may say `"only": true` (left out when `false`), **direct only**: the action is never queued, so a form whose `save` it is always sends it directly, whatever changed, the write queue refuses it, and no row, toolbar or block action may offer it; a direct-only action is no `check`, which install refuses too (the **direct actions** rule, clause 49). A component built against 1.15.0 or earlier has `only` dropped. See [interface.md](interface.md#interface-direct-actions-exported-optional-since-1150).
 
 Source: `SourceDescriptor::direct_actions`, `SourceDescriptor::declares_direct` and `SourceDescriptor::direct_only` in `crates/knobas-source/src/lib.rs`; `DirectDecl`, `check` and `check_only` in `crates/knobas-source/src/direct.rs`; `check_direct_actions` in `crates/knobas-source/src/contract.rs`.
+
+### `compares_read`
+
+Read since 1.21.0 (#2966). The source actions whose *Save* you compare with the values it was read as, `["save_lane_settings"]`. Listing one is a promise: your `write` refuses a form's *Save* of it with `Moved` where your server holds a changed field as neither the value under `"knobas:read"` nor the one to store, and it checks every field the save carries. `WriteOp::moved_since_read` does that ([pages.md](../pages.md#save-queued)).
+
+In return the write queue stops holding such a save on a change to the mirrored record. It holds it only where the item left the mirror, and your answer is the hold. So a save goes through although somebody changed another field of the entry, and *Send mine anyway* isn't held a second time once the mirror has caught up with the change the reader already agreed to overwrite. That covers only a save that carries `"knobas:read"` with a value for every field it sets; any other write of the action holds on the whole record, as every source action you don't list does.
+
+**Don't list an action you don't compare.** knobas can't tell, and a change nobody was shown would be overwritten. `knobas_source::contract::refuses_a_moved_save(&source, save)` shows that you do, against a test instance ([testing.md](../testing.md#writes)).
+
+Each id is one of `source_actions`, named once: install refuses a list that breaks either (the **compares read** rule), and the battery, clause 59, fails it. A component built against 1.20.0 or earlier has the list dropped.
+
+Source: `SourceDescriptor::compares_read` and `WriteOp::projection` in `crates/knobas-source/src/lib.rs`; `check_compares_read` and `refuses_a_moved_save` in `crates/knobas-source/src/contract.rs`.
 
 ### `clone_from`
 

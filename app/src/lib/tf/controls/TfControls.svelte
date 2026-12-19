@@ -14,11 +14,11 @@
   import TfCloneSign from "../repo/TfCloneSign.svelte";
   import { createApps } from "../openin/apps.svelte";
   import { filterKeys } from "../filter-keys";
-  import type { CheckoutView } from "../../ipc/entity";
+  import type { CheckoutView, ViewBlock } from "../../ipc/entity";
   import TfLive from "../adapter-page/TfLive.svelte";
   import { PageWatch } from "../adapter-page/watch.svelte";
   import TfForm from "../blocks/TfForm.svelte";
-  import type { BlockHost } from "../blocks/TfBlocks.svelte";
+  import TfBlocks, { type BlockHost } from "../blocks/TfBlocks.svelte";
   import type { FormBlock } from "../blocks/form";
 
   let layout = $state<"board" | "list">("board");
@@ -63,6 +63,62 @@
     save: { id: "save_specimen" },
   };
   const specimenHost: BlockHost = { hrefOf: () => "#/controls", hrefOfPath: () => null, place: null, viewState: null, act: () => {}, openRow: null, leftRow: () => null };
+  /** Whether the picker's pill in the panel is pressed: it answers, and filters nothing. */
+  let sameOnly = $state(false);
+  const panelHost: BlockHost = {
+    ...specimenHost,
+    hrefOfPath: () => "#/controls",
+    viewState: { values: () => (sameOnly ? ["same"] : []), href: () => "#/controls", hrefAt: () => "#/controls", enter: () => {}, go: (_, values) => (sameOnly = values.length > 0) },
+  };
+  const specimenLanes: ViewBlock = {
+    type: "table",
+    columns: [
+      { label: "Process", kind: "text", width: null },
+      { label: "Took", kind: "length", width: { type: "pixels", px: 72 } },
+    ],
+    rows: [
+      { key: "one", path: null, cells: [{ type: "text", text: "Create order" }, { type: "length", ms: 842 }] },
+      { key: "two", path: null, cells: [{ type: "text", text: "Book the container" }, { type: "length", ms: 12_400 }] },
+    ],
+    empty: "None.",
+    no_match: null,
+  };
+  /** An adapter page's panel around an item's ways in, with a quiet line, a link and a foot (#2972). */
+  const specimenWays: ViewBlock = {
+    type: "panel",
+    heading: "An item's panel, its heading in its box",
+    sub: "a quiet line beside it",
+    link: { label: "its link", path: "" },
+    foot: "A quiet foot on the header's tint.",
+    block: {
+      type: "links",
+      links: [
+        { label: "Step through it", path: "" },
+        { label: "Where it ended", path: "" },
+        { label: "What it changed", path: "" },
+      ],
+    },
+  };
+  /**
+   * Two adapter page panels side by side (#3014), one 380 px wide: its quiet line is too long to stand beside the
+   * heading and wraps under it, and its block is a stack, a picker over its table.
+   */
+  const specimenPanels: ViewBlock = {
+    type: "columns",
+    columns: [
+      { width: { type: "fraction", fr: 1 }, block: { type: "panel", heading: "A panel on an adapter's page", sub: "a quiet line that fits beside it", link: { label: "its link", path: "" }, block: specimenLanes } },
+      {
+        width: { type: "pixels", px: 380 },
+        block: {
+          type: "panel",
+          heading: "A panel that holds a stack",
+          sub: "a quiet line too long to stand beside the heading goes under it",
+          link: { label: "its link", path: "" },
+          block: { type: "stack", blocks: [{ type: "filters", pills: [{ label: "This lane", key: "scope", value: "same", count: 2, tone: null }], search: null, range: null, note: null }, specimenLanes] },
+        },
+      },
+    ],
+  };
 </script>
 
 <div class="tf-full">
@@ -215,22 +271,18 @@
       </div>
     </section>
 
-    <!-- An adapter page's panel block (#2972): the one panel whose heading stands in its box, here around an item's ways in. -->
-    <section class="tf-bpanel" aria-labelledby="tf-ctl-bpanel">
-      <header>
-        <h3 id="tf-ctl-bpanel">An item's panel, its heading in its box</h3>
-        <span class="tf-bpanel-sub">a quiet line beside it</span>
-        <a class="tf-bpanel-link" href="#/controls">its link</a>
-      </header>
-      <div class="tf-bpanel-box">
-        <nav class="tf-blinks" aria-label="Ways in">
-          <a class="tf-btn tf-primary" href="#/controls">Step through it</a>
-          <a class="tf-btn" href="#/controls">Where it ended</a>
-          <a class="tf-btn" href="#/controls">What it changed</a>
-        </nav>
+    <!-- An adapter page's panel block (#2972), the one panel whose heading stands in its box: around an item's ways in,
+         then one whose quiet line fits and a narrow one with a long line around a stack (#3014). -->
+    <TfBlocks blocks={[specimenWays, specimenPanels]} host={panelHost} />
+
+    <!-- A timeline's bar (#2794): a press at the end of its quiet line, drawn as the links before it (#2903). -->
+    <div class="tf-tl-bar">
+      <div class="tf-seg" role="group" aria-label="Show">
+        <button type="button" aria-pressed="true">Everything</button>
+        <button type="button" aria-pressed="false">Problems</button>
       </div>
-      <p class="tf-bpanel-foot">A quiet foot on the header's tint.</p>
-    </section>
+      <span class="tf-tl-count">Showing entries 27 to 526 of 527. <a href="#/controls">Read the 500 before</a> · <button type="button">Go to the last entry</button></span>
+    </div>
 
     <section class="tf-panel tf-headed" aria-labelledby="tf-ctl-panel">
       <header><h3 id="tf-ctl-panel">A panel's heading, above its box</h3></header>
@@ -342,8 +394,13 @@
 
     <section aria-labelledby="tf-ctl-wait">
       <h2 id="tf-ctl-wait" class="tf-pane-h">A long wait's bar</h2>
-      <TfProgress done={62_000} total={148_000} label="Reading the items again" />
-      <TfProgress label="Reading the files" reading="No total yet: the track walks" />
+      <TfProgress done={62_000} total={148_000} label="Reading the items again" long />
+      <TfProgress label="Reading the files" reading="No total yet: the track walks" long />
+      <TfProgress label="Waiting" reading="Drawn once its wait had run 400 ms, as any wait not known to be long" />
+      <h2 class="tf-pane-h">In a row, the track alone</h2>
+      <TfProgress done={120} total={300} label="Syncing a source" row long />
+      <h2 class="tf-pane-h">With an arrowhead, somewhere to go</h2>
+      <TfProgress done={41} total={89} label="Downloading an update" row arrow long />
     </section>
 
     <TfForm block={specimenForm} host={specimenHost} />

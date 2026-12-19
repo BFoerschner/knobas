@@ -25,17 +25,31 @@ pub const HOLD_SECS: u64 = knobas_source::passwords::HOLD_SECS;
 
 /// Put what a source answered a write with into the mirror at once, on a run
 /// connection of its own, so the page reads the change without waiting for
-/// the next sync. The connection is closed whatever the write did.
+/// the next sync, nor for a run in flight that may stand aside
+/// (`sources::stand_aside`, #2908). The connection is closed whatever the
+/// write did.
 ///
 /// # Errors
 /// The connection's, or the mirror write's, in words.
 pub async fn mirror_written(
-    connections: &dyn knobas_sync::scheduler::RunConnections,
+    scheduler: &knobas_sync::scheduler::Scheduler,
     source: &dyn knobas_source::Source,
     item: knobas_source::SyncItem,
 ) -> Result<(), String> {
-    let mut conn = connections.open().await.map_err(|e| e.to_string())?;
-    let wrote = knobas_sync::refresh::write_direct(&mut conn, source, item).await;
+    let source_id = item.entity.namespace.clone();
+    let mut conn = scheduler
+        .deps()
+        .connections
+        .open()
+        .await
+        .map_err(|e| e.to_string())?;
+    let wrote = crate::sources::stand_aside::ahead_of_a_run(
+        scheduler,
+        &source_id,
+        knobas_sync::run_log::LandedWrite::Direct,
+        knobas_sync::refresh::write_direct(&mut conn, source, item),
+    )
+    .await;
     let _ = sqlx::Connection::close(conn).await;
     wrote.map_err(|e| e.to_string())
 }

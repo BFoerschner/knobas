@@ -576,6 +576,10 @@ shell:
 # within its count passes, and a stale entry fails. And the Orchestra open
 # budget's pieces (#3048), node's own runner, about a second: the stand-in that
 # holds every read, the sample multiplied, the owed lines' check, the IPC lanes.
+# And the released interface minor's guard (#2968): a new version gate on the
+# released minor fails by name, the next minor passes, a released gate never moves.
+# And the patched crates' guard (#3122), on small repositories and on this one: a
+# `[patch.crates-io]` folder that `Cargo.lock` doesn't build fails.
 witness-unit:
     testenv/desktop-witness-test.sh
     scripts/bash-guard-test.sh
@@ -592,7 +596,9 @@ witness-unit:
     scripts/docs-check-test.sh
     scripts/update-artifacts-test.sh
     scripts/licence-guard-test.sh
+    scripts/patches-used-test.sh
     scripts/test-clock-test.sh
+    scripts/interface-gates-test.sh
     testenv/live-test.sh
     testenv/gitea-token-test.sh
     testenv/seed-env-test.sh
@@ -697,6 +703,14 @@ conflict-markers:
 test-clock:
     python3 -I scripts/test-clock.py
 
+# A released minor of `knobas:adapter` takes no further addition (#2968): a
+# the host's version gates against the newest release this branch carries, as
+# `scripts/interface-gates.py` says. Light CI runs it on every push; this is
+# the same check on the committed HEAD before one. In no local gate, since a
+# checkout may lack the newest tag: `git fetch --tags` first.
+interface-gates:
+    python3 -I scripts/interface-gates.py "$(scripts/release-base.sh)" HEAD
+
 # The integration-test layout guard of ADR-0017 (issue #573): a top-level
 # `crates/<crate>/tests/*.rs` must be on `test-layout-exceptions.txt`, with its
 # reason, and every entry there must name a file that exists. Everything else is
@@ -740,7 +754,7 @@ xwiki-adapter:
 #
 # Once against each frozen older world, kept beside the current one under its
 # feature's name (`knobas_wasm_fixture_v1_0.wasm`, #1205; `_v1_3`, #2101;
-# `_v1_5`, ADR-0054; `_v1_6`, ADR-0050; `_v1_7`, #2648; `_v1_8`, #2721; `_v1_9`, #2778; `_v1_10`, #2787; `_v1_11`, #2825; `_v1_12`, #2839; `_v1_13`, #2858; `_v1_14`, #2871; `_v1_15`, #2937; `_v1_16`, #2935; `_v1_17`, #3019; `_v1_18`, #3039; `_v1_19`, #3050), then the current one, with its
+# `_v1_5`, ADR-0054; `_v1_6`, ADR-0050; `_v1_7`, #2648; `_v1_8`, #2721; `_v1_9`, #2778; `_v1_10`, #2787; `_v1_11`, #2825; `_v1_12`, #2839; `_v1_13`, #2858; `_v1_14`, #2871; `_v1_15`, #2937; `_v1_16`, #2935; `_v1_17`, #3019; `_v1_18`, #3039; `_v1_19`, #3050; `_v1_20`, #2855), then the current one, with its
 # dep-info. What `build_fixture` in `knobas-wasm-host` does when a test finds
 # the fixture missing or stale, in the same order (its `FIXTURE_VARIANTS`) and
 # in the same target folder of its own, `target/wasm-fixture`, so the two share
@@ -754,7 +768,7 @@ wasm-fixture:
     built=$own/wasm32-wasip2/release/knobas_wasm_fixture
     out=target/wasm32-wasip2/release
     mkdir -p "$out"
-    for feature in v1_0 v1_3 v1_5 v1_6 v1_7 v1_8 v1_9 v1_10 v1_11 v1_12 v1_13 v1_14 v1_15 v1_16 v1_17 v1_18 v1_19 ""; do
+    for feature in v1_0 v1_3 v1_5 v1_6 v1_7 v1_8 v1_9 v1_10 v1_11 v1_12 v1_13 v1_14 v1_15 v1_16 v1_17 v1_18 v1_19 v1_20 ""; do
         env -u RUSTUP_TOOLCHAIN CARGO_TARGET_DIR="$own" cargo build -p knobas-wasm-fixture \
             --target wasm32-wasip2 --release --quiet ${feature:+--features "$feature"}
         cp "$built.wasm" "$out/knobas_wasm_fixture${feature:+_$feature}.wasm"
@@ -1157,8 +1171,8 @@ test:
 
 # The launcher's perf gate (#556). Beside `just check`, never inside it.
 #
-# WHAT IT RUNS. The five `#[ignore]`d tests in
-# `crates/knobas-search/tests/perf.rs` and the sixth of the same class in
+# WHAT IT RUNS. The `#[ignore]`d tests in
+# `crates/knobas-search/tests/perf.rs` and the one of the same class in
 # `tests/coverage.rs` (`the_author_probe_stays_inside_the_launchers_budget`,
 # which that file marks *"`#[ignore]`d for the same reason `tests/perf.rs`
 # is"*). One `cargo test` over both targets, which cargo runs one after the
@@ -1167,11 +1181,11 @@ test:
 # cargo line, and `just check` cannot run it: binaries there run without
 # `--ignored`.
 #
-# WHY NOT IN `check`. Every assertion in `perf.rs` is wall-clock against a
-# fixed budget, `just check` runs beside other gates and agents' builds,
-# and `browse, no text` was measured at 27 ms and at 429 ms on the same tree
-# within an hour on 2026-09-08. In the gate it would be a check that measures
-# the machine instead of the thing.
+# WHY NOT IN `check`. The budgets in `perf.rs` are wall-clock, `just check`
+# runs beside other gates and agents' builds, and `browse, no text` was
+# measured at 27 ms and at 429 ms on the same tree within an hour on
+# 2026-09-08. In the gate it would be a check that measures the machine
+# instead of the thing.
 #
 # IT PRINTS AND IT DOES NOT JUDGE. A recipe that refused above a load
 # threshold would go red on a correct tree whenever a browser was open -- a
@@ -1202,9 +1216,9 @@ search-perf:
     #!/usr/bin/env bash
     set -euo pipefail
     # How many tests the three targets are pinned to run under `--ignored`:
-    # six in `tests/perf.rs`, one in `tests/coverage.rs` and one in
+    # twelve in `tests/perf.rs`, one in `tests/coverage.rs` and one in
     # `tests/orchestra_perf.rs`. Moving it is the price of adding a benchmark.
-    expected=8
+    expected=14
     log=
     # shellcheck source=scripts/gate-slot.sh disable=SC1091
     . ./scripts/gate-slot.sh

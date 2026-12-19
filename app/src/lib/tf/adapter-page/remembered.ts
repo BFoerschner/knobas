@@ -9,6 +9,7 @@
  * window, so a page mounted again, or another page's reads, find what an earlier one read.
  */
 import type { PageAddress, SourceView } from "../../ipc/entity";
+import { NEW_KEY } from "./unread";
 
 /** How many addresses are kept: the 33rd pushes out the one least recently shown. */
 export const REMEMBERED_MOST = 32;
@@ -53,8 +54,12 @@ export function remembers(at: string): boolean {
   return remembered.has(at);
 }
 
-/** Keep `one` for `at`, as the one most recently shown, pushing out the least recently shown past the bound. */
+/**
+ * Keep `one` for `at`, as the one most recently shown, pushing out the least recently shown past the bound. A list narrowed
+ * to its unread items (#3020) is not kept: each mark and each sync changes it, and the mirror draws it at once.
+ */
 export function remember(at: string, one: Remembered): void {
+  if (at.includes(JSON.stringify(NEW_KEY))) return;
   remembered.delete(at);
   remembered.set(at, one);
   for (const oldest of remembered.keys()) {

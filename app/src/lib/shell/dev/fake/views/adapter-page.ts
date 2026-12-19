@@ -48,7 +48,7 @@
  * values and each changed message as a new version (`messages.ts`' `fakeRewrite`). A transfer that isn't waiting
  * answers the form's address with a note.
  */
-import type { CallRow, Chip, DirectAction, EarlierLink, EntryChange, FormField, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { CallRow, Chip, DirectAction, EarlierLink, EntryChange, FormField, ItemMarks, ItemMarkScope, ItemsStand, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, UnreadCount, ValueColumn, ViewAction, ViewBlock, ViewValue } from "../../../../ipc/entity";
 import type { DirectReply, Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
@@ -241,6 +241,20 @@ onFakeReset(() => {
  */
 export function walkOn(steps: number): void {
   walked += steps;
+}
+
+/** Whether a waiting transfer's row carries four actions (`?fake-page-actions`, #3015). */
+let fourActions = false;
+onFakeReset(() => {
+  fourActions = false;
+});
+
+/**
+ * A waiting transfer's row carries *Skip the step…*, *Recover*, *Abort…* and *Delete…* (`?fake-page-actions`, #3015), as
+ * the Orchestra adapter's list sends a process that waits for recovery: the fixture's own rows carry one action at most.
+ */
+export function carryFourActions(on: boolean): void {
+  fourActions = on;
 }
 
 /** How many new transfers join the top of the yard's table at each read (`?fake-page-joins=<n>`, #2773), and so far. */
@@ -516,9 +530,16 @@ export function fakeYardAction(payload: unknown): YardAnswer | null {
   return { apply: () => HOLDS.set(key, to) };
 }
 
+/** The four actions of `one`, a waiting transfer, on its row ({@link carryFourActions}): its toolbar's, *Skip the step…* first. */
+function waitingActions(one: Transfer): ViewAction[] {
+  const taken = toolbar({ ...one, row: { ...one.row, actions: [] } }, true);
+  return [...taken.filter(({ values }) => values["id"] === "skip_step"), ...taken.filter(({ values }) => values["id"] !== "skip_step")];
+}
+
 /** The yard's transfers at `now`, newest first. */
 function transfers(now: number, sourceId: string): Transfer[] {
-  return logged(now, sourceId).slice(0, yardHeld);
+  const held = logged(now, sourceId).slice(0, yardHeld);
+  return fourActions ? held.map((one) => (one.state === "waiting" ? { ...one, row: { ...one.row, actions: waitingActions(one) } } : one)) : held;
 }
 
 /**
@@ -1183,7 +1204,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
           log: serverLog(trace, `transfer/${key}`),
           others: yard
             .filter((one) => one.lane === found.lane && one.row.key !== key)
-            .map((one) => ({ key: one.row.key, flow: flowOf(one), state: one.state, tone: TONE[one.state], started: one.started })),
+            .map((one) => ({ key: one.row.key, flow: flowOf(one), state: one.state, tone: TONE[one.state], started: one.started, step: one.steps[one.step - 1] ?? "" })),
         });
   };
   return page([
@@ -1308,14 +1329,16 @@ function belowOf(one: Transfer, held: ReadonlyMap<string, Transfer>): CallRow["b
 
 /** The row of `one`: its lane and flow as the chip, leading to its address; its state; when it started and how long it took. */
 function callRow(one: Transfer, held: ReadonlyMap<string, Transfer>): CallRow {
-  const took = one.row.cells.find((cell) => cell?.type === "duration");
+  const cell = one.row.cells.find((cell) => cell?.type === "duration");
+  // To the millisecond, as the fixture's 1.21.0 build says it (#3014).
+  const took: ViewValue | null = cell?.type === "duration" ? { type: "length", ms: cell.seconds * 1_000, ...(typeof cell.since === "string" ? { since: cell.since } : {}) } : null;
   const below = belowOf(one, held);
   return {
     key: one.row.key,
     chip: { context: LANES.find((lane) => lane.toLowerCase().startsWith(one.lane))!, name: one.about.flow, count: null, path: `transfer/${one.row.key}` },
     state: { word: one.state, tone: TONE[one.state] },
     ...(below !== undefined ? { below } : {}),
-    quiet: [{ type: "instant", at: spelled(one.started) }, ...(took === undefined || took === null ? [] : [took])],
+    quiet: [{ type: "instant", at: spelled(one.started) }, ...(took === null ? [] : [took])],
   };
 }
 
@@ -1369,7 +1392,8 @@ function boxesOf(one: Transfer, now: number): CallRow[] {
       key: `${one.row.key}${BOX}${n + 1}`,
       chip: { context: "Reefer lane", name: "Weigh box", count: null, path: null },
       state: done ? { word: "done", tone: "ok" } : { word: "waiting", tone: "muted" },
-      quiet: [{ type: "mono", text: `box ${n + 1}` }],
+      // How long its weighing took, under a second for the first ones (#3014), as the fixture's 1.21.0 build.
+      quiet: [{ type: "mono", text: `box ${n + 1}` }, ...(done ? [{ type: "length" as const, ms: 412 + 43 * (n + 1) }] : [])],
     };
   });
 }
@@ -1606,8 +1630,16 @@ export function fakePageRows(source: SourceSummary | undefined, sourceId: string
   return keys.flatMap((key) => held.get(key) ?? []);
 }
 
+/** `view` saying its times in the `zone` of `source`'s config (#3002), as the fixture's `zoned`: a read and a draw alike. */
+function zoned(source: SourceSummary | undefined, view: SourceView | null): SourceView | null {
+  const zone = ((source?.config ?? {}) as Record<string, unknown>)["zone"];
+  return view === null || typeof zone !== "string" ? view : { ...view, zone };
+}
+
 /** The view of `address` on `source`'s page, as the fixture answers it; `null` for another page. */
-export function fakePageView(source: SourceSummary | undefined, sourceId: string, address: PageAddress): SourceView | null {
+export const fakePageView = (source: SourceSummary | undefined, sourceId: string, address: PageAddress): SourceView | null => zoned(source, readView(source, sourceId, address));
+
+function readView(source: SourceSummary | undefined, sourceId: string, address: PageAddress): SourceView | null {
   if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
   if (source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE) return null;
   const config = (source.config ?? {}) as Record<string, unknown>;
@@ -1660,7 +1692,9 @@ function mirrored(sourceId: string): Transfer[] {
  * record; `null` where the mirror draws nothing: another page, a source with no yard, a transfer the mirror lacks, a
  * place the fixture does not know. Pure: a source that does not answer is drawn all the same.
  */
-export function fakePageDraw(source: SourceSummary | undefined, address: PageAddress): SourceView | null {
+export const fakePageDraw = (source: SourceSummary | undefined, address: PageAddress): SourceView | null => zoned(source, drawnView(source, address));
+
+function drawnView(source: SourceSummary | undefined, address: PageAddress): SourceView | null {
   if (source === undefined || source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE) return null;
   const config = (source.config ?? {}) as Record<string, unknown>;
   if (config["lanes"] !== true) return null;
@@ -1717,6 +1751,8 @@ function yardRail(sourceId: string, all: Transfer[]): PageRail {
         title: `${count} ${state} ${noun} in ${lane === null ? "the yard" : lane[1]}`,
         path: "",
         state: lane === null ? { state: [state] } : { scope: [lane[0]], state: [state] },
+        // The failed ones are the reader's to read (#3020).
+        ...(state === "failed" ? { unread: { kind: "transfer", tone: TONE[state] } } : {}),
       };
     });
   const lanes: RailRow[] = LANES.map((name) => {
@@ -1728,6 +1764,76 @@ function yardRail(sourceId: string, all: Transfer[]): PageRail {
   return {
     rows: [{ key: "lanes", label: "Lanes", tone: mark(all), path: "", state: { tab: ["lanes"] }, rows: lanes, folded: false, counts: counts(all, null) }],
     counts: counts(all, null),
+    unread: fakeUnread(sourceId),
+  };
+}
+
+/** The reader's marks on the fake's transfers (#3020), by entity id: the press's instant. */
+const MARKS = new Map<string, string>();
+let presses = 0;
+
+/** Tests only: nothing marked. */
+export function forgetFakeMarks(): void {
+  MARKS.clear();
+  presses = 0;
+}
+
+/** The failed transfers of the fake's mirror of `sourceId`, by entity id with their lane's. */
+function failedOf(sourceId: string): { id: string; lane: string }[] {
+  return mirrored(sourceId)
+    .filter((one) => one.state === "failed")
+    .map((one) => ({ id: `${sourceId}:${one.row.key}`, lane: `${sourceId}:lane-${one.lane}` }));
+}
+
+/** The unread numbers beside the rail, as `page_unread` answers them. */
+export function fakeUnread(sourceId: string): UnreadCount[] {
+  const per = new Map<string, number>();
+  for (const { id, lane } of failedOf(sourceId)) if (!MARKS.has(id)) per.set(lane, (per.get(lane) ?? 0) + 1);
+  return [...per].map(([parent, count]) => ({ kind: "transfer", tone: "err", parent, count }));
+}
+
+/** `mark_items_read` over the fake's failed transfers of `sources`. */
+export function fakeMark(scope: ItemMarkScope, sources: readonly string[]): ItemMarks {
+  const at = new Date(Date.UTC(2026, 11, 1, 12, 0, 0, ++presses)).toISOString();
+  const unread = (scope.type === "page" ? sources : [scope.source_id]).flatMap(failedOf).filter(({ id }) => !MARKS.has(id));
+  const items = unread
+    .filter(({ id, lane }) => (scope.type === "items" ? scope.items.includes(id) : scope.type === "under" ? scope.entities.includes(lane) : true))
+    .map(({ id }) => id);
+  for (const id of items) MARKS.set(id, at);
+  return { items, at };
+}
+
+/** `mark_items_unread`: with `at`, only that press's marks. */
+export function fakeUnmark(items: readonly string[], at: string | undefined): string[] {
+  return items.filter((id) => MARKS.has(id) && (at === undefined || MARKS.get(id) === at) && MARKS.delete(id));
+}
+
+/** `mark_item_opened`: the transfer `address` shows, where it was unread. */
+export function fakeOpened(sourceId: string, address: PageAddress): string | null {
+  const key = /^transfer\/([^/]+)$/.exec(address.path)?.[1];
+  return key === undefined ? null : (fakeMark({ type: "items", source_id: sourceId, items: [`${sourceId}:${key}`] }, []).items[0] ?? null);
+}
+
+/** `items_stand`. */
+export function fakeStand(sourceId: string, items: readonly string[]): ItemsStand {
+  const failed = failedOf(sourceId).filter(({ id }) => items.includes(id));
+  return { unread: failed.filter(({ id }) => !MARKS.has(id)).map(({ id }) => id), read: failed.filter(({ id }) => MARKS.has(id)).map(({ id }) => id) };
+}
+
+/** `view` narrowed to its unread transfers, as `page_view` answers it with the *New* pill on. */
+export function fakeNarrowed<V extends { sections: SourceView["sections"] }>(view: V, sourceId: string): V {
+  const unread = new Set(failedOf(sourceId).filter(({ id }) => !MARKS.has(id)).map(({ id }) => id));
+  return {
+    ...view,
+    sections: view.sections.map((section) => ({
+      ...section,
+      blocks: section.blocks.map((block) => {
+        if (block.type !== "table") return block;
+        // Past the mirror no item has a mark, so nothing older is offered, as the backend answers it.
+        const { older: _older, total: _total, ...rest } = block;
+        return { ...rest, rows: block.rows.filter((row) => row.entity !== undefined && unread.has(row.entity)) };
+      }),
+    })),
   };
 }
 

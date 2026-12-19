@@ -27,10 +27,10 @@ while [ $# -gt 0 ]; do
     --beat) beat=$2; shift 2 ;;
     --attach) attach=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
-    *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
-[ -n "$real" ] || { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ -n "$real" ] || { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 out=${out:-$(mktemp -d "${TMPDIR:-/tmp}/knobas-monitors-budget.XXXXXX")}
 mkdir -p "$out"
 port=${KNOBAS_PERF_PORT:-5364}

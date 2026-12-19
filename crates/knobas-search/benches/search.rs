@@ -82,21 +82,14 @@ fn bench(c: &mut Criterion) {
             });
         });
     }
-    // The other two reads `⌘K` runs on an empty box. They are in the same
-    // group because they share the same budget: a slow board is a slow
+    // The read `⌘K` runs on an empty box. It is in the same group because it
+    // shares the same budget: a slow board is a slow
     // launcher even when every query is fast.
     group.bench_function("launcher_board", |b| {
         b.iter(|| {
             runtime
                 .block_on(searcher.launcher_board())
                 .expect("the board answers");
-        });
-    });
-    group.bench_function("smart_lists", |b| {
-        b.iter(|| {
-            runtime
-                .block_on(searcher.smart_lists())
-                .expect("the lists answer");
         });
     });
     group.finish();

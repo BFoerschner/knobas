@@ -6,6 +6,8 @@
 # recipe or a live product with no row in the hand-written table that lists it
 # is red, and so is a row naming one that is gone. The clean run is the
 # control: a recipe that failed for any other reason would pass the red cases.
+# #2693 adds the glossary's anchors: a term without its own, an id used twice
+# and a link to an id that is not there are red.
 # (The section 10.8 index cases went with the ledger on 2026-10-29.)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -16,11 +18,14 @@ trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/scripts" "$scratch/docs"
 cp "$repo/justfile" "$scratch/justfile"
 cp "$here/conflict-markers.sh" "$here/conflict-markers-allow.txt" "$scratch/scripts/"
-# What the doc-list check reads: the two documents, the live products' list,
+# What the doc-list check reads: the two documents, the glossary and the README
+# that links it (the documents under docs/ that do are left out, and the
+# glossary cases below plant one), the live products' list,
 # and the trees it holds them to: every crate manifest, and an empty file for
 # every file git lists under `app/src` (the Frontend table names files too).
 cp "$here/doc-lists.py" "$scratch/scripts/"
 cp "$repo/docs/development.md" "$scratch/docs/development.md"
+cp "$repo/CONTEXT.md" "$repo/README.md" "$scratch/"
 mkdir -p "$scratch/testenv"
 cp "$repo/testenv/README.md" "$repo/testenv/live-lib.sh" "$scratch/testenv/"
 for c in "$repo"/crates/*/Cargo.toml; do
@@ -135,5 +140,67 @@ expect_named "a live-product row naming a product that is gone" forgejo
 cp "$scratch/live-lib.orig" "$scratch/testenv/live-lib.sh"
 
 expect green "the tree after the doc-list cases are put back"
+
+# #2693: the glossary's anchors, on a glossary of the test's own. `links.md`
+# stands for any document under docs/ that links a term.
+glossary() { # glossary <label> <green|text the refusal must name>, CONTEXT.md on stdin
+    cat > "$scratch/CONTEXT.md"
+    if [ "$2" = green ]; then expect green "$1"; else expect_named "$1" "$2"; fi
+}
+rm "$scratch/README.md"
+printf 'An [adapter](../CONTEXT.md#external-adapter) has a [role](../CONTEXT.md#role).\n' > "$scratch/docs/links.md"
+good=$(cat <<'EOF'
+# knobas
+
+## Entities and kinds
+
+<a id="role"></a>
+**Role**:
+What a [source](#external-adapter) does, under [Entities](#entities-and-kinds).
+
+<a id="external-adapter"></a>
+**External adapter**:
+One that draws a [note](#note-on-a-card), never a [note document](#note).
+
+<a id="note"></a>
+**Note**:
+A document.
+
+<a id="note-on-a-card"></a>
+**Note** (on a card):
+A sentence.
+
+<a id="command"></a>
+**Command** (*Run…*):
+A program.
+EOF
+)
+glossary "a glossary whose every term has its anchor" green <<< "$good"
+glossary "a term without an anchor" 'no <a id="role"></a>' <<< "$(sed '/id="role"/d' <<< "$good")"
+glossary "a term whose anchor is another id" 'no <a id="role"></a>' <<< "${good/id=\"role\"/id=\"roles\"}"
+glossary "an id used twice" 'role` is the id of 2 anchors' <<< "${good/<a id=\"note\"/<a id=\"role\"><\/a>
+<a id=\"note\"}"
+glossary "a link in the glossary to an id that is not there" 'links #rolle' <<< "${good/(#external-adapter)/(#rolle)}"
+glossary "two terms of one name that nothing tells apart" 'note` is the id of 2 anchors' \
+    <<< "$(sed 's/ (on a card)//; s/note-on-a-card/note/' <<< "$good")"
+glossary "an anchor that stands above no term" 'gone` stands above no term' <<< "${good/<a id=\"role\"/<a id=\"gone\"><\/a>
+
+<a id=\"role\"}"
+glossary "a term with a second name" green <<< "${good/<a id=\"role\"/<a id=\"part\"><\/a>
+<a id=\"role\"}"
+glossary "a bold line that is not a term line" '**Role** is' <<< "${good/\*\*Role\*\*:/**Role** is}"
+glossary "a link with a title" green <<< "${good/(#external-adapter)/(#external-adapter \"a title\")}"
+glossary "a term directly under the heading of its name" green <<< "${good/\#\# Entities and kinds/## Role}"$'\n\n## Entities and kinds'
+glossary "a term whose name is a heading's further down" 'also the heading `## Role' <<< "$good"$'\n\n## Role'
+glossary "a term whose name is a heading's further up" 'also the heading `## Note' <<< "${good/\#\# Entities and kinds/## Note}"$'\n\n## Entities and kinds'
+printf 'A [role](../CONTEXT.md#role.x).\n' > "$scratch/docs/links.md"
+glossary "a link whose id only begins like a term's" 'links CONTEXT.md#role.x' <<< "$good"
+printf 'A [kind](../CONTEXT.md#kind).\n' > "$scratch/docs/links.md"
+glossary "a link under docs/ to an id that is not there" 'docs/links.md:1: links CONTEXT.md#kind' <<< "$good"
+rm "$scratch/docs/links.md"
+printf 'A [kind](CONTEXT.md#kind).\n' > "$scratch/README.md"
+glossary "a link in README.md to an id that is not there" 'README.md:1: links CONTEXT.md#kind' <<< "$good"
+rm "$scratch/README.md"
+glossary "a glossary with no term" 'no term' <<< "# knobas"
 
 [ "$failures" -eq 0 ] && echo "docs-check-test: ok"

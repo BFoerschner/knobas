@@ -363,25 +363,6 @@ async fn runs_commits_and_jira_boards_are_in_no_answer_whatever_the_query() {
     }
 }
 
-/// A saved list counts what applying its text answers (#2422 with #2423):
-/// `#b` counts the configuration as the pipeline it is, and the word alone
-/// counts neither of its runs.
-#[tokio::test]
-async fn a_saved_lists_count_is_the_answer_its_text_applies() {
-    let pool = pool().await;
-    let searcher = searcher(&pool).await;
-    let t = token();
-    pipeline(&pool, &t, at()).await;
-
-    let pipelines = searcher
-        .save_list(&format!("Pipelines {t}"), &format!("#b {t}"))
-        .await
-        .unwrap();
-    assert_eq!(pipelines.count, 1, "{pipelines:?}");
-    let word = searcher.save_list(&format!("Word {t}"), &t).await.unwrap();
-    assert_eq!(word.count, 1, "{word:?}");
-}
-
 /// A commit of a repository the mirror does not hold, the shape Gitea stores:
 /// the name it declares is known, and nothing else sits beneath it.
 async fn lone_commit(pool: &sqlx::PgPool, t: &str, name: &str) {
@@ -430,4 +411,51 @@ async fn under_a_name_only_left_out_kinds_declare_says_so() {
             .any(|s| s.source_id == "gitea" && s.answer == FilterAnswer::NoValues);
         assert!(!holder_says_no_values, "{raw}: {:?}", answer.coverage);
     }
+}
+
+/// A group and the `kind:` value list carry the words the kind's adapter
+/// declares, not words made from its id (#2931): `process` derives to
+/// *Processs*.
+#[tokio::test]
+async fn a_kind_is_named_with_the_words_its_adapter_declares() {
+    let pool = pool().await;
+    let t = token();
+    item(
+        &pool,
+        "gitea",
+        "process",
+        &t,
+        &format!("Saddles {t}"),
+        serde_json::json!({}),
+        at(),
+    )
+    .await;
+    let mut adapter = knobas_source_gitea::descriptor_template();
+    adapter.entity_kinds[0].id = "process".to_owned();
+    adapter.entity_kinds[0].label = "Process step".to_owned();
+    adapter.entity_kinds[0].plural = "Processes".to_owned();
+    adapter.entity_kinds[0].monogram = "PX".to_owned();
+    // Not `declaring`, which would store this one adapter's declarations in the
+    // database the other tests here share.
+    let searcher = Searcher::new(pool.clone()).with_payload_paths([adapter]);
+
+    let answer = searcher
+        .search(SearchQuery {
+            titles: false,
+            raw: t,
+            limit: 50,
+            filters: SearchFilters::default(),
+        })
+        .await
+        .unwrap();
+    let words: Vec<_> = answer
+        .groups
+        .iter()
+        .map(|g| (g.label.as_str(), g.plural.as_str(), g.monogram.as_str()))
+        .collect();
+    assert_eq!(words, [("Process step", "Processes", "PX")]);
+
+    let offered = searcher.filter_suggestions("").await.unwrap().kinds;
+    let process = offered.iter().find(|k| k.kind == "process").unwrap();
+    assert_eq!(process.label, "Process step");
 }

@@ -56,10 +56,13 @@ a Unix-domain socket in its own data folder, and a bring-up connects over the fi
 
 ## Consequences
 
-- The vendored `sqlx-core` is remade on every sqlx upgrade. Cargo refuses to resolve a newer sqlx until it is, so the
-  upgrade fails loudly. The Windows half also depends on tokio's reactor accepting an AF_UNIX socket. A break shows at
-  connect time and the start falls back to TCP. A Windows socket check is owed at each tokio bump, since no Windows CI
-  runs the tests.
+- The vendored `sqlx-core` is remade on every sqlx upgrade. The Windows half also depends on tokio's reactor accepting an
+  AF_UNIX socket. A break shows at connect time and the start falls back to TCP. A Windows socket check is owed at each
+  tokio bump.
+- **Amended 2026-12-19** (#3122): this said that cargo refuses to resolve a newer sqlx until the copy is remade, and that
+  no Windows CI runs the tests. Cargo only warns, and builds the published crate without the patch, so
+  `scripts/patches-used.py` fails the gate there. `windows.yml` runs the socket test on a pull request that changes the
+  copy, and by hand at a tokio bump.
 - On macOS and Linux the server's socket moves from PostgreSQL's default `/tmp/.s.PGSQL.<port>` into the data folder,
   which is `0700`. The repository's scripts all pass `-h 127.0.0.1`.
 - A start on Windows pays 7 to 9 ms for the socket (51 to 54 ms from start to ready without it, 58 to 63 with it). The

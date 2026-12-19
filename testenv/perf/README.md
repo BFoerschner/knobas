@@ -77,6 +77,14 @@ during the scroll. `adapter-picked` is `adapter-table` with three rows' boxes ti
 header (#2799, #2800): a table that draws boxes keeps its header sticky, and new rows wait while anything is picked.
 Both hold `adapter-table`'s lines and are the fixture's only: the fixture's own traces hold a handful of entries.
 
+**A long transfer's *Variables*** (`adapter-values-*`, spec #2857, #2868) opens the yard's transfer of 527 trace entries
+over 130 passes of a loop (`LONG`, `rail-89806245`), whose block holds the newest 500, so 125 pass columns.
+`adapter-values-grid` scrolls the grid sideways (`sideways` in `run.mjs`, from script alone), `adapter-values-at-step` the
+side of *At a step*, `adapter-values-changes` the page under *Changes* with every step open, and `adapter-values-steps`
+the page under *Step by step*. The fixture fixes *Step by step* (#2942), so the first three load the app with
+`?fake-page-views` (a case's `params`), which takes the block's fixed view off its answers, the fixture's and the real
+backend's alike. Their lines are `adapter-table`'s, and they are the fixture's only.
+
 **A transfer's message** (`adapter-messages`, spec #2838, #2853) opens the yard's first transfer on its *Messages* tab
 with its invoice picked, and scrolls what the viewer draws: the XML view's source lines, its own box beside the list
 of messages. At scale the invoice holds 2,000 lines of goods after its attachment (`?fake-page-message=2000`, which
@@ -137,6 +145,7 @@ an SSH tunnel.
 | `frame-budget.sh` | what `just frame-budget` runs |
 | `open.mjs`, `open-probe.js` | how long a press takes to show a page's content, first visit to after a sync (below) |
 | `budget-open.json`, `open-budget.sh` | the opens' lines and what `just open-budget` runs (`--inner`, `--forge`: below) |
+| `fixture-page.mjs`, `perf-estate.mjs` | what the budgets load into their copy of the saved home before they measure: the fixture's page (*Opening a page*) and the asset tree (*The perf estate*) |
 | `open-cold.sh` | Recent's first open on a cold start, a fresh backend each round (`just open-cold`, *Opening a page*, below) |
 | `inner-items.json`, `slow-forge.mjs` | the inner pages' items per throttle, and the proxy that slows the forge (below) |
 | `extremes.mjs`, `extremes-items.json` | the extremes an `--extremes` run seeds, syncs, presses and removes (*The extremes*, below) |
@@ -146,6 +155,7 @@ an SSH tunnel.
 | `docs-blocks.mjs` | a Docs page's XML, JSON and schema blocks (D1) over the dev fake's *EDI message formats*: the page's opens, *Schema*, *XML view* and *JSON view* (first in a session too), a declaration in place, keys and a caret inside a block, and the file viewer opening PAY-228's `junit.xml` and folding, at 1x and 6x, over the probes' build |
 | `monitors.mjs`, `budget-monitors.json`, `monitors-budget.sh` | Monitors' moments against a 239 Hz frame, and the lines (*Monitors at 239 Hz*, below) |
 | `keys.mjs`, `budget-keys.json`, `keys-budget.sh` | how long a key that keeps most of a page takes to draw the rows it asks for, the lines, and what `just keys-budget` runs (below) |
+| `long-transfer.mjs` | the key of the yard's transfer of 527 trace entries on a real backend, and the pick of a view of its *Variables* (*Opening a page*, below) |
 | `card-drag.mjs` | a pickup, a drop and the carry's keys on the ticket board, with real mouse and key input, to the frame that shows them (ADR-0054), on boards of 20, about 40, 87, about 90 to 180 and about 220 cards (`--cases`, the probe's header); `--attach <port>` drives a page already open (knobas's own WebView2 window, its size kept unless `--size` is given), `--hz <n>` glides at a display's rate (a move every 1000/n ms) instead of eight moves 16 ms apart, `--trace <prefix>` traces the first two rounds of each case; its lines are `budget-keys.json`'s `drag` |
 | `soak.mjs`, `soak.sh`, `soak-repo.sh` | a repository's Code page browsed for a long while, then every other page, with what grows counted; what `just soak` runs and the repository it browses (*The soak*, below) |
 | `git-starts.mjs`, `git-shim/git`, `git-starts.sh` | how many `git` processes a press at a cloned repository starts, the counting `git` the backend runs under, and what `just git-starts` runs (*Starts of git*, below) |
@@ -269,6 +279,9 @@ just open-budget --real 5411
 curl -X POST http://127.0.0.1:5411/quit
 ```
 
+The run itself loads what the saved home lacks into the copy: the fixture's page (*An adapter page*, below) and the perf
+estate (*The perf estate*, under *On a real database*, which also has the whole run step by step).
+
 Every place above reloads the page on a backend that has been up for minutes, which no start of the app does: its
 bring-up work (the fills, the picker's names, the sync engine's first runs) has long ended. `just open-cold --backend
 <release headless_ipc> --home <a copy of the saved home>` starts the backend afresh each round, loads the page the moment
@@ -314,7 +327,7 @@ transfer every 20 s in its busiest lane, so a round's read often brings rows the
 They join at the table's top at once, since nobody points at it (ADR-0067, #2745). The place names its table's body
 (`joins`), and a row there pushed down by whole rows, with the body where it was and the rows' order kept, has `joined`
 rather than moved (#2767). Any other move of a row is `moved`, and fails. `adapter-trace` (#2806) presses the *Trace* tab
-of the address the first row opens (pressed once before the rounds), useful once the timeline's first entry is drawn;
+of the address the first row opens (pressed once before the rounds), useful once the timeline's first entry is drawn, not one of the log panel's on *Overview* (#2868);
 *Overview* shows the address again before the return. The mirror keeps no trace, so the first press waits for one read
 of the source, as the return waits for `page_held`'s answer: one round trip either way. The backend answers the first
 read of a *Trace* address as fast as the watch's later reads: a median of 3.9 ms against 3.7, over 34 presses at load 3
@@ -344,6 +357,13 @@ and the return meets them kept (#2844). `adapter-messages` misses its line in so
 front from before spec #2838 misses on `adapter-trace` too, and its presses take as long. No more is installed for these
 than for the yard: `fixture-page.mjs` stages the fixture's current build, which is the one that names messages (1.13.0
 and on), so every transfer of `perf-yard` has its *Messages* tab on the saved database's copy. Their lines are the yard's.
+
+**A long transfer** (`adapter-long-trace`, `adapter-long-tick`, `adapter-values-*`, spec #2857, #2868) starts on the
+*Overview* of the newest transfer of `perf-yard` with 527 trace entries over 130 passes that has come to rest
+(`long-transfer.mjs` reckons its key from the clock, as the fixture does), and presses its *Trace* tab, a tick in the
+middle of its steps bar (`?entry=272`, useful once that entry is drawn and marked), or its *Variables* tab in one of the
+four views. `adapter-values-steps` opens the view the fixture fixes; the other three load the app with `?fake-page-views`
+and pick their view on the backend first (`view`, kept for the page as a reader's pick is). Their lines are the yard's.
 
 **Why an open took what it took** (#2775). `--trace <dir>` on `open-budget.sh` or `open.mjs` records the heap and
 `localStorage` before every press (`heap` in the results, and on each line), and runs the rounds of the places
@@ -883,7 +903,8 @@ the cores. Read a miss of a few ms against the machine's load and the backend's 
 **An adapter page's keys** (spec #2719, #2755): `adapter-pill` presses a pill of the fixture's yard with `Enter`,
 `adapter-pick` picks the next row with `↓`, `adapter-tick` ticks the focused row's box with `x` (#2799), and `adapter-walk-j` and `adapter-walk-k` step from a transfer's address to the
 next and the previous row's. `keys-budget.sh` installs the fixture into the backend's copy first (`fixture-page.mjs`,
-*Opening a page*). Each is timed by a `ready` predicate: a pill's, the table holding other rows than before the key;
+*Opening a page*), and imports the asset tree `assets-letter` and `assets-two-letters` search (*The perf estate*).
+Each is timed by a `ready` predicate: a pill's, the table holding other rows than before the key;
 `J`'s and `K`'s, the next transfer's title drawn; `x`'s, the focused row's box ticked. `adapter-trace-show` (#2806)
 presses `Enter` on a button of a transfer's *Trace* filter (*Everything*, *Steps*, *Problems*), ready when the
 timeline shows another list than before the key. Its transfer is the first of the yard's rows that came to rest, since a
@@ -891,6 +912,10 @@ running one's *Steps* is its *Everything*. The filter reads nothing. Whichever o
 were drawn before `page_held` answered in some presses, which timed to its answer then drew nothing. The pill's and the
 pick's table counts a row pushed down by rows joining above it as no move, as `open-probe.js` does (#2767). Their lines
 are Björn's key targets, 100, 200 and 200 ms.
+
+**`↑` and `↓` in *At a step*** (`adapter-values-at-step`, spec #2857, #2868) step from a column of the long transfer's
+125 to the one beside it, from both ends and between, ready once the side marks another column and the table names it.
+The keys read nothing. Their lines are the yard's keys'.
 
 **A transfer's messages' keys** (spec #2838, #2853): `adapter-message-next` and `adapter-message-walk-j` stand
 on a transfer's *Messages* tab with a message open: `]` opens the next message, ready once the list's current row moved
@@ -906,8 +931,8 @@ never kept and never runs out. Their lines are the yard's keys'.
 
 **A form's key** (spec #2870, #2878): `adapter-form-letter` types a letter into *Bay 20* of a lane's *Settings* form of
 40 fields on the fixture's yard (`fixture-page.mjs` sets `"form_fields": 40`, so the form holds the lane's own fields
-and a text field a bay after them). Each press starts from a field holding an edit, and is ready once the field's mark
-says what it now holds (`was crane … → is …`). The key reads nothing, and the mark is drawn in the first frame after
+and a text field a bay after them). Each press starts from a field holding an edit, and is ready once the title of the
+field's mark says what it now holds (`was crane … → is …`). The key reads nothing, and the mark is drawn in the first frame after
 it. A form's fields (`.tf-bform-f`) count as rows, so `moved` holds no field moving after the key. Its lines are
 Björn's key targets, 100, 200 and 200 ms. The watch read landing under the edit is the frame budget's `adapter-form`.
 
@@ -1149,6 +1174,82 @@ curl -X POST http://127.0.0.1:5411/quit
 
 The scenarios name the saved scale database's pages (`#/page/live-confluence%3A362334`, `#/docs/space/SCLENG`,
 a TeamCity pipeline); on the fixture those find nothing and are left out of its lines.
+
+### The perf estate
+
+The saved home holds no asset. The Assets places press, search and scroll a tree made for them, the perf estate: one
+site, 8 hypervisors, 60 VMs on each, 300 containers on the first VM and 4 on every other. That is 2,705 assets, every id
+starting `asset:perf-`. Until #2763 nothing loaded it, and the open budget failed 18 lines with "never useful" and
+"nothing to press".
+
+```sh
+node testenv/perf/perf-estate.mjs --port 5411
+```
+
+It imports `testenv/estate.json` (20 assets) and then the perf estate, through the running backend, and ends with
+`perf-estate: ready`. Run again on the same copy, it says both are there already and writes nothing. It takes both
+because the tree needs two roots: the app opens a lone root by itself, so `asset` would press a row that is open already
+and time nothing. It writes to whatever home the backend has open, so start the backend on a copy, never on the saved
+home.
+
+| Budget, with `--real <port>` | Its Assets places | Runs the step itself |
+|---|---|---|
+| `just open-budget` | `assets`, `asset`, `asset-long` | yes |
+| `just keys-budget` | `assets-letter`, `assets-two-letters` | yes |
+| `just frame-budget` | `assets-column`, `assets-filter` and the switch to `#/assets`, not in a plain run: ask for them with `--only assets`, or `--all`. The scrollers' audit of every run opens the long column too | yes |
+| `just moves` | `assets`, `assets-nav`, `asset`, `cols-assets-column`, all optional | no: run it by hand first to have them |
+
+**The Assets places from nothing**, for somebody who has never run a budget. You need the saved home (above), Google
+Chrome, `just`, rustup, a newer bash than macOS's own (`brew install bash`) and `npm ci` run in `app/`. Use one terminal
+throughout, at the root of the checkout you want to measure. Each block waits for the one before.
+
+1. Build the backend.
+
+   ```sh
+   env -u RUSTUP_TOOLCHAIN cargo build --release -p knobas-app --features test-util --example headless_ipc
+   ```
+
+2. Copy the saved home into a new folder, and move its secrets out so that nothing syncs while you measure.
+
+   ```sh
+   run=$(mktemp -d)
+   data="$run/home/Library/Application Support/dev.knobas.desktop"
+   cp -cR ~/Library/Caches/knobas-perf/scale-db/final-home "$run/home"
+   mv "$data/demo/dev-secrets.json" "$run/"
+   ```
+
+3. Start the backend on the copy. Its first start migrates the copy to the checkout's schema, so give it a minute.
+
+   ```sh
+   HOME="$run/home" KNOBAS_UPDATE=off target/release/examples/headless_ipc --data-dir "$data" --port 5411 --timings "$run/ipc.jsonl" > "$run/backend.log" 2>&1 &
+   ```
+
+   Run this until it prints `{"ok":[]}`, an empty asset tree; until then the backend refuses the connection or answers
+   with an error. If a few minutes pass, read `"$run/backend.log"`.
+
+   ```sh
+   curl -X POST http://127.0.0.1:5411/invoke -d '{"cmd":"asset_tree","args":{}}'
+   ```
+
+4. Run the places. The run loads the fixture's page and the perf estate first, so look for `perf-estate: ready`. Leave
+   `--only ...` out for every place.
+
+   ```sh
+   uptime
+   just open-budget --real 5411 --only assets,asset,asset-long --out "$run/results"
+   uptime
+   ```
+
+5. Stop the backend, keep what you want from `"$run/results"`, and delete the folder.
+
+   ```sh
+   curl -X POST http://127.0.0.1:5411/quit
+   wait
+   rm -rf "$run"
+   ```
+
+`nothing to press` or `never useful` means the tree isn't in the copy. A line over its budget is a timing, and counts
+only from a quiet machine, so write both `uptime` loads beside the numbers.
 
 ## In Edge or WebView2 on Windows
 

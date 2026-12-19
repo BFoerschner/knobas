@@ -846,6 +846,57 @@ pub(crate) async fn draw(
     Some((view, at))
 }
 
+/// The list `address` drawn from the mirror as [`draw`] draws it, the
+/// records of `list`'s kind its unread items alone (#3020), with the
+/// instant it is as of. `None` where the page draws from no kind, nothing of
+/// the kind can be read, the mirror never held anything of the source, or the
+/// adapter draws nothing.
+///
+/// # Errors
+///
+/// The database's, where the unread items cannot be read.
+pub(crate) async fn draw_unread(
+    pool: &PgPool,
+    reads: &DrawReads,
+    source: &Arc<dyn Source>,
+    source_id: &str,
+    address: &PageAddress,
+    list: &super::item_read::UnreadList,
+) -> Result<Option<(SourceView, DateTime<Utc>)>, sqlx::Error> {
+    let kinds = kinds(source.as_ref(), &address.page);
+    if !kinds.contains(&list.of.kind) {
+        return Ok(None);
+    }
+    let paths = source.descriptor().payload_paths;
+    let others: Vec<String> = kinds
+        .iter()
+        .filter(|kind| **kind != list.of.kind)
+        .cloned()
+        .collect();
+    let (unread, others, synced, changed, counts) = tokio::join!(
+        super::item_read::records(pool, source.as_ref(), source_id, list),
+        records(pool, source_id, &others),
+        synced_at(pool, source_id),
+        source_stamp(pool, source_id),
+        reads.counts(pool, source_id, &kinds, &paths)
+    );
+    // As of the last sync, else of the mirror's last change, as [`draw`].
+    let (Some(unread), Some(at)) = (unread?, synced.or(changed)) else {
+        return Ok(None);
+    };
+    // The narrowed kind first: the others are what its rows stand under.
+    let records: Vec<PageRecord> = unread.into_iter().chain(others).collect();
+    let (source, address) = (Arc::clone(source), address.clone());
+    let view = tokio::task::spawn_blocking(move || match counts {
+        Some(counts) => source.page_draw_with_counts(&address, &records, &counts),
+        None => source.page_draw(&address, &records),
+    })
+    .await
+    .ok()
+    .flatten();
+    Ok(view.map(|view| (view, at)))
+}
+
 #[cfg(test)]
 mod tests {
     /// The mirror's counts (#2826) are every live item of the kinds, by

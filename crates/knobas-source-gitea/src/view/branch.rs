@@ -265,7 +265,11 @@ async fn whole(
     if let Some(only) = only {
         sections.retain(|s| s.id == only);
     }
-    Ok(SourceView { sections, actions })
+    Ok(SourceView {
+        sections,
+        actions,
+        zone: None,
+    })
 }
 
 /// What the toolbar is decided on: what the view read of the branch.

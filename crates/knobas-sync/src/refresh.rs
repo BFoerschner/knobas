@@ -28,8 +28,11 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 use crate::scheduler::SchedulerDeps;
 use crate::{
-    Declared, PerItem, PgSink, SyncError, check_source_id, hold_accepted, keep_hold,
-    kind_count::Shares, live_per_kind, per_item_work, role_check, would_hold,
+    Before, Declared, HOLD_AT_LEAST, PerItem, PgSink, SyncError, check_source_id, hold_accepted,
+    item_read::{self, Compare},
+    keep_hold,
+    kind_count::Shares,
+    live_per_kind, per_item_work, role_check, would_hold,
 };
 
 /// What a refresh did.
@@ -356,10 +359,14 @@ async fn refresh_locked(
             // 1): counted against what was live before it, rolled back past
             // the threshold unless the reader accepted. Only a run spends
             // the accept, so the hold is still there for the run's own
-            // tombstones.
-            let tombstones = items.iter().any(|item| item.deleted);
-            let live_before = if tombstones {
-                Some(live_per_kind(tx, source_id).await?)
+            // tombstones. A walk that hands fewer than the hold's floor is
+            // never held, and counts nothing (#3112).
+            let tombstones = || items.iter().filter(|item| item.deleted);
+            let live_before = if tombstones().count() as u64 >= HOLD_AT_LEAST {
+                let mut kinds: Vec<String> = tombstones().map(|item| item.kind.clone()).collect();
+                kinds.sort();
+                kinds.dedup();
+                Some(live_per_kind(&mut **tx, source_id, &kinds).await?)
             } else {
                 None
             };
@@ -375,7 +382,8 @@ async fn refresh_locked(
             .await?;
             if let Some(live_before) = live_before
                 && !hold_accepted(tx, source_id).await?
-                && let Some(hold) = would_hold(tx, source_id, &live_before, &plurals).await?
+                && let Some(hold) =
+                    would_hold(tx, source_id, Before::Counted(&live_before), &plurals).await?
             {
                 return Err(SyncError::Held(hold));
             }
@@ -456,6 +464,8 @@ async fn refresh_locked(
         Some(entity),
     )
     .await?;
+    // The marks last (#3020): of this one item, or of all a walk wrote.
+    item_read::settle(tx, source_id, Compare::Noted).await?;
     Ok(outcome)
 }
 
@@ -463,7 +473,9 @@ async fn refresh_locked(
 /// a refresh writes the item it read: under the source's run lock, through
 /// the run's item write and its checks (the role's record, the title kept in
 /// the mirror), then the per-item work. No run follows: a source by hand is
-/// asked nothing more.
+/// asked nothing more. It waits for a run in flight; its caller stops one
+/// that may stand aside and starts that one again (#2908, ADR-0031 as
+/// amended 2026-12-18).
 ///
 /// # Errors
 /// [`SyncError`] for an item of another source, or the database's.
@@ -520,6 +532,7 @@ pub async fn write_direct(
             Some(&entity),
         )
         .await?;
+        item_read::settle(&mut tx, &source_id, Compare::Noted).await?;
         Ok::<(), SyncError>(())
     }
     .await;
@@ -540,7 +553,8 @@ pub async fn write_direct(
 /// Write what a refresh read through the run's item write, judged as a run
 /// judges: the same role rule an incremental run's handful of records is
 /// held to, and expiry on arrival (#2751, ADR-0068): an item past its keep
-/// time is not written, and expired where the mirror holds it live. Answers
+/// time is not written, and expired where the mirror holds it live, and so is
+/// one that leaves with a parent the same walk was refused (#3082). Answers
 /// how many rows the write rewrote: 0 when every item arrived as the mirror
 /// holds it and was only stamped, or was not written.
 async fn write_items(

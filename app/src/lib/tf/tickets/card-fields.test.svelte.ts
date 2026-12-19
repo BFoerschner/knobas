@@ -4,6 +4,7 @@ import { expect, test, vi } from "vitest";
 import type { MiniBoardCard, RefusedWrite, WriteAsk } from "../../ipc/entity";
 import { credentialSaved } from "../../shell/credential-saved.svelte";
 import { createCardFields } from "./card-fields.svelte";
+import { waitFor } from "../../shell/test-wait";
 
 const CARD = { entity_id: "jira:PAY-1", source_id: "jira" } as MiniBoardCard;
 
@@ -19,7 +20,7 @@ test("a saved credential asks a card's edit refusals again on its next menu (#27
     fields: { ticketFields: async () => ({ fields: [] }), fieldOptions: async () => null },
   });
   fields.ask(CARD.entity_id);
-  await vi.waitFor(() => expect(fields.why(CARD, "assignee")).toBe(reason));
+  await waitFor(() => expect(fields.why(CARD, "assignee")).toBe(reason));
   fields.ask(CARD.entity_id);
   expect(refused, "once while the credential stands").toHaveBeenCalledTimes(1);
 
@@ -27,7 +28,7 @@ test("a saved credential asks a card's edit refusals again on its next menu (#27
   credentialSaved();
   fields.ask(CARD.entity_id);
   expect(refused).toHaveBeenCalledTimes(2);
-  await vi.waitFor(() => expect(fields.why(CARD, "assignee")).toBeNull());
+  await waitFor(() => expect(fields.why(CARD, "assignee")).toBeNull());
 });
 
 test("edit refusals asked before a credential was saved and answered after the new ones land nothing (#2712)", async () => {
@@ -50,7 +51,7 @@ test("edit refusals asked before a credential was saved and answered after the n
   fields.ask(CARD.entity_id);
   expect(read).toHaveBeenCalledTimes(2);
   pending[1]!([]);
-  await vi.waitFor(() => expect(fields.why(CARD, "assignee")).toBeNull());
+  await waitFor(() => expect(fields.why(CARD, "assignee")).toBeNull());
   pending[0]!(asks[0]!.map((ask) => ({ ...ask, reason: "No account" })));
   await Promise.resolve();
   await Promise.resolve();

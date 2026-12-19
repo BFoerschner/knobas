@@ -529,7 +529,15 @@ item_paths: { [key in string]: string },
  * form whose *Save* is one of these sends it as a direct write,
  * whatever changed.
  */
-direct_only: Array<string>, };
+direct_only: Array<string>, 
+/**
+ * Whether a kind the page draws declares that its items can be read
+ * (#3020, ADR-0073,
+ * [`KindPaths::unread`](knobas_source::KindPaths::unread)): the window
+ * then offers *Mark all as read*, known before anything of the page is
+ * drawn, so nothing moves for it.
+ */
+readable: boolean, };
 
 /**
  * The failure classes the frontend branches on.
@@ -1340,7 +1348,8 @@ sync_by_hand?: boolean, enabled: boolean, };
 
 /**
  * One page's counts: for each tone a kind of its adapter counts on the
- * nav, the live items in that tone.
+ * nav, the live items in that tone, the unread ones where the kind says
+ * they can be read (#3020).
  */
 export type PageCounts = { 
 /**
@@ -2602,7 +2611,7 @@ accepted: boolean, };
 export type ToneChoice = "ok" | "warn" | "err" | "info" | "muted" | "none";
 
 /**
- * The live items in one tone.
+ * The live items in one tone, or the unread ones of them (#3020).
  */
 export type ToneCount = { 
 /**
@@ -2610,7 +2619,8 @@ export type ToneCount = {
  */
 tone: Tone, 
 /**
- * How many live items draw it.
+ * How many live items draw it, unread ones alone in a tone their kind
+ * says can be read.
  */
 count: number, };
 
@@ -3168,17 +3178,18 @@ id: string,
 /**
  * The answers of the dialog the adapter declared, by field name. The
  * shell copies `id` and these from the action and never reads them,
- * but for [`ADDRESS_FIELD`] and [`READ_FIELD`], which are knobas's
- * own.
+ * but for [`ADDRESS_FIELD`], [`READ_FIELD`] and [`LABELS_FIELD`],
+ * which are knobas's own.
  *
  * An action pressed on a page's address, where it targets no item
  * (#2749, ADR-0066 *Writes from a page*), also carries that address
  * here, under [`ADDRESS_FIELD`]; [`WriteOp::address`] reads it and
  * [`WriteOp::source_action_at`] builds such a write. A form's queued
  * *Save* carries its changed fields' values as read under
- * [`READ_FIELD`] (#2935). Each in a field and not a field of the
- * variant's own, so that Rust code built against an earlier SDK that
- * names this variant's fields still builds.
+ * [`READ_FIELD`] (#2935), and their labels under [`LABELS_FIELD`],
+ * which no component is handed (#2967). Each in a field and not a
+ * field of the variant's own, so that Rust code built against an
+ * earlier SDK that names this variant's fields still builds.
  */
 fields: { [key in string]: string }, } } | { "ReplyToThread": { 
 /**

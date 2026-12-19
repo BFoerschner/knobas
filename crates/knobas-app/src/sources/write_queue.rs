@@ -9,6 +9,7 @@
 
 use knobas_core::write_queue::{QueuedWrite, WriteState};
 use knobas_source::WriteOp;
+use knobas_sync::run_log::LandedWrite;
 use knobas_sync::scheduler::Scheduler;
 
 use crate::IpcError;
@@ -1066,23 +1067,20 @@ pub(crate) async fn after_landing(
         return Vec::new();
     }
     let entity = read_back(&scheduler.deps().pool, write).await;
-    let refresh = crate::sources::refresh::refresh(
+    // A run in its way that may stand aside is stopped, so the read-back does
+    // not wait it out (ADR-0031 as amended 2026-11-24).
+    let refreshed = super::stand_aside::ahead_of_a_run(
         scheduler,
-        &entity,
-        Some(write.id),
-        knobas_sync::refresh::Lock::Wait,
-    );
-    tokio::pin!(refresh);
-    // The read-back asks for the lock first; once it waits, a run that may
-    // stand aside is stopped, so Postgres hands the lock to the read-back and
-    // a run started in the gap queues behind it (ADR-0031 as amended
-    // 2026-11-24). A read-back that never waits (nothing in flight, a kind the
-    // adapter does not read) stops nothing.
-    let refreshed = tokio::select! {
-        biased;
-        refreshed = &mut refresh => refreshed,
-        () = stand_aside_once_waiting(scheduler, &write.source_id, write.id) => refresh.await,
-    };
+        &write.source_id,
+        LandedWrite::Queued(write.id),
+        crate::sources::refresh::refresh(
+            scheduler,
+            &entity,
+            Some(write.id),
+            knobas_sync::refresh::Lock::Wait,
+        ),
+    )
+    .await;
     if let Err(error) = &refreshed {
         tracing::warn!(
             source = %write.source_id,
@@ -1138,44 +1136,6 @@ pub(crate) async fn after_landing(
     effects
 }
 
-/// How long a landed write's read-back is watched for its wait on the run's
-/// lock before nothing is stopped: building the source (its keychain read)
-/// comes first.
-const ASIDE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// Stop the run of `write`'s source in flight, where one that may stand
-/// aside goes and the read-back's ask for the lock is waiting on it
-/// ([`Scheduler::stand_aside`]); answers once that is done or given up on.
-pub(super) async fn stand_aside_once_waiting(
-    scheduler: &Scheduler,
-    source_id: &str,
-    write_id: i64,
-) {
-    if !scheduler.may_stand_aside(source_id).await {
-        return;
-    }
-    let pool = &scheduler.deps().pool;
-    let started = std::time::Instant::now();
-    while started.elapsed() < ASIDE_PATIENCE {
-        let waiting: Result<bool, sqlx::Error> = sqlx::query_scalar(
-            "select exists (select 1 from pg_locks where locktype = 'advisory' and not granted)",
-        )
-        .fetch_one(pool)
-        .await;
-        if matches!(waiting, Ok(true)) {
-            if scheduler.stand_aside(source_id, write_id).await {
-                tracing::info!(
-                    source = %source_id,
-                    write_id,
-                    "a run stood aside so the landed write's read-back went first"
-                );
-            }
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-}
-
 /// The item a landed write is read back by: the one it made, when its op's
 /// receipt names an entity ([`WriteOp::receipt_names_an_entity`]) and the
 /// settle stamped that id on the row, and otherwise the one it was made
@@ -1228,7 +1188,8 @@ pub(crate) struct FollowLandings {
 /// How many landed writes of each source are still being followed: counted up
 /// by [`FollowLandings::write_landed`] **inside the flush that sent the
 /// write**, before the flush returns, and down when that write's
-/// [`after_landing`] ends (or never starts, once the quit has begun). So a
+/// [`after_landing`] ends (or never starts, once the quit has begun). A run a
+/// direct write stopped counts too, until it has run again ([`followed`]). So a
 /// caller whose send has just returned finds its own write counted, with no
 /// moment between the two in which it is not.
 #[derive(Clone, Default)]
@@ -1280,8 +1241,16 @@ impl Following {
     }
 }
 
+/// Count the run of `source` a direct write stopped as a follow-up until the
+/// answer drops (#2908): it may be the run after a queued write, whose caller
+/// waits for what that run brings in and must not read the mirror before it
+/// has run again.
+pub(super) fn followed(scheduler: &Scheduler, source: &str) -> Option<Followed> {
+    Following::of(scheduler).map(|following| following.count(source))
+}
+
 /// One landed write being followed; counted down when dropped.
-struct Followed {
+pub(super) struct Followed {
     following: Following,
     source: String,
 }

@@ -9,6 +9,24 @@ import type { CredentialHealth } from "./sources";
 export type ActionKey = { kind: string, chord: string, action_id: string, };
 
 /**
+ * How the rows of an answer were chosen among those that match.
+ *
+ * - `whole`: every match was read and ordered. A browse, and an answer that
+ *   holds nothing, too.
+ * - `names`: one to three typed letters, answered by the names a word of which
+ *   begins with them: the names that begin with them first, then the newest.
+ * - `newest`: more rows match than are ranked whole (2,000), so what the words
+ *   name comes first, then each kind's newest. Better matches can be missing.
+ *
+ * Read off the way the search took, so a filter that comes to be answered
+ * another way says so with no change here. It is the answer to the words as
+ * typed, or as corrected where nobody wrote them. Rows of a word's longer forms
+ * and of a typed key that join those don't say, and do where the words found
+ * none. The picker's and the files' never do.
+ */
+export type AnswerOrder = "whole" | "names" | "newest";
+
+/**
  * [`CARD_FIELDS`]: what a card can show (R-3.16).
  */
 export type CardField = "type" | "signals" | "comments" | "assignee" | "epic" | "labels";
@@ -824,7 +842,15 @@ total: number, took_ms: number,
  * response worth refusing. The generated TypeScript declares it required,
  * and the backend always sends it.
  */
-coverage: Array<FilterCoverage>, };
+coverage: Array<FilterCoverage>, 
+/**
+ * How the rows were chosen, for a reader who can't tell from the page
+ * (#3119): every match weighed, or the newest of more than that.
+ *
+ * `#[serde(default)]` for `coverage`'s reason: added to a frozen struct
+ * (§10.8), and a peer that sends none weighed every match.
+ */
+order: AnswerOrder, };
 
 /**
  * What Settings › Search draws: the boxes, and beside each how much of the
@@ -906,6 +932,8 @@ export type Segment = { text: string, hit: boolean, };
  * One kind of list since #2423: the built-in ones are gone, so nothing tells
  * a saved list from another, and nothing badges one (`changed` and `saved`
  * went with them). In the launcher a list is a `list` hit, found behind `#l`.
+ * Nor does it count what a list holds: nothing draws the number, and reading
+ * it was a search a list (#3110).
  */
 export type SmartListSummary = { 
 /**
@@ -914,17 +942,12 @@ export type SmartListSummary = {
  */
 id: string, label: string, 
 /**
- * How many items the list answers with right now.
- */
-count: number, 
-/**
  * The query the list stands for, or the reason it needs attention.
  */
 description: string, 
 /**
  * The saved query cannot be run by today's grammar (#506, story 60).
- * [`Self::count`] is `0` on such a row -- nothing was asked -- and
- * [`Self::description`] carries [`NEEDS_ATTENTION`] and the rule that
+ * [`Self::description`] then carries [`NEEDS_ATTENTION`] and the rule that
  * refused it.
  */
 needs_attention: boolean, };

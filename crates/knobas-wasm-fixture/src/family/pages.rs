@@ -651,6 +651,18 @@ pub(crate) fn read_handed(
     view
 }
 
+/// `view`, an answer of the page's or a draw of it, saying its times in the
+/// config's `"zone"` (#3002) from the 1.21.0 build on: a read and a draw
+/// name it alike, so no time changes as the source's answer lands.
+#[cfg_attr(not(since_1_21), allow(unused_mut, unused_variables))]
+pub(crate) fn zoned(fixture: &Fixture, mut view: SourceView) -> SourceView {
+    #[cfg(since_1_21)]
+    {
+        view.zone.clone_from(&fixture.zone);
+    }
+    view
+}
+
 /// The rail of the fixture's page (#2735): `None` for a page that is not
 /// the fixture's; a group *Lanes*, which opens the yard's *Lanes* tab, and
 /// under it a row per lane, which opens the yard's table scoped to that
@@ -793,7 +805,15 @@ fn counts(n: &dyn Fn(&str) -> usize, lane: Option<(&str, &str)>) -> Vec<Value> {
                     json!({ "state": [state] }),
                 ),
             };
-            json!({ "tone": tone(state), "count": n, "title": title, "path": "", "state": scope })
+            let mut count = json!({
+                "tone": tone(state), "count": n, "title": title, "path": "", "state": scope,
+            });
+            // The failed ones are the reader's to read (#3020): knobas draws
+            // the unread ones in their place.
+            if state == "failed" {
+                count["unread"] = json!({ "kind": lanes::TRANSFER, "tone": tone(state) });
+            }
+            count
         })
         .collect()
 }
@@ -890,6 +910,14 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     descriptor
         .source_actions
         .extend([crate::lane_settings::SAVE, crate::lane_settings::REVERT].map(str::to_owned));
+    // Its *Save* is refused where a changed setting moved since the form was
+    // read (#2935), so the queue leaves that to it (#2966). Declared by every
+    // build that has the form: the host reads it from a 1.21.0 component and
+    // drops it from the older ones.
+    #[cfg(since_1_15)]
+    descriptor
+        .compares_read
+        .push(crate::lane_settings::SAVE.to_owned());
     // A lane's *Test*, a direct check (#2874).
     #[cfg(since_1_15)]
     {

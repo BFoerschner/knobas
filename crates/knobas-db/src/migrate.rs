@@ -56,7 +56,33 @@
 /// already-applied migration's checksum no longer matches the embedded file;
 /// [`crate::DbError::Sqlx`] if no connection can be had.
 pub async fn run(pool: &sqlx::PgPool) -> Result<(), crate::DbError> {
-    run_with(&sqlx::migrate!("./migrations"), pool).await
+    run_reporting(pool, |_| {}).await
+}
+
+/// [`run`], telling `report` about each migration before it runs (#3004): what
+/// the boot screen counts. A database with nothing pending reports nothing.
+///
+/// # Errors
+///
+/// As [`run`].
+pub async fn run_reporting(
+    pool: &sqlx::PgPool,
+    report: impl FnMut(Migrating<'_>) + Send,
+) -> Result<(), crate::DbError> {
+    run_with_reporting(&sqlx::migrate!("./migrations"), pool, report).await
+}
+
+/// How far a run is, as a migration starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Migrating<'a> {
+    /// The migrations this run has applied.
+    pub done: usize,
+    /// The migrations that were pending when this run began, `running` among
+    /// them.
+    pub total: usize,
+    /// What sqlx calls the one that runs now: its file name's words, such as
+    /// *the names a run changed*.
+    pub running: &'a str,
 }
 
 /// The greatest migration version this build embeds: the schema it migrates a database to.
@@ -81,6 +107,20 @@ pub async fn run_with(
     migrator: &sqlx::migrate::Migrator,
     pool: &sqlx::PgPool,
 ) -> Result<(), crate::DbError> {
+    run_with_reporting(migrator, pool, |_| {}).await
+}
+
+/// [`run_reporting`] with another set of migrations, as [`run_with`] is
+/// [`run`] with one.
+///
+/// # Errors
+///
+/// As [`run`].
+pub async fn run_with_reporting(
+    migrator: &sqlx::migrate::Migrator,
+    pool: &sqlx::PgPool,
+    report: impl FnMut(Migrating<'_>) + Send,
+) -> Result<(), crate::DbError> {
     let options = (*pool.connect_options())
         .clone()
         .options([("statement_timeout", "0")]);
@@ -90,12 +130,114 @@ pub async fn run_with(
         .await?;
     let outcome = async {
         adopt_other_line_endings(migrator, &migrating).await?;
-        migrator.run(&migrating).await?;
+        let mut conn = migrating.acquire().await?;
+        let mut counted = Counted {
+            conn: &mut conn,
+            versions: migrator
+                .iter()
+                .filter(|m| !m.migration_type.is_down_migration())
+                .map(|m| m.version)
+                .collect(),
+            done: 0,
+            total: 0,
+            report,
+        };
+        // What `Migrator::run` does with the connection it acquires.
+        migrator.run_direct(None, &mut counted, false).await?;
         Ok::<(), crate::DbError>(())
     }
     .await;
     migrating.close().await;
     outcome
+}
+
+type Step<'e, T> =
+    std::pin::Pin<Box<dyn Future<Output = Result<T, sqlx::migrate::MigrateError>> + Send + 'e>>;
+
+/// The connection sqlx's migrator runs on, counting what the migrator does:
+/// the pending ones are the embedded versions missing from the list the
+/// migrator itself reads, under its own lock, and the applied ones are the
+/// [`apply`](sqlx::migrate::Migrate::apply) calls that came back well. So the
+/// count costs no query of its own, and a second process that migrated first
+/// leaves nothing to count. Every call goes to the connection as it is.
+struct Counted<'c, F> {
+    conn: &'c mut sqlx::PgConnection,
+    /// The versions the migrator would run on an empty database.
+    versions: Vec<i64>,
+    done: usize,
+    total: usize,
+    report: F,
+}
+
+impl<F: FnMut(Migrating<'_>) + Send> sqlx::migrate::Migrate for Counted<'_, F> {
+    fn create_schema_if_not_exists<'e>(&'e mut self, schema_name: &'e str) -> Step<'e, ()> {
+        self.conn.create_schema_if_not_exists(schema_name)
+    }
+
+    fn ensure_migrations_table<'e>(&'e mut self, table_name: &'e str) -> Step<'e, ()> {
+        self.conn.ensure_migrations_table(table_name)
+    }
+
+    fn dirty_version<'e>(&'e mut self, table_name: &'e str) -> Step<'e, Option<i64>> {
+        self.conn.dirty_version(table_name)
+    }
+
+    fn list_applied_migrations<'e>(
+        &'e mut self,
+        table_name: &'e str,
+    ) -> Step<'e, Vec<sqlx::migrate::AppliedMigration>> {
+        Box::pin(async move {
+            let applied = self.conn.list_applied_migrations(table_name).await?;
+            self.done = 0;
+            self.total = self
+                .versions
+                .iter()
+                .filter(|version| !applied.iter().any(|a| a.version == **version))
+                .count();
+            Ok(applied)
+        })
+    }
+
+    fn lock(&mut self) -> Step<'_, ()> {
+        self.conn.lock()
+    }
+
+    fn unlock(&mut self) -> Step<'_, ()> {
+        self.conn.unlock()
+    }
+
+    fn apply<'e>(
+        &'e mut self,
+        table_name: &'e str,
+        migration: &'e sqlx::migrate::Migration,
+    ) -> Step<'e, std::time::Duration> {
+        Box::pin(async move {
+            (self.report)(Migrating {
+                done: self.done,
+                total: self.total,
+                running: &migration.description,
+            });
+            let took = self.conn.apply(table_name, migration).await?;
+            self.done += 1;
+            Ok(took)
+        })
+    }
+
+    fn revert<'e>(
+        &'e mut self,
+        table_name: &'e str,
+        migration: &'e sqlx::migrate::Migration,
+    ) -> Step<'e, std::time::Duration> {
+        self.conn.revert(table_name, migration)
+    }
+
+    fn skip<'e>(
+        &'e mut self,
+        table_name: &'e str,
+        migration: &'e sqlx::migrate::Migration,
+    ) -> Step<'e, ()> {
+        self.conn.skip(table_name, migration)
+    }
 }
 
 /// The migrations table sqlx keeps, in the schema the connection resolves it

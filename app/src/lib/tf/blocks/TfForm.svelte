@@ -1,7 +1,7 @@
 <!--
   A *form* block (spec #2870, #2872; CONTEXT.md *form*): an entry's fields, each drawn by its kind with its label, its
-  hint beside it and its description under it, and one *Save*. A field the reader changed is marked *was → is*; one
-  edited back to its value as read loses its mark. A number that doesn't parse says so and holds *Save* off with that
+  hint beside it and its description under it, and one *Save*. A field the reader changed is marked *was X* (#3032,
+  `TfFieldSaid.svelte`); one edited back to its value as read loses its mark. A number that doesn't parse says so and holds *Save* off with that
   reason. *Reset* puts every field back. *Save* is off while nothing changed, and its reason stands in words just left
   of the buttons, as the Controls section's enabled rule asks of a form block.
 
@@ -13,9 +13,9 @@
 
   *Save* is a source action pressed as any other is (`host.act`): queued on the form's item, or on the address it
   stands on where it names none, with the changed fields' new values by field id and their values as read under
-  `knobas:read` (#2935), so the adapter can refuse one that moved on the source since, and echoed beside it, *queued* then
-  *sent*, as a page head's write is. A read that lands keeps each edit that still differs from the value read, so once a
-  saved value is read back its mark goes.
+  `knobas:read` (#2935), so the adapter can refuse one that moved on the source since. Their labels go along for the held
+  panel (#2967). It is echoed beside the form, *queued* then *sent*, as a page head's write is. A read that lands keeps
+  each edit that still differs from the value read, so once a saved value is read back its mark goes.
 
   **Under the watch** (#2873, ADR-0067) a read lands field by field, while the reader types or picks too: the form holds its
   fields' words itself (`data-own-words` on its box, so every control it draws, #2913), and the page keeps no part of
@@ -91,14 +91,16 @@
   import { zen } from "../zen.svelte";
   import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
+  import { echoSays } from "../queued.svelte";
   import TfTextEditor from "../TfTextEditor.svelte";
   import TfChoiceBox from "./TfChoiceBox.svelte";
+  import TfFieldSaid from "./TfFieldSaid.svelte";
   import { isSearchableChoice } from "./choice-box";
   import { sized } from "../../render/pipeline";
   import { stampLabel } from "../../time/format";
   import { decoded, encoded, heldOf, notEditable, offersWindows1252, unholdable, type Charset, type LooseHeld } from "./loose-field";
   import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
-  import { askOf, changedLine, DIRECT_FOLLOWS, directFields, directShape, directWordsOf, doingOf, fieldProblem, holdsNoValue, keptBegan, keptEdits, looseChanged, markOf, markSides, proposalLine, proposedEdits, queuedValues, readValue, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, unchangedSecretsLine, type DirectWords, type FormBlock, type Said } from "./form";
+  import { askOf, changedLine, DIRECT_FOLLOWS, directFields, directShape, directWordsOf, doingOf, fieldProblem, holdsNoValue, keptBegan, keptEdits, looseChanged, proposalLine, proposedEdits, queuedValues, readValue, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, TEST_WORDS, testBlocked, TESTING, unchangedSecretsLine, type DirectWords, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -372,7 +374,7 @@
   const doing = $derived(directOnly ? doingOf(block.save.label) : SAVING);
   /** How many values the reader changed, as the foot says it; a typed secret counts. */
   const countLine = $derived(changedLine(edits.size));
-  /** *Save* as the source action it queues, with the changed values and their values as read (#2935); where it is pressed, for its echo. */
+  /** *Save* as the source action it queues, with the changed values, their values as read (#2935) and their labels (#2967); where it is pressed, for its echo. */
   const action = $derived<ViewAction>({
     write_op: "source_action",
     label: saveLabel,
@@ -398,7 +400,7 @@
   let testing = $state(false);
   /** Each *Test* and each edit counts: an answer to an earlier one lands nowhere. */
   let asked = 0;
-  const echo = $derived(host.echo?.([action], on) ?? null);
+  const echo = $derived(echoSays(host.echo?.([action], on)));
 
   /** A field changed: what *Test* said, or will say, is of other values. */
   function forgetTest(): void {
@@ -622,21 +624,6 @@
 </script>
 
 
-<!-- What a field says of the reader's edit, on its own row (#2907): why its value can't be saved, and its mark, *Now … on
-     the source* first. Its room is held while it says nothing, so marking a field moves nothing. -->
-{#snippet fieldSaid(field: FormField, problem: string | null)}
-  {@const mark = markOf(field, edits)}
-  {@const sides = markSides(field, edits)}
-  {@const moved = sourceChange(field, edits, began)}
-  <span class="tf-bform-slot" class:tf-bform-fixed={field.read_only === true}
-    >{#if problem !== null}<span class="tf-bform-bad" role="status">{problem}</span>{" "}{/if}{#if mark !== null}<span
-        class="tf-chg tf-bform-mark"
-        title={moved === null ? mark : `${moved} · ${mark}`}
-        >{#if moved !== null}<span class="tf-bform-now" role="status">{moved}</span>{" · "}{/if}{#if sides !== null}<span class="tf-bform-was">{sides.was}</span>{" → "}{sides.is}{:else}{mark}{/if}</span
-      >{/if}</span
-  >
-{/snippet}
-
 <section class="tf-bform tf-panel" class:tf-headed={block.title !== undefined} aria-label={block.title ?? "Form"} data-own-words bind:this={formEl}>
   {#if block.title !== undefined}<header><h3>{block.title}</h3></header>{/if}
   {#if proposal !== undefined}
@@ -667,7 +654,7 @@
             ><input id={fid} type="checkbox" disabled={readOnly || saving} checked={value === "true"} onchange={(e) => edit(field, String(e.currentTarget.checked))} />
             {field.label}{#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}</label
           >
-          {@render fieldSaid(field, problem)}
+          <TfFieldSaid {field} {edits} {began} {problem} />
         </div>
       {:else if kind.type === "loose_file" && isLoose(field)}
         {@const one = heldFor(field)}
@@ -711,7 +698,7 @@
           {#if one.kind === "read" && edits.has(field.id)}
             <button type="button" class="tf-btn tf-sm" aria-pressed={panel === "changes"} onclick={() => isLoose(field) && openPanel(field, "changes")}>Show changes</button>
           {/if}
-          {@render fieldSaid(field, null)}
+          <TfFieldSaid {field} {edits} {began} problem={null} />
         </div>
         {#if one.kind === "reading"}<span class="tf-bform-desc" role="status" data-loose={field.id}>Reading {path}…</span>
         {:else if why !== null}<span class="tf-bform-desc" role="status" data-loose={field.id}>{why}</span>
@@ -747,7 +734,7 @@
           </div>
         {/if}
       {:else if kind.type === "long_text"}
-        <div class="tf-bform-row tf-bform-above"><label for={fid}>{field.label}</label>{@render fieldSaid(field, problem)}</div>
+        <div class="tf-bform-row tf-bform-above"><label for={fid}>{field.label}</label><TfFieldSaid {field} {edits} {began} {problem} /></div>
         <div class="tf-bform-f tf-fwide">
           <textarea id={fid} rows="3" readonly={readOnly || saving} {value} oninput={(e) => edit(field, e.currentTarget.value)}></textarea>
           {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
@@ -776,7 +763,7 @@
                 >{shown.has(field.id) ? "Hide" : "Show"}</button
               >
               {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
-              {@render fieldSaid(field, problem)}
+              <TfFieldSaid {field} {edits} {began} {problem} />
             </span>
           {:else if kind.type === "choice"}
             {#if isSearchableChoice(kind.options)}
@@ -787,7 +774,7 @@
               </select>
             {/if}
             {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
-            {@render fieldSaid(field, problem)}
+            <TfFieldSaid {field} {edits} {began} {problem} />
           {:else}
             <!-- A number is short, its unit right after it (#2907). -->
             <input
@@ -801,7 +788,7 @@
               oninput={(e) => edit(field, e.currentTarget.value)}
             />
             {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
-            {@render fieldSaid(field, problem)}
+            <TfFieldSaid {field} {edits} {began} {problem} />
           {/if}
         </div>
       {/if}

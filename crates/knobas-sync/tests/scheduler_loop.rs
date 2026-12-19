@@ -20,7 +20,7 @@ use knobas_sync::progress::{ProgressSink, SyncPhase, SyncProgress};
 use knobas_sync::run_log::{self, SyncTrigger};
 use knobas_sync::scheduler::{
     AdapterRegistry, Purge, RunConnections, SYNC_CONCURRENCY, Scheduler, SchedulerDeps,
-    SchedulerTiming, SourceSyncStatus, SyncEvents,
+    SchedulerTiming, SourceSyncStatus, SyncEvents, TriggerError,
 };
 use sqlx::PgPool;
 
@@ -107,6 +107,7 @@ impl Source for Slow {
             tree_sections: None,
             held_shape: None,
             direct_actions: Vec::new(),
+            compares_read: Vec::new(),
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,
@@ -322,14 +323,15 @@ impl Heard {
 /// before the run tells anybody, so a test that waited on the row would pass
 /// over a caller that was never told -- which is precisely the defect.
 async fn await_ending(heard: &Arc<Heard>) -> SyncProgress {
-    for _ in 0..200 {
+    let deadline = tokio::time::Instant::now() + HANG_GUARD;
+    while tokio::time::Instant::now() < deadline {
         if let Some(ending) = heard.ending() {
             return ending;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!(
-        "no ending in five seconds; the caller was handed a run id it cannot \
+        "no ending within {HANG_GUARD:?}; the caller was handed a run id it cannot \
          observe. Heard: {:?}",
         heard.all()
     );
@@ -1064,6 +1066,368 @@ async fn a_sync_after_a_write_with_nothing_in_flight_starts_one_run_and_no_more(
          for: {runs:?}"
     );
     assert_eq!(runs[0].id, waited_on, "and it is the one it named");
+    retire(&pool, &ids).await;
+}
+
+// -- #3127: a run that is over takes nobody in --------------------------------
+
+/// Holds the first run that ends inside its own ending: after its row is
+/// closed, and before its source is let go. `sync:state` is told in between, so
+/// a listener that does not return keeps the gap open for as long as a test
+/// needs it, where it is 3 to 64 ms by itself.
+struct HoldsTheEnding {
+    inside: tokio::sync::Semaphore,
+    let_go: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl HoldsTheEnding {
+    /// The listener, and what lets the run it holds go.
+    fn new() -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
+        let (go, let_go) = std::sync::mpsc::channel();
+        let held = Self {
+            inside: tokio::sync::Semaphore::new(0),
+            let_go: std::sync::Mutex::new(Some(let_go)),
+        };
+        (Arc::new(held), go)
+    }
+
+    /// Wait until a run is held in its ending.
+    async fn a_run_is_held(&self) {
+        tokio::time::timeout(HANG_GUARD, self.inside.acquire())
+            .await
+            .expect("a run ends")
+            .expect("never closed")
+            .forget();
+    }
+}
+
+impl SyncEvents for HoldsTheEnding {
+    fn sync_state(&self, s: SourceSyncStatus) {
+        if s.running {
+            return;
+        }
+        let held = self.let_go.lock().unwrap().take();
+        if let Some(let_go) = held {
+            self.inside.add_permits(1);
+            // Given up to another thread first: this may be the worker that
+            // drives the runtime's I/O and timers, and blocking it as it is
+            // stops every query of the test until the hold runs out.
+            tokio::task::block_in_place(|| {
+                let_go
+                    .recv_timeout(4 * HANG_GUARD)
+                    .expect("the test lets the run go before the guard")
+            });
+        }
+    }
+    fn source_health(&self, _h: knobas_sync::config::CredentialHealth) {}
+    fn activity_new(&self, _r: knobas_core::activity::ActivityRow) {}
+}
+
+/// One source whose run is held in its ending, and the scheduler it runs on.
+struct BeingClosed {
+    pool: PgPool,
+    id: String,
+    scheduler: Scheduler,
+    held: Held,
+    /// The run that is being closed. Nobody is enrolled in it.
+    over: i64,
+    let_go: std::sync::mpsc::Sender<()>,
+    /// Last, so a test that fails drops its scheduler before the next one
+    /// starts.
+    _serial: tokio::sync::MutexGuard<'static, ()>,
+}
+
+/// Start a run with `trigger`, and come back once its row is closed and its
+/// source is not let go yet.
+async fn a_run_being_closed(trigger: SyncTrigger) -> BeingClosed {
+    let serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let id = seed_quiet(&pool, 1).await.remove(0);
+    let (mut deps, held) = held_deps(sched_pool).await;
+    let (ending, let_go) = HoldsTheEnding::new();
+    deps.events = Arc::clone(&ending) as Arc<dyn SyncEvents>;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    // This run and no other passes the adapter's door.
+    held.door.admit(1);
+    let over = scheduler.trigger(&id, trigger, None).await.unwrap();
+    ending.a_run_is_held().await;
+    let row = run_log::get(&pool, over).await.unwrap().expect("the run");
+    assert!(
+        row.finished_at.is_some(),
+        "held after its row is closed: {row:?}"
+    );
+    BeingClosed {
+        pool,
+        id,
+        scheduler,
+        held,
+        over,
+        let_go,
+        _serial: serial,
+    }
+}
+
+type Asked = tokio::task::JoinHandle<Result<i64, TriggerError>>;
+
+impl BeingClosed {
+    /// Ask for a run the way a command does, without waiting for the answer.
+    fn ask(&self, trigger: SyncTrigger, heard: Option<&Arc<Heard>>) -> Asked {
+        let (scheduler, id) = (self.scheduler.clone(), self.id.clone());
+        let sink = heard.map(Heard::sink);
+        tokio::spawn(async move { scheduler.trigger(&id, trigger, sink).await })
+    }
+
+    /// Let the run that is being closed come to its end.
+    fn let_go(&self) {
+        self.let_go.send(()).expect("the run is still held");
+    }
+
+    async fn runs(&self) -> Vec<run_log::SyncRunRow> {
+        run_log::list(&self.pool, Some(&self.id), 10).await.unwrap()
+    }
+
+    async fn done(self) {
+        self.held.door.open();
+        self.scheduler.shutdown().await;
+        retire(&self.pool, &[self.id]).await;
+    }
+}
+
+/// The answer to an [`ask`](BeingClosed::ask), or a failure in place of a hang.
+async fn answer(asked: Asked) -> Result<i64, TriggerError> {
+    tokio::time::timeout(HANG_GUARD, asked)
+        .await
+        .expect("the trigger answers")
+        .unwrap()
+}
+
+/// **A sync asked for while a run is being closed gets a run of its own**
+/// (#3127). The run before has read the source already, so being handed its id
+/// means that nothing is read: *Sync now* did nothing, and the removals a
+/// reader accepted were not carried out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sync_asked_for_while_a_run_is_closed_gets_a_run_of_its_own() {
+    let t = a_run_being_closed(SyncTrigger::Manual).await;
+    let heard = Heard::new();
+    let asked = t.ask(SyncTrigger::Manual, Some(&heard));
+    // It found the run that is being closed, whatever it makes of it, and no
+    // second run was started beside that one.
+    await_watching(&t.scheduler, &t.id, 1).await;
+    assert_eq!(t.runs().await.len(), 1, "{:?}", t.runs().await);
+    t.let_go();
+    let own = answer(asked).await.unwrap();
+    assert_ne!(
+        own, t.over,
+        "it was handed the run that had read the source before it asked"
+    );
+    // The id comes with that run's ending (ADR-0005), nothing of the run
+    // before is heard, and the run began after that one was over.
+    t.held.door.open();
+    await_ending(&heard).await;
+    let all = heard.all();
+    assert!(all.iter().all(|told| told.run_id == own), "{all:?}");
+    let runs = t.runs().await;
+    assert_eq!(runs.len(), 2, "one run each, and no more: {runs:?}");
+    let row = |id| runs.iter().find(|r| r.id == id).unwrap();
+    assert!(
+        row(own).started_at >= row(t.over).finished_at.unwrap(),
+        "{runs:?}"
+    );
+    t.done().await;
+}
+
+/// **Two presses while a run is being closed share one run**: the double-click
+/// ADR-0005 answers with one run stays one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_presses_while_a_run_is_being_closed_share_one_run() {
+    let t = a_run_being_closed(SyncTrigger::Manual).await;
+    let first = t.ask(SyncTrigger::Manual, None);
+    let second = t.ask(SyncTrigger::Manual, None);
+    await_watching(&t.scheduler, &t.id, 2).await;
+    t.let_go();
+    // The run they get stays at the adapter's door, so it can't be over before
+    // the slower of the two looks again.
+    let (first, second) = (answer(first).await.unwrap(), answer(second).await.unwrap());
+    assert_ne!(first, t.over);
+    assert_eq!(first, second, "each started a run");
+    let runs = t.runs().await;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    t.done().await;
+}
+
+/// **Two writes that ask for a sync while a run is being closed share one run
+/// too.** It began after both asked, so neither may take it for one that
+/// could have missed its write and ask for another, which reads the source
+/// over the network once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_syncs_after_a_write_while_a_run_is_being_closed_share_one_run() {
+    let t = a_run_being_closed(SyncTrigger::Schedule).await;
+    let after_a_write = || -> Asked {
+        let (scheduler, id) = (t.scheduler.clone(), t.id.clone());
+        tokio::spawn(async move {
+            let run = scheduler.sync_after_write(&id).await?;
+            Ok(run.expect("a scheduled source runs after a write"))
+        })
+    };
+    let (first, second) = (after_a_write(), after_a_write());
+    await_watching(&t.scheduler, &t.id, 2).await;
+    t.let_go();
+    // Both are in the run that follows before it may end.
+    await_inside(&t.held.inside).await;
+    await_watching(&t.scheduler, &t.id, 2).await;
+    t.held.door.open();
+    let (first, second) = (answer(first).await.unwrap(), answer(second).await.unwrap());
+    assert_ne!(first, t.over);
+    assert_eq!(first, second);
+    let runs = t.runs().await;
+    assert_eq!(runs.len(), 2, "a run nobody needed: {runs:?}");
+    t.done().await;
+}
+
+/// **A backfill pressed while a run is being closed is a backfill**, in the log
+/// and so in what it reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_backfill_pressed_while_a_run_is_being_closed_is_logged_as_one() {
+    let t = a_run_being_closed(SyncTrigger::Manual).await;
+    let asked = tokio::spawn({
+        let (scheduler, id) = (t.scheduler.clone(), t.id.clone());
+        async move { scheduler.backfill(&id).await }
+    });
+    await_watching(&t.scheduler, &t.id, 1).await;
+    t.let_go();
+    let own = answer(asked).await.unwrap();
+    assert_ne!(own, t.over, "nothing was read again");
+    let row = run_log::get(&t.pool, own).await.unwrap().expect("the run");
+    assert_eq!(row.trigger, SyncTrigger::Backfill, "{row:?}");
+    t.done().await;
+}
+
+/// **The ticker does not wait, and starts nothing.** A source stays due until
+/// its run's row is closed, so the ticker finds runs that are being closed all
+/// the time; waiting like a press, it would sync such a source twice in a row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tick_while_a_run_is_being_closed_starts_nothing() {
+    let t = a_run_being_closed(SyncTrigger::Schedule).await;
+    assert!(
+        !t.scheduler.may_stand_aside(&t.id).await,
+        "a run with its verdict has nothing left to stop"
+    );
+    // Answered while the run is still held: the ticker's two spellings.
+    for trigger in [SyncTrigger::Schedule, SyncTrigger::FirstRun] {
+        let handed = answer(t.ask(trigger, None)).await.unwrap();
+        assert_eq!(handed, t.over, "{trigger:?}");
+    }
+    t.let_go();
+    let runs = t.runs().await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    t.done().await;
+}
+
+/// **Whoever asks about the first sync while it is being closed is told how it
+/// ended, once**: that run is the answer (ADR-0005). Asked a second time it is
+/// a *Retry*, which wants work and gets a run of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_sync_asked_about_while_it_is_being_closed_is_told_its_ending_once() {
+    let t = a_run_being_closed(SyncTrigger::FirstRun).await;
+    let (wizard, retry) = (Heard::new(), Heard::new());
+    // Answered while the run is still held.
+    let handed = answer(t.ask(SyncTrigger::FirstRun, Some(&wizard))).await;
+    assert_eq!(handed.unwrap(), t.over);
+    let asked = t.ask(SyncTrigger::FirstRun, Some(&retry));
+    await_watching(&t.scheduler, &t.id, 2).await;
+    t.let_go();
+    assert_eq!(await_ending(&wizard).await.run_id, t.over);
+    let own = answer(asked).await.unwrap();
+    assert_ne!(own, t.over, "the retry was handed the run it retries");
+    t.done().await;
+}
+
+/// **A quit does not wait for a press that waits**, and the press opens no row
+/// nothing would close (#1633).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_quit_while_a_press_waits_refuses_it_and_opens_no_row() {
+    let t = a_run_being_closed(SyncTrigger::Manual).await;
+    let asked = t.ask(SyncTrigger::Manual, None);
+    await_watching(&t.scheduler, &t.id, 1).await;
+    let quit = tokio::spawn({
+        let scheduler = t.scheduler.clone();
+        async move { scheduler.shutdown().await }
+    });
+    // Refused while the run is still held.
+    let refused = answer(asked).await;
+    assert!(
+        matches!(refused, Err(TriggerError::ShuttingDown)),
+        "{refused:?}"
+    );
+    t.let_go();
+    tokio::time::timeout(HANG_GUARD, quit)
+        .await
+        .expect("the quit returns")
+        .unwrap();
+    let runs = t.runs().await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    retire(&t.pool, std::slice::from_ref(&t.id)).await;
+}
+
+/// **A source deleted while a press waits is gone for that press**: it looks
+/// the source up again, and starts nothing under its id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_deleted_while_a_press_waits_is_unknown_to_it() {
+    let t = a_run_being_closed(SyncTrigger::Manual).await;
+    let asked = t.ask(SyncTrigger::Manual, None);
+    await_watching(&t.scheduler, &t.id, 1).await;
+    config::delete(&t.pool, &t.id, false).await.unwrap();
+    t.scheduler.forget_source(&t.id, Purge::Keep).await;
+    t.let_go();
+    let refused = answer(asked).await;
+    assert!(
+        matches!(&refused, Err(TriggerError::UnknownSource(id)) if *id == t.id),
+        "{refused:?}"
+    );
+    let runs = t.runs().await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    t.done().await;
+}
+
+/// **The run of a deleted source, as it ends, says nothing about the run of the
+/// source added again under its id**: a press joins that one, which is still
+/// reading, and is answered at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deleted_sources_run_ending_leaves_the_new_sources_run_to_be_joined() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    let id = ids[0].clone();
+    let (deps, held) = held_deps(sched_pool).await;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    let press = |heard: &Arc<Heard>| {
+        let (scheduler, id, sink) = (scheduler.clone(), id.clone(), heard.sink());
+        answer(tokio::spawn(async move {
+            scheduler
+                .trigger(&id, SyncTrigger::Manual, Some(sink))
+                .await
+        }))
+    };
+
+    let (old, new, joined) = (Heard::new(), Heard::new(), Heard::new());
+    let old_run = press(&old).await.unwrap();
+    await_inside(&held.inside).await;
+    config::delete(&pool, &id, false).await.unwrap();
+    scheduler.forget_source(&id, Purge::Keep).await;
+    re_add(&pool, &id).await;
+    // It waits for the source's lock, which the old run holds.
+    let new_run = press(&new).await.unwrap();
+    assert_ne!(new_run, old_run);
+    // The old run ends, the new one stays at the adapter's door.
+    held.door.admit(1);
+    assert_eq!(await_ending(&old).await.run_id, old_run);
+    assert_eq!(press(&joined).await.unwrap(), new_run);
+
+    held.door.open();
+    await_ending(&joined).await;
+    scheduler.shutdown().await;
+    let runs = run_log::list(&pool, Some(&id), 10).await.unwrap();
+    assert_eq!(runs.len(), 2, "{runs:?}");
     retire(&pool, &ids).await;
 }
 

@@ -24,8 +24,8 @@
  * - (h) a `font-size` (or a `font` shorthand's size) is not a `--t-*` token (times its role's `--fs` since Settings ›
  *   Fonts, 2026-11-18), apart from the reading face and code, which keep their own sizes (a rule that sets `--serif` or
  *   `--mono`, the `.tf-rd-title`, and the PDF's text layer);
- * - (i) a pill toggle is drawn outside `.tf-fchips`: a class round enough to be a pill (`border-radius` of 9 px or more)
- *   that also answers `aria-pressed`;
+ * - (i) a pill toggle is drawn outside `.tf-fchips`: a class round enough to be a pill (a `border-radius`, or four
+ *   corners', of 9 px or more in any unit, of 50 % or more, or one the stylesheet alone doesn't settle) that also answers `aria-pressed`;
  * - (j) a grid's label column is a literal `132px`: it is `var(--tf-label)`;
  * - (k) `*` is the subject of a rule that sets a width, a height, `overflow` or `position`: a shared layout rule names
  *   what it lays out;
@@ -46,7 +46,7 @@
  * - (t) a rule outside `dialogs.css` sizes a dialog's way down (`.tf-dway`, its parts and steps: a height, padding, font
  *   size or radius): it is the sub line's, at the sub line's size (#2983);
  * - (u) a rule outside `chrome.css` shapes a long wait's bar (`.tf-prog` and its parts: a height, a radius or a
- *   background): every wait's bar is `TfProgress`, one look (#2980);
+ *   background), or a component draws a `<progress>`: every wait's bar is `TfProgress`, one look (#2980, #3004);
  * - (d) an allowlist entry has no reason;
  * - (e) an allowlist entry matches nothing.
  *
@@ -56,8 +56,8 @@
  *
  *     <rule> <file> <selector or class>  <reason>
  *
- * with `<file>` relative to `app/src/`, two spaces before the reason, and `#`
- * starting a comment, as in `test-layout-exceptions.txt`.
+ * with `<rule>` one of `RULES`, `<file>` relative to `app/src/`, two spaces
+ * before the reason, and `#` starting a comment, as in `test-layout-exceptions.txt`.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,8 +72,13 @@ const ALLOWLIST = join(ROOT, "lib/tf/controls/style-gate-exceptions");
 const CONTROLS_SHEET = "lib/tf/css/chrome.css";
 const SECTION = "docs/specs/2026-10-15-ticket-first-design-system.md, section Controls";
 
-type Rule = "a" | "b" | "c" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m" | "n" | "o" | "p" | "r" | "s" | "t" | "u";
-/** One breach: the rule, the file under `app/src/`, and the selector (a, c) or class (b) it is keyed on. */
+/**
+ * The rules `scan()` reports, and so the ones an allowlist entry may name. (d) and (e) are about the entries
+ * themselves, and (q) compares stylesheets in a test of its own, which lists its three exceptions.
+ */
+const RULES = ["a", "b", "c", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u"] as const;
+type Rule = (typeof RULES)[number];
+/** One breach: the rule, the file under `app/src/`, and what it is keyed on: the selector, or the class, tag or expression in a component. */
 type Violation = { rule: Rule; file: string; key: string; detail: string };
 type Entry = { list: string; line: number; rule: string; file: string; key: string; reason: string };
 
@@ -104,7 +109,8 @@ const DIALOG = /\.(?:[\w-]*dialog[\w-]*|tf-steps)(?![\w-])/;
 /**
  * Rows of controls not named for actions (rule c, review of #2238): the filter bar, the pill
  * toggles, the link review's large decision, a `…-btns` row (the view editor's `.tf-vw-btns`) and a
- * dialog's title-line cluster of actions and Close (`.tf-dctl`, #2415), and an item's ways in (`.tf-blinks`, #2972).
+ * dialog's title-line cluster of actions and Close (`.tf-dctl`, #2415), a narrowed table's foot (`.tf-vt-foot`, #2974)
+ * and an item's ways in (`.tf-blinks`, #2972).
  */
 const BUTTON_ROW = /\.(?:tf-fbar|tf-fchips|tf-decide|tf-dctl|tf-vt-foot|tf-blinks|[\w-]+-btns)(?![\w-])/;
 
@@ -129,9 +135,33 @@ function subjectClasses(selector: string): string[] {
   return [...(compounds(selector).at(-1) ?? "").matchAll(/\.([\w-]+)/g)].map((m) => m[1]!);
 }
 
-/** Is the rule's radius a pill's? */
+/** What one of each unit is in px, for the units a stylesheet alone settles (no rule sizes the root, so a `rem` is 16). */
+const PX: Record<string, number> = { px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 9.6 / 2.54, q: 2.4 / 2.54, rem: 16 };
+
+/** Is one radius a pill's: 9 px or more, or half the box? One that can't be judged here (`calc(…)`, a token, an `em`) is. */
+function isRound(radius: string): boolean {
+  const [, digits, unit = ""] = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%|[a-z]*)$/i.exec(radius) ?? [];
+  if (digits === undefined) return true;
+  const size = Number(digits);
+  if (size === 0) return false;
+  if (unit === "%") return size >= 50;
+  const px = PX[unit.toLowerCase()];
+  return px === undefined || size * px >= 9;
+}
+
+/** The corners in the order `border-radius` lists them, by their own properties' names. */
+const CORNERS = [/^border-(?:top-left|start-start)-radius$/, /^border-(?:top-right|start-end)-radius$/, /^border-(?:bottom-right|end-end)-radius$/, /^border-(?:bottom-left|end-start)-radius$/];
+
+/** Is the rule's radius a pill's: round at every corner, said at once or corner by corner? */
 function roundRadius(decls: [string, string][]): boolean {
-  return decls.some(([prop, value]) => prop === "border-radius" && /^(?:9|[1-9]\d+)px$/.test(value));
+  return CORNERS.every((corner, at) =>
+    decls.some(([prop, value]) => {
+      if (corner.test(prop)) return valueParts(value).every(isRound);
+      if (prop !== "border-radius") return false;
+      // Across and down, each of one to four values: a corner with none takes the one opposite it, then the first.
+      return splitTop(value, /\//).map(valueParts).every((parts) => isRound(parts[at] ?? parts[at - 2] ?? parts[0] ?? ""));
+    }),
+  );
 }
 
 /** Every `.css` and `.svelte` file under `root`, relative, sorted. */
@@ -166,14 +196,32 @@ function splitTop(text: string, sep: RegExp): string[] {
   return parts;
 }
 
+/** The values a declaration lists, a `calc(…)` whole and `!important` dropped. */
+function valueParts(value: string): string[] {
+  return splitTop(value.replace(/\s*!\s*important$/i, ""), /\s/).filter((part) => part !== "");
+}
+
 /** A selector's compounds, combinators dropped. */
 function compounds(selector: string): string[] {
   return splitTop(selector.replace(/\s*([>+~])\s*/g, " "), /\s/).filter((part) => part !== "");
 }
 
+/** Where the block opened by the `{` at `open` closes. */
+function closingBrace(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === "{") depth++;
+    else if (text[i] === "}" && --depth === 0) return i;
+  }
+  return text.length;
+}
+
 /** Every style rule in `css` as [selectors, declarations]; at-rule groups are entered, comments dropped. */
 function rules(css: string): { selectors: string[]; decls: [string, string][] }[] {
-  const text = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const text = css
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    // A brace or a semicolon in a string is text: blanked, so it opens and ends nothing.
+    .replace(/(["'])(?:\\.|(?!\1)[^\\\n])*\1/g, (string) => string.replace(/[{};]/g, "_"));
   const found: { selectors: string[]; decls: [string, string][] }[] = [];
   let start = 0;
   for (let i = 0; i < text.length; i++) {
@@ -184,7 +232,10 @@ function rules(css: string): { selectors: string[]; decls: [string, string][] }[
       start = i + 1;
       if (prelude.startsWith("@")) {
         // A group (`@media`, `@supports`) holds rules; `@keyframes` and `@font-face` hold no controls.
-        if (/^@(keyframes|font-face)/.test(prelude)) i = text.indexOf("}", text.indexOf("}", i) + 1) - 1;
+        if (/^@(?:-[a-z]+-)?(?:keyframes|font-face)(?![\w-])/i.test(prelude)) {
+          i = closingBrace(text, i);
+          start = i + 1;
+        }
         continue;
       }
       const end = text.indexOf("}", i);
@@ -235,9 +286,9 @@ function fieldSizing(decls: [string, string][]): string[] {
   const zero = (v: string | undefined) => v === undefined || /^0(px)?$/.test(v);
   return decls.flatMap(([prop, value]) => {
     if (/^(?:min-)?height$/.test(prop)) return value.startsWith("var(--control-h") ? [] : [`${prop}: ${value}`];
-    if (/^padding-(?:top|bottom|block(?:-start|-end)?)$/.test(prop)) return zero(value.split(/\s+/)[0]) ? [] : [`${prop}: ${value}`];
+    if (/^padding-(?:top|bottom|block(?:-start|-end)?)$/.test(prop)) return valueParts(value).every(zero) ? [] : [`${prop}: ${value}`];
     if (prop === "padding") {
-      const parts = value.split(/\s+/);
+      const parts = valueParts(value);
       return zero(parts[0]) && zero(parts[2] ?? parts[0]) ? [] : [`${prop}: ${value}`];
     }
     return [];
@@ -281,13 +332,7 @@ function holesBlanked(expr: string): string {
 function classExpressions(markup: string): string[] {
   return [...markup.matchAll(/\bclass=\{/g)].map((m) => {
     const start = m.index + m[0].length;
-    let depth = 1;
-    let i = start;
-    for (; i < markup.length && depth > 0; i++) {
-      if (markup[i] === "{") depth++;
-      else if (markup[i] === "}") depth--;
-    }
-    return markup.slice(start, i - 1);
+    return markup.slice(start, closingBrace(markup, start - 1));
   });
 }
 
@@ -338,22 +383,25 @@ function tagEnd(markup: string, start: number): number {
   return markup.length;
 }
 
+/** Every tag in `markup` that opens with a name `names` matches, whole and as written. */
+function tags(markup: string, names: RegExp): string[] {
+  return [...markup.matchAll(new RegExp(`<(?:${names.source})`, "g"))].map((open) => markup.slice(open.index, tagEnd(markup, open.index) + 1));
+}
+
+/** `text` on one line and singly spaced, as an allowlist entry has to write it. */
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
 /** What may disable a dialog's primary with no line: a send in flight, which its label or the dialog already shows. */
 const IN_FLIGHT = /^!?(?:(?:\w+\.)?(?:busy|flushing|loading)|sending|writing|saving|deleting|publishing|signingIn|testing)$/;
 
 /** The `disabled={…}` of each primary in `block`, as written. */
 function disabledPrimaries(block: string): string[] {
-  return [...block.matchAll(/<button\b/g)].flatMap((m) => {
-    const tag = block.slice(m.index, tagEnd(block, m.index));
+  return tags(block, /button\b/).flatMap((tag) => {
     if (!/\btf-primary\b/.test(tag) || /\bclass:tf-primary\b/.test(tag)) return [];
     const at = tag.search(/(?<![\w-])disabled=\{/);
     if (at === -1) return [];
-    let depth = 0;
-    for (let i = at + "disabled=".length; i < tag.length; i++) {
-      if (tag[i] === "{") depth++;
-      else if (tag[i] === "}" && --depth === 0) return [tag.slice(at + "disabled={".length, i)];
-    }
-    return [];
+    const open = at + "disabled=".length;
+    return [tag.slice(open + 1, closingBrace(tag, open))];
   });
 }
 
@@ -371,15 +419,19 @@ function missingLine(file: string, markup: string, add: (v: Violation) => void):
     }
   }
   const outside = blocks.reduce((rest, block) => rest.replace(block, ""), markup);
-  for (const [tag] of outside.matchAll(/<[a-z]+\b[^>]*\btf-dwhy\b[^>]*>/g)) {
-    if (tag !== '<p class="tf-dwhy" role="status">') add({ rule: "m", file, key: tag, detail: 'the missing line has one markup, `<p class="tf-dwhy" role="status">`' });
+  for (const tag of tags(outside, /[a-z]+\b/)) {
+    if (/\btf-dwhy\b/.test(tag) && tag !== '<p class="tf-dwhy" role="status">') add({ rule: "m", file, key: tag, detail: 'the missing line has one markup, `<p class="tf-dwhy" role="status">`' });
   }
 }
 
-/** Every breach of rules (a), (b) and (c) under `root`, one per (rule, file, key). */
+/** Every breach of the `RULES` under `root`, one per (rule, file, key): all but (d) and (e), which `gate()` finds, and (q), which has a test of its own. */
 function scan(root: string): Violation[] {
   const found = new Map<string, Violation>();
-  const add = (v: Violation) => found.set(`${v.rule} ${v.file} ${v.key}`, found.get(`${v.rule} ${v.file} ${v.key}`) ?? v);
+  const add = (v: Violation) => {
+    const key = oneLine(v.key);
+    const id = `${v.rule} ${v.file} ${key}`;
+    if (!found.has(id)) found.set(id, { ...v, key });
+  };
   for (const file of files(root)) {
     const text = readFileSync(join(root, file), "utf8");
     const sheet = rules(stylesheet(file, text));
@@ -453,19 +505,19 @@ function scan(root: string): Violation[] {
       if (file !== MENU_COMPONENT && /\brole=["']menu["']/.test(markup)) {
         add({ rule: "l", file, key: 'role="menu"', detail: "draws a menu by hand; a menu is `TfMenu`, which draws in the float host" });
       }
-      // Forward from each tag's start, as the scans below read a tag: a `<` inside an attribute's `{…}` is no tag.
-      for (const open of markup.matchAll(/<[A-Za-z][\w.:-]*/g)) {
-        const tag = markup.slice(open.index, tagEnd(markup, open.index));
+      if (/<progress(?![\w-])/.test(markup)) {
+        add({ rule: "u", file, key: "<progress", detail: "draws a wait with a `<progress>`, a tall block in WKWebView; a wait's bar is `TfProgress`" });
+      }
+      for (const tag of tags(markup, /[A-Za-z][\w.:-]*/)) {
         if (!/\brole=["']switch["']/.test(tag)) continue;
         if (!/\bclass=(["'])(?:(?!\1).)*(?<![\w-])tf-stg-sw(?![\w-])/s.test(tag)) {
-          add({ rule: "r", file, key: tag.replace(/\s+/g, " ").slice(0, 60), detail: "draws a switch of its own; an on/off switch is `.tf-stg-sw`" });
+          add({ rule: "r", file, key: oneLine(tag).slice(0, 60), detail: "draws a switch of its own; an on/off switch is `.tf-stg-sw`" });
         }
       }
       if (file !== DIALOG_COMPONENT) missingLine(file, markup, add);
-      for (const box of markup.matchAll(/<input\b/g)) {
-        const tag = markup.slice(box.index, tagEnd(markup, box.index));
+      for (const tag of tags(markup, /input\b/)) {
         const named = /\b(?:placeholder|aria-label)="(?:Filter|Find)\b/.test(tag) || /\bdata-filter\b/.test(tag);
-        if (named && !/filterKeys\(/.test(tag)) add({ rule: "o", file, key: tag.slice(0, 60), detail: "a box that narrows or finds answers `Esc` with `{@attach filterKeys()}`" });
+        if (named && !/filterKeys\(/.test(tag)) add({ rule: "o", file, key: oneLine(tag).slice(0, 60), detail: "a box that narrows or finds answers `Esc` with `{@attach filterKeys()}`" });
       }
     }
   }
@@ -500,8 +552,8 @@ function gate(violations: Violation[], entries: Entry[]): string[] {
     const id = `${entry.rule} ${entry.file} ${entry.key}`;
     if (!/^\d+\.txt$/.test(entry.list)) {
       failures.push(`${at}: ${id} sits in a file that names no ticket; entries go in the cleanup ticket's \`<ticket>.txt\``);
-    } else if (!/^[abcfghijklmn]$/.test(entry.rule) || entry.file === "" || entry.key === "") {
-      failures.push(`${at}: "${id}" is not \`<rule a|b|c|f|g|h|i|j|k|l> <file> <selector or class>  <reason>\``);
+    } else if (!(RULES as readonly string[]).includes(entry.rule) || entry.file === "" || entry.key === "") {
+      failures.push(`${at}: "${id}" is not \`<rule ${RULES.join("|")}> <file> <selector or class>  <reason>\``);
     } else if (entry.reason === "") {
       failures.push(`(d) ${at}: ${id} has no reason; every exception says why it is one (${SECTION})`);
     } else if (listed.has(id)) {
@@ -555,6 +607,28 @@ function planted(sources: Record<string, string>, lists: Record<string, string> 
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("the rule after a block that holds no controls is read, and no step of an animation is read as a rule", () => {
+  const selectors = (css: string) => rules(css).flatMap((rule) => rule.selectors);
+  expect(selectors('@font-face { font-family: "A"; src: local("A"); }\n.tf-x { color: red; }')).toEqual([".tf-x"]);
+  expect(selectors("@font-face { src: local(A); } @font-face { src: local(B); } .tf-x { color: red; } .tf-y { color: red; }")).toEqual([".tf-x", ".tf-y"]);
+  expect(selectors("@keyframes a { 0% { top: 0; } 50% { top: 1px; } 100% { top: 2px; } }\n.tf-x { color: red; }")).toEqual([".tf-x"]);
+  expect(selectors("@-webkit-keyframes a { from { top: 0; } 50% { top: 1px; } to { top: 2px; } } .tf-x { color: red; }")).toEqual([".tf-x"]);
+  expect(selectors("@keyframes a { to { top: 0; } } .tf-x { color: red; }")).toEqual([".tf-x"]);
+  expect(selectors("@keyframes a {} .tf-x { color: red; }")).toEqual([".tf-x"]);
+  expect(selectors("@media print { @keyframes a { from { top: 0; } 50% { top: 1px; } to { top: 2px; } } .tf-x { color: red; } } .tf-y { color: red; }")).toEqual([".tf-x", ".tf-y"]);
+  expect(selectors("@KEYFRAMES a { 0% { top: 0; } 50% { top: 1px; } 100% { top: 2px; } } .tf-x { color: red; }")).toEqual([".tf-x"]);
+  // A brace or a semicolon in a string opens and ends nothing.
+  expect(selectors('@keyframes a { from { top: 0; } to { content: "{"; } } .tf-x { color: red; }')).toEqual([".tf-x"]);
+  expect(selectors("@font-face { src: url('a{b'); } .tf-x { content: '}'; } .tf-y { color: red; }")).toEqual([".tf-x", ".tf-y"]);
+  // Through the gate: a breach behind a face is found, and a step's size is no rule's.
+  expect(rulesFor("lib/tf/css/view.css", '@font-face { font-family: "A"; }\n.tf-x > * { overflow: hidden; }')).toEqual(["k"]);
+  expect(rulesFor("lib/tf/css/view.css", "@keyframes a { 0% { top: 0; } 50% { top: 1px; } 100% { font-size: 12px; } }")).toEqual([]);
+});
+
+test("the fonts' stylesheet, all faces but one rule, yields that rule", () => {
+  expect(rules(readFileSync(join(ROOT, "lib/tf/fonts/fonts.css"), "utf8")).map((rule) => rule.selectors)).toEqual([["*", "*::before", "*::after"]]);
+});
 
 test("(k) a rule that lays out `*` fails, and one that names its subject or sets something else passes", () => {
   for (const css of [
@@ -643,6 +717,8 @@ test("(u) a long wait's bar shaped outside chrome.css fails; its own stylesheet 
   expect(rulesFor("lib/tf/css/settings.css", ".tf-x .tf-prog-track { height: 8px; }")).toEqual(["u"]);
   expect(rulesFor("lib/x/Y.svelte", "<style>.tf-prog-fill { background: red; }</style>")).toEqual(["u"]);
   expect(rulesFor("lib/tf/css/settings.css", ".tf-prog-n { color: red; }")).toEqual([]);
+  expect(rulesFor("lib/x/Y.svelte", "<progress max={4} value={1}></progress>")).toEqual(["u"]);
+  expect(rulesFor("lib/x/Y.svelte", "<!-- never a <progress> --><TfProgress label=\"x\" />")).toEqual([]);
   expect(rulesFor(WAIT_BAR_SHEET, ".tf-prog-track { height: 4px; border-radius: 2px; background: var(--rule-2); }")).toEqual([]);
 });
 
@@ -653,6 +729,7 @@ test("(m) a hand-drawn missing line in a dialog, a second markup and *(needed)* 
   };
   m(dialog('<p class="tf-dwhy" role="status">Name it first.</p><button class="tf-btn tf-primary">Add</button>'));
   m('<span class="tf-dwhy">Name it first.</span>');
+  m('<p onclick={() => go()} class="tf-dwhy">Name it first.</p>');
   m("<label>Name (needed)</label>");
   expect(rulesFor("lib/x/Y.svelte", '<p class="tf-dwhy" role="status">Name it first.</p>')).toEqual([]);
   expect(rulesFor("lib/tf/settings/TfDialog.svelte", dialog('<p class="tf-dwhy" role="status">{why}</p>'))).toEqual([]);
@@ -679,16 +756,27 @@ const ARRIVES_ON_A_SELECT: Record<string, string> = {
   "lib/tf/builds/TfRunDialog.svelte": "*Start* chooses what the rest of the form holds",
 };
 
+/** Does a `TfDialog` in `component` open on a `select` it doesn't mark as the field it is for? A tick, a radio or a hidden input is no first field. */
+function arrivesOnASelect(component: string): boolean {
+  const blocks = component.match(/<TfDialog\b[\s\S]*?<\/TfDialog>/g) ?? [];
+  return blocks.some((block) => {
+    const first = tags(block, /(?:select|textarea|input)\b/).find((field) => !/type="(checkbox|radio|hidden)"/.test(field));
+    return first?.startsWith("<select") === true && !block.includes("data-arrive");
+  });
+}
+
+test("a dialog's first field is found past a tick whose handler holds an arrow (F-453)", () => {
+  const dialog = (fields: string) => `<TfDialog onclose={() => close()}>${fields}</TfDialog>`;
+  const select = "<select onchange={(e) => pick(e)}></select>";
+  expect(arrivesOnASelect(dialog(`<input onchange={() => (all = !all)} type="checkbox" />${select}`))).toBe(true);
+  expect(arrivesOnASelect(dialog(`<input onchange={() => (all = !all)} type="text" />${select}`))).toBe(false);
+  expect(arrivesOnASelect(dialog(`<input onchange={() => (all = !all)} type="checkbox" />${select}<input data-arrive />`))).toBe(false);
+});
+
 test("a dialog that starts on a select marks the field it is for, or is listed as choosing to (F-453)", () => {
   const onSelect = files(ROOT).flatMap((file) => {
     if (!file.endsWith(".svelte")) return [];
-    const blocks = readFileSync(join(ROOT, file), "utf8").match(/<TfDialog\b[\s\S]*?<\/TfDialog>/g) ?? [];
-    return blocks.some((block) => {
-      const first = [...block.matchAll(/<(select|textarea|input)\b([\s\S]*?)\/?>/g)].find((field) => !/type="(checkbox|radio|hidden)"/.test(field[2]!));
-      return first?.[1] === "select" && !block.includes("data-arrive");
-    })
-      ? [file]
-      : [];
+    return arrivesOnASelect(readFileSync(join(ROOT, file), "utf8")) ? [file] : [];
   });
   expect(onSelect.sort()).toEqual(Object.keys(ARRIVES_ON_A_SELECT).sort());
 });
@@ -770,6 +858,24 @@ test("(i) a pill toggle outside .tf-fchips fails, and the pill toggles themselve
   expect(planted({ "lib/tf/css/view.css": ".tf-count { border-radius: 9px; }" })).toEqual([]);
   expect(planted({ "lib/tf/css/view.css": '.tf-x-val { border-radius: 4px; }\n.tf-x-val[aria-pressed="true"] { color: red; }' })).toEqual([]);
   expect(planted({ [CONTROLS_SHEET]: '.tf-fchips button { border-radius: 12px; }\n.tf-fchips button[aria-pressed="true"] { color: red; }' })).toEqual([]);
+});
+
+test("(i) a round radius is known in every form it takes, and one the gate can't judge counts as round", () => {
+  const pill = (radius: string) => rulesFor("lib/tf/css/view.css", `.tf-x-val { ${radius} }\n.tf-x-val[aria-pressed="true"] { color: red; }`);
+  const round = [
+    ...["9px", "9.5px", "999px", "1e3px", "999em", "1rem", "0.6rem", "7pt", "1pc", ".1in", ".3cm", "3mm", "12Q"],
+    ...["50%", "100%", "9px 9px", "9px 12px 50% 1rem", "9px / 12px", "9px !important"],
+    // Not to be judged from the sheet: a computed size, a token, a size of the text or the window.
+    ...["calc(1px * 999)", "max(4px, 1vw)", "var(--pill)", ".5em", "2vh", "inherit", "9px var(--r)"],
+  ];
+  expect(round.filter((value) => pill(`border-radius: ${value};`).join() !== "i"), "let through").toEqual([]);
+  const corners = ["top-left", "top-right", "bottom-right", "bottom-left"];
+  expect(pill(corners.map((corner) => `border-${corner}-radius: 12px;`).join(" ")), "corner by corner").toEqual(["i"]);
+  const square = ["0", "0px", "0em", "8px", "8.9px", ".5rem", "6pt", "49%", "9px 4px", "9px 9px 0 0", "12px / 4px", "4px !important"];
+  expect(square.filter((value) => pill(`border-radius: ${value};`).length > 0), "taken for a pill").toEqual([]);
+  expect(pill("border-radius: 12px 12px 0 0; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;"), "half at once, half by corner").toEqual(["i"]);
+  expect(pill("border-start-start-radius: 1em; border-start-end-radius: 1em; border-end-end-radius: 1em; border-end-start-radius: 1em;"), "by the text's direction").toEqual(["i"]);
+  expect(pill("border-top-left-radius: 12px; border-bottom-left-radius: 12px;"), "one end of a row").toEqual([]);
 });
 
 test("(j) a literal 132px label column fails, and the token and a wider measure pass", () => {
@@ -891,6 +997,9 @@ test("(f) a field in a row of buttons sized by padding or a literal height fails
     ".tf-acts input { min-height: 30px; }",
     ".tf-dl-head .tf-fsearch { padding: 6px 9px; }",
     ".tf-trail select { padding-top: 3px; }",
+    ".tf-acts select { padding-block: 0 4px; }",
+    ".tf-acts select { padding-block: 4px 0; }",
+    ".tf-acts select { padding-block: 0 calc(1px + 2px); }",
   ]) {
     const failures = planted({ "lib/tf/css/view.css": css });
     expect(failures, css).toHaveLength(1);
@@ -906,6 +1015,11 @@ test("(f) a field in a row of buttons sized by padding or a literal height fails
         ".tf-formgrid input { padding: 5px 8px; }",
         ".tf-fsearch.tf-wide { padding-left: 4px; max-width: none; }",
         ".tf-acts select { height: var(--control-h); }",
+        ".tf-acts select { padding-block: 0; }",
+        ".tf-acts select { padding-block: 0 0px; }",
+        ".tf-acts select { padding-block: 0 !important; }",
+        ".tf-acts select { padding: 0 8px !important; }",
+        ".tf-acts select { padding: 0 calc(4px + 2px); }",
       ].join("\n"),
     }),
   ).toEqual([]);
@@ -976,6 +1090,46 @@ test("an entry listed in two tickets' files, or not in the entry format, fails",
     "style-gate-exceptions/2296.txt:1: a lib/tf/css/pr.css .tf-pr-head .tf-btn is already listed in style-gate-exceptions/2295.txt:1; a violation goes in one file",
   ]);
   expect(planted({}, { "2295.txt": "lib/tf/css/pr.css .tf-pr-head .tf-btn  no rule letter\n" })).toHaveLength(1);
+});
+
+/** One breach of each rule the scan reports, which the allowlist must be able to name. */
+const BREACH_OF: Record<Rule, Record<string, string>> = {
+  a: BREACH,
+  b: { "lib/x/Y.svelte": '<button class="btn">Go</button>' },
+  c: { "lib/tf/css/x.css": ".tf-acts { gap: 4px; }" },
+  f: { "lib/tf/css/x.css": ".tf-acts input { height: 30px; }" },
+  g: { "lib/tf/css/x.css": ".tf-x .tf-acts { margin-left: auto; display: flex; }" },
+  h: { "lib/tf/css/x.css": ".tf-x { font-size: 12px; }" },
+  i: { "lib/tf/css/x.css": ".tf-x { border-radius: 12px; } .tf-x[aria-pressed] { color: red; }" },
+  j: { "lib/tf/css/x.css": ".tf-x { grid-template-columns: 132px 1fr; }" },
+  k: { "lib/tf/css/x.css": ".tf-x > * { overflow: hidden; }" },
+  l: { "lib/x/Y.svelte": '<div role="menu"></div>' },
+  m: { "lib/x/Y.svelte": '<span\n  class="tf-dwhy"\n>Name it first.</span>' },
+  n: { "lib/x/Y.svelte": '<TfDialog><button class="tf-btn tf-primary" disabled={!ready ||\n  !named}>Add</button></TfDialog>' },
+  o: { "lib/x/Y.svelte": '<input\n  class="tf-in"\n  placeholder="Filter files"\n/>' },
+  p: { "lib/tf/css/x.css": "tr:focus-within .tf-rowval { visibility: hidden; }" },
+  r: { "lib/x/Y.svelte": '<button\n  class="toggle"\n  role="switch"></button>' },
+  s: { "lib/tf/css/x.css": ".tf-ctx-filter input { height: 30px; }" },
+  t: { "lib/tf/css/x.css": ".tf-dway-part { padding: 2px; }" },
+  u: { "lib/tf/css/x.css": ".tf-prog-track { height: 8px; }" },
+};
+
+test("every rule the scan reports can be allowlisted, whatever lines its breach is written on", () => {
+  const refused = Object.entries(BREACH_OF).flatMap(([rule, sources]) => {
+    const [failure, ...more] = planted(sources);
+    expect(more, rule).toEqual([]);
+    const [, file, key] = /^\(\w\) (\S+) `([\s\S]*?)` /.exec(failure!)!;
+    return planted(sources, { "2832.txt": `${rule} ${file} ${key}  the reason\n` }).length > 0 ? [rule] : [];
+  });
+  expect(refused, "rules whose breach no entry can name").toEqual([]);
+});
+
+test("an entry for a letter that is no rule is refused, and told the letters that are", () => {
+  for (const rule of ["z", "d", "e", "q"]) {
+    expect(planted({}, { "2832.txt": `${rule} lib/tf/css/x.css .tf-x  the reason\n` })).toEqual([
+      `style-gate-exceptions/2832.txt:1: "${rule} lib/tf/css/x.css .tf-x" is not \`<rule a|b|c|f|g|h|i|j|k|l|m|n|o|p|r|s|t|u> <file> <selector or class>  <reason>\``,
+    ]);
+  }
 });
 
 test("an entry in a file that names no ticket fails, and lets nothing through", () => {

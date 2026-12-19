@@ -4,7 +4,7 @@
 //! criterion (interfaces §6.3): *"< 100 ms measured over a ≥ 100 k-item seeded
 //! corpus (a bench, not a claim)"*.
 //!
-//! Both tests here are `#[ignore]`d. Seeding 100 k rows costs tens of seconds,
+//! The tests here are `#[ignore]`d. Seeding 100 k rows costs tens of seconds,
 //! and a timing assertion on a shared CI runner is a coin flip rather than a
 //! signal -- so they are run deliberately:
 //!
@@ -27,13 +27,19 @@
 //!
 //! # Take it on a machine that is doing nothing else
 //!
-//! Every assertion in this file is wall-clock against a fixed budget, which is
-//! why all of them are `#[ignore]`d. On a machine carrying another agent's
+//! Every budget in this file is wall-clock. Load changes none of what
+//! [`the_match_set_is_not_joined_row_by_row`],
+//! [`the_saved_lists_are_read_and_not_counted`],
+//! [`a_word_with_an_author_reads_what_a_word_in_a_source_reads`],
+//! [`a_rare_author_reads_their_own_items`],
+//! [`a_date_that_moves_writes_no_index_of_the_copy`],
+//! [`a_word_with_a_key_is_matched_in_the_search_copy`] and
+//! [`an_undeclared_key_opens_no_row`] count, buffers and rows, and all of the
+//! rest. On a machine carrying another agent's
 //! `just check` this file fails on cases that have never been near the budget:
 //! `browse, no text` was measured at 27 ms and at **429 ms** on the same tree
-//! within an hour of each other on 2026-09-08, and the rail curve came back
-//! non-monotonic, which is a curve saying *measure again* rather than a
-//! reading. `the_plan_does_not_decay_after_the_fifth_execution`'s doc comment
+//! within an hour of each other on 2026-09-08.
+//! `the_plan_does_not_decay_after_the_fifth_execution`'s doc comment
 //! records the same lesson from the other direction, where load made a real
 //! regression pass. Check the load average before quoting a number from here.
 //!
@@ -71,15 +77,15 @@
 //! [`testing::seed_estate`] beside it, because #436's claim is about the estate.
 //!
 //! [`the_match_set_is_not_joined_row_by_row`] needs a third thing again: it
-//! pins a **plan**, and a plan is only a plan over relations the planner has
-//! rows in. So it seeds all four branches the launcher unions -- the mirror,
-//! [`testing::seed_notes`], and the estate's assets and routes -- and
+//! pins what a search **reads**, and a plan is only a plan over relations the
+//! planner has rows in. So it seeds every corpus the launcher unions, and
 //! [`assert_every_branch_has_rows`] refuses to measure anything until each of
-//! them answers. Until #541 it built its statement over `corpus::LIVE_ITEM`
-//! alone, which stopped being the launcher's statement at #436.
+//! them answers. It has twice measured a statement the app had stopped running
+//! (#541, #3062), so it now counts what the app's own searches touch.
 //!
 //! **One database, so what a test seeds the later ones inherit.**
-//! `knobas_db::test_util` gives this *binary* one database and libtest runs the
+//! `knobas_db::test_util` gives this *binary* one database (four tests take one
+//! of their own) and libtest runs the
 //! tests in name order, which puts the two budget gates and the estate test
 //! before the plan pin and
 //! [`the_plan_does_not_decay_after_the_fifth_execution`] after it. So the
@@ -90,68 +96,19 @@
 //! has to seed later in the alphabet than that gate, and this paragraph is
 //! where that fact lives.
 //!
-//! ## The rail carries the saved-list cap (#533)
+//! ## The saved lists are not timed (#3110)
 //!
-//! **Since #2423 (spec #2419) there is no rail on ⌘K**: the built-in lists are
-//! gone, `launcher_board` reads the recent items alone, and `smart_lists`
-//! (saved lists only) is read by Settings and after a save. The readings
-//! below are kept as the ceiling they were; the history is #533's.
-//!
-//! `knobas.smart_list` was **empty in this fixture** when #506 added it: with
-//! nothing saved, `saved::summaries` returns on its first read, so the
-//! `smart_lists` assertion below covered the **built-in half of the rail and
-//! nothing else**. That is not the budget the feature is held to -- spec #491
-//! story 57 says a saved list shows its count *"like the built-ins"*, on the
-//! same ⌘K, so the saved half is inside the same 100 ms.
-//!
-//! That gap was of its own kind and is kept named as one: not a criterion that
-//! cannot pass and not a witness blind in one direction, but **a budget whose
-//! fixture stopped covering what the budget names** -- the same failure the
-//! paragraph above records about the corpus, in a different place.
-//!
-//! #533 closes it, and the fixture now says so. [`fill_the_rail`] saves
-//! [`saved::MAX_SAVED_LISTS`] lists through `saved::create`, cycling [`CASES`]'
-//! shapes, so every branch of the `union all` that
-//! `knobas_search::sql::saved_summary_sql` builds is a query the launcher
-//! actually runs. Both of the board's reads are taken in both of the rail's
-//! states at every corpus size, so four readings are printed and not three:
-//!
-//! * `smart_lists` over an **empty** rail -- the built-in half on its own, and
-//!   exactly the reading this file took before #533;
-//! * `smart_lists` over a rail carrying **the cap** -- what ⌘K pays, and
-//!   what [`BUDGET_MS`] gates;
-//! * `launcher_board` over each of the same two rails. It *calls*
-//!   `smart_lists` and then reads the recent items, so it pays for the rail
-//!   too and its assertion tightened with them; its empty-rail reading is what
-//!   says how much of the budget is gone before a saved list exists.
-//!
-//! The two `smart_lists` readings are printed side by side on the curve rather
-//! than one number for the pair, because a rail that has grown expensive and a
-//! board that has is the same number until they are told apart.
-//!
-//! ## The cap is a measured number, not a generous one
-//!
-//! `saved::MAX_SAVED_LISTS` was added beyond #506's ticket and ratified by the
-//! deputy's ruling of 2026-09-08 as **a bound rather than a feature** -- the
-//! constant's own doc comment and `CONTEXT.md`'s **Smart list** carry the
-//! reason. So the cap is not asserted about here; it is *read off* a curve.
-//! [`rail_steps`] walks the rail from empty to the cap at 100 k items,
-//! prints `smart_lists` at each step and the marginal cost of one saved list,
-//! and the gate then holds the cap's own reading to [`BUDGET_MS`]. A cap this
-//! fixture cannot carry inside the budget is a cap that comes down; the budget
-//! does not move.
-//!
-//! It has come down twice: from 64 to sixteen when this curve was first
-//! taken (#533), and from sixteen to eight when held re-runs read sixteen's
-//! clearance below the measurement's own spread (#653).
+//! `smart_lists` counted every list over every corpus until #3110, for a number
+//! nothing drew, and this file timed it and read `saved::MAX_SAVED_LISTS` off
+//! the curve. It reads the table now, whatever the mirror holds, and
+//! [`the_saved_lists_are_read_and_not_counted`] holds that by its buffers.
 
 use std::time::Instant;
 
 use knobas_search::corpus;
 use knobas_search::query::EffectiveFilters;
 use knobas_search::{
-    KindCatalog, RawHit, SearchFilters, SearchQuery, Searcher, SmartListSummary, Vocabulary, group,
-    saved, sql, testing,
+    KindCatalog, RawHit, SearchFilters, SearchQuery, Searcher, group, saved, sql, testing,
 };
 
 /// The budget, from spec §14.
@@ -169,7 +126,7 @@ const SIZES: [i64; 3] = [25_000, 50_000, 100_000];
 /// larger note corpus than knobas was designed for rather than a typical one.
 const NOTE_ROWS: i64 = 10_000;
 
-/// How many runs make one reading of the board's reads, and one rail step.
+/// How many runs make one reading of the board.
 ///
 /// Ten, as for a launcher case: `⌘K` runs the board on every opening, so it is
 /// a keystroke like any other and gets a keystroke's percentiles. Ten is also
@@ -230,35 +187,12 @@ struct Timing {
     max: u128,
 }
 
-/// One row of the printed curve: what to call it, and which reading it draws.
-type BoardRow = (String, fn(&Point) -> Timing);
-
-/// What the board cost over a rail of a stated size.
-#[derive(Debug, Clone, Copy)]
-struct RailPoint {
-    /// How many saved lists were on the rail.
-    lists: i64,
-    /// How many rows those lists counted between them, so that a reading over
-    /// a rail that matched nothing cannot be quoted as a reading over a rail
-    /// that worked.
-    counted: i64,
-    /// `smart_lists`: the rail read on its own.
-    read: Timing,
-    /// `launcher_board`, which calls `smart_lists` and then reads the recent
-    /// items. **The number that binds**, because it is the whole of what ⌘K
-    /// pays on an empty query.
-    board: Timing,
-}
-
 /// One corpus size's whole reading.
 struct Point {
     size: i64,
     cases: Vec<(&'static str, Timing)>,
-    /// The board with nothing saved: the built-in half of the rail alone, and
-    /// the only reading this file took before #533.
-    empty: RailPoint,
-    /// The board with [`saved::MAX_SAVED_LISTS`] lists on the rail.
-    at_cap: RailPoint,
+    /// `launcher_board`: what ⌘K pays on an empty box.
+    board: Timing,
 }
 
 /// p50, p90 and max of `runs` timings of one query, in milliseconds.
@@ -279,16 +213,8 @@ async fn timings(searcher: &Searcher, raw: &str, runs: usize) -> Timing {
 
 /// The same percentiles over any read of the box, after one warm call.
 ///
-/// The board's two reads are timed through this rather than taken once each,
-/// which is what this file did until #533. A single sample was defensible
-/// while `smart_lists` answered in a millisecond or two off an empty
-/// `knobas.smart_list`; it is not once the rail carries the cap, and the
-/// argument on [`timings`] -- that a mean, or a lone sample, hides exactly the
-/// keystroke the budget is about -- applies to the board unchanged.
-///
-/// **The warm call is discarded and is not the budget.** The launcher is open
-/// for a whole session, and the first call after the rail changes shape is the
-/// one that assembles a statement of a size this process has not seen.
+/// The warm call is discarded and is not the budget: the launcher is open for a
+/// whole session, and the first call is the one that assembles the statement.
 async fn timings_of<F, Fut, T, E>(runs: usize, mut once: F) -> Timing
 where
     F: FnMut() -> Fut,
@@ -333,227 +259,8 @@ fn text_of(raw: &str) -> String {
         .join(" ")
 }
 
-/// The saved-list counts the rail is measured at, ending at the cap.
-///
-/// Doubling from an empty rail, and the last step is always the cap itself.
-///
-/// What the curve has to show is whether the rail's cost is **linear in the
-/// number of lists** -- the shape that makes a cap the right instrument at all
-/// -- and what one more list costs near the cap. Doubling gives both: a wide
-/// base for the slope and its densest points where the constant is decided.
-/// The cap is the last step because it is the point the gate asserts on.
-fn rail_steps(cap: i64) -> Vec<i64> {
-    let mut steps = vec![0];
-    let mut count = 1;
-    while count < cap {
-        steps.push(count);
-        count *= 2;
-    }
-    steps.push(cap);
-    steps.dedup();
-    steps
-}
-
-/// Empty `knobas.smart_list`, one list at a time through `saved::delete`.
-async fn clear_the_rail(pool: &sqlx::PgPool) {
-    for list in saved::all(pool).await.expect("the rail reads") {
-        saved::delete(pool, &list.id)
-            .await
-            .expect("a saved list deletes");
-    }
-}
-
-/// Save `count` lists, cycling [`CASES`]' shapes.
-///
-/// **Through `saved::create` and not an insert**, which is what the ticket asks
-/// for and is load-bearing twice over. `create` runs `saved::plan` and refuses
-/// a query today's grammar cannot answer, so a rail built this way cannot hold
-/// a row that the counting statement leaves out; and the ids it generates are
-/// the ones `list:` names, so the fixture is a rail a reader could have built.
-///
-/// Cycling [`CASES`] rather than repeating one query is what puts every branch
-/// of the `union all` under the clock: a rail of nothing but copies of
-/// `zzzznothing` is a stack of aggregates over an empty match set, and would
-/// measure the statement's shape rather than its work.
-async fn fill_the_rail(pool: &sqlx::PgPool, count: i64) {
-    let vocab = Vocabulary::load(pool, KindCatalog::default())
-        .await
-        .expect("the vocabulary loads");
-    for index in 0..count {
-        let position = usize::try_from(index).expect("a rail smaller than a machine word");
-        let (name, raw) = CASES[position % CASES.len()];
-        saved::create(pool, &vocab, &format!("{name} {index}"), raw)
-            .await
-            .unwrap_or_else(|error| {
-                panic!("saving {raw:?} as a list, which the fixture needs to run: {error}")
-            });
-    }
-}
-
-/// Read the rail back and prove it is the rail the timings are about.
-///
-/// This is the guard against the one way this measurement could report a
-/// number about nothing. `saved::summaries` leaves a **refused** list out of
-/// `saved_summary_sql` entirely -- that is what makes one broken row cheap
-/// rather than fatal -- so a rail of rows today's grammar will not run costs
-/// the board a single small select and times exactly like the empty rail this
-/// ticket exists to stop measuring. `create` cannot produce such a row, and
-/// this says so out of the summaries rather than trusting it.
-///
-/// Answers how many rows the rail counted between them, which the caller
-/// prints: a rail whose every list matched nothing is a second way to time an
-/// aggregate over nothing.
-async fn assert_the_rail_is_counted(searcher: &Searcher, expected: i64) -> i64 {
-    let rail = searcher.smart_lists().await.expect("the rail reads");
-    let saved: Vec<&SmartListSummary> = rail.iter().collect();
-    assert_eq!(
-        i64::try_from(saved.len()).expect("a rail smaller than a machine word"),
-        expected,
-        "the fixture saved {expected} lists and the rail draws {}",
-        saved.len()
-    );
-    if expected == 0 {
-        return 0;
-    }
-    let refused: Vec<&str> = saved
-        .iter()
-        .filter(|list| list.needs_attention)
-        .map(|list| list.description.as_str())
-        .collect();
-    assert!(
-        refused.is_empty(),
-        "{} of the fixture's {} saved lists are refused, so they are not in the \
-         counting statement at all and this times an emptier rail than it \
-         claims. The first: {:?}",
-        refused.len(),
-        saved.len(),
-        refused.first()
-    );
-    let counted: i64 = saved.iter().map(|list| list.count).sum();
-    assert!(
-        counted > 0,
-        "every saved list on the rail counted zero rows, so the union \
-         aggregated over nothing and the reading is not of the rail"
-    );
-    counted
-}
-
-/// Put `lists` saved lists on the rail and time both of the board's reads.
-///
-/// The **one** place the rail is set up and read. The size loop and the rail
-/// curve both go through it, so the two cannot drift into measuring two
-/// different things and then be printed in one table as though they had not.
-async fn rail_at(pool: &sqlx::PgPool, searcher: &Searcher, lists: i64) -> RailPoint {
-    clear_the_rail(pool).await;
-    fill_the_rail(pool, lists).await;
-    let counted = assert_the_rail_is_counted(searcher, lists).await;
-    let read = timings_of(BOARD_RUNS, || searcher.smart_lists()).await;
-    let board = timings_of(BOARD_RUNS, || searcher.launcher_board()).await;
-    RailPoint {
-        lists,
-        counted,
-        read,
-        board,
-    }
-}
-
-/// The gate: every launcher query under 100 ms at 100 k items, and the board
-/// with the saved-list cap on its rail.
-///
-/// # What the rail contributes (#533)
-///
-/// The board is measured in both of the rail's states at every size -- empty,
-/// which is the built-in half alone, and carrying [`saved::MAX_SAVED_LISTS`]
-/// lists -- and the second is what the budget is about, because story 57 puts
-/// a saved list's count on the same ⌘K as a built-in's. After the size loop
-/// the rail is walked from empty to the cap at the criterion's size, which is
-/// the reading the constant in `saved.rs` is chosen from. The module docs
-/// carry the reasons and the record.
-///
-/// # The reading, 2026-09-08 (#533)
-///
-/// Recorded here for the reason the estate test's own table is: an
-/// `#[ignore]`d benchmark whose result lives in a review thread is a claim the
-/// next reader has to re-earn before they can tell a regression from a busy
-/// machine. p90 in milliseconds:
-///
-/// ```text
-/// case                25000    50000   100000
-/// browse, no text        14       29       60   <- worst of the ten at 100 k
-/// lists, empty rail      21       24       39
-/// lists, 16 saved        37       51       86
-/// board, empty rail      21       24       41
-/// board, 16 saved        37       51       86
-///
-/// the rail at 100000 items:
-/// saved lists       0    1    2    4    8   16
-/// smart_lists      39   53   57   64   86   89
-/// launcher_board   42   56   59   66   88   90
-/// ```
-///
-/// Taken with a one-minute load average of 21 falling to 13 -- another agent's
-/// frontend suite on this Mac -- and **the gate passed there**, which is worth
-/// knowing beside the section above.
-///
-/// Four runs of this fixture the same morning put `launcher_board` at the cap
-/// between **84 and 90 ms**. The two lowest were of earlier commits on this
-/// branch and at quieter moments; both runs of the code as it stands read 90,
-/// at load averages of 21 and of 12. So take the spread as this measurement's
-/// own noise and not as a trend -- a busy machine costs this file a few
-/// milliseconds a step until it costs it everything, and the 50 k row of a
-/// fifth run, taken while a sibling suite started, had `mine` at 201 ms.
-///
-/// **An empty board is already 41 ms of the hundred** at 100 k items -- the
-/// rail's own read is 39 of it and the recent items the rest -- so a saved
-/// list is charged against the fifty-nine that are left, at 3 ms each: room
-/// for about twenty, which is where `saved::MAX_SAVED_LISTS = 16` came from.
-///
-/// **The margin is thin on purpose, and no smaller cap buys much of it.** The
-/// gate passed at 84 to 90 against a budget of 100 at sixteen, because the
-/// built-ins own most of the budget before a saved list exists. Eight lists
-/// read 81 to 88 across three runs against sixteen's 84 to 90 -- never six
-/// milliseconds apart -- so halving the allowance would buy almost nothing,
-/// and the first cap with real slack is **four**, at 66. Sixteen was the
-/// largest number the budget afforded with the gate still able to notice a
-/// regression.
-///
-/// **A second run**, earlier the same morning and with the cap still at its
-/// original 64 -- the only way to reach a step past the cap, since
-/// `saved::create` refuses the row -- read `launcher_board` at **212 ms** and
-/// `smart_lists` at 210 with 64 lists, and 132 and 131 with 32. Twice the
-/// budget, and nothing had measured it: that is the whole of what #533 was
-/// for. Its steps 0 to 16 read 41 53 55 60 81 84, against the 42 56 59 66 88
-/// 90 above.
-///
-/// What the rail costs depends on the **shapes** on it and not only on how
-/// many: the eighth of [`CASES`]' shapes is `browse, no text`, one saved
-/// browse over a whole source, and it outweighs several saved searches for a
-/// word. That is why the step from 4 to 8 costs more than the step from 8
-/// to 16.
-///
-/// # The reading, 2026-10-12 (#653): the cap steps to eight
-///
-/// The argument above for sixteen -- "the largest number the budget afforded
-/// with the gate still able to notice a regression" -- is overtaken. Held
-/// re-runs of #533's standard on `d6673e60` read `board, 16 saved` at 87 to
-/// 98 ms and failed the gate in two of five (the rail's `launcher_board` at
-/// sixteen at 102, its `smart_lists` at 100), and `1f1de04b` read 105 in one
-/// held run of five: the margin was thinner than this measurement's own
-/// spread, so #533's rule stepped `saved::MAX_SAVED_LISTS` to eight. Five
-/// held runs at eight, p90 at 100 k:
-///
-/// ```text
-/// lists, 8 saved    81 to 85
-/// board, 8 saved    84 to 85
-///
-/// the rail at 100000 items, lowest to highest over the five:
-/// saved lists          0       1       2       4       8
-/// smart_lists      40-41   52-54   55-56   61-64   82-84
-/// launcher_board   42-43   53-55   57-58   62-66   84-90
-/// ```
-///
-/// `saved.rs`'s doc comment on the constant carries every run and the
-/// arithmetic.
+/// The gate: every launcher query under 100 ms at 100 k items, and the board an
+/// empty box draws.
 ///
 /// # The harness shape, recorded because it is load-bearing
 ///
@@ -595,34 +302,12 @@ async fn search_is_under_a_hundred_milliseconds_over_a_hundred_thousand_items() 
             );
             cases.push((*name, timing));
         }
-        // The board's reads, in both of the rail's states. Empty first, which
-        // is the built-in half on its own and the only reading this file took
-        // before #533; then the cap, which is what ⌘K pays. Both readings of
-        // both reads, because `launcher_board` contains `smart_lists` and the
-        // difference between them is the other half of where the budget goes.
-        let empty = rail_at(&pool, &searcher, 0).await;
-        let at_cap = rail_at(&pool, &searcher, saved::MAX_SAVED_LISTS).await;
-        for (label, timing) in [
-            ("smart_lists, empty rail", empty.read),
-            ("smart_lists, rail at cap", at_cap.read),
-            ("launcher_board, empty rail", empty.board),
-            ("launcher_board, rail at cap", at_cap.board),
-        ] {
-            println!(
-                "{size:>7} {label:<28} p50 {:>4} ms  p90 {:>4} ms  max {:>4} ms",
-                timing.p50, timing.p90, timing.max
-            );
-        }
+        let board = timings_of(BOARD_RUNS, || searcher.launcher_board()).await;
         println!(
-            "{size:>7} {:<28} {} lists, {} rows counted",
-            "  the rail, as filled", at_cap.lists, at_cap.counted
+            "{size:>7} {:<28} p50 {:>4} ms  p90 {:>4} ms  max {:>4} ms",
+            "launcher_board", board.p50, board.p90, board.max
         );
-        curve.push(Point {
-            size,
-            cases,
-            empty,
-            at_cap,
-        });
+        curve.push(Point { size, cases, board });
         println!();
     }
 
@@ -639,77 +324,11 @@ async fn search_is_under_a_hundred_milliseconds_over_a_hundred_thousand_items() 
         }
         println!();
     }
-    let board_rows: [BoardRow; 4] = [
-        ("lists, empty rail".to_owned(), |point| point.empty.read),
-        (
-            format!("lists, {} saved", saved::MAX_SAVED_LISTS),
-            |point| point.at_cap.read,
-        ),
-        ("board, empty rail".to_owned(), |point| point.empty.board),
-        (
-            format!("board, {} saved", saved::MAX_SAVED_LISTS),
-            |point| point.at_cap.board,
-        ),
-    ];
-    for (label, pick) in board_rows {
-        print!("{label:<16}");
-        for point in &curve {
-            print!("{:>9}", pick(point).p90);
-        }
-        println!();
+    print!("{:<16}", "board");
+    for point in &curve {
+        print!("{:>9}", point.board.p90);
     }
-
-    // --- what the cap is worth ---
-    //
-    // `saved::MAX_SAVED_LISTS` is a **bound**, ratified as one: the board's
-    // cost grows with the number of lists on the rail, and a number nobody
-    // bounds is what the budget exists to refuse. This is the reading behind
-    // it -- the same `smart_lists` the gate takes, at the size the criterion
-    // names, over rails from empty to the cap -- so that the constant is read
-    // off a curve rather than chosen for being generous.
-    //
-    // **Both** reads at every step, because `launcher_board` is the one that
-    // binds: it calls `smart_lists` and then reads the recent items, so the
-    // rail's share of the budget is what is left of it after the built-ins and
-    // that second read. A cap chosen off the `smart_lists` column alone would
-    // be a cap the board cannot afford.
-    let at_size = curve.last().expect("at least one size").size;
-    println!("--- the rail at {at_size} items: the board by saved-list count, p90 ms ---");
-    println!(
-        "{:>4}  {:>10}  {:>12}  {:>15}",
-        "saved", "rows", "smart_lists", "launcher_board"
-    );
-    let mut rail: Vec<RailPoint> = Vec::new();
-    for step in rail_steps(saved::MAX_SAVED_LISTS) {
-        let point = rail_at(&pool, &searcher, step).await;
-        println!(
-            "{:>4}  {:>10}  {:>12}  {:>15}",
-            point.lists, point.counted, point.read.p90, point.board.p90
-        );
-        rail.push(point);
-    }
-    let bare = rail.first().expect("a rail curve").board.p90;
-    let at_cap = *rail.last().expect("a rail curve");
-    let over_bare = at_cap.board.p90.saturating_sub(bare);
-    let each = over_bare as f64 / f64::from(u32::try_from(at_cap.lists.max(1)).unwrap_or(u32::MAX));
-    println!(
-        "  => {} saved lists cost the board {over_bare} ms over the empty rail's \
-         {bare} ms, about {each:.2} ms each",
-        at_cap.lists
-    );
-    if each < 0.5 {
-        println!(
-            "  => one more list costs less than this clock can read; the cap is not what \
-             the budget is spent on at this size"
-        );
-    } else {
-        println!(
-            "  => at that marginal cost the {BUDGET_MS} ms budget has room for about {:.0} \
-             saved lists beside the built-ins and the recent read",
-            (BUDGET_MS as f64 - bare as f64).max(0.0) / each
-        );
-    }
-    println!();
+    println!("\n");
 
     // The pathological case, printed and not gated. See `PATHOLOGICAL`.
     {
@@ -745,60 +364,12 @@ async fn search_is_under_a_hundred_milliseconds_over_a_hundred_thousand_items() 
         );
         worst = worst.max(timing.p90);
     }
-    // The other two hot paths of the box, held to the same budget: `⌘K` on an
-    // empty query runs both, so a slow board is a slow launcher.
-    //
-    // Three assertions rather than two, because the rail has two states and a
-    // single number cannot say which of them went wrong. The empty-rail
-    // reading is the claim this file has always made about the built-ins; the
-    // rail-at-cap reading is the one #533 adds and is the one story 57 asks
-    // for; and `launcher_board` contains the second, so it tightened with it.
+    // ⌘K on an empty box draws the board, so a slow board is a slow launcher.
     assert!(
-        last.empty.read.p90 < BUDGET_MS,
-        "smart_lists took {} ms at p90 over an empty rail and {} items",
-        last.empty.read.p90,
+        last.board.p90 < BUDGET_MS,
+        "launcher_board took {} ms at p90 over {} items (budget {BUDGET_MS} ms)",
+        last.board.p90,
         last.size
-    );
-    assert!(
-        last.at_cap.read.p90 < BUDGET_MS,
-        "smart_lists took {} ms at p90 with {} saved lists on the rail ({} rows \
-         counted) over {} items. The budget does not move: the fix is a lower \
-         `saved::MAX_SAVED_LISTS`, and the rail curve above says to what.",
-        last.at_cap.read.p90,
-        last.at_cap.lists,
-        last.at_cap.counted,
-        last.size
-    );
-    assert!(
-        last.at_cap.board.p90 < BUDGET_MS,
-        "launcher_board took {} ms at p90 with {} saved lists on the rail over \
-         {} items",
-        last.at_cap.board.p90,
-        last.at_cap.lists,
-        last.size
-    );
-    // And the curve's own last point, taken after the size loop against a rail
-    // built up from empty: the same claim as the one above, over the fixture
-    // the cap was read off, so a cap that survives only the loop's fixture
-    // cannot be quoted as measured.
-    assert_eq!(
-        at_cap.lists,
-        saved::MAX_SAVED_LISTS,
-        "the rail curve must end at the cap"
-    );
-    assert!(
-        at_cap.read.p90 < BUDGET_MS,
-        "smart_lists took {} ms at p90 at the cap of {} saved lists over \
-         {at_size} items (budget {BUDGET_MS} ms)",
-        at_cap.read.p90,
-        at_cap.lists
-    );
-    assert!(
-        at_cap.board.p90 < BUDGET_MS,
-        "launcher_board took {} ms at p90 at the cap of {} saved lists over \
-         {at_size} items (budget {BUDGET_MS} ms)",
-        at_cap.board.p90,
-        at_cap.lists
     );
     println!("worst p90: {worst} ms at {} items", last.size);
 }
@@ -897,8 +468,8 @@ async fn the_artifact_this_harness_is_built_to_avoid() {
 /// What each branch of [`corpus::ALL`] is called in the report below, in the
 /// launcher's own order.
 ///
-/// Positional, and checked against `corpus::ALL.len()` before it is used. A
-/// fifth corpus added to the launcher with no fixture behind it should stop the
+/// Positional, and checked against the corpora it is zipped with. A further
+/// corpus added to the launcher with no fixture behind it should stop the
 /// plan pin rather than arrive silently as a branch nobody named. The *order* is
 /// the report's and nothing else's: a reordered `corpus::ALL` would print the
 /// wrong names beside the right numbers, and every assertion below is per branch
@@ -907,14 +478,12 @@ const BRANCHES: [&str; 8] = [
     "mirror", "notes", "assets", "routes", "views", "sets", "lists", "logs",
 ];
 
-/// Every branch the launcher unions holds rows, read through the launcher's own
-/// statement -- and how many of them the pinned query matches, printed.
+/// Every branch the launcher unions holds rows, read through the crate's own
+/// builder -- and how many of them the pinned query matches, printed.
 ///
-/// **The line between widening a plan pin and appearing to.** The pin below is
-/// on a plan, and a plan over an empty relation is not a plan the planner had
-/// to choose: passing `corpus::ALL` over a fixture that seeds only the mirror
-/// would be the same one-corpus statement under a wider name, which is the
-/// outcome #541 was filed to prevent rather than to produce.
+/// The pin below counts what a search over all of them reads, and over an empty
+/// relation the planner has nothing to choose: a fixture that seeded only the
+/// mirror would measure a one-corpus search under a wider name (#541).
 ///
 /// Browse mode through `sql::search_sql`, one corpus at a time, and **not** a
 /// `select count(*)` per table: a count written here would be a second spelling
@@ -929,8 +498,8 @@ const BRANCHES: [&str; 8] = [
 /// difference between them is the one thing about this fixture a reader has to
 /// know. The estate's assets and routes hold rows and match **nothing** of
 /// `text`: `testing::seed_estate` carries none of the mirror's markers, so what
-/// those two branches contribute to the plan below is a scan the planner has to
-/// cost and statistics it has to read, and no rows in the match set.
+/// those two branches add to the pin below is a scan the planner has to cost and
+/// statistics it has to read, and no rows in the answer.
 ///
 /// That is the honest state of the fixture rather than a thing to infer from
 /// its absence, so the number is printed beside the row count and a zero is
@@ -938,25 +507,28 @@ const BRANCHES: [&str; 8] = [
 /// marker into `seed_estate`, which moves the fixture underneath
 /// [`the_estate_is_under_the_same_budget_beside_a_hundred_thousand_items`] and
 /// the reading recorded on it -- a different ticket's call.
-async fn assert_every_branch_has_rows(pool: &sqlx::PgPool, text: &str) {
+async fn assert_every_branch_has_rows(
+    pool: &sqlx::PgPool,
+    corpora: &[&corpus::Corpus],
+    text: &str,
+) {
     assert_eq!(
-        corpus::ALL.len(),
+        corpora.len(),
         BRANCHES.len(),
         "the launcher unions {} corpora and this fixture names {}: a corpus was \
-         added without a seed behind it, and the pin below would take its plan \
-         over an empty relation",
-        corpus::ALL.len(),
+         added without a seed behind it, and the pin below would search an \
+         empty relation",
+        corpora.len(),
         BRANCHES.len()
     );
-    for (name, branch) in BRANCHES.iter().zip(corpus::ALL) {
+    for (name, branch) in BRANCHES.iter().zip(corpora) {
         let rows = branch_total(pool, branch, None).await;
         let matching = branch_total(pool, branch, Some(text)).await;
         println!("branch {name:<7} {rows:>7} rows, {matching:>7} matching {text:?}");
         assert!(
             rows > 0,
-            "the {name} branch reached no rows, so the plan below would be taken \
-             over a relation the planner has nothing to do in -- `corpus::ALL` \
-             over an empty corpus is the one-corpus pin this test stopped being"
+            "the {name} branch reached no rows, so the pin below would search a \
+             relation the planner has nothing to choose in"
         );
     }
 }
@@ -964,8 +536,8 @@ async fn assert_every_branch_has_rows(pool: &sqlx::PgPool, text: &str) {
 /// How many rows one corpus answers with, over every kind it holds.
 ///
 /// `text` is `None` for browse -- every row the branch can reach -- and
-/// `Some(q)` for the rows that query matches. Either way it is the launcher's
-/// own statement over that one corpus, and the count is the `totals` CTE's,
+/// `Some(q)` for the rows that query matches. Either way it is
+/// `sql::search_sql` over that one corpus, and the count is the `totals` CTE's,
 /// which is taken over the whole match and not over the page.
 async fn branch_total(pool: &sqlx::PgPool, branch: &corpus::Corpus, text: Option<&str>) -> u64 {
     let built = sql::search_sql(&[branch], text, false, &EffectiveFilters::default(), 10, 40);
@@ -976,60 +548,50 @@ async fn branch_total(pool: &sqlx::PgPool, branch: &corpus::Corpus, text: Option
         .sum()
 }
 
-/// The two plan defects task 10 found, pinned so they cannot come back.
+/// A plain word's matches are found without reading the mirror row by row.
 ///
-/// Both were invisible to every functional test in this crate -- the rows are
-/// identical either way -- and both cost about 2.5x on a 100 k corpus. They are
-/// pinned here rather than in `tests/it/sql_shape.rs` because neither is
-/// observable at all on a small corpus: with a few thousand rows PostgreSQL
-/// picks a hash join whatever it believes about selectivity, so an assertion
-/// there would pin nothing. That is the same lesson `tests/it/home.rs` learned
-/// about plan assertions in review round 2.
+/// Pinned here and not in `tests/it/`, because a few thousand rows show
+/// nothing: PostgreSQL picks a hash join there whatever it believes about
+/// selectivity. What is read is **buffers**, not a plan node. A probe a match
+/// cannot touch fewer than about four a row, and a pin on the node would fail
+/// on a later PostgreSQL that found a better plan.
 ///
-/// **1. `q` must be `not materialized`.** A materialised CTE is opaque to the
-/// planner, so `fts @@ q.tsq` falls back to a default selectivity guess, the
-/// planner believes the match set is tiny, and it joins `knobas.entity` with a
-/// nested loop -- one `entity_pkey` probe per matching row. Measured: 40,000
-/// probes, 167,554 buffers, 265 ms, against 8,386 buffers and 106 ms once the
-/// CTE is inlined and the join becomes a hash join.
+/// # What is measured is the app's own search (#3062)
 ///
-/// **2. The statement must not be a cached prepared statement.** See
-/// `sql::query_as_with`. That half cannot be seen in a plan, so it is pinned by
-/// [`the_plan_does_not_decay_after_the_fifth_execution`] instead.
+/// [`Searcher::search`] and [`Searcher::page_search`] run on a connection of
+/// their own, and the server says how many buffers that connection touched
+/// ([`touched`]). No statement is spelled here, so none can go stale: this
+/// built its own until #3062, and twice went on measuring one the app had left
+/// (#541, #3062). Nor is a plan asked for with `explain`, which folds the typed
+/// word into a statement the launcher runs under one plan for every word.
 ///
-/// The observable here is **buffers**, not the plan node. A per-match nested
-/// loop cannot touch fewer than about four buffers per matching row; a hash
-/// join over this corpus touches a fifth of one. Asserting "the text contains
-/// `Hash Join`" would pin the planner's current choice rather than the cost of
-/// getting it wrong, and would fail on a future PostgreSQL that found a third,
-/// better plan.
+/// * **The launcher** counts the rows that hold the word, no further than
+///   [`sql::RANKED_WHOLE`], and answers a broader word from its names and each
+///   kind's newest rows: 6,513 buffers here, for 80,000 rows. With the
+///   withdrawn entities asked by key it was 18,517, six for each of the 2,001
+///   rows it counted. The bound stands between the two, so a probe of three
+///   buffers for each of them fails.
+/// * **The Docs search** ranks every match, off `sync.item_search` alone, its
+///   withdrawn entities read once as a set: 8,082 buffers for 20,000 pages,
+///   most of them the table's own 7,139. By key it was 128,080, and joined to
+///   `sync.item` 177,699, six and nine a match.
 ///
-/// # The statement is the launcher's, over all four corpora (#541)
+/// **Buffers do not show the launcher ranking every match**: 10,702, since the
+/// table is small to read whole, and what that costs is time. Its answer shows
+/// it. A bounded one counts no kind past the ten rows it holds
+/// (`docs/decisions/2026-11-16-a-word-many-rows-hold.md`, ruling 7), and a
+/// ranked one counts all 20,000.
 ///
-/// It was over `corpus::LIVE_ITEM` alone from M1 until #541, and it stopped
-/// being the launcher's statement at **#436**, where `Searcher::search` began
-/// building over [`corpus::ALL`]. A pin on a plan nobody executes is a detector
-/// that has quietly narrowed, and this one had.
+/// A search with an author and one with a ticket key or a space are held beside
+/// this ([`a_word_with_an_author_reads_what_a_word_in_a_source_reads`],
+/// [`a_word_with_a_key_is_matched_in_the_search_copy`]). One with a parent, a
+/// reach or a name glob is not: it still reads the mirror's own row of every
+/// match.
 ///
-/// Passing `corpus::ALL` is **not on its own the fix**, and the ticket says so:
-/// three branches at zero rows is `corpus::ALL` spelled over a one-corpus
-/// statement, because a relation with nothing in it gives the planner no choice
-/// to make. So the fixture seeds all four --
-/// [`testing::seed_notes`] for `knobas.note` and [`testing::seed_estate`] for
-/// the estate's assets and routes, beside the mirror's 100 k items -- and
-/// [`assert_every_branch_has_rows`] runs each branch's own fragments through
-/// the builder and refuses the measurement until every one of them answers with
-/// rows.
+/// # The fixture
 ///
-/// `matches` stays the **mirror's** match count while `buffers` is the whole
-/// statement's, so the ratio the assertion reads is conservative: every buffer
-/// the other three branches touch is charged against the mirror's matches, and
-/// the margin at the time of writing is still an order of magnitude.
-///
-/// **What each branch contributes is printed, not assumed.**
-/// [`assert_every_branch_has_rows`] reports both a branch's rows and how many
-/// of them match `ledger`, and its docs carry what the difference means -- the
-/// estate's two branches hold rows and match none of this query.
+/// Every corpus the launcher unions holds rows, because a plan over an empty
+/// relation is not one the planner had to choose (#541).
 #[tokio::test]
 #[ignore = "needs a corpus large enough for the planner's choice to be real"]
 async fn the_match_set_is_not_joined_row_by_row() {
@@ -1054,49 +616,112 @@ async fn the_match_set_is_not_joined_row_by_row() {
     .execute(&pool)
     .await
     .unwrap();
-    assert_every_branch_has_rows(&pool, "ledger").await;
 
-    let built = sql::search_sql(
-        corpus::ALL,
-        Some("ledger"),
-        false,
-        &EffectiveFilters::default(),
-        10,
-        40,
+    // The triggers fill each stored copy as they write it, so a seeded mirror
+    // is filled like one bring-up has finished with.
+    let stored = corpus::stored(&pool).await.unwrap();
+    assert!(
+        stored.whole(),
+        "the seeded mirror is not filled, and the app reads an unfilled one \
+         another way"
     );
-    let plan = sql::explain(&pool, built).await.unwrap();
-    println!("{plan}");
+    let corpora = corpus::with_mirror(corpus::ALL.to_vec(), stored.mirror);
+    assert_every_branch_has_rows(&pool, &corpora, "ledger").await;
 
-    let matches = testing::match_count(&pool, "ledger").await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    // Once to warm the connection: its first search reads the catalog too.
+    searcher.search(q("ledger")).await.unwrap();
+    searcher.page_search("ledger", None, 50).await.unwrap();
+
+    let before = touched(&one).await;
+    let found = searcher.search(q("ledger")).await.unwrap();
+    let launcher = touched(&one).await - before;
+
+    let before = touched(&one).await;
+    let pages = searcher.page_search("ledger", None, 50).await.unwrap();
+    let docs = touched(&one).await - before;
+    let matches = i64::from(pages.expect("a query with a word").total);
+    assert_eq!(matches, 20_000, "one seeded row in five is a page");
+
+    // Of the mirror's kinds, not the notes: they alone would fill a group.
+    let tickets = found.groups.iter().find(|group| group.kind == "ticket");
+    let counted = tickets.map(|group| group.total);
+    println!("buffers: the launcher {launcher}, the Docs search {docs}");
+    println!("the launcher counted {counted:?} tickets");
     assert_eq!(
-        matches, 100_000,
-        "`ledger` is in every row of the mirror, which is what `match_count` \
-         reads -- the notes carry it too and are not in this number"
+        counted,
+        Some(10),
+        "20,000 tickets hold the word and the launcher draws ten: to count more \
+         is to have ranked every row that holds it"
     );
+    assert!(
+        launcher < 12_000,
+        "the launcher touched {launcher} buffers for a word 80,000 of its rows \
+         hold: it looks each row it counts up by its key again"
+    );
+    assert!(
+        docs < matches,
+        "the Docs search touched {docs} buffers for {matches} matches: each is \
+         looked up by its key again, in `sync.item` or among the withdrawn \
+         entities"
+    );
+}
 
-    let buffers = total_buffers(&plan);
-    assert!(
-        buffers > 0,
-        "no buffer counts in the plan, so this test measured nothing:\n{plan}"
-    );
-    assert!(
-        buffers < matches,
-        "the statement touched {buffers} buffers for {matches} matches -- about \
-         {:.1} per matching row. A hash join costs a fifth of one; four or more \
-         means the tombstone join went back to a nested loop, which is what \
-         happens when `q` is materialised and the planner cannot see the \
-         tsquery.\n{plan}",
-        buffers as f64 / matches as f64
-    );
+/// A pool of one connection to `pool`'s database, so what it touched is what
+/// was asked through it ([`touched`]).
+///
+/// No worker starts for it: a worker counts its buffers under its own process,
+/// and the plan is the same with the leader doing their share.
+async fn one_connection(pool: &sqlx::PgPool) -> sqlx::PgPool {
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            (*pool.connect_options())
+                .clone()
+                .options([("max_parallel_workers", "0")]),
+        )
+        .await
+        .unwrap();
+    // The first reading pays for planning itself, and it would be counted against
+    // whatever is measured first: about 156 buffers.
+    touched(&one).await;
+    one
+}
+
+/// How many buffers `one`'s connection has touched so far, found in the cache
+/// or read from disk. A sort's temp files are not among them.
+async fn touched(one: &sqlx::PgPool) -> i64 {
+    // The counts reach the view when a statement ends, at most once a second
+    // unless the next flush is forced.
+    sqlx::query("select pg_stat_force_next_flush()")
+        .execute(one)
+        .await
+        .unwrap();
+    sqlx::query_scalar(
+        "select (sum(hits) + sum(read_bytes) / current_setting('block_size')::int)::bigint
+           from pg_stat_get_backend_io(pg_backend_pid())
+          where object = 'relation'",
+    )
+    .fetch_one(one)
+    .await
+    .unwrap()
 }
 
 /// The plan does not decay once PostgreSQL stops custom-planning.
 ///
+/// **Since the long-words pass (2026-11-16) the launcher keeps one generic plan
+/// for a plain word** (`sql::fetch_kept`), so `ledger` has no sixth execution to
+/// switch at. What is below is how the switch was found and why
+/// `sql::query_as_with`, which still runs the statements planned for the word,
+/// sends them unnamed. The ratio now says that a search does not slow down over
+/// a session, whatever the cause.
+///
 /// A named prepared statement is custom-planned for five executions and then
 /// may go generic -- and a generic plan cannot know the tsquery, so it
-/// mis-estimates and reverts to the per-row join above. This is the shape of
-/// bug that a test running a query three times cannot see: it appears on the
-/// **sixth** keystroke of a session.
+/// mis-estimates and looked each match's entity up by its key, 40,000 probes.
+/// This is the shape of bug that a test running a query three times cannot see:
+/// it appears on the **sixth** keystroke of a session.
 ///
 /// Measured before the fix, twenty consecutive searches for one word:
 /// 125, 123, 124, 123, 128, **185**, 187, 185, 196, 191, 230, 284, 257, 347,
@@ -1117,13 +742,11 @@ async fn the_match_set_is_not_joined_row_by_row() {
 /// ratio is simply a *representation* of which plan ran, and the two diverge
 /// with load in the direction that fails green.
 ///
-/// The deterministic pin is
-/// `tests/it/sql_shape.rs::the_launchers_statement_is_never_a_named_prepared_statement`,
-/// which reads `pg_prepared_statements` -- the thing itself, with no clock and
-/// no corpus in the path. This test keeps its threshold at 2x, where it is a
-/// coarse backstop for a gross regression and the source of the numbers the
-/// record quotes. Tightening it to 1.2x would only calibrate it to one loaded
-/// machine, which is the same mistake in the other direction.
+/// The deterministic pin, which read `pg_prepared_statements`, went with the
+/// purge of #2781. This test keeps its threshold at 2x, where it is a coarse
+/// backstop for a gross regression and the source of the numbers the record
+/// quotes. Tightening it to 1.2x would only calibrate it to one loaded machine,
+/// which is the same mistake in the other direction.
 #[tokio::test]
 #[ignore = "seeds 100k rows and compares wall-clock halves; run it deliberately"]
 async fn the_plan_does_not_decay_after_the_fifth_execution() {
@@ -1145,31 +768,10 @@ async fn the_plan_does_not_decay_after_the_fifth_execution() {
     assert!(
         late < early * 2,
         "the last five searches averaged {late} ms against the first five's \
-         {early} ms. PostgreSQL switches a named prepared statement to a \
-         generic plan after the fifth execution, and a generic plan cannot know \
-         the tsquery -- see `sql::query_as_with`, which asks for the unnamed \
-         statement precisely to stop this.\nruns: {runs:?}"
+         {early} ms. The launcher keeps one plan for a plain word \
+         (`sql::fetch_kept`) and sends every other statement unnamed \
+         (`sql::query_as_with`), so neither should slow down as it repeats.\nruns: {runs:?}"
     );
-}
-
-/// The largest `Buffers: shared hit=N` in an `explain (buffers)` output.
-///
-/// A plan node's count already includes its children's, so the largest is the
-/// whole statement's -- taking the maximum rather than the sum is what avoids
-/// counting the same buffers once per level of the tree. `0` when the plan
-/// carries no buffer line at all, which the caller asserts against separately:
-/// a zero here would otherwise satisfy `buffers < matches` on a run that
-/// measured nothing.
-fn total_buffers(plan: &str) -> i64 {
-    plan.lines()
-        .filter_map(|line| line.split("shared hit=").nth(1))
-        .filter_map(|rest| {
-            rest.split(|c: char| !c.is_ascii_digit())
-                .next()
-                .and_then(|n| n.parse::<i64>().ok())
-        })
-        .max()
-        .unwrap_or(0)
 }
 
 /// The launcher's estate queries, over an estate beside the 100 k mirror
@@ -1286,6 +888,504 @@ async fn the_estate_is_under_the_same_budget_beside_a_hundred_thousand_items() {
         worst = worst.max(timing.p90);
     }
     println!("worst p90 over the estate: {worst} ms");
+}
+
+/// Reading the saved lists and saving one costs what the table costs, whatever
+/// the mirror holds and whatever the lists ask (#3110).
+///
+/// Until #3110 each list was counted over every corpus, and eight read 189,198
+/// buffers. The bound is a round number far under any read of the
+/// mirror, whose narrowest table alone is 7,139 pages here, and the second one
+/// holds that a list more is a row more.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a count of it to show"]
+async fn the_saved_lists_are_read_and_not_counted() {
+    let pool = pool().await;
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    for list in saved::all(&pool).await.unwrap() {
+        saved::delete(&pool, &list.id).await.unwrap();
+    }
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    // The launcher's own shapes, a word every row holds first.
+    let asked: Vec<&str> = std::iter::once(&PATHOLOGICAL)
+        .chain(CASES)
+        .map(|(_, raw)| *raw)
+        .collect();
+    let (asked, spare) = asked.split_at(usize::try_from(saved::MAX_SAVED_LISTS).unwrap());
+
+    // Once each to warm the connection: its first calls read the catalog too.
+    let warm = searcher.save_list("Warm", spare[0]).await.unwrap();
+    searcher.smart_lists().await.unwrap();
+    searcher.delete_list(&warm.id).await.unwrap();
+
+    let mut reads = Vec::new();
+    let mut saves = Vec::new();
+    for (n, raw) in asked.iter().enumerate() {
+        let before = touched(&one).await;
+        let made = searcher.save_list(&format!("List {n}"), raw).await.unwrap();
+        saves.push(touched(&one).await - before);
+        assert_eq!(made.description, *raw);
+
+        let before = touched(&one).await;
+        let lists = searcher.smart_lists().await.unwrap();
+        reads.push(touched(&one).await - before);
+        assert_eq!(lists.len(), n + 1);
+        assert!(lists.iter().all(|list| !list.needs_attention), "{lists:?}");
+    }
+    println!("buffers: reading one to eight lists {reads:?}, saving each {saves:?}");
+    let (one_list, every) = (reads[0], *reads.last().expect("a list was saved"));
+
+    assert!(
+        every < 500,
+        "reading eight saved lists touched {} buffers: it reads more than the \
+         table of them",
+        every
+    );
+    assert!(
+        every - one_list <= 20,
+        "eight saved lists touched {} buffers and one {}: each list is asked of \
+         something",
+        every,
+        one_list
+    );
+    assert!(
+        saves.iter().all(|touched| *touched < 500),
+        "saving a list touched {saves:?} buffers: it reads more than the table \
+         of them"
+    );
+}
+
+/// A word with an author reads what the word in one source reads (#3110, the bound
+/// as Fable ruled it on 2026-12-19).
+///
+/// Both are answered from the search copy alone. Until migration `0122` the copy
+/// had no author, so each row that held the word cost its row of `sync.item` and
+/// of `knobas.entity` before the author was asked: 47,529 buffers for `@me payout`
+/// against 10,240 for `in:jira payout`, and 233,146 for `@me ledger`.
+///
+/// **An author's search also asks which sources name anybody**
+/// (`knobas_search::coverage`, about 2,050 buffers for three sources), and how much
+/// the author wrote ([`corpus::written`]). Neither hangs on the word, so both are
+/// measured beside a word no row holds and taken off.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe a match to show"]
+async fn a_word_with_an_author_reads_what_a_word_in_a_source_reads() {
+    let pool = pool().await;
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    let read = async |raw: String, finds: bool| {
+        searcher.search(q(&raw)).await.unwrap();
+        let before = touched(&one).await;
+        let found = searcher.search(q(&raw)).await.unwrap();
+        let buffers = touched(&one).await - before;
+        assert_eq!(found.total > 0, finds, "{raw}: the fixture moved");
+        println!("{raw:<28} {buffers:>7} buffers, {} rows", found.total);
+        buffers
+    };
+    let beside = read("@me zzzznothing".to_owned(), false).await
+        - read("in:jira zzzznothing".to_owned(), false).await;
+    let mut over = Vec::new();
+    if beside >= 2_500 {
+        over.push(format!("{beside} buffers beside any word, 2,500 allowed"));
+    }
+    for word in ["ledger", "payout", "settlement", "tombstone"] {
+        let source = read(format!("in:jira {word}"), true).await;
+        for author in ["@me", "by:jonas.becker"] {
+            let buffers = read(format!("{author} {word}"), true).await;
+            let most = beside + source + source / 10;
+            if buffers > most {
+                over.push(format!(
+                    "{author} {word}: {buffers} buffers, {most} allowed"
+                ));
+            }
+            if word == "ledger" && buffers >= 12_000 {
+                over.push(format!(
+                    "{author} ledger: {buffers} buffers, 12,000 allowed"
+                ));
+            }
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "an author costs more than a source: {over:#?}"
+    );
+}
+
+/// An author who wrote little, and a name nobody has, cost their own items and not
+/// the word's rows (#3110, Fable's rulings of 2026-12-19).
+///
+/// Matched in the copy, a mistyped name read every row of the word to find none:
+/// 16,410 buffers for `by:nobody ledger`, where the mirror's read, which starts
+/// from the author's items, took 2,234. So the author's items are counted first.
+///
+/// * **A name nobody has** reads no more than it did then, 2,215 for the cheapest
+///   of the words. No search is sent for it.
+/// * **An author of a hundred items** reads what the mirror's own rows take, and 8
+///   buffers for the count. That reading is made here, with the authors' mark taken
+///   away: no copy is then asked for an author, and nothing counted.
+/// * **And their items once more, on pages not known to be all visible.** The count
+///   reads the index alone only where a vacuum has marked an item's page, and a
+///   write takes the mark away. A vacuum does not always give it back: with dead
+///   rows on fewer than 2 % of a table's pages it leaves the indexes, and so those
+///   pages, for a later one. That is the first state here, as `prepare` leaves a
+///   hundred changed items. `index_cleanup on` makes the second.
+///
+/// * **The count alone** stops at its bound, stamped and vacuumed, under a plan made
+///   for the name and one made for any, and a search counts no further than that.
+///
+/// The Docs search is held to the same in both states. It makes no coverage read, so
+/// a name nobody has is the count and what every Docs search reads beside its words.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe a match to show"]
+async fn a_rare_author_reads_their_own_items() {
+    // One of its own: it gives items another author, which no other test expects.
+    let pool = knobas_db::test_util::scratch_database("perf_rare_author")
+        .await
+        .pool(5)
+        .await
+        .expect("a pool on the scratch database");
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    // A hundred tickets of one person's, spread over the mirror, every one holding
+    // `payout` and some each of the other words, and two pages.
+    sqlx::query(
+        "update sync.item set author = 'rare.person'
+          where entity_id in (select 'bench:' || g * 200 from generate_series(1, 100) g)
+             or entity_id in ('bench:3', 'bench:8')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    testing::prepare(&pool).await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    let words = ["ledger", "payout", "settlement", "tombstone", "b"];
+    // Past the coverage read's sixth execution on the connection, which makes the
+    // plan it keeps and reads the catalog for it.
+    for _ in 0..6 {
+        searcher.search(q("by:nobody settlement")).await.unwrap();
+    }
+    let read = async |author: &str, word: &str| {
+        let raw = format!("by:{author} {word}");
+        searcher.search(q(&raw)).await.unwrap();
+        let before = touched(&one).await;
+        let found = searcher.search(q(&raw)).await.unwrap();
+        let buffers = touched(&one).await - before;
+        assert_eq!(found.total > 0, author != "nobody", "{raw}");
+        buffers
+    };
+    let docs = async |author: &str| {
+        let raw = format!("by:{author} ledger");
+        searcher.page_search(&raw, None, 50).await.unwrap();
+        let before = touched(&one).await;
+        let found = searcher.page_search(&raw, None, 50).await.unwrap().unwrap();
+        let buffers = touched(&one).await - before;
+        assert_eq!(found.total, if author == "nobody" { 0 } else { 2 }, "{raw}");
+        buffers
+    };
+    let mut over = Vec::new();
+    for (state, count) in [("changed", 8 + 102), ("all visible", 8)] {
+        if state == "all visible" {
+            sqlx::query("vacuum (index_cleanup on) sync.item")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let mut nobody = Vec::new();
+        let mut rare = Vec::new();
+        for word in words {
+            nobody.push(read("nobody", word).await);
+            rare.push(read("rare.person", word).await);
+        }
+        let (no_pages, her_pages) = (docs("nobody").await, docs("rare.person").await);
+        sqlx::query("delete from sync.item_search_author_whole")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut held = vec![
+            ("docs by:nobody".to_owned(), no_pages, 100),
+            (
+                "docs by:rare.person".to_owned(),
+                her_pages,
+                docs("rare.person").await + count,
+            ),
+        ];
+        for (n, word) in words.into_iter().enumerate() {
+            let mirror = read("rare.person", word).await;
+            held.push((format!("by:nobody {word}"), nobody[n], 2_215));
+            held.push((format!("by:rare.person {word}"), rare[n], mirror + count));
+        }
+        sqlx::query("insert into sync.item_search_author_whole default values")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (raw, buffers, most) in held {
+            println!("{state:<12} {raw:<28} {buffers:>7} buffers of {most}");
+            if buffers > most {
+                over.push(format!("{state}, {raw}: {buffers} buffers, {most} allowed"));
+            }
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "read past what the author wrote: {over:#?}"
+    );
+
+    // The count itself, for authors of none, of a hundred, of one less than the
+    // bound and of a third of the rows. On pages a sync has just stamped it reads
+    // each counted item once, and never more items than the bound and one.
+    let few = i64::from(corpus::WRITTEN_FEW);
+    sqlx::query(
+        "update sync.item set author = 'busy.person'
+          where entity_id in (select 'bench:' || g * 100 + 1 from generate_series(1, $1) g)",
+    )
+    .bind(few - 1)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for statement in [
+        "alter table sync.item set (autovacuum_enabled = false)",
+        "update sync.item set synced_at = now()",
+        "analyze sync.item",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    for state in ["stamped", "vacuumed"] {
+        if state == "vacuumed" {
+            sqlx::query("vacuum (index_cleanup on) sync.item")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for mode in ["force_custom_plan", "force_generic_plan"] {
+            sqlx::query("select set_config('plan_cache_mode', $1, false)")
+                .bind(mode)
+                .execute(&one)
+                .await
+                .unwrap();
+            for (author, wrote, items) in [
+                ("nobody", corpus::Written::Nothing, 0),
+                ("rare.person", corpus::Written::Few, 102),
+                ("busy.person", corpus::Written::Few, few - 1),
+                ("mara.lindqvist", corpus::Written::Many, few + 1),
+            ] {
+                let names = [author.to_owned()];
+                let count = || corpus::written(&one, &names, corpus::WRITTEN_FEW);
+                count().await.unwrap();
+                let before = touched(&one).await;
+                assert_eq!(count().await.unwrap(), wrote, "{state} {author}");
+                let buffers = touched(&one).await - before;
+                let most = 8 + if state == "stamped" { items } else { 0 };
+                println!("count {state:<9} {mode:<18} {author:<15} {buffers:>6} buffers of {most}");
+                if buffers > most {
+                    over.push(format!(
+                        "count, {state}, {mode}, {author}: {buffers} of {most}"
+                    ));
+                }
+            }
+        }
+    }
+    // And a search counts no further: beside a word no row holds, an author of a
+    // third of the rows costs the count and a search of the copy that finds nothing,
+    // about 27. The count is measured here, since her items share pages.
+    sqlx::query("update sync.item set synced_at = now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("set plan_cache_mode = auto")
+        .execute(&one)
+        .await
+        .unwrap();
+    let hers = ["mara.lindqvist".to_owned()];
+    corpus::written(&one, &hers, corpus::WRITTEN_FEW)
+        .await
+        .unwrap();
+    let before = touched(&one).await;
+    corpus::written(&one, &hers, corpus::WRITTEN_FEW)
+        .await
+        .unwrap();
+    let most = touched(&one).await - before + 50;
+    let mut beside = Vec::new();
+    for raw in ["by:nobody zzzznothing", "by:mara.lindqvist zzzznothing"] {
+        searcher.search(q(raw)).await.unwrap();
+        let before = touched(&one).await;
+        searcher.search(q(raw)).await.unwrap();
+        beside.push(touched(&one).await - before);
+    }
+    let counted = beside[1] - beside[0];
+    println!("count of a search, stamped {counted:>6} buffers of {most}");
+    if counted > most {
+        over.push(format!("a search counts {counted} of {most}"));
+    }
+    assert!(over.is_empty(), "the count reads past its bound: {over:#?}");
+}
+
+/// A date that moves is a heap-only update of the search copy, where its page has
+/// room (`0084`'s `fillfactor`): no index of the copy holds the date (#3110).
+///
+/// A thousand items, no two of which share a page of the copy: rows beside each
+/// other fill the page's free space between them, and then the count measures how
+/// wide a row is.
+#[tokio::test]
+#[ignore = "needs a copy of many pages"]
+async fn a_date_that_moves_writes_no_index_of_the_copy() {
+    let pool = knobas_db::test_util::scratch_database("perf_heap_only")
+        .await
+        .pool(2)
+        .await
+        .expect("a pool on the scratch database");
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    let one = one_connection(&pool).await;
+    let updates = async || -> (i64, i64) {
+        touched(&one).await;
+        sqlx::query_as(
+            "select n_tup_upd, n_tup_hot_upd from pg_stat_user_tables
+              where schemaname = 'sync' and relname = 'item_search'",
+        )
+        .fetch_one(&one)
+        .await
+        .unwrap()
+    };
+    let before = updates().await;
+    sqlx::query(
+        "update sync.item set item_updated_at = item_updated_at + interval '1 minute'
+          where entity_id in (select 'bench:' || g * 100 from generate_series(1, 1000) g)",
+    )
+    .execute(&one)
+    .await
+    .unwrap();
+    let after = updates().await;
+    assert_eq!(
+        (after.0 - before.0, after.1 - before.1),
+        (1_000, 1_000),
+        "updates of the copy, and the heap-only ones among them"
+    );
+}
+
+/// The paths Jira declares a ticket's fields at and Confluence a page's space,
+/// for each of the seed's three sources, which spread both kinds.
+fn declared() -> Vec<knobas_source::SourceDescriptor> {
+    let jira = knobas_source_jira::descriptor_template();
+    let mut paths = jira.payload_paths.clone();
+    paths.extend(knobas_source_confluence::descriptor_template().payload_paths);
+    ["jira", "gitea", "teamcity"]
+        .map(|adapter| knobas_source::SourceDescriptor {
+            adapter_kind: adapter.to_owned(),
+            payload_paths: paths.clone(),
+            ..jira.clone()
+        })
+        .to_vec()
+}
+
+/// A word with a ticket key, and a Docs search in one space, are matched in the
+/// search copy (#3110).
+///
+/// Until then each row that held the word cost its row of `sync.item` and of
+/// `knobas.entity`, and a rare word read the whole copy through its key: 67,182
+/// buffers for `status:open payout`, 353,954 with a word every row holds and
+/// 27,982 with one a hundred do. Two buffers a row of the word and 3,000 beside
+/// them leave room for the word's own rows and for the stored values of the
+/// key, read once; past 20,000 something is read for each row again.
+///
+/// The fixture is one of its own: these declarations would change what every
+/// other test of this file reads.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe a match to show"]
+async fn a_word_with_a_key_is_matched_in_the_search_copy() {
+    let pool = knobas_db::test_util::scratch_database("perf_keys")
+        .await
+        .pool(5)
+        .await
+        .expect("a pool on the scratch database");
+    testing::seed_sources(&pool).await.unwrap();
+    // Declared first, so each row is written with its stored values, as a sync
+    // writes it.
+    Searcher::declaring(pool.clone(), declared()).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone()).with_payload_paths(declared());
+    let mut over = Vec::new();
+
+    for word in ["ledger", "payout", "settlement", "tombstone"] {
+        let matches = testing::match_count(&pool, word).await.unwrap();
+        let most = (2 * matches + 3_000).min(20_000);
+        for key in ["status:open", "project:PAY", "-status:done"] {
+            let raw = format!("{key} {word}");
+            searcher.search(q(&raw)).await.unwrap();
+            let before = touched(&one).await;
+            let found = searcher.search(q(&raw)).await.unwrap();
+            let buffers = touched(&one).await - before;
+            println!(
+                "{raw:<28} {buffers:>7} buffers of {most:>6}, {} rows",
+                found.total
+            );
+            assert!(found.total > 0, "{raw} found nothing: the fixture moved");
+            if buffers > most {
+                over.push(format!("{raw}: {buffers} buffers, {most} allowed"));
+            }
+        }
+    }
+    // `payout`, `settlement` and `tombstone` are in tickets alone; `w101` is a
+    // filler word pages hold.
+    for word in ["ledger", "w101", "payout", "settlement", "tombstone"] {
+        let mut read = Vec::new();
+        for space in [None, Some(("jira", "PAY"))] {
+            searcher.page_search(word, space, 50).await.unwrap();
+            let before = touched(&one).await;
+            let found = searcher
+                .page_search(word, space, 50)
+                .await
+                .unwrap()
+                .unwrap();
+            read.push(touched(&one).await - before);
+            assert_eq!(
+                found.total > 0,
+                matches!(word, "ledger" | "w101"),
+                "{word} in {space:?}: the fixture moved"
+            );
+        }
+        println!(
+            "docs {word:<23} {:>7} in one space, {} in all",
+            read[1], read[0]
+        );
+        if read[1] > read[0] + 3_000 {
+            over.push(format!(
+                "docs {word}: {} in one space, {} in all",
+                read[1], read[0]
+            ));
+        }
+    }
+    assert!(over.is_empty(), "read past what the copy holds: {over:#?}");
+}
+
+/// A key no source declares opens no row (#3110): reading the word's 5,000 rows
+/// in the copy is about 10,000 buffers, as `in:jira payout` is, and a probe of
+/// `sync.item` for each would be 20,000 more: `status:` over a mirror whose
+/// declarations were never stored read every row of the word in `sync.item`, to
+/// find no path to read there.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe a match to show"]
+async fn an_undeclared_key_opens_no_row() {
+    let pool = pool().await;
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 100_000).await.unwrap();
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    searcher.search(q("status:open payout")).await.unwrap();
+    let before = touched(&one).await;
+    let found = searcher.search(q("status:open payout")).await.unwrap();
+    let buffers = touched(&one).await - before;
+    println!("status:open payout, undeclared: {buffers} buffers");
+    assert_eq!(found.total, 0, "nothing declares where a status is");
+    assert!(
+        buffers < 13_000,
+        "{buffers} buffers for a key nobody declares"
+    );
 }
 
 /// How many repositories [`under_is_under_the_same_budget_beside_a_hundred_thousand_items`]
@@ -1523,8 +1623,8 @@ async fn under_is_under_the_same_budget_beside_a_hundred_thousand_items() {
 
     // #2503's row. A Gitea whose newest rows are commits, which the launcher leaves
     // out, with what it keeps beneath them. The six rows above cannot see this: the
-    // fixture cycles five kinds through every source, so the walk down each source's
-    // newest rows settles it. Read whole, this source costs the grouped read on every
+    // fixture cycles five kinds through every source, so each has a kept kind's item
+    // among its newest. Read whole, this source costs the grouped read on every
     // keystroke, `under:` and `author:` alike.
     let under_its_commits = "gitea-under-its-commits";
     add_gitea(&pool, under_its_commits).await;

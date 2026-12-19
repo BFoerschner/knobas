@@ -164,6 +164,8 @@ export class Session {
    * what it was.
    */
   #answered = $state<string | null>("");
+  /** Whether {@link response} was asked of *Titles*: ⌘D changes the scope at once, and the list when it is answered. */
+  #answeredTitles = $state(false);
   /** A query waits for the keys to pause. With {@link pending}, the answer to the box's text is {@link owed}. */
   #scheduled = $state(false);
   /** The board's first read is out: the empty box has nothing to draw yet. */
@@ -254,6 +256,10 @@ export class Session {
   /** The text the list answers: the box's, less the answer that is {@link owed}. */
   get answered(): string {
     return this.#answered ?? this.raw;
+  }
+
+  get answeredTitles(): boolean {
+    return this.#answeredTitles;
   }
 
   /**
@@ -382,8 +388,8 @@ export class Session {
    * **Ruling P2 holds for the parse, not for the rule.** Both the mode and the
    * prefix are read off the *backend's own interpretation* of the query (the
    * same field `modeOf` reads for `?` and `>`), so no prefix is recognised
-   * here. The rule that a worklog query cannot be saved is `saved::plan`'s,
-   * and this name is the case of it the box can reach; a prefix `plan` starts
+   * here. The rule that a worklog query cannot be saved is `saved::check`'s,
+   * and this name is the case of it the box can reach; a prefix `check` starts
    * refusing is refused by name until it is added here.
    */
   get canSave(): boolean {
@@ -567,6 +573,7 @@ export class Session {
     this.urlAnswer = null;
     const id = ++this.#issued;
     const asked = this.raw;
+    const titles = this.#titles();
     this.pending = true;
     if (this.#lateTimer === undefined && !this.late) this.#waitFrom();
     try {
@@ -576,7 +583,7 @@ export class Session {
         // `noFilters()` rather than the literal: the shape is the bridge's, so
         // a dimension added to `SearchFilters` is one edit there and none here.
         filters: noFilters(),
-        titles: this.#titles(),
+        titles,
       });
       // The whole point of the counter. A stale answer is dropped *silently*:
       // a newer one is already on screen and there is nothing to report.
@@ -587,6 +594,7 @@ export class Session {
       this.#applied = id;
       this.response = response;
       this.#answered = asked;
+      this.#answeredTitles = titles;
       this.error = null;
       this.selected = 0;
     } catch (cause) {

@@ -24,8 +24,8 @@ export interface BoxButton {
 export interface UpdateBox {
   here: { label: string; version: string; sub: string };
   there: { label: string; version: string; quiet: boolean; sub: string };
-  /** `go`: there is somewhere to go; `fill`: 0 to 1, `null` for none; `bad`: the fill is a failure's. */
-  track: { go: boolean; fill: number | null; bad: boolean };
+  /** `go`: there is somewhere to go; `fill`: 0 to 1, `null` for none. */
+  track: { go: boolean; fill: number | null };
   reading: { text: string; tone: "ok" | "err" | null };
   says: { line: string; dim: string | null; err: boolean };
   first: BoxButton & { does: "cancel" | "later" | null };
@@ -125,17 +125,17 @@ export function updateBox(state: UpdateState, now: Date): UpdateBox {
   const phase: Phase = state.phase;
 
   if (!state.set_up) {
-    return box({ go: false, fill: null, bad: false }, { text: "", tone: null }, { line: "Updates aren't set up for this build.", dim: null, err: false });
+    return box({ go: false, fill: null }, { text: "", tone: null }, { line: "Updates aren't set up for this build.", dim: null, err: false });
   }
   if (state.standing.standing === "by_hand" && state.standing.why === "development") {
-    return box({ go: false, fill: null, bad: false }, { text: "", tone: null }, { line: "A development build doesn't update itself.", dim: null, err: false });
+    return box({ go: false, fill: null }, { text: "", tone: null }, { line: "A development build doesn't update itself.", dim: null, err: false });
   }
 
   // An install under way: each step said as it runs, both buttons waiting.
   if (phase.phase === "installing") {
     const step = { checking: "Checking the download…", backing_up: "Backing up your own data…", replacing: "Putting the new knobas in place…", closing: "Closing…" }[phase.step];
     const then = state.standing.standing === "in_place" && (state.standing.kind === "nsis" || state.standing.kind === "msi") ? "Then knobas closes and the installer opens it again." : "Then knobas opens again.";
-    return box({ go: true, fill: 1, bad: false }, { text: "Restarting", tone: null }, { line: step, dim: phase.step === "closing" ? null : then, err: false }, {
+    return box({ go: true, fill: 1 }, { text: "Restarting", tone: null }, { line: step, dim: phase.step === "closing" ? null : then, err: false }, {
       first: { label: "Later", shown: true, disabled: true, does: null },
       second: { label: "Restarting…", shown: true, disabled: true, does: null },
       page: false,
@@ -145,7 +145,7 @@ export function updateBox(state: UpdateState, now: Date): UpdateBox {
     const total = phase.total ?? offer?.bytes ?? null;
     const fill = total ? Math.min(1, phase.received / total) : 0;
     const reading = total ? `${megabytes(phase.received).replace(" MB", "")} of ${megabytes(total)}` : megabytes(phase.received);
-    return box({ go: true, fill, bad: false }, { text: reading, tone: null }, { line: "Downloading from GitHub. You can keep working.", dim: null, err: false }, {
+    return box({ go: true, fill }, { text: reading, tone: null }, { line: "Downloading from GitHub. You can keep working.", dim: null, err: false }, {
       first: { label: "Cancel", shown: true, disabled: false, does: "cancel" },
       second: { label: "Downloading…", shown: true, disabled: true, does: null },
       page: false,
@@ -160,27 +160,27 @@ export function updateBox(state: UpdateState, now: Date): UpdateBox {
     };
     if (notInstalled) {
       const at = stampLabel(state.last!.at, now, true);
-      return box({ go: true, fill: 1, bad: false }, { text: "Not installed", tone: "err" }, { line: `${offer.version} did not install at ${at}, so this is still ${state.current}. Your data is as it was. The download is kept.`, dim: null, err: true }, buttons);
+      return box({ go: true, fill: 1 }, { text: "Not installed", tone: "err" }, { line: `${offer.version} did not install at ${at}, so this is still ${state.current}. Your data is as it was. The download is kept.`, dim: null, err: true }, buttons);
     }
-    return box({ go: true, fill: 1, bad: false }, { text: "Downloaded and checked", tone: "ok" }, { line: `Restarting closes knobas, backs up your own data, installs ${offer.version} and opens it again. A sync that is running starts over afterwards.`, dim: null, err: false }, buttons);
+    return box({ go: true, fill: 1 }, { text: "Downloaded and checked", tone: "ok" }, { line: `Restarting closes knobas, backs up your own data, installs ${offer.version} and opens it again. A sync that is running starts over afterwards.`, dim: null, err: false }, buttons);
   }
   if (phase.phase === "failed" && offer !== null) {
     const again: Buttons = { first: { ...hidden("Later"), does: null }, second: { label: "Download again", shown: true, disabled: false, does: "download" as Forward }, page: false };
     if (phase.stage === "signature") {
-      return box({ go: true, fill: null, bad: true }, { text: "Not installed", tone: "err" }, { line: "The download did not carry knobas's signature, so it was deleted. Nothing was installed and nothing was run.", dim: null, err: true }, again);
+      return box({ go: true, fill: null }, { text: "Not installed", tone: "err" }, { line: "The download did not carry knobas's signature, so it was deleted. Nothing was installed and nothing was run.", dim: null, err: true }, again);
     }
     if (phase.stage === "download") {
       const at = phase.received ? `Stopped at ${megabytes(phase.received)}` : "Stopped";
-      return box({ go: true, fill: null, bad: true }, { text: at, tone: "err" }, { line: `The download stopped. ${sentence(phase.message)} Nothing was installed.`, dim: null, err: true }, again);
+      return box({ go: true, fill: null }, { text: at, tone: "err" }, { line: `The download stopped. ${sentence(phase.message)} Nothing was installed.`, dim: null, err: true }, again);
     }
     const restart: Buttons = { first: { label: "Later", shown: true, disabled: false, does: "later" as const }, second: { label: "Open the download page", shown: true, disabled: false, does: "page" as Forward }, page: false };
     if (phase.stage === "backup") {
-      return box({ go: true, fill: 1, bad: false }, { text: "Not installed", tone: "err" }, { line: `${sentence(phase.message)} Nothing was closed.`, dim: null, err: true }, {
+      return box({ go: true, fill: 1 }, { text: "Not installed", tone: "err" }, { line: `${sentence(phase.message)} Nothing was closed.`, dim: null, err: true }, {
         ...restart,
         second: { label: "Restart to update", shown: true, disabled: false, does: "install" },
       });
     }
-    return box({ go: true, fill: null, bad: true }, { text: "Not installed", tone: "err" }, { line: `${sentence(phase.message)} The installed knobas is as it was.`, dim: null, err: true }, restart);
+    return box({ go: true, fill: null }, { text: "Not installed", tone: "err" }, { line: `${sentence(phase.message)} The installed knobas is as it was.`, dim: null, err: true }, restart);
   }
 
   // A check that failed: what was known stays.
@@ -190,7 +190,7 @@ export function updateBox(state: UpdateState, now: Date): UpdateBox {
     const why = failed.kind === "offline" ? "There was no connection." : failed.kind === "rate_limited" ? "GitHub's limit of requests for this address is used up for now." : sentence(failed.message);
     const reading = offer !== null ? size : newest !== null ? `Up to date on ${dayOf(failed.at, now)}` : "";
     const dim = `Last checked ${checked ?? "never"}.${nextAt === null ? "" : ` It tries again about ${nextAt}.`}`;
-    return box({ go: offer !== null, fill: null, bad: false }, { text: reading, tone: null }, { line: `knobas could not reach GitHub at ${at}. ${why}`, dim, err: false }, offer === null ? none : forward(state, size));
+    return box({ go: offer !== null, fill: null }, { text: reading, tone: null }, { line: `knobas could not reach GitHub at ${at}. ${why}`, dim, err: false }, offer === null ? none : forward(state, size));
   }
 
   if (offer !== null) {
@@ -199,30 +199,30 @@ export function updateBox(state: UpdateState, now: Date): UpdateBox {
         state.standing.why === "translocated"
           ? `knobas ${offer.version} is out. Move knobas into Applications first, then it updates itself.`
           : `knobas ${offer.version} is out. This copy came from a ${packageWord(state)} package, which knobas can't replace itself. Download the new package and install it over this one.`;
-      return box({ go: true, fill: null, bad: false }, { text: size, tone: null }, { line, dim: null, err: false }, forward(state, size));
+      return box({ go: true, fill: null }, { text: size, tone: null }, { line, dim: null, err: false }, forward(state, size));
     }
     const schema = offer.changes_schema === false ? "It changes nothing in the database." : "It changes the database, so knobas backs up your own data before it installs.";
-    return box({ go: true, fill: null, bad: false }, { text: size, tone: null }, { line: `knobas ${offer.version} is ready to download. ${schema}`, dim: checkedLine, err: false }, forward(state, size));
+    return box({ go: true, fill: null }, { text: size, tone: null }, { line: `knobas ${offer.version} is ready to download. ${schema}`, dim: checkedLine, err: false }, forward(state, size));
   }
 
   if (newest !== null && state.current_is_pre_release && state.channel === "releases" && newest.version !== state.current) {
     const next = state.current.split("-")[0]!;
-    return box({ go: false, fill: null, bad: false }, { text: "Newer than the release", tone: null }, { line: `This pre-release build is newer than the newest release. On Releases knobas stays on it until ${next} or later is released.`, dim: checkedLine, err: false });
+    return box({ go: false, fill: null }, { text: "Newer than the release", tone: null }, { line: `This pre-release build is newer than the newest release. On Releases knobas stays on it until ${next} or later is released.`, dim: checkedLine, err: false });
   }
 
   if (!state.check) {
     const day = state.checked_at === null ? "" : dayOf(state.checked_at, now);
-    return box({ go: false, fill: null, bad: false }, { text: day ? `Up to date on ${day}` : "", tone: null }, { line: "knobas doesn't check on its own. Check now still does.", dim: checkedLine, err: false });
+    return box({ go: false, fill: null }, { text: day ? `Up to date on ${day}` : "", tone: null }, { line: "knobas doesn't check on its own. Check now still does.", dim: checkedLine, err: false });
   }
 
   if (state.checked_at === null) {
     const dim = nextAt === null ? null : `knobas checks about ${nextAt}.`;
-    return box({ go: false, fill: null, bad: false }, { text: "", tone: null }, { line: "knobas has not checked yet.", dim, err: false });
+    return box({ go: false, fill: null }, { text: "", tone: null }, { line: "knobas has not checked yet.", dim, err: false });
   }
 
   const newestWord = state.channel === "releases" ? "This is the newest release." : "This is the newest version.";
   const dim = `Checked ${checked}.${nextAt === null ? "" : ` knobas checks again about ${nextAt}.`}`;
-  return box({ go: false, fill: null, bad: false }, { text: "Up to date", tone: "ok" }, { line: newestWord, dim, err: false });
+  return box({ go: false, fill: null }, { text: "Up to date", tone: "ok" }, { line: newestWord, dim, err: false });
 }
 
 /** The forward step when a version is on offer: download it, or open its page where this copy is updated by hand. */

@@ -1326,9 +1326,11 @@ async fn the_seeded_repos_view_lists_its_pull_requests_and_branches() {
 
 /// Reading code (#711): the seeded repository's *Files* tab at `main` lists
 /// the README `auto_init` wrote and draws it; the SEPA branch's tab walks
-/// down its seeded directories, one section id at a time, to a file the seed
-/// committed, whose text is that commit's message. A path that is not there
-/// is Gitea's 404, not an empty listing.
+/// down its seeded directories, one section id at a time, to the file the
+/// seed's first commit on it wrote, whose text is that commit's message. The
+/// fixture names the path, so a folder the seed gains later cannot move the
+/// walk (#3132). The seeded binary is drawn as one, with no text. A path that
+/// is not there is Gitea's 404, not an empty listing.
 ///
 /// Prints every listing and the file, which is the output the PR quotes.
 #[tokio::test]
@@ -1341,13 +1343,6 @@ async fn the_seeded_trees_are_walked_and_a_seeded_file_is_drawn() {
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("../../../fixtures/tidewater/work.json"))
             .expect("the fixture is JSON");
-    let messages: Vec<String> = fixture["commits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|c| c["repo"].as_str() == Some(env.repo.as_str()))
-        .filter_map(|c| c["msg"].as_str().map(str::to_owned))
-        .collect();
 
     let read = |entity: String, section: String| {
         let source = &source;
@@ -1418,9 +1413,28 @@ async fn the_seeded_trees_are_walked_and_a_seeded_file_is_drawn() {
         [&readme_sha[..10], "README.md"]
     );
 
-    // A branch, walked down one directory at a time to a seeded file.
+    // A branch, walked down one directory at a time to a seeded file: its
+    // first commit writes its message into the first file of its pull request
+    // (`seed-gitea.sh`, section 6).
     let branch = "feature/PAY-231-sepa-retry";
     let entity = format!("gitea:{}@refs/heads/{branch}", env.full_name());
+    let message = fixture["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["branch"] == branch)
+        .min_by(|a, b| a["when"].as_str().cmp(&b["when"].as_str()))
+        .and_then(|c| c["msg"].as_str())
+        .expect("the fixture commits onto the branch");
+    let seeded = fixture["prs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["from"] == branch)
+        .and_then(|p| p["files"][0]["path"].as_str())
+        .expect("the branch's pull request names its files");
+    let steps: Vec<&str> = seeded.split('/').collect();
+    assert!(steps.len() > 1, "the seed commits below the top directory");
     let mut at = "files".to_owned();
     let mut depth = 0;
     let file = loop {
@@ -1445,29 +1459,41 @@ async fn the_seeded_trees_are_walked_and_a_seeded_file_is_drawn() {
             entries[dirs..].iter().all(|e| e.kind != EntryKind::Dir),
             "directories first: {entries:#?}"
         );
-        // Down the first directory while there is one, then the first file
-        // that is not the README.
-        if let Some(dir) = entries.iter().find(|e| e.kind == EntryKind::Dir) {
-            at = dir.section.clone().unwrap();
-            depth += 1;
-            continue;
-        }
-        break entries
+        let last = depth + 1 == steps.len();
+        let kind = if last {
+            EntryKind::File
+        } else {
+            EntryKind::Dir
+        };
+        let next = entries
             .iter()
-            .find(|e| e.kind == EntryKind::File && e.name != "README.md")
-            .unwrap_or_else(|| panic!("a seeded file at {at}: {entries:#?}"))
+            .find(|e| e.kind == kind && e.name == steps[depth])
+            .unwrap_or_else(|| panic!("{seeded}'s {} at {at}: {entries:#?}", steps[depth]))
             .section
             .clone()
             .unwrap();
+        if last {
+            break next;
+        }
+        at = next;
+        depth += 1;
     };
-    assert!(depth >= 1, "the seed commits below the top directory");
     let Block::File { path, text, .. } = read(entity.clone(), file.clone()).await else {
         panic!("a file");
     };
     println!("file  {path}: {text:?}");
+    assert_eq!(path, seeded);
+    assert_eq!(
+        text,
+        format!("{message}\n"),
+        "{path} holds the message of the commit that wrote it"
+    );
+
+    // At the default branch, which a re-seed of an older volume tops up too.
+    let logo = read(repo.clone(), "file:assets/logo.bin".into()).await;
     assert!(
-        messages.iter().any(|m| text == format!("{m}\n")),
-        "{path} holds the message of the commit that wrote it: {text:?}"
+        matches!(&logo, Block::File { binary: true, text, .. } if text.is_empty()),
+        "the seeded binary is drawn as one, with no text: {logo:?}"
     );
 
     let missing = source

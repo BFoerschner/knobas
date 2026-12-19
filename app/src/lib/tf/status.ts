@@ -111,10 +111,11 @@ export function sourceReadings(
  * The healthy readings as one line, past the two the bar has room to name:
  * *5 synced, oldest 4 min ago*. The oldest sync is the one age worth keeping,
  * because it says whether anything has gone stale. While a run goes it leads,
- * *Syncing 5 sources…* (F-645), since what is happening now is what the bar is
- * looked at for and the page's rows say the same. `text` is the part that has
- * to fit and `rest` what may drop out of sight. `null` for two or fewer, which
- * the bar names one by one.
+ * *5 syncing* (F-645, #3004), since what is happening now is what the bar is
+ * looked at for and the page's rows say the same. Two that both sync are one
+ * line too, over their one bar. `text` is the part that has to fit and `rest`
+ * what may drop out of sight. `null` for any other two or fewer, which the bar
+ * names one by one.
  *
  * A source synced by hand counts in neither *N synced* nor *oldest*: its age
  * is when it was last pressed, and a week-old press would make the scheduled
@@ -122,8 +123,8 @@ export function sourceReadings(
  * line say *N synced by hand*.
  */
 export function healthyRollup(healthy: readonly SourceReading[], now: Date = new Date()): { text: string; rest: string | null; tone: ReadingTone } | null {
-  if (healthy.length <= 2) return null;
   const having = (tone: ReadingTone) => healthy.filter((reading) => reading.tone === tone);
+  if (healthy.length <= 2 && having("info").length < 2) return null;
   const settled = having("ok");
   const synced = settled.filter((reading) => !reading.byHand);
   if (synced.length === 0 && settled.length === healthy.length) {
@@ -135,7 +136,7 @@ export function healthyRollup(healthy: readonly SourceReading[], now: Date = new
   const going = having("info").length;
   const count = synced.length === 1 ? [`1 synced ${ago(oldest, now)}`] : synced.length > 1 ? [`${synced.length} synced`] : [];
   const first = [
-    ...(going > 0 ? [`Syncing ${going} source${going === 1 ? "" : "s"}…`] : count),
+    ...(going > 0 ? [`${going} syncing`] : count),
     ...(looks > 0 ? [`${looks} need${looks === 1 ? "s" : ""} a look`] : []),
   ];
   const second = [

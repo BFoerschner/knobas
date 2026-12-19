@@ -25,21 +25,19 @@ fn ms(at: &Value) -> Option<i64> {
 }
 
 /// A length of time in the words a table says it in (`step-by-step.ts`'s
-/// `lengthWords`): `8 ms` under a second, `2.4 s` under ten, then `1 min 12 s`.
+/// `lengthWords`): `8 ms` under a second, `1.26 s` under a minute, then `1 min 12 s`.
 fn length_words(ms: i64) -> String {
     let at = ms.max(0);
     if at < 1_000 {
         return format!("{at} ms");
     }
-    if at < 10_000 {
-        // Tenths of a second, rounded half up as `Math.round` does.
-        let tenths = (at + 50) / 100;
-        return format!("{}.{} s", tenths / 10, tenths % 10);
+    // Hundredths of a second, rounded half up as `Math.round` does, before
+    // the unit is chosen: 59,996 ms is a minute.
+    let hundredths = (at + 5) / 10;
+    if hundredths < 6_000 {
+        return format!("{}.{:02} s", hundredths / 100, hundredths % 100);
     }
     let s = (at + 500) / 1_000;
-    if s < 60 {
-        return format!("{s} s");
-    }
     let (m, rest) = (s / 60, s % 60);
     if m < 60 {
         return if rest == 0 {
@@ -217,38 +215,47 @@ pub(crate) fn server_log(trace: &[Entry], path: &str) -> Option<Value> {
 }
 
 /// The other transfers of `t`'s lane the yard holds, as a table (`id`
-/// `lane`), one line each: when it started, its state, and its flow and
-/// key; each opens its own *Trace*, so `J` and `K` walk them there.
+/// `lane`), one line each: when it started, its state, its flow and key,
+/// and from the 1.21.0 build on the step it stands at, at the row's end
+/// (#3014); each opens its own *Trace*, so `J` and `K` walk them there.
 fn same_lane(t: &Held, yard: &[Held]) -> Value {
     let rows: Vec<Value> = yard
         .iter()
         .filter(|other| other.lane_key == t.lane_key && other.key != t.key)
         .map(|other| {
+            let mut cells = vec![
+                json!({ "type": "instant", "at": crate::lanes::spelled(other.started) }),
+                json!({ "type": "state", "word": other.state, "tone": crate::family::pages::tone(other.state) }),
+                // No address of its own: a press is the row's, so `J` and `K` walk the lane.
+                json!({ "type": "chip", "context": other.flow, "name": other.key }),
+            ];
+            if cfg!(since_1_21) {
+                cells.push(json!({ "type": "text", "text": other.step_name }));
+            }
             json!({
                 "key": other.key,
                 "path": format!("transfer/{}", other.key),
                 "state": { "tab": [crate::family::pages::TRACE_TAB] },
-                "cells": [
-                    { "type": "instant", "at": crate::lanes::spelled(other.started) },
-                    { "type": "state", "word": other.state, "tone": crate::family::pages::tone(other.state) },
-                    // No address of its own: a press is the row's, so `J` and `K` walk the lane.
-                    { "type": "chip", "context": other.flow, "name": other.key },
-                ],
+                "cells": cells,
             })
         })
         .collect();
     let count = rows.len();
+    let mut columns = vec![
+        json!({ "label": "", "kind": "instant", "grain": "second", "width": { "type": "pixels", "px": 72 } }),
+        json!({ "label": "", "kind": "state", "width": { "type": "pixels", "px": 26 } }),
+        json!({ "label": "", "kind": "chip", "width": null }),
+    ];
+    if cfg!(since_1_21) {
+        columns.push(json!({ "label": "", "kind": "text", "align": "end", "width": { "type": "pixels", "px": 72 } }));
+    }
     json!({
         "type": "panel", "heading": format!("With the same lane, {}", t.lane),
         "sub": format!("{count} {}", if count == 1 { "transfer" } else { "transfers" }),
         "foot": format!("The other transfers of the {} the yard holds.", t.lane),
         "block": {
             "type": "table", "id": "lane",
-            "columns": [
-                { "label": "", "kind": "instant", "grain": "second", "width": { "type": "pixels", "px": 72 } },
-                { "label": "", "kind": "state", "width": { "type": "pixels", "px": 26 } },
-                { "label": "", "kind": "chip", "width": null },
-            ],
+            "columns": columns,
             "rows": rows,
             "empty": "No other transfer of the lane is in the yard.",
             "no_match": null,
@@ -474,9 +481,11 @@ mod tests {
     #[test]
     fn a_length_is_said_as_the_table_says_it() {
         assert_eq!(length_words(8), "8 ms");
-        assert_eq!(length_words(2_449), "2.4 s");
-        assert_eq!(length_words(2_450), "2.5 s");
-        assert_eq!(length_words(10_010), "10 s");
+        assert_eq!(length_words(2_444), "2.44 s");
+        assert_eq!(length_words(2_445), "2.45 s");
+        assert_eq!(length_words(6_000), "6.00 s");
+        assert_eq!(length_words(11_330), "11.33 s");
+        assert_eq!(length_words(59_996), "1 min");
         assert_eq!(length_words(72_000), "1 min 12 s");
         assert_eq!(length_words(120_000), "2 min");
         assert_eq!(length_words(3_720_000), "1 h 2 min");

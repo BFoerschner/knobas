@@ -26,12 +26,14 @@
   hands it where the page stands and draws the dialog it opens.
 
   Beside it stands the page's rail (#2735, `rail.svelte.ts`): every source that fills the role a top row, each with the
-  rows its own adapter answered, the row whose address the page stands on picked. Each source's rail is drawn from the
+  rows its own adapter answered, the row whose address the page stands on picked. Where its items can be read (#3020,
+  ADR-0073) its counts are the unread ones; a press on one narrows the list to them (`unread.ts`), and arriving at an
+  item's address reads it (`item-marks.svelte.ts`). Each source's rail is drawn from the
   mirror first (#2739), so after a restart the tree stands before any source answers; a shut source is read nothing of
   and keeps the counts of its last sync. Builds' rail: it drags in width, and under 900 px folds behind its bar.
 -->
 <script module lang="ts">
-  import { submitWrite, submitWrites } from "../../ipc/entity";
+  import { pageUnread, submitWrite, submitWrites, type UnreadList } from "../../ipc/entity";
   import { kindRegistry } from "../../shell/kind-registry.svelte";
   import { kindSingular } from "../../shell/kinds";
   import { directAction, looseBytes, loosePiped, loosePipedSave, pageBranch, pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
@@ -43,7 +45,13 @@
   import type { WritePorts } from "./writes.svelte";
 
   /** The page's reads, and the write queue its actions go through (#2748), injectable so a test needs no bridge. */
-  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts & LoosePorts & DirectPorts & BranchPorts;
+  export type AdapterPagePorts = NarrowedReads & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts & LoosePorts & DirectPorts & BranchPorts;
+
+  /** The page's reads, which take the list an address narrows to its unread items (#3020) as their last part. */
+  interface NarrowedReads extends PageReadPorts {
+    pageView: (...args: [...Parameters<PageReadPorts["pageView"]>, unread?: UnreadList]) => ReturnType<PageReadPorts["pageView"]>;
+    pageHeld: (...args: [...Parameters<PageReadPorts["pageHeld"]>, unread?: UnreadList]) => ReturnType<PageReadPorts["pageHeld"]>;
+  }
 
   /** A call tree's read of a row's children (#2982), on a press. */
   interface BranchPorts {
@@ -62,7 +70,7 @@
     loosePipedSave: typeof loosePipedSave;
   }
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, pageBranch, looseBytes, loosePiped, loosePipedSave, directAction, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageUnread, pageOlder, pageCatchUp, pageRows, pageBranch, looseBytes, loosePiped, loosePipedSave, directAction, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
 </script>
 
 <script lang="ts">
@@ -70,7 +78,7 @@
   import type { LooseAt, PageAddress } from "../../ipc/entity";
   import { everyBlock } from "../blocks/arrange";
   import { NotSent } from "../blocks/form";
-  import TfBlocks, { type BlockHost, type DirectCall, type FileListKeys, type StepKeys } from "../blocks/TfBlocks.svelte";
+  import TfBlocks, { type BlockHost, type DirectCall, type FileListKeys, type ReadsHost, type StepKeys } from "../blocks/TfBlocks.svelte";
   import TfModelDialog, { type ModelKeys } from "../blocks/TfModelDialog.svelte";
   import type { DirectAction } from "../../ipc/entity";
   import type { DirectReply } from "../../ipc/sources";
@@ -97,21 +105,28 @@
   import { LeftOut } from "./left-out.svelte";
   import { CatchUp, keysOnScreen, seenRows } from "./catch-up";
   import { TreeKeep } from "../blocks/call-tree.svelte";
+  import { mayBeHeld, panelKeys } from "../blocks/panel";
   import { PageRails, pickedLine, railBehind, RailMemory, railTree } from "./rail.svelte";
+  import { countsAsked } from "./counts.svelte";
+  import { itemMarks } from "./item-marks.svelte";
+  import { NEW_KEY, newOf, railNames, unreadList, unreadUnder, withoutNew, type RowMarks } from "./unread";
   import TfPageRail from "./TfPageRail.svelte";
   import TfKeepDialog from "./TfKeepDialog.svelte";
   import TfDialog from "../settings/TfDialog.svelte";
   import TfRailBar from "../TfRailBar.svelte";
   import TfScroller from "../TfScroller.svelte";
+  import TfProgress from "../TfProgress.svelte";
+  import { runWords, syncRuns, walkOfAll, type SyncRuns } from "../sync-runs.svelte";
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
-  import { carriedAt, carriedOn, currentWalk, settleWalk, startWalk, stayWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
+  import { carriedAt, carriedOn, currentWalk, settleTakenBack, settleWalk, startWalk, stayWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
   import { whenStayed } from "../leave-guard.svelte";
   import { heldInFlight, LONGEST_WAIT_MS, PACE_MS, PageWatch, silentSources, unanswered } from "./watch.svelte";
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import { keepPlace, pickedView, pickView, placeAt } from "./values-views.svelte";
   import { ownSwitches, pageSwitches } from "./page-switches.svelte";
+  import { viewZone } from "../../time/zone";
   import TfLive from "./TfLive.svelte";
   import { pageRefresh } from "../page-refresh.svelte";
 
@@ -123,6 +138,7 @@
     visible = true,
     back = null,
     ports = BRIDGE,
+    syncs = syncRuns,
   }: {
     /** The page's section id. */
     section: string;
@@ -136,6 +152,8 @@
     /** Where `Esc` goes, which the breadcrumb's hint names; `null` where it does nothing (#2228). */
     back?: EscTarget | null;
     ports?: AdapterPagePorts;
+    /** The syncs under way, read once for the window. */
+    syncs?: Pick<SyncRuns, "of">;
   } = $props();
 
   const page = $derived(installedPage(section));
@@ -191,12 +209,44 @@
     return one;
   }
   /**
+   * `ports` with the page's reads told what the address narrows its list to (#3020): knobas' own key goes to no
+   * adapter, and the backend is handed the kind, the tone and the parents of the rail row the address stands on.
+   */
+  let askedUnder = "null";
+  function narrowedPorts(ports: AdapterPagePorts): AdapterPagePorts {
+    const asked = (id: string, address: PageAddress) => {
+      const under = parentsAt(id, address);
+      askedUnder = JSON.stringify(under);
+      return [{ ...address, state: withoutNew(address.state) }, unreadList(address.state, under)] as const;
+    };
+    return {
+      ...ports,
+      pageView: (id, address, behind, signal) => {
+        const [plain, unread] = asked(id, address);
+        return unread === undefined ? ports.pageView(id, plain, behind, signal) : ports.pageView(id, plain, behind, signal, unread);
+      },
+      pageHeld: (id, address) => {
+        const [plain, unread] = asked(id, address);
+        return unread === undefined ? ports.pageHeld(id, plain) : ports.pageHeld(id, plain, unread);
+      },
+    };
+  }
+  /** The rail line an address of source `id` stands on, folded away or not: the scope its list is of. */
+  function lineAt(id: string, path: string, state: ViewState) {
+    const all = tree.map(({ line }) => ({ line, shown: true }));
+    const at = pickedLine(all, { source: id, path, state: withoutNew(state) }) ?? id;
+    const line = all.find((one) => one.line.key === at)?.line;
+    return line?.kind === "row" ? line : null;
+  }
+  /** The parents that scope's items stand under; `null` for a whole source, and where no rail says them. */
+  const parentsAt = (id: string, address: PageAddress): string[] | null => lineAt(id, address.path, address.state)?.marks?.parents ?? null;
+  /**
    * What the page draws, from the held answer and the source (`reads.svelte.ts`). An address a row of the drawn call tree
    * leads to moves the mark at once and keeps the drawn tree across the mirror draw until the source answers (#2982, #3035).
    * An answer kept in memory is read again once the pace its view would be watched at has passed (#3058).
    */
   const reads = new PageReads(
-    untrack(() => ports),
+    untrack(() => narrowedPorts(ports)),
     unsaved,
     {
       keeps: (from, to) => from[0] === to[0] && trees.get(to[0])?.leadsTo(to[1].path) === true,
@@ -457,6 +507,58 @@
     }),
   );
   const tree = $derived(railTree(section, railSources, rails.answers, memory));
+
+  // ---- what the reader has read (#3020, ADR-0073) ----
+  /** The scope the page stands on, which *Mark all as read* marks. */
+  const scopeLine = $derived(source === undefined ? null : lineAt(source.id, place.path, place.state));
+  /** *Mark … as read* on what `marks` covers of source `id`. */
+  function markScope(id: string, marks: RowMarks) {
+    void itemMarks.mark(marks.parents === null ? { type: "source", source_id: id } : { type: "under", source_id: id, entities: marks.parents, of: marks.of });
+  }
+  /** What the address narrows its list to: `null` for the whole list, and for what its source's rail says can't be read. */
+  const narrowedTo = $derived.by(() => {
+    const of = page?.readable === true ? newOf(place.state) : null;
+    const rail = source === undefined ? null : (rails.answers.get(source.id)?.rail ?? null);
+    return of === null || (rail !== null && !railNames(rail, of)) ? null : of;
+  });
+  /** The most records a draw is handed (`PAGE_DRAW_RECORDS`). */
+  const DRAWN_MOST = 1000;
+  // A narrowed address opened before its rail was drawn asked for its whole source's newest. Where those are more than a
+  // draw is handed, its scope's may not be among them: asked again once the rail says the scope.
+  $effect(() => {
+    if (narrowedTo === null || source === undefined || asking === null || reads.drawn !== asking || !visible) return;
+    const under = JSON.stringify(scopeLine?.marks?.parents ?? null);
+    const unread = rails.answers.get(source.id)?.rail?.unread ?? [];
+    if (under === askedUnder || unreadUnder(unread, narrowedTo, null) <= DRAWN_MOST) return;
+    untrack(() => watch.press());
+  });
+  // A mark, a sync and a refresh change the numbers beside every rail: read again alone, which asks the sources nothing.
+  let numbersAsked = untrack(() => countsAsked());
+  $effect(() => {
+    const now = countsAsked();
+    if (page?.readable !== true || !ready || now === numbersAsked) return;
+    numbersAsked = now;
+    const role = page.role;
+    untrack(() => {
+      for (const one of railSources) rails.again(one.id, role);
+    });
+  });
+  /**
+   * Arriving at an item's address reads it, once an arrival (the Fable ruling on #3020): not a tab or a pick on it, a
+   * read behind it, nor a page opened ahead or kept hidden, and the window hidden and shown again is no arrival. One that
+   * fails anew while it is open stays unread until the reader arrives again or marks it.
+   */
+  let arrivedOn: string | null = null;
+  $effect(() => {
+    const at = page?.readable === true && ready && visible && source !== undefined && place.path !== "" ? JSON.stringify([source.id, page.role, place.path]) : null;
+    if (at !== null && !windowShown) return;
+    if (at === arrivedOn) return;
+    arrivedOn = at;
+    if (at === null) return;
+    const [id, role, path] = JSON.parse(at) as [string, string, string];
+    untrack(() => void itemMarks.opened(id, { page: role, path, state: {} }));
+  });
+
   /**
    * The sources silent while this page is shown, by id with the reader's name: the page's own while its watch's reads
    * fail and it shows its last answer (#2744), and each source whose rail read failed (#2737). The status bar names them.
@@ -484,7 +586,7 @@
   const railLines = $derived(tree.filter((entry) => entry.shown).map((entry) => entry.line));
   /** The parent whose *Keep finished…* dialog is open (#2753), from its rail row's menu. */
   let keeping = $state<{ source: string; parent: string; label: string } | null>(null);
-  const picked = $derived(pickedLine(tree, source === undefined ? null : { source: source.id, path: place.path, state: place.state }));
+  const picked = $derived(pickedLine(tree, source === undefined ? null : { source: source.id, path: place.path, state: withoutNew(place.state) }));
   /** What the fold bar names below 900 px: the row picked, else the source. */
   const pickedName = $derived.by(() => {
     const line = railLines.find((one) => one.key === picked);
@@ -515,23 +617,41 @@
   const MODEL_KEY = "knobasModel";
   /** The address a chip pressed in the dialog opens, until it is arrived at: its entry opens its own model. */
   let carrying: string | null = null;
-  const modelStamped = (): boolean => {
+  /** What the entry of history the reader stands on keeps under `key`. */
+  const entryNote = (key: string): unknown => {
     const state: unknown = history.state;
-    return typeof state === "object" && state !== null && (state as Record<string, unknown>)[MODEL_KEY] === true;
+    return typeof state === "object" && state !== null ? (state as Record<string, unknown>)[key] : undefined;
   };
-  function stampModel(open: boolean): void {
-    if (!visible || modelStamped() === open) return;
-    const { [MODEL_KEY]: _, ...others } = (typeof history.state === "object" && history.state !== null ? history.state : {}) as Record<string, unknown>;
-    history.replaceState(open ? { ...others, [MODEL_KEY]: true } : others, "");
+  /** Keeps `value` under `key` in that entry, beside what else it keeps; `undefined` takes it out. */
+  function noteEntry(key: string, value: unknown): void {
+    if (!visible || entryNote(key) === value) return;
+    const { [key]: _, ...others } = (typeof history.state === "object" && history.state !== null ? history.state : {}) as Record<string, unknown>;
+    history.replaceState(value === undefined ? others : { ...others, [key]: value }, "");
   }
+  const modelStamped = (): boolean => entryNote(MODEL_KEY) === true;
   function openModel(): void {
     modelOpen = true;
-    stampModel(true);
+    noteEntry(MODEL_KEY, true);
   }
   /** `Esc`, ×, the scrim, or a press that goes to a step: the entry keeps it closed. A step through history is none of these. */
   function closeModel(): void {
     modelOpen = false;
-    stampModel(false);
+    noteEntry(MODEL_KEY, undefined);
+  }
+  /**
+   * The panel drawn over the whole window (#3017), by its key in the view and its place among the view's panels, and how
+   * high its box stood: kept in the entry of history as the model is. A press in it opens another entry, which keeps none, so the page is drawn there as from the
+   * panel itself, and a step back comes to the panel large again.
+   */
+  let large = $state.raw<{ panel: string; nth: number; height: number } | null>(null);
+  const LARGE_KEY = "knobasLarge";
+  const largeNoted = (): typeof large => {
+    const note = entryNote(LARGE_KEY) as Partial<NonNullable<typeof large>> | null | undefined;
+    return typeof note?.panel === "string" && typeof note.nth === "number" && typeof note.height === "number" ? { panel: note.panel, nth: note.nth, height: note.height } : null;
+  };
+  function setLarge(next: typeof large): void {
+    large = next;
+    noteEntry(LARGE_KEY, next ?? undefined);
   }
   /** The address the page stands on, as one string: a route drawn anew at the same address is no arrival. */
   const arrivedAt = $derived(`${rest.join("/")}?${query ?? ""}`);
@@ -542,8 +662,9 @@
     untrack(() => {
       const carried = carrying !== null && carrying === location.hash;
       carrying = null;
-      if (carried) stampModel(true);
+      if (carried) noteEntry(MODEL_KEY, true);
       modelOpen = carried || modelStamped();
+      large = largeNoted();
     });
   });
   /** The item whose answer is drawn, and the one the address names: the model is the item's, on every tab of it. */
@@ -559,17 +680,37 @@
   $effect(() => {
     if (modelOpen && modelHere && model === null) untrack(closeModel);
   });
+  /** The view's panels by their keys, which the entry names the large one by. */
+  const panels = $derived(panelKeys(drawnBlocks().filter((block) => block.type === "panel")));
+  /**
+   * The large panel in the view drawn. A read may word its heading anew, its key (a count in it): then it is the one at its
+   * place, if that may be cut as it was.
+   */
+  const largePanel = $derived.by(() => {
+    if (large === null || !modelHere) return null;
+    const [panel, nth] = [large.panel, large.nth];
+    const all = [...panels];
+    const there = all[nth]?.[0];
+    return all.find(([, key]) => key === panel)?.[0] ?? (there?.type === "panel" && mayBeHeld(there.block) ? there : null);
+  });
+  // The source's answer for this very address, not the one a step left, holds no such panel: its entry keeps none large, so
+  // no later read opens one by itself.
+  $effect(() => {
+    if (large !== null && largePanel === null && reads.drawn === asking && !reads.synced) untrack(() => setLarge(null));
+  });
   /** The item on which the reader folded every step of *Step by step* (#2978): it opens none by itself there until they leave it. */
   let foldedOn = $state<string | null>(null);
   $effect(() => {
     if (hereItem !== foldedOn) untrack(() => (foldedOn = null));
   });
   /** The step *Step by step* opened by itself, where the address names none (#2978), under its block's `pick`. */
-  let ownStep = $state<{ key: string; value: string } | null>(null);
-  /** Where the model's ring stands (#2981): the address's step, else the one *Step by step* opened by itself (#2978). */
+  let ownStep = $state.raw<{ key: string; value: string } | null>(null);
+  /** Where the model's ring and a *Steps* bar's mark (#3006) stand (#2981): the address's step, else the one *Step by step* opened by itself (#2978). */
   const ringAt = $derived(ownStep === null || (place.state[ownStep.key]?.length ?? 0) > 0 ? place.state : { ...place.state, [ownStep.key]: [ownStep.value] });
   /** The model dialog while it is open: its keys win over every other key of the page (#2949). */
   let modelKeys: ModelKeys | null = null;
+  /** The zone the drawn view says its times in (#3002), where it is another than the reader's. */
+  const zone = $derived(viewZone(view?.zone));
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
   const headed = $derived(pageHead(view) !== null);
 
@@ -596,8 +737,8 @@
   }
 
   // ---- writes (#2748): a press through the page's one write path (`writes.svelte.ts`, #2798) ----
-  /** The address in front, as the page reads it; `null` while it names no source that fills the page. */
-  const here = $derived<PageAddress | null>(page === undefined || source === undefined ? null : { page: page.role, path: place.path, state: place.state });
+  /** The address in front, as its adapter is handed it; `null` while it names no source that fills the page. */
+  const here = $derived<PageAddress | null>(page === undefined || source === undefined ? null : { page: page.role, path: place.path, state: withoutNew(place.state) });
 
   /**
    * A read of a loose file on the address in front (#2842, #2843): `read` asked of the page's source at that address, a
@@ -642,9 +783,42 @@
     formAsk = null;
   }
 
+  /** The reader's marks on the lists drawn (#3020). */
+  const marks: ReadsHost = {
+    look: (entities) => {
+      void countsAsked();
+      const id = source?.id;
+      if (visible && id !== undefined) untrack(() => void itemMarks.look(id, entities));
+    },
+    of: (entity) => itemMarks.of(entity),
+    toggle: (entity) => {
+      if (source === undefined) return;
+      void (itemMarks.of(entity) === "read" ? itemMarks.unmark([entity]) : itemMarks.mark({ type: "items", source_id: source.id, items: [entity] }, true));
+    },
+    narrowed: () => {
+      if (narrowedTo === null || source === undefined) return null;
+      return { tone: narrowedTo.tone, count: unreadUnder(rails.answers.get(source.id)?.rail?.unread ?? [], narrowedTo, scopeLine?.marks?.parents ?? null) };
+    },
+    widen: () => go(withState(place.state, NEW_KEY, []), false),
+    readAll: () => {
+      const [id, line] = [source?.id, scopeLine];
+      const answer = id === undefined ? undefined : rails.answers.get(id);
+      if (id === undefined || line === null || answer === undefined) return { mark: null, said: "Mark all as read: the rail is still being read" };
+      // With no rail, only the source's own first address is known to be the whole source.
+      const told = answer.rail !== null || (place.path === "" && Object.keys(withoutNew(place.state)).length === 0);
+      const scope = told ? line.marks : null;
+      if (scope === null) return { mark: null, said: "Mark all as read: knobas can't tell which items this row holds" };
+      return { mark: () => markScope(id, scope), said: `Mark all as read: every new item in ${line.label}` };
+    },
+  };
+
   const host: BlockHost = {
+    get marks() {
+      return page?.readable === true ? marks : undefined;
+    },
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
     hrefOfPath: (path, state = {}) => (source === undefined ? null : pageHash(section, source.id, path, state)),
+    zone: () => zone,
     get place() {
       return { lead, back };
     },
@@ -748,12 +922,22 @@
           if (ownStep === one) ownStep = null;
         };
       },
+      at: (key) => ringAt[key] ?? [],
     },
     // The picture as a dialog (#2949): the head's button opens it.
     model: {
       words: () => model?.dialog ?? null,
       key: () => model?.file.key ?? null,
       open: openModel,
+    },
+    // A panel over the whole window (#3017): only over the answer of the item the address names, as the model.
+    large: {
+      of: (panel) => (visible && panel === largePanel ? large : null),
+      open: (panel, height) => {
+        const key = panels.get(panel);
+        if (key !== undefined) setLarge({ panel: key, nth: [...panels.keys()].indexOf(panel), height });
+      },
+      close: () => setLarge(null),
     },
     // The view of a *values by step* block (#2863) is the page's, whatever the item and its source; where the reader stood is the address's.
     valuesView: {
@@ -829,13 +1013,26 @@
   }
   const shown = pageVisible();
   // Each arrival at an address of this page settles the walk: it follows its own steps and history's, and ends on any
-  // other (`settleWalk`). A page a keep-alive shows again has arrived too, at the address it kept. Untracked, as it
-  // writes the walk it reads.
+  // other (`settleWalk`). A press that changes only the view state arrives too (#2953), and so does a page a keep-alive
+  // shows again, at the address it kept. Untracked, as it writes the walk it reads.
   const shownSource = $derived(source?.id);
   const shownPath = $derived(place.path);
+  /** The window's address when the page last arrived at one. */
+  let settledAt = "";
   $effect(() => {
+    void arrivedAt;
     const [id, path] = [shownSource, shownPath];
-    if (id !== undefined && shown()) untrack(() => settleWalk(section, id, path, location.hash, place.state));
+    if (id === undefined || !shown()) return;
+    settledAt = location.hash;
+    untrack(() => settleWalk(section, id, path, location.hash, place.state));
+  });
+  // A step taken back before the page heard of it leaves the address as it was, so no arrival follows (#2953).
+  onMount(() => {
+    const onhash = () => {
+      if (shownSource !== undefined && shown() && location.hash === settledAt) settleTakenBack(section, shownSource, shownPath, location.hash, place.state);
+    };
+    window.addEventListener("hashchange", onhash);
+    return () => window.removeEventListener("hashchange", onhash);
   });
   parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
   // From a list, the addresses `J` and `K` lead to are drawn ahead into memory once this one is drawn (#3058): asked of
@@ -938,7 +1135,8 @@
   });
 </script>
 
-{#snippet live()}<TfLive
+<!-- The zone stands beside the control on every tab, drawn with the view (#3002): the titles of its times have the reader's clock. -->
+{#snippet live()}{#if zone !== null}<span class="tf-live-zone">Times in {zone}</span>{/if}<TfLive
     {watch}
     source={source?.display_name || sourceId || ""}
     sourceId={source?.id ?? sourceId ?? ""}
@@ -947,10 +1145,20 @@
     own={pace.whose === "view" ? pace.pace : null}
   />{/snippet}
 
+<!-- The source's first sync (#3004), while the page has nothing of it to draw: last on the page, so it moves nothing. It
+     keeps the 400 ms wait, since the blank is mostly a short live read; the rail and the status bar show the sync throughout. -->
+{#snippet firstSync()}
+  {@const run = source === undefined ? undefined : syncs.of(source.id)}
+  {#if source !== undefined && run?.first}
+    {@const said = runWords(run)}
+    <TfProgress {...walkOfAll([run])} label="First sync of {source.display_name}" reading="First sync of {source.display_name}{said === null ? '' : ` · ${said}`}" />
+  {/if}
+{/snippet}
+
 <div class="tf-pv" class:tf-rail-shut={!railOpen} {@attach sideWidth("page-rail")}>
   <TfSideEdge side="page-rail" />
   <TfRailBar label="Scope" value={pickedName} open={railOpen} controls={railId} onpress={() => (railOpen = !railOpen)} onclose={() => (railOpen = false)} />
-  <TfPageRail id={railId} name={page?.name ?? ""} lines={railLines} {picked} {memory} onpick={() => (railOpen = false)} onkeep={(row) => (keeping = row.entity === null ? null : { source: row.source, parent: row.entity, label: row.label })} />
+  <TfPageRail id={railId} name={page?.name ?? ""} lines={railLines} {picked} {memory} onpick={() => (railOpen = false)} onkeep={(row) => (keeping = row.entity === null ? null : { source: row.source, parent: row.entity, label: row.label })} onmark={(row) => { if (row.marks !== null) markScope(row.source, row.marks); }} />
   <TfScroller class="tf-bmain">
     <div class="tf-full" oninput={typed} onfocusout={left} bind:this={full}>
       {#if !headed}<TfCrumbs parts={pageCrumbs(lead, [], () => null)} {back} />{/if}
@@ -960,6 +1168,7 @@
         <!-- Nothing drawn and the source silent: the watch still asks again, so its control says when (#2744). -->
         <div class="tf-acts tf-live-bar">{@render live()}</div>
         <p class="tf-cfail">{source?.display_name || sourceId} could not be read: {reads.failed}</p>
+        {@render firstSync()}
       {:else if reads.none}
         <p class="tf-cfail">{source?.display_name || sourceId} has no page {page?.name}.</p>
       {:else if view !== null}
@@ -979,6 +1188,8 @@
             {/each}
           </section>
         {/each}
+      {:else}
+        {@render firstSync()}
       {/if}
     </div>
   </TfScroller>

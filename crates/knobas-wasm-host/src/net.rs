@@ -615,10 +615,11 @@ impl WasiHttpHooks for Hooks {
         }
         let policy = Arc::clone(&self.policy);
         let bounds = Bounds::new(options.as_ref(), self.limits);
-        // The lane of the call that asked, taken here, where the call is
-        // being polled: the future handed back may be driven on a task of
-        // its own, outside the call's lane (the priority lane, 2026-11-13).
-        let lane = knobas_http::current_lane();
+        // The lane of the call that asked, and whether it is a page's read
+        // there (#2926), taken here, where the call is being polled: the
+        // future handed back may be driven on a task of its own, outside the
+        // call's lane (the priority lane, 2026-11-13).
+        let lane = knobas_http::LaneMark::current();
         let once = self.once;
         // The call's running time, taken here for the same reason: the
         // request is a wait on knobas from when its body is written whole
@@ -633,9 +634,9 @@ impl WasiHttpHooks for Hooks {
         // (#2679): the held-sections pass holds a component's requests to
         // its cap as it holds a built-in's.
         let tally = knobas_http::counted::Tally::current();
-        Box::new(knobas_http::on_lane(lane, async move {
-            send(&policy, bounds, request, time, mark, tally, once).await
-        }))
+        Box::new(
+            lane.on(async move { send(&policy, bounds, request, time, mark, tally, once).await }),
+        )
     }
 }
 

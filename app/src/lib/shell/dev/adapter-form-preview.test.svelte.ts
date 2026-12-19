@@ -1,7 +1,7 @@
 /**
  * Previewing an earlier version in a form over the fake (#3019):
  * 1. Pressing *Preview* on an earlier version's row in the history asks nothing and sends nothing, fills the form with
- *    its proposed values, marks each changed field *was → is*, brings the form into view, and shows the proposal line
+ *    its proposed values, marks each changed field *was X*, brings the form into view, and shows the proposal line
  *    with *Dismiss* over the form.
  * 2. Changing a field on top of the proposed values and pressing *Save* sends all values as they stand in the form,
  *    and once the save lands the page drops the preview state and proposal banner.
@@ -102,13 +102,13 @@ test("Preview fills proposed values without sending or asking, brings the form i
   expect(location.hash).toContain("version=1");
   expect(text(proposalBanner())).toContain("The values of version 1. Nothing is saved yet.");
   expect(field("Speed limit").value).toBe("25");
-  expect(marks()).toEqual(["was 30 → is 25"]);
+  expect(marks()).toEqual(["was 30"]);
   expect(formButton("Save").getAttribute("aria-disabled")).toBeNull();
   expect(scrolled.some((el) => el === form()), "form scrolled into view").toBe(true);
 
   // AC 2: Reader edits Note on top of proposed Speed limit and saves: source gets both.
   type("Note", "Checked before revert");
-  expect(marks()).toEqual(["was nothing → is Checked before revert", "was 30 → is 25"]);
+  expect(marks()).toEqual(["was nothing", "was 30"]);
   press(formButton("Save"));
   await advanceWatch(0);
   expect(writes).toEqual([
@@ -120,6 +120,7 @@ test("Preview fills proposed values without sending or asking, brings the form i
           note: "Checked before revert",
           speed: "25",
           "knobas:read": JSON.stringify({ note: "", speed: "30" }),
+          "knobas:labels": JSON.stringify({ note: "Note", speed: "Speed limit" }),
         },
       },
     },
@@ -244,7 +245,7 @@ test("a watch read that lands meanwhile treats a proposed value as an edit", asy
   await until(() => proposalBanner() !== null, "proposal banner drew");
   expect(field("Note").value).toBe("");
   expect(field("Speed limit").value).toBe("25");
-  expect(marks()).toEqual(["was Before inspection → is nothing", "was 30 → is 25"]);
+  expect(marks()).toEqual(["was Before inspection", "was 30"]);
 
   // Reader also tweaks Speed limit from proposed 25 to 28.
   type("Speed limit", "28");
@@ -254,7 +255,7 @@ test("a watch read that lands meanwhile treats a proposed value as an edit", asy
   // Note held a proposed edit ("") whose source value moved from "Before inspection" -> "Under inspection":
   // kept as "", and marked with Now Under inspection on the source!
   expect(field("Note").value, "proposed Note is not overwritten by watch read").toBe("");
-  expect(marks()[0]).toBe("Now Under inspection on the source · was Under inspection → is nothing");
+  expect(marks()[0]).toBe("Now Under inspection on the source · was Under inspection");
   // Reader's tweak to Speed limit (28) is not overwritten back to proposed 25 by the watch read!
   expect(field("Speed limit").value).toBe("28");
   // Night shifts was not proposed or edited, so it takes the watch read's live value (true).

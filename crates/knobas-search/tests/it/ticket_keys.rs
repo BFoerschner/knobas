@@ -8,7 +8,11 @@
 //! is the adapter's own descriptor. One database for the file (#572), a
 //! project key unique to each test, so tests never see each other's rows.
 
-use knobas_search::{SearchFilters, SearchQuery, SearchResponse, Searcher};
+use knobas_search::corpus::{self, Corpus, LIVE_ITEM, LIVE_ITEM_FILLED, LIVE_ITEM_PROBED, Written};
+use knobas_search::query::{EffectiveFilters, merge, parse};
+use knobas_search::{SearchFilters, SearchQuery, SearchResponse, Searcher, sql};
+
+use super::one_letter::{Answer, answer as grouped, at, item, read};
 
 fn q(raw: &str) -> SearchQuery {
     SearchQuery {
@@ -411,11 +415,10 @@ async fn a_mirror_row_whose_kind_declares_no_path_fails_the_key_and_passes_its_n
     }
 }
 
-/// A list saved from a ticket-key query counts and lists the rows the query
-/// answers with: the rail's count and the rows behind it come from one
-/// predicate (`sql::corpus_predicates`), ticket keys included.
+/// A list saved from a ticket-key query answers with the rows the query does,
+/// and a key beside its own negation with none.
 #[tokio::test]
-async fn a_saved_list_of_ticket_keys_counts_what_it_lists() {
+async fn a_saved_list_of_ticket_keys_answers_with_its_rows() {
     let pool = pool().await;
     let p = project();
     let done = store(
@@ -433,31 +436,22 @@ async fn a_saved_list_of_ticket_keys_counts_what_it_lists() {
     let saved = s
         .save_list(
             &format!("{p} done"),
-            &format!("project:{p} -status:\"To Do\" sprint:current status:done -sprint:current"),
-        )
-        .await
-        .unwrap();
-    // Contradictory on purpose: `sprint:current` and its negation leave nothing.
-    assert_eq!(saved.count, 0);
-    let saved = s
-        .save_list(
-            &format!("{p} done 2"),
             &format!("project:{p} -status:\"To Do\""),
         )
         .await
         .unwrap();
-    assert_eq!(saved.count, 1);
     // Applied the way the launcher applies one: its own text, searched.
-    let rows = s
-        .search(q(&format!("project:{p} -status:\"To Do\"")))
+    let rows = s.search(q(&saved.description)).await.unwrap();
+    assert_eq!(ids(&rows), vec![done]);
+
+    // Contradictory on purpose: `sprint:current` and its negation leave nothing.
+    let none = s
+        .search(q(&format!(
+            "project:{p} -status:\"To Do\" sprint:current status:done -sprint:current"
+        )))
         .await
         .unwrap();
-    assert_eq!(ids(&rows), vec![done]);
-    let rail = s.smart_lists().await.unwrap();
-    assert_eq!(
-        rail.iter().find(|l| l.id == saved.id).map(|l| l.count),
-        Some(1)
-    );
+    assert!(ids(&none).is_empty());
 }
 
 /// The Tickets view's server-side filter (#810): every ticket the grammar
@@ -810,5 +804,425 @@ async fn a_value_with_a_dotted_capital_i_matches_under_the_servers_fold() {
     ] {
         let expected = sorted(expected.into_iter().cloned().collect());
         assert_eq!(answer(&pool, &p, raw).await, expected, "{raw}");
+    }
+}
+
+/// What each key is asked with below, negated and not, beside a word every row
+/// holds; with an author, a source and a kind beside it; and two keys at once.
+const KEYED: &[&str] = &[
+    "status:done",
+    "-status:done",
+    "status:done status:\"in review\"",
+    "issuetype:bug",
+    "-issuetype:bug",
+    "priority:high",
+    "-priority:high",
+    "assignee:jonas.becker",
+    "-assignee:jonas.becker",
+    "label:urgent",
+    "-label:urgent",
+    "sprint:current",
+    "-sprint:current",
+    "assigned:7d",
+    "project:PAY",
+    "project:payments",
+    "-project:PAY",
+    "project:Platform",
+    "-project:Platform",
+    "-status:done project:PAY",
+    "by:mara status:done",
+    "by:mara -status:done",
+    "in:jira -priority:high",
+    "#t -label:urgent",
+];
+
+/// The kinds the app's launcher leaves out, for a key asked beside one.
+fn hidden(filters: EffectiveFilters) -> EffectiveFilters {
+    EffectiveFilters {
+        hidden_kinds: vec!["commit".to_owned()],
+        ..filters
+    }
+}
+
+/// `raw` beside the word over the mirror as `corpus` reads it.
+async fn keyed(
+    pool: &sqlx::PgPool,
+    searcher: &Searcher,
+    corpus: &Corpus,
+    raw: &str,
+) -> (Answer, bool) {
+    let vocab = searcher.vocabulary().await.unwrap();
+    let parsed = parse(&format!("{raw} payout"), &vocab);
+    assert!(
+        parsed.query.unknown_tokens.is_empty(),
+        "{raw}: {:?}",
+        parsed.query.unknown_tokens
+    );
+    let filters = hidden(EffectiveFilters {
+        now: Some(now()),
+        ..merge(&parsed, &SearchFilters::default())
+    });
+    let built = sql::search_sql(&[corpus], Some("payout"), false, &filters, 50, 200);
+    let narrowly = built.matches_narrowly();
+    (
+        grouped(sql::fetch_matched(pool, built).await.unwrap()),
+        narrowly,
+    )
+}
+
+/// **Every key answers off the search copy what it answers off the mirror's own
+/// row** (#3110): the same rows, ranks, order and totals as the statement that
+/// joins the mirror ([`LIVE_ITEM`]) and as the one that reads each row's payload
+/// or stored value ([`LIVE_ITEM_PROBED`], which has no `has:`).
+///
+/// Over rows of every sort a key meets: a ticket with every field and one with
+/// none, one whose card is not stored, one withdrawn, one under a source
+/// switched off, a pull request and a commit whose kinds declare no field, a
+/// ticket of a source no adapter declares, pages in two spaces, and builds of a
+/// project inside another. And under declarations the database stored and under
+/// ones it never did, where each value is read out of the row.
+#[tokio::test]
+async fn every_key_answers_off_the_copy_what_it_answers_off_the_mirror() {
+    let pool = knobas_db::test_util::scratch_database("ticket_keys_copy")
+        .await
+        .pool(4)
+        .await
+        .expect("a pool on the scratch database");
+    for (id, kind) in [
+        ("jira", "jira"),
+        ("off", "jira"),
+        ("wiki", "confluence"),
+        ("gitea", "gitea"),
+        ("tc", "teamcity"),
+        ("odd", "odd"),
+    ] {
+        sqlx::query(
+            "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind, config)
+             values ($1, $2, $1, 'http://x', 'Pat',
+                     case when $1 = 'jira' then '{\"username\": \"mara.lindqvist\"}'::jsonb
+                          else '{}'::jsonb end)",
+        )
+        .bind(id)
+        .bind(kind)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let templates = || {
+        [
+            knobas_source_jira::descriptor_template(),
+            knobas_source_confluence::descriptor_template(),
+            knobas_source_gitea::descriptor_template(),
+            knobas_source_teamcity::descriptor_template(),
+        ]
+    };
+    let stored = Searcher::declaring(pool.clone(), templates())
+        .await
+        .unwrap();
+
+    let tickets = [
+        Ticket {
+            status: "Done",
+            issuetype: "Bug",
+            priority: Some("High"),
+            assignee: Some("jonas.becker"),
+            labels: &["urgent"],
+            sprints: &["active"],
+            age_days: 1,
+        },
+        Ticket {
+            status: "In Review",
+            priority: Some("Low"),
+            assignee: Some("mara.lindqvist"),
+            labels: &["later", "Urgent"],
+            sprints: &["closed"],
+            age_days: 2,
+            ..BASE
+        },
+        Ticket {
+            priority: None,
+            age_days: 3,
+            ..BASE
+        },
+        Ticket {
+            status: "done",
+            issuetype: "bug",
+            priority: Some("high"),
+            assignee: Some("mara.lindqvist"),
+            sprints: &["closed", "active"],
+            age_days: 30,
+            ..BASE
+        },
+        Ticket {
+            status: "Done",
+            priority: None,
+            assignee: Some("mara.lindqvist"),
+            labels: &["later"],
+            age_days: 4,
+            ..BASE
+        },
+    ];
+    let mut n = 0;
+    for project in ["PAY", "OPS"] {
+        for ticket in &tickets {
+            n += 1;
+            store(&pool, project, n, ticket.clone()).await;
+        }
+    }
+    let of =
+        async |source: &str, kind: &str, key: &str, minutes: i64, payload: serde_json::Value| {
+            let id = item(&pool, source, kind, key, "Payout row", "", at(minutes)).await;
+            sqlx::query("update sync.item set payload = $2 where entity_id = $1")
+                .bind(&id)
+                .bind(payload)
+                .execute(&pool)
+                .await
+                .unwrap();
+            id
+        };
+    let status = |name: &str| {
+        serde_json::json!({ "fields": { "status": { "name": name },
+        "project": { "key": "PAY", "name": "Payments" } } })
+    };
+    of("off", "ticket", "PAY-90", 1, status("Done")).await;
+    of("odd", "ticket", "PAY-91", 2, status("Done")).await;
+    of(
+        "gitea",
+        "pr",
+        "o/r#1",
+        3,
+        serde_json::json!({
+            "state": "open", "merged": false,
+            "requested_reviewers": [{ "login": "mara.lindqvist" }],
+        }),
+    )
+    .await;
+    of("gitea", "commit", "o/r@1", 4, serde_json::json!({})).await;
+    for (key, space, name, minutes) in
+        [("p1", "PAY", "Payments", 5), ("p2", "OPS", "Operations", 6)]
+    {
+        let payload = serde_json::json!({ "space": { "key": space, "name": name } });
+        of("wiki", "page", key, minutes, payload).await;
+    }
+    // A project inside another, and one of its own.
+    for (key, chain, minutes) in [
+        (
+            "b1",
+            serde_json::json!([["Platform", "Platform"], ["Platform_Pay", "Pay"]]),
+            7,
+        ),
+        ("b2", serde_json::json!([["Other", "Other"]]), 8),
+    ] {
+        let path: Vec<_> = chain
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| serde_json::json!({ "id": p[0], "name": p[1] }))
+            .collect();
+        let last = path.last().unwrap().clone();
+        of(
+            "tc",
+            "build_config",
+            key,
+            minutes,
+            serde_json::json!({ "projectId": last["id"], "projectName": last["name"],
+                                "projectPath": path }),
+        )
+        .await;
+    }
+    for statement in [
+        // A word every row holds, and an author on every other one.
+        "update sync.item set body_text = 'the payout runs quietly'",
+        "update sync.item i set author = 'mara'
+           from (select entity_id, row_number() over (order by entity_id) as n from sync.item) r
+          where r.entity_id = i.entity_id and r.n % 2 = 0",
+        "delete from sync.item_card where entity_id in ('jira:PAY-1', 'jira:OPS-7')",
+        "update knobas.entity set deleted_at = now() where id = 'jira:PAY-4'",
+        "update knobas.source_config set enabled = false where id = 'off'",
+        // What `has:` reads: a ticket another blocks, and one whose open pull
+        // request asks the user for a review.
+        "insert into knobas.link (from_id, to_id, relation, origin, created_by, confirmed_at)
+         values ('jira:PAY-2', 'jira:PAY-3', 'blocks', 'manual', 'user', now()),
+                ('gitea:o/r#1', 'jira:PAY-2', 'related', 'manual', 'user', now())",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+
+    // The same fields at paths the database never stored a value under.
+    let mut elsewhere = templates();
+    for template in &mut elsewhere {
+        for paths in &mut template.payload_paths {
+            for field in [
+                &mut paths.status_name,
+                &mut paths.project_key,
+                &mut paths.project_name,
+                &mut paths.assignee,
+                &mut paths.priority,
+                &mut paths.issue_type,
+            ] {
+                if !field.is_empty() {
+                    field.insert(0, knobas_source::PayloadPath::of(["nowhere"]));
+                }
+            }
+        }
+    }
+    let never = Searcher::new(pool.clone()).with_payload_paths(elsewhere);
+
+    for (declared, searcher) in [("stored", &stored), ("never stored", &never)] {
+        for raw in KEYED {
+            let (copy, narrowly) = keyed(&pool, searcher, &LIVE_ITEM_FILLED, raw).await;
+            assert!(narrowly, "{raw}: matched in the copy");
+            let (joined, _) = keyed(&pool, searcher, &LIVE_ITEM, raw).await;
+            assert_eq!(copy, joined, "{declared}: {raw}, the mirror joined");
+            let (probed, _) = keyed(&pool, searcher, &LIVE_ITEM_PROBED, raw).await;
+            assert_eq!(copy, probed, "{declared}: {raw}, row by row");
+            assert!(!copy.is_empty(), "{declared}: {raw} finds something");
+            let ids: Vec<&str> = copy
+                .iter()
+                .flat_map(|(_, _, hits)| hits.iter().map(|(id, _)| id.as_str()))
+                .collect();
+            for gone in ["jira:PAY-4", "off:PAY-90", "gitea:o/r@1"] {
+                assert!(!ids.contains(&gone), "{raw} answered {gone}");
+            }
+        }
+        for (raw, ticket) in [
+            ("has:blocker", Some("jira:PAY-3")),
+            ("has:review-for-me", Some("jira:PAY-2")),
+            ("-has:blocker", None),
+            ("has:blocker has:review-for-me", None),
+        ] {
+            let (copy, _) = keyed(&pool, searcher, &LIVE_ITEM_FILLED, raw).await;
+            let (joined, _) = keyed(&pool, searcher, &LIVE_ITEM, raw).await;
+            assert_eq!(copy, joined, "{declared}: {raw}");
+            let ids: Vec<&str> = copy
+                .iter()
+                .flat_map(|(_, _, hits)| hits.iter().map(|(id, _)| id.as_str()))
+                .collect();
+            match ticket {
+                Some(ticket) => assert_eq!(ids, [ticket], "{declared}: {raw}"),
+                None => assert!(!ids.is_empty(), "{declared}: {raw}"),
+            }
+        }
+    }
+
+    // A negation keeps a row whose kind declares no such field, a miss.
+    let (kept, _) = keyed(&pool, &stored, &LIVE_ITEM_FILLED, "-status:done").await;
+    let kept: Vec<String> = kept
+        .into_iter()
+        .flat_map(|(_, _, hits)| hits.into_iter().map(|(id, _)| id))
+        .collect();
+    for id in ["gitea:o/r#1", "wiki:p1", "odd:PAY-91"] {
+        assert!(kept.iter().any(|k| k == id), "{id} in {kept:?}");
+    }
+
+    // The Docs search in one space, and a typed space over the picked one.
+    let pages = async |raw: &str, space: Option<(&str, &str)>| -> Vec<String> {
+        stored
+            .page_search(raw, space, 50)
+            .await
+            .unwrap()
+            .expect("words")
+            .hits
+            .into_iter()
+            .map(|hit| hit.row.entity_id)
+            .collect()
+    };
+    assert_eq!(pages("payout", None).await, ["wiki:p2", "wiki:p1"]);
+    assert_eq!(pages("payout", Some(("wiki", "PAY"))).await, ["wiki:p1"]);
+    assert_eq!(pages("payout", Some(("wiki", "NONE"))).await, [""; 0]);
+    assert_eq!(pages("p", Some(("wiki", "PAY"))).await, ["wiki:p1"]);
+    // A letter no page's name holds is asked of the bodies.
+    assert_eq!(pages("q", Some(("wiki", "PAY"))).await, ["wiki:p1"]);
+    assert_eq!(
+        pages("space:OPS payout", Some(("wiki", "PAY"))).await,
+        ["wiki:p2"],
+        "what was typed wins"
+    );
+
+    a_key_beside_an_author_is_ranked_whole_off_every_read(&pool, templates).await;
+}
+
+/// **A key beside an author answers the same off the author's own items, off the
+/// copy, and before the copies hold their authors** (#3110), through the app's own
+/// searches, which choose between the three by what the author wrote
+/// ([`corpus::written`]). And it is ranked whole off each: at a bound of one row,
+/// where the same words without a key are answered names first.
+async fn a_key_beside_an_author_is_ranked_whole_off_every_read<const N: usize>(
+    pool: &sqlx::PgPool,
+    templates: impl Fn() -> [knobas_source::SourceDescriptor; N],
+) {
+    let bounded = |bound| {
+        Searcher::new(pool.clone())
+            .with_payload_paths(templates())
+            .bounded_at(bound, 500)
+    };
+    for (bound, wrote) in [(100, Written::Few), (1, Written::Many)] {
+        let counted = corpus::written(pool, &["mara".to_owned()], bound).await;
+        assert_eq!(counted.unwrap(), wrote, "at {bound}");
+    }
+    let launched = async |searcher: &Searcher, raw: &str| {
+        let found = searcher.search(q(&format!("{raw} payout"))).await.unwrap();
+        assert!(found.interpreted.unknown_tokens.is_empty(), "{raw}");
+        read(&found)
+    };
+    let paged = async |searcher: &Searcher, raw: &str, space: &str| {
+        let found = searcher
+            .page_search(&format!("{raw} payout"), Some(("wiki", space)), 50)
+            .await
+            .unwrap()
+            .expect("words");
+        let ids: Vec<String> = found.hits.into_iter().map(|h| h.row.entity_id).collect();
+        (found.total, ids)
+    };
+    let (few, many) = (bounded(100), bounded(1));
+    let asked = [
+        "by:mara status:done",
+        "by:mara -status:done",
+        "by:mara project:PAY",
+        "by:mara -project:Platform -label:urgent",
+        "by:mara has:blocker",
+        "by:mara -has:blocker",
+    ];
+    let mut off_the_copy = Vec::new();
+    for raw in asked {
+        let copy = launched(&many, raw).await;
+        assert_eq!(launched(&few, raw).await, copy, "{raw}, off her items");
+        off_the_copy.push(copy);
+    }
+    assert!(off_the_copy[0] != off_the_copy[1] && !off_the_copy[0].is_empty());
+    let matched: u32 = off_the_copy[1].iter().map(|(_, total, _)| total).sum();
+    assert!(
+        matched > 1,
+        "past a bound of one row, and every one counted"
+    );
+
+    let mut pages = Vec::new();
+    for space in ["PAY", "OPS"] {
+        let copy = paged(&many, "by:mara", space).await;
+        assert_eq!(paged(&few, "by:mara", space).await, copy, "{space}");
+        pages.push(copy);
+    }
+    assert_eq!(pages[0].0 + pages[1].0, 1, "one of the two pages is hers");
+    for searcher in [&few, &many] {
+        assert!(
+            launched(searcher, "by:nobody -status:done")
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            paged(searcher, "by:nobody", "PAY").await,
+            (0, Vec::<String>::new())
+        );
+    }
+
+    sqlx::query("delete from sync.item_search_author_whole")
+        .execute(pool)
+        .await
+        .unwrap();
+    for (raw, copy) in asked.iter().zip(&off_the_copy) {
+        assert_eq!(&launched(&many, raw).await, copy, "{raw}, not filled yet");
+    }
+    for (space, copy) in ["PAY", "OPS"].into_iter().zip(&pages) {
+        assert_eq!(&paged(&many, "by:mara", space).await, copy, "{space}");
     }
 }

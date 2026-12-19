@@ -2945,7 +2945,6 @@
         {render}
         {commands}
         frame={(doc) => folderPorts.frame(doc)}
-        room=".tf-fileview"
         find
         from={fileFrom}
         repo={fileRepo}

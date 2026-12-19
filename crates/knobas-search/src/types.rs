@@ -166,6 +166,39 @@ pub struct SearchResponse {
     /// and the backend always sends it.
     #[serde(default)]
     pub coverage: Vec<FilterCoverage>,
+    /// How the rows were chosen, for a reader who can't tell from the page
+    /// (#3119): every match weighed, or the newest of more than that.
+    ///
+    /// `#[serde(default)]` for `coverage`'s reason: added to a frozen struct
+    /// (§10.8), and a peer that sends none weighed every match.
+    #[serde(default)]
+    pub order: AnswerOrder,
+}
+
+/// How the rows of an answer were chosen among those that match.
+///
+/// - `whole`: every match was read and ordered. A browse, and an answer that
+///   holds nothing, too.
+/// - `names`: one to three typed letters, answered by the names a word of which
+///   begins with them: the names that begin with them first, then the newest.
+/// - `newest`: more rows match than are ranked whole (2,000), so what the words
+///   name comes first, then each kind's newest. Better matches can be missing.
+///
+/// Read off the way the search took, so a filter that comes to be answered
+/// another way says so with no change here. It is the answer to the words as
+/// typed, or as corrected where nobody wrote them. Rows of a word's longer forms
+/// and of a typed key that join those don't say, and do where the words found
+/// none. The picker's and the files' never do.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS,
+)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "search.ts")]
+pub enum AnswerOrder {
+    #[default]
+    Whole,
+    Names,
+    Newest,
 }
 
 /// What each source in a query's scope could do with **one** filter dimension.

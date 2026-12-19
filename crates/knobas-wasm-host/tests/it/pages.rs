@@ -1685,6 +1685,9 @@ const PAIRED_AT_NOON: &str = "rail-19956957";
 /// (#2974, [`without_narrowing`]);
 /// `the_yard_s_list_narrows_as_the_reader_types_from_1_17` holds that the
 /// 1.16.0 build hands none of it.
+/// Nor is what a rail count says can be read (#3020), from the 1.21.0 build
+/// on; `page_draws::the_failed_counts_name_what_can_be_read_and_an_older_component_s_do_not`
+/// holds that an older build's is dropped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
@@ -1692,7 +1695,13 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
         &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_14()),
         at_noon(),
     );
-    let rail = async |source: &dyn Source| source.page_rail(PAGE).await.expect("the read crosses");
+    let rail = async |source: &dyn Source| {
+        let mut rail = source.page_rail(PAGE).await.expect("the read crosses");
+        for count in rail.iter_mut().flat_map(|rail| rail.every_count_mut()) {
+            count.unread = None;
+        }
+        rail
+    };
     assert_eq!(rail(older.as_ref()).await, rail(current.as_ref()).await);
     let mut now = the_yard_s_own_tabs(current.as_ref()).await;
     let mut then = the_yard_s_own_tabs(older.as_ref()).await;
@@ -1998,6 +2007,7 @@ fn as_before_1_16(view: &mut SourceView) {
                             grain: None,
                             searched: false,
                             since: None,
+                            align: None,
                         },
                         (_, ColumnKind::Span) => TableColumn {
                             label: "Started".into(),
@@ -2006,6 +2016,7 @@ fn as_before_1_16(view: &mut SourceView) {
                             grain: None,
                             searched: false,
                             since: None,
+                            align: None,
                         },
                         ("Transfer", _) => TableColumn {
                             width: Some(Size::Between {
@@ -4769,10 +4780,21 @@ async fn a_transfer_s_overview_is_its_way_in() {
         "{calls:?}"
     );
     let lane = view.every_block().into_iter().find_map(|b| match b {
-        Block::Table { id, rows, .. } if id == "lane" => Some(rows.clone()),
+        Block::Table {
+            id, rows, columns, ..
+        } if id == "lane" => Some((rows.clone(), columns.clone())),
         _ => None,
     });
-    let lane = lane.expect("the lane's table");
+    let (lane, columns) = lane.expect("the lane's table");
+    // The step each stands at, at the row's end (#3014, 1.21.0).
+    let step = columns.last().expect("its columns");
+    assert_eq!(
+        (step.kind, step.align.as_deref()),
+        (knobas_source::table::ColumnKind::Text, Some("end"))
+    );
+    let page = source.descriptor().roles[0].page.clone();
+    let keys = page.expect("the fixture has the page").state_keys;
+    assert_eq!(view.check_table_cells(&keys), Ok(()));
     assert!(!lane.is_empty(), "other transfers of the lane");
     for row in &lane {
         assert_ne!(

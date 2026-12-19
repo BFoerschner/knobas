@@ -55,14 +55,48 @@ fn run_in(key: &str, lane: &'static str, flow: &'static str, finished: DateTime<
     }
 }
 
-/// A source of one kind, `run`, whose done runs are kept a day and failed
-/// ones a week, handing what it is told.
+/// A slip of a run: an item under it that has no state of its own.
+#[derive(Clone)]
+struct Slip {
+    key: String,
+    /// What it names as its parent, by key: a run, a lane or another slip.
+    run: String,
+}
+
+fn slip(key: &str, run: &str) -> Slip {
+    Slip {
+        key: key.to_owned(),
+        run: run.to_owned(),
+    }
+}
+
+/// One thing a source hands, where the order matters (#3082).
+#[derive(Clone)]
+enum Step {
+    Run(Run),
+    Slip(Slip),
+    /// Everything handed so far is written before what comes next.
+    NextBatch,
+}
+
+/// A source whose `run`s are kept a day when done and a week when failed,
+/// handing what it is told, with the runs' `slip`s.
 #[derive(Clone)]
 struct Runs {
     id: String,
     next: Arc<Mutex<Vec<Run>>>,
     /// The lanes it hands, a kind walked whole: a lane left out is swept.
     lanes: Arc<Mutex<Vec<&'static str>>>,
+    /// The slips it hands.
+    slips: Arc<Mutex<Vec<Slip>>>,
+    /// What it hands before the rest, in this order.
+    steps: Arc<Mutex<Vec<Step>>>,
+    /// What a refresh walks under the run it asks for (ADR-0047), where set.
+    walk: Arc<Mutex<Option<Vec<Step>>>>,
+    /// Declares that a slip leaves with its run.
+    slips_leave: bool,
+    /// Declares a lane as a slip's only parent.
+    slips_under_lanes_only: bool,
     /// Declares the finished instant where no record has it.
     wrong_finished: bool,
     /// Declares the group where no record has it.
@@ -103,6 +137,16 @@ impl Source for Runs {
                 plural: "Lanes".into(),
                 monogram: "LN".into(),
                 full_sync_exhaustive: true,
+                refreshes: false,
+                title_stays_in_mirror: false,
+                searchable: true,
+            },
+            KindInfo {
+                id: "slip".into(),
+                label: "Slip".into(),
+                plural: "Slips".into(),
+                monogram: "SL".into(),
+                full_sync_exhaustive: false,
                 refreshes: false,
                 title_stays_in_mirror: false,
                 searchable: true,
@@ -153,6 +197,29 @@ impl Source for Runs {
             }),
             ..KindPaths::default()
         }];
+        // A slip names its run in either of two places, or a lane, or the
+        // slip it is stapled to: the first that reads is its parent.
+        let under = |kind: &str, at: &str| knobas_source::ParentPath {
+            kind: kind.into(),
+            at: PayloadPath::of([at]),
+            names: vec![PayloadPath::of(["key"])],
+            key: vec![PayloadPath::of(["key"])],
+        };
+        d.payload_paths.push(KindPaths {
+            kind: "slip".into(),
+            parent: if self.slips_under_lanes_only {
+                vec![under("lane", "lane")]
+            } else {
+                vec![
+                    under("run", "run"),
+                    under("run", "runs"),
+                    under("lane", "lane"),
+                    under("slip", "slip"),
+                ]
+            },
+            leaves_with_parent: self.slips_leave,
+            ..KindPaths::default()
+        });
         d
     }
 
@@ -165,9 +232,28 @@ impl Source for Runs {
         _cursor: Option<Cursor>,
         sink: &mut (dyn Sink + Send),
     ) -> Result<Cursor, SourceError> {
+        let steps = self.steps.lock().unwrap().clone();
+        for step in &steps {
+            match step {
+                Step::Run(r) => sink.item(self.item(r)).await?,
+                Step::Slip(n) => sink.item(self.slip(n)).await?,
+                Step::NextBatch => {
+                    // The engine writes at a full buffer: one item, over and
+                    // over, fills it.
+                    let filler = self.item(&run("filler", "running", None));
+                    for _ in 0..knobas_sync::BATCH {
+                        sink.item(filler.clone()).await?;
+                    }
+                }
+            }
+        }
         let next = self.next.lock().unwrap().clone();
         for r in &next {
             sink.item(self.item(r)).await?;
+        }
+        let slips = self.slips.lock().unwrap().clone();
+        for n in &slips {
+            sink.item(self.slip(n)).await?;
         }
         let lanes = self.lanes.lock().unwrap().clone();
         for lane in &lanes {
@@ -193,6 +279,9 @@ impl Source for Runs {
     /// A run by id, as the source hands it now; one it no longer hands is
     /// gone.
     async fn refresh(&self, entity: &str) -> Result<knobas_source::RefreshAnswer, SourceError> {
+        if self.walk.lock().unwrap().is_some() {
+            return Ok(knobas_source::RefreshAnswer::NotOffered);
+        }
         let next = self.next.lock().unwrap().clone();
         Ok(next
             .iter()
@@ -200,6 +289,28 @@ impl Source for Runs {
             .map_or(knobas_source::RefreshAnswer::Gone, |r| {
                 knobas_source::RefreshAnswer::Item(self.item(r))
             }))
+    }
+
+    async fn refresh_under(
+        &self,
+        _entity: &str,
+        _cursor: Option<&str>,
+    ) -> Result<knobas_source::UnderAnswer, SourceError> {
+        let Some(steps) = self.walk.lock().unwrap().clone() else {
+            return Ok(knobas_source::UnderAnswer::NotOffered);
+        };
+        let items = steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Run(r) => Some(self.item(r)),
+                Step::Slip(n) => Some(self.slip(n)),
+                Step::NextBatch => None,
+            })
+            .collect();
+        Ok(knobas_source::UnderAnswer::Walked {
+            items,
+            cursor: None,
+        })
     }
 
     async fn write(&self, _op: WriteOp) -> Result<knobas_source::WriteReceipt, SourceError> {
@@ -212,6 +323,31 @@ impl Source for Runs {
 }
 
 impl Runs {
+    /// `n` as the source hands it: its run under `run`, or, for a key that
+    /// starts with `chained`, as the last of a chain under `runs`.
+    fn slip(&self, n: &Slip) -> SyncItem {
+        let payload = if n.key.starts_with("chained") {
+            serde_json::json!({ "run": null, "runs": [{ "key": "no-such" }, { "key": n.run }] })
+        } else {
+            let at = ["lane", "slip"]
+                .into_iter()
+                .find(|kind| n.run.starts_with(&format!("{kind}-")))
+                .unwrap_or("run");
+            serde_json::json!({ at: { "key": n.run } })
+        };
+        SyncItem {
+            entity: knobas_core::entity::EntityRef::new(&self.id, &n.key),
+            kind: "slip".to_owned(),
+            title: format!("{} of {}", n.key, n.run),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload,
+            web_url: None,
+            deleted: false,
+        }
+    }
+
     /// `r` as the source hands it.
     fn item(&self, r: &Run) -> SyncItem {
         SyncItem {
@@ -265,6 +401,11 @@ impl Fixture {
                 id,
                 next: Arc::new(Mutex::new(Vec::new())),
                 lanes: Arc::new(Mutex::new(Vec::new())),
+                slips: Arc::new(Mutex::new(Vec::new())),
+                steps: Arc::new(Mutex::new(Vec::new())),
+                walk: Arc::new(Mutex::new(None)),
+                slips_leave: false,
+                slips_under_lanes_only: false,
                 wrong_finished: false,
                 wrong_group: false,
             },
@@ -273,6 +414,66 @@ impl Fixture {
 
     fn hands(&self, runs: Vec<Run>) {
         *self.source.next.lock().unwrap() = runs;
+    }
+
+    fn hands_slips(&self, slips: Vec<Slip>) {
+        *self.source.slips.lock().unwrap() = slips;
+    }
+
+    fn hands_in_order(&self, steps: Vec<Step>) {
+        *self.source.steps.lock().unwrap() = steps;
+    }
+
+    /// *Do not keep*, for a done run.
+    async fn do_not_keep_done_runs(&self) {
+        knobas_sync::expiry::set_keep(
+            &self.pool,
+            &self.source.id,
+            "run",
+            &knobas_sync::expiry::KeepScope::Source,
+            "done",
+            Some(Keep::DoNotKeep),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The keys of the source with a row of any kind, in `knobas.entity` or
+    /// `sync.item`, live or not, but the filler's.
+    async fn written(&self) -> Vec<String> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "select id from (select id from knobas.entity where starts_with(id, $1 || ':')
+                             union select entity_id from sync.item where source_id = $1) held
+              where id <> $1 || ':filler' order by id collate \"C\"",
+        )
+        .bind(&self.source.id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap();
+        let prefix = format!("{}:", self.source.id);
+        ids.into_iter()
+            .map(|id| id.strip_prefix(&prefix).unwrap().to_owned())
+            .collect()
+    }
+
+    /// Each slip the mirror holds, by key: whether it is live, and whether
+    /// it expired.
+    async fn slips(&self) -> Vec<(String, bool, bool)> {
+        let rows: Vec<(String, bool, bool)> = sqlx::query_as(
+            "select e.id, e.deleted_at is null, e.expired
+               from knobas.entity e join sync.item i on i.entity_id = e.id
+              where i.source_id = $1 and i.kind = 'slip' order by e.id",
+        )
+        .bind(&self.source.id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap();
+        let prefix = format!("{}:", self.source.id);
+        rows.into_iter()
+            .map(|(id, live, expired)| {
+                (id.strip_prefix(&prefix).unwrap().to_owned(), live, expired)
+            })
+            .collect()
     }
 
     fn id(&self, key: &str) -> String {
@@ -347,6 +548,25 @@ impl Fixture {
         )
         .bind(self.id(from))
         .bind(self.id(to))
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    /// A job whose context is anchored on `key`.
+    async fn anchor_a_job(&self, key: &str) {
+        let job = format!("ctx:{}", self.source.id);
+        sqlx::query("insert into knobas.entity (id, kind, title) values ($1, 'ctx', 'Slip')")
+            .bind(&job)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "insert into knobas.context (id, kind, title, anchor_id)
+             values ($1, 'ticket', 'Slip', $2)",
+        )
+        .bind(&job)
+        .bind(self.id(key))
         .execute(&self.pool)
         .await
         .unwrap();
@@ -1008,4 +1228,712 @@ async fn the_kept_counts_match_the_payloads_over_a_random_sequence() {
     .unwrap();
     eprintln!("runs {runs}, swept {swept}, refreshed {refreshed}, gone {gone}, expired {expired}");
     assert!(runs > 20 && swept > 0 && refreshed > 0 && gone > 0 && expired > 0);
+}
+
+/// What a slip is once it left with its run, and while it stays, as
+/// [`Fixture::slips`] answers it.
+fn left(key: &str) -> (String, bool, bool) {
+    (key.to_owned(), false, true)
+}
+fn stays(key: &str) -> (String, bool, bool) {
+    (key.to_owned(), true, false)
+}
+
+/// **A kind that leaves with its parent** (#2855): a done run kept a day
+/// takes its slips with it when it expires, in the same run, marked as
+/// expired and counted in the report; another run's slip stays. The source
+/// hands neither again, so the slips' own state is never asked. A slip is
+/// found under its run wherever the first of its declared places reads.
+#[tokio::test]
+async fn an_item_leaves_with_its_expired_parent() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.hands(vec![
+        run("done", "done", Some(noon())),
+        run("failed", "failed", Some(noon())),
+    ]);
+    f.hands_slips(vec![
+        slip("a", "done"),
+        slip("b", "failed"),
+        slip("chained", "done"),
+    ]);
+    f.run_at(noon()).await.unwrap();
+    assert_eq!(f.slips().await, [stays("a"), stays("b"), stays("chained")]);
+
+    f.hands(Vec::new());
+    f.hands_slips(Vec::new());
+    let report = f.run_at(noon() + Duration::days(2)).await.unwrap();
+    assert_eq!(f.live().await, ["failed"]);
+    assert_eq!(f.slips().await, [left("a"), stays("b"), left("chained")]);
+    assert_eq!(report.swept, 3, "the run and its two slips");
+}
+
+/// A child written after its parent expired in an earlier run, as one the
+/// source hands late, leaves in the run that wrote it; and one written
+/// before the kind declared it leaves with the next run.
+#[tokio::test]
+async fn an_item_leaves_when_its_parent_expired_in_an_earlier_run() {
+    let mut f = Fixture::new().await;
+    f.hands(vec![run("done", "done", Some(noon()))]);
+    f.hands_slips(vec![slip("early", "done")]);
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    f.hands_slips(Vec::new());
+    let later = noon() + Duration::days(2);
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.live().await, Vec::<String>::new());
+    assert_eq!(
+        f.slips().await,
+        [stays("early")],
+        "the kind declares nothing"
+    );
+
+    f.source.slips_leave = true;
+    f.hands_slips(vec![slip("late", "done")]);
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.slips().await, [left("early"), left("late")]);
+}
+
+/// A parent the adapter tombstones, and one the sweep does, take their
+/// children along as an expired one does: marked as expired, so the
+/// tombstone hold never counts them, though the twelve slips are every slip
+/// the source has.
+#[tokio::test]
+async fn an_item_leaves_with_a_parent_the_adapter_or_the_sweep_tombstoned() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    let running = run("live", "running", None);
+    f.hands(vec![run("cut", "running", None), running.clone()]);
+    *f.source.lanes.lock().unwrap() = vec!["north", "south"];
+    let mut slips: Vec<Slip> = (10..21).map(|n| slip(&format!("s{n}"), "cut")).collect();
+    slips.push(slip("swept", "lane-south"));
+    f.hands_slips(slips.clone());
+    f.run_at(noon()).await.unwrap();
+    assert!(f.slips().await.iter().all(|(_, live, _)| *live));
+
+    let mut cut = run("cut", "running", None);
+    cut.deleted = true;
+    f.hands(vec![cut, running]);
+    f.hands_slips(Vec::new());
+    *f.source.lanes.lock().unwrap() = vec!["north"];
+    f.run_at(noon()).await.expect("nothing held the run");
+    assert_eq!(
+        f.slips().await,
+        slips.iter().map(|s| left(&s.key)).collect::<Vec<_>>()
+    );
+    let of_run: Vec<(String, bool, bool)> = f.held().await;
+    assert!(
+        of_run.contains(&("cut".to_owned(), false, false)),
+        "the parent itself is the source's tombstone: {of_run:?}"
+    );
+}
+
+/// What keeps a child: a link of its own, a job's context anchored on it, a
+/// parent the mirror never held, one whose item went with a removed source
+/// and left only its entity, and a parent that is itself linked and so never
+/// expires. A child naming no parent stays too. Once its link is removed, a
+/// child leaves with the next run.
+#[tokio::test]
+async fn a_linked_an_anchored_and_a_parentless_item_stay() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.hands(vec![
+        run("done", "done", Some(noon())),
+        run("linked", "done", Some(noon())),
+        run("other", "running", None),
+    ]);
+    f.hands_slips(vec![
+        slip("a-gone", "done"),
+        slip("b-linked", "done"),
+        slip("c-anchored", "done"),
+        slip("d-unmirrored", "never-held"),
+        slip("e-under-a-linked-run", "linked"),
+        slip("f-blank", " "),
+        slip("g-purged", "purged"),
+    ]);
+    sqlx::query("insert into knobas.entity (id, kind, deleted_at) values ($1, 'run', now())")
+        .bind(f.id("purged"))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.run_at(noon()).await.unwrap();
+    f.link("b-linked", "other").await;
+    f.link("linked", "other").await;
+    f.anchor_a_job("c-anchored").await;
+
+    f.hands(Vec::new());
+    f.hands_slips(Vec::new());
+    let later = noon() + Duration::days(2);
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.live().await, ["linked", "other"]);
+    assert_eq!(
+        f.slips().await,
+        [
+            left("a-gone"),
+            stays("b-linked"),
+            stays("c-anchored"),
+            stays("d-unmirrored"),
+            stays("e-under-a-linked-run"),
+            stays("f-blank"),
+            stays("g-purged"),
+        ]
+    );
+
+    sqlx::query("delete from knobas.link where from_id = $1 or to_id = $1")
+        .bind(f.id("b-linked"))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.slips().await[1], left("b-linked"));
+}
+
+/// An item under one that left with its parent leaves in the same run.
+#[tokio::test]
+async fn an_item_under_one_that_left_leaves_too() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.hands(vec![run("done", "done", Some(noon()))]);
+    f.hands_slips(vec![
+        slip("slip-1", "slip-2"),
+        slip("slip-2", "slip-3"),
+        slip("slip-3", "done"),
+        slip("slip-4", "slip-5"),
+        slip("slip-5", "never-held"),
+    ]);
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    f.hands_slips(Vec::new());
+    f.run_at(noon() + Duration::days(2)).await.unwrap();
+    assert_eq!(
+        f.slips().await,
+        [
+            left("slip-1"),
+            left("slip-2"),
+            left("slip-3"),
+            stays("slip-4"),
+            stays("slip-5"),
+        ]
+    );
+}
+
+/// A parent handed again in a kept state is live again; its children come
+/// back only when the source hands them again.
+#[tokio::test]
+async fn a_parent_that_comes_back_brings_no_item_back() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.hands(vec![run("done", "done", Some(noon()))]);
+    f.hands_slips(vec![slip("a", "done"), slip("b", "done")]);
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    f.hands_slips(Vec::new());
+    let later = noon() + Duration::days(2);
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.slips().await, [left("a"), left("b")]);
+
+    f.hands(vec![run("done", "running", None)]);
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.live().await, ["done"]);
+    assert_eq!(f.slips().await, [left("a"), left("b")]);
+
+    f.hands_slips(vec![slip("b", "done")]);
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.slips().await, [left("a"), stays("b")]);
+}
+
+/// A done run as it first arrives, and the same one still running.
+fn done(key: &str) -> Step {
+    Step::Run(run(key, "done", Some(noon())))
+}
+fn running(key: &str) -> Step {
+    Step::Run(run(key, "running", None))
+}
+fn under(key: &str, parent: &str) -> Step {
+    Step::Slip(slip(key, parent))
+}
+
+/// **An item whose parent the run refuses is refused with it** (#3082), in
+/// the parent's own batch, on either side of it, and in later ones: neither
+/// leaves a row. *Do not keep* and a keep time that passed before the run
+/// first arrived are the same case. An item of a run that is kept is written.
+#[tokio::test]
+async fn an_item_handed_with_or_after_its_refused_parent_is_not_written() {
+    for (keeps_none, now) in [(true, noon()), (false, noon() + Duration::days(2))] {
+        let mut f = Fixture::new().await;
+        f.source.slips_leave = true;
+        if keeps_none {
+            f.do_not_keep_done_runs().await;
+        }
+        f.hands_in_order(vec![
+            under("a", "over"),
+            done("over"),
+            under("b", "over"),
+            under("chained", "over"),
+            running("on"),
+            under("d", "on"),
+            Step::NextBatch,
+            under("e", "over"),
+            Step::NextBatch,
+            under("f", "over"),
+            under("g", "on"),
+        ]);
+        let report = f.run_at(now).await.unwrap();
+        assert_eq!(f.written().await, ["d", "g", "on"], "{keeps_none}");
+        assert_eq!(f.slips().await, [stays("d"), stays("g")]);
+        assert_eq!(report.swept, 0, "nothing was written to be removed");
+    }
+}
+
+/// An item written before the run refused its parent expires at the run's
+/// end: marked as expired and counted in what the run removed.
+#[tokio::test]
+async fn an_item_handed_before_its_refused_parent_expires_at_the_run_s_end() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.do_not_keep_done_runs().await;
+    f.hands_in_order(vec![
+        under("a", "over"),
+        under("b", "over"),
+        under("c", "never-handed"),
+        Step::NextBatch,
+        done("over"),
+        under("d", "over"),
+    ]);
+    let report = f.run_at(noon()).await.unwrap();
+    assert_eq!(f.slips().await, [left("a"), left("b"), stays("c")]);
+    assert_eq!(report.swept, 2);
+}
+
+/// Items the mirror held live, under a parent it never held, leave in the run
+/// that refuses the parent, handed again or not. The tombstone hold judges
+/// that run, since the source tombstones a run of its own in it, and does not
+/// count them, though twelve of the fourteen slips left on arrival.
+#[tokio::test]
+async fn items_held_live_leave_in_the_run_that_refuses_their_parent() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.do_not_keep_done_runs().await;
+    let keys: Vec<String> = (10..24).map(|n| format!("s{n}")).collect();
+    let mut first = vec![running("cut"), running("on")];
+    first.extend(keys.iter().map(|key| under(key, "over")));
+    f.hands_in_order(first);
+    f.run_at(noon()).await.unwrap();
+    assert_eq!(
+        f.slips().await,
+        keys.iter().map(|key| stays(key)).collect::<Vec<_>>(),
+        "no run handed their parent"
+    );
+
+    let mut cut = run("cut", "running", None);
+    cut.deleted = true;
+    let mut again = vec![Step::Run(cut), done("over")];
+    again.extend(keys[..6].iter().map(|key| under(key, "over")));
+    again.push(Step::NextBatch);
+    again.extend(keys[6..12].iter().map(|key| under(key, "over")));
+    f.hands_in_order(again);
+    let report = f.run_at(noon()).await.expect("nothing held the run");
+    assert_eq!(report.deleted, 1, "the hold looked at the run");
+    assert_eq!(
+        f.slips().await,
+        keys.iter().map(|key| left(key)).collect::<Vec<_>>()
+    );
+    assert_eq!(report.swept, 14, "on arrival and after the run");
+    assert!(!f.written().await.contains(&"over".to_owned()));
+}
+
+/// An item that is linked, or anchors a job's context, is written and stays
+/// wherever it stands to its refused parent, and so does an item under it.
+#[tokio::test]
+async fn a_linked_or_an_anchored_item_of_a_refused_parent_is_written() {
+    for again in [
+        // With its parent, after it, before it, and not handed again.
+        vec![
+            done("over"),
+            under("slip-linked", "over"),
+            under("slip-job", "over"),
+        ],
+        vec![
+            done("over"),
+            Step::NextBatch,
+            under("slip-linked", "over"),
+            under("slip-job", "over"),
+        ],
+        vec![
+            under("slip-linked", "over"),
+            under("slip-job", "over"),
+            Step::NextBatch,
+            done("over"),
+        ],
+        vec![done("over")],
+    ] {
+        let mut f = Fixture::new().await;
+        f.source.slips_leave = true;
+        f.do_not_keep_done_runs().await;
+        f.hands_in_order(vec![
+            running("other"),
+            under("slip-linked", "over"),
+            under("slip-job", "over"),
+            under("slip-loose", "over"),
+            under("under-linked", "slip-linked"),
+        ]);
+        f.run_at(noon()).await.unwrap();
+        f.link("slip-linked", "other").await;
+        f.anchor_a_job("slip-job").await;
+
+        sqlx::query("update sync.item set title = 'old' where source_id = $1 and kind = 'slip'")
+            .bind(&f.source.id)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+
+        let handed = again.len() > 1;
+        let mut steps = again;
+        steps.push(under("under-linked", "slip-linked"));
+        f.hands_in_order(steps);
+        f.run_at(noon()).await.unwrap();
+        for key in ["slip-linked", "slip-job"] {
+            let title: String =
+                sqlx::query_scalar("select title from sync.item where entity_id = $1")
+                    .bind(f.id(key))
+                    .fetch_one(&f.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(title != "old", handed, "{key} is written when it is handed");
+        }
+        assert_eq!(
+            f.slips().await,
+            [
+                stays("slip-job"),
+                stays("slip-linked"),
+                left("slip-loose"),
+                stays("under-linked"),
+            ]
+        );
+    }
+}
+
+/// An item under a refused one leaves with it, along a chain: in one batch,
+/// in later ones, and written before any of it.
+#[tokio::test]
+async fn an_item_under_a_refused_item_is_not_written_either() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.do_not_keep_done_runs().await;
+    f.hands_in_order(vec![
+        under("early", "slip-1"),
+        Step::NextBatch,
+        // Against the order the batch is judged in.
+        under("slip-1", "slip-2"),
+        under("slip-2", "slip-3"),
+        under("slip-3", "over"),
+        done("over"),
+        Step::NextBatch,
+        under("slip-4", "slip-3"),
+        Step::NextBatch,
+        under("slip-5", "slip-4"),
+        under("slip-6", "slip-7"),
+        under("slip-7", "slip-6"),
+    ]);
+    let report = f.run_at(noon()).await.unwrap();
+    assert_eq!(
+        f.slips().await,
+        [left("early"), stays("slip-6"), stays("slip-7")],
+        "two that name each other leave with nobody"
+    );
+    assert_eq!(f.written().await, ["early", "slip-6", "slip-7"]);
+    assert_eq!(report.swept, 1);
+}
+
+/// A parent refused and then handed again in a kept state, later in the same
+/// run, is written, and so is what is handed with it or after it. The item
+/// refused in between is not brought back; the one written before stays.
+#[tokio::test]
+async fn a_refused_parent_written_later_in_the_run_is_a_parent_again() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.do_not_keep_done_runs().await;
+    f.hands_in_order(vec![
+        under("a-before", "over"),
+        Step::NextBatch,
+        done("over"),
+        Step::NextBatch,
+        under("b-between", "over"),
+        Step::NextBatch,
+        under("c-with", "over"),
+        running("over"),
+        Step::NextBatch,
+        under("d-after", "over"),
+    ]);
+    f.run_at(noon()).await.unwrap();
+    assert_eq!(
+        f.slips().await,
+        [stays("a-before"), stays("c-with"), stays("d-after")]
+    );
+    assert_eq!(f.written().await, ["a-before", "c-with", "d-after", "over"]);
+}
+
+/// The memory is the run's own: an item handed in a later run than its
+/// refused parent stays, as one whose parent nobody ever handed does. The run
+/// that hands the parent again and refuses it again takes it along.
+#[tokio::test]
+async fn an_item_handed_in_a_later_run_than_its_refused_parent_stays() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.do_not_keep_done_runs().await;
+    f.hands_in_order(vec![done("over")]);
+    f.run_at(noon()).await.unwrap();
+    f.hands_in_order(vec![under("late", "over"), under("lone", "never-handed")]);
+    f.run_at(noon()).await.unwrap();
+    assert_eq!(f.slips().await, [stays("late"), stays("lone")]);
+
+    f.hands_in_order(vec![done("over")]);
+    f.run_at(noon()).await.unwrap();
+    assert_eq!(f.slips().await, [left("late"), stays("lone")]);
+}
+
+/// A kind that does not say it leaves with its parent is written whatever
+/// became of the parent.
+#[tokio::test]
+async fn an_item_that_does_not_leave_is_written_under_a_refused_parent() {
+    let f = Fixture::new().await;
+    f.do_not_keep_done_runs().await;
+    f.hands_in_order(vec![
+        done("over"),
+        under("a", "over"),
+        Step::NextBatch,
+        under("b", "over"),
+    ]);
+    f.run_at(noon()).await.unwrap();
+    assert_eq!(f.slips().await, [stays("a"), stays("b")]);
+}
+
+/// A run that turns the kind's expiry off (the first sync's data check, here
+/// its group path) takes nothing more along under the parents it had refused:
+/// not what it wrote before them, nor what the mirror held.
+#[tokio::test]
+async fn a_kind_whose_expiry_the_run_turned_off_takes_nothing_along() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.source.wrong_group = true;
+    f.do_not_keep_done_runs().await;
+    f.hands_in_order(vec![under("a-held", "over"), under("b-held", "slip-c")]);
+    f.run_at(noon()).await.unwrap();
+
+    f.hands_in_order(vec![
+        under("d-before", "over"),
+        Step::NextBatch,
+        done("over"),
+        under("slip-c", "over"),
+    ]);
+    f.run_at(noon()).await.unwrap();
+    let missed: Option<String> = sqlx::query_scalar(
+        "select missed_path from sync.expiry_check where source_id = $1 and kind = 'run'",
+    )
+    .bind(&f.source.id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(missed.is_some(), "the check turned the kind's expiry off");
+    assert_eq!(
+        f.slips().await,
+        [stays("a-held"), stays("b-held"), stays("d-before")],
+        "the slip handed with its parent was refused before the verdict"
+    );
+}
+
+/// A refresh that walks a parent (ADR-0047) refuses as a run does, for the
+/// walk's length: what it hands under the parent it refused is not written,
+/// and expires where the mirror holds it. Nothing runs after a walk, so an
+/// item it does not hand waits for a run.
+#[tokio::test]
+async fn a_walk_that_refuses_its_parent_refuses_what_it_hands_under_it() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.do_not_keep_done_runs().await;
+    f.hands_in_order(vec![
+        running("on"),
+        under("a-held", "over"),
+        under("b-not-handed", "over"),
+    ]);
+    f.run_at(noon()).await.unwrap();
+
+    *f.source.walk.lock().unwrap() = Some(vec![
+        done("over"),
+        under("a-held", "over"),
+        under("c-new", "over"),
+        under("d-on", "on"),
+    ]);
+    f.refresh_at(noon(), "over").await.unwrap();
+    assert_eq!(
+        f.slips().await,
+        [left("a-held"), stays("b-not-handed"), stays("d-on")]
+    );
+    assert!(!f.written().await.contains(&"over".to_owned()));
+}
+
+/// Every one of many refused parents is remembered to the run's end: 1,200
+/// over three batches, each with an item handed before all of them and one
+/// after.
+#[tokio::test]
+async fn a_run_remembers_every_parent_it_refused() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.do_not_keep_done_runs().await;
+    let all = 1_200;
+    let mut steps: Vec<Step> = (0..all)
+        .map(|n| under(&format!("before-{n}"), &format!("r{n}")))
+        .collect();
+    steps.push(Step::NextBatch);
+    steps.extend((0..all).map(|n| done(&format!("r{n}"))));
+    steps.push(Step::NextBatch);
+    steps.extend((0..all).map(|n| under(&format!("after-{n}"), &format!("r{n}"))));
+    f.hands_in_order(steps);
+    let report = f.run_at(noon()).await.unwrap();
+    assert_eq!(report.swept, 1_200);
+    let slips = f.slips().await;
+    assert_eq!(slips.len(), 1_200, "none handed after its parent");
+    assert!(
+        slips
+            .iter()
+            .all(|(key, live, expired)| key.starts_with("before-") && !live && *expired)
+    );
+}
+
+/// What a run stored of the slips' parents, by key: the parent's key, or
+/// `None` for a slip that names none.
+async fn stored_parents(f: &Fixture) -> Vec<(String, Option<String>)> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "select entity_id, parent_id from sync.item_leaves_with
+          where source_id = $1 order by entity_id",
+    )
+    .bind(&f.source.id)
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    let prefix = format!("{}:", f.source.id);
+    rows.into_iter()
+        .map(|(id, parent)| {
+            (
+                id.replacen(&prefix, "", 1),
+                parent.map(|p| p.replacen(&prefix, "", 1)),
+            )
+        })
+        .collect()
+}
+
+/// **The parents are stored, and follow what changes them** (migration
+/// `0120`): a slip handed again under another run leaves with that run and
+/// not with the one it stood under; one a writer past the engine moved does
+/// as well; and a slip that left takes its row along, as deleting the source
+/// takes them all.
+#[tokio::test]
+async fn an_item_moved_to_another_parent_leaves_with_that_one() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.hands(vec![
+        run("done", "done", Some(noon())),
+        run("live", "running", None),
+    ]);
+    f.hands_slips(vec![
+        slip("a", "done"),
+        slip("b", "live"),
+        slip("c", "done"),
+        slip("d", " "),
+    ]);
+    f.run_at(noon()).await.unwrap();
+    let under = |key: &str, run: &str| (key.to_owned(), Some(run.to_owned()));
+    assert_eq!(
+        stored_parents(&f).await,
+        [
+            under("a", "done"),
+            under("b", "live"),
+            under("c", "done"),
+            ("d".to_owned(), None)
+        ]
+    );
+
+    f.hands(Vec::new());
+    f.hands_slips(vec![slip("a", "live"), slip("b", "done")]);
+    sqlx::query("update sync.item set payload = $2 where entity_id = $1")
+        .bind(f.id("c"))
+        .bind(serde_json::json!({ "run": { "key": "live" } }))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.run_at(noon() + Duration::days(2)).await.unwrap();
+    assert_eq!(
+        f.slips().await,
+        [stays("a"), left("b"), stays("c"), stays("d")]
+    );
+    assert_eq!(
+        stored_parents(&f).await,
+        [
+            under("a", "live"),
+            under("c", "live"),
+            ("d".to_owned(), None)
+        ]
+    );
+
+    config::delete(&f.pool, &f.source.id, true).await.unwrap();
+    assert_eq!(stored_parents(&f).await, []);
+}
+
+/// A new version of the adapter that names the parent elsewhere has every
+/// item read again: the slip leaves with the parent the new declaration
+/// finds, though the slip itself has not changed.
+#[tokio::test]
+async fn a_changed_declaration_reads_every_parent_again() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.source.slips_under_lanes_only = true;
+    f.hands(vec![run("done", "done", Some(noon()))]);
+    f.hands_slips(vec![slip("a", "done")]);
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    f.hands_slips(Vec::new());
+    let later = noon() + Duration::days(2);
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.slips().await, [stays("a")]);
+    assert_eq!(stored_parents(&f).await, [("a".to_owned(), None)]);
+
+    f.source.slips_under_lanes_only = false;
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.slips().await, [left("a")]);
+}
+
+/// **Deleting a source does not wait for a run that holds its items'
+/// parents** (migration `0120`): the run's closing cursor update waits on
+/// the delete's lock, so a delete that waited back would deadlock with it
+/// (#632's shape). It takes the rows nobody holds and returns; the purge
+/// after the run takes the rest. The run is a transaction that rewrote one
+/// row, as a run that reads a changed item again does.
+#[tokio::test]
+async fn a_delete_skips_the_parents_a_run_holds_and_the_purge_takes_them() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.hands(vec![run("live", "running", None)]);
+    f.hands_slips(vec![slip("a", "live"), slip("b", "live")]);
+    f.run_at(noon()).await.unwrap();
+
+    let mut held = f.pool.begin().await.unwrap();
+    sqlx::query("update sync.item_leaves_with set read_at = read_at where entity_id = $1")
+        .bind(f.id("a"))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        config::delete(&f.pool, &f.source.id, true),
+    )
+    .await
+    .expect("the delete waited for the run")
+    .unwrap();
+    assert_eq!(
+        stored_parents(&f).await,
+        [("a".to_owned(), Some("live".to_owned()))]
+    );
+    held.commit().await.unwrap();
+    config::purge_if_gone(&f.pool, &f.source.id).await.unwrap();
+    assert_eq!(stored_parents(&f).await, []);
 }

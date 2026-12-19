@@ -29,7 +29,7 @@ import type { Opens } from "../../render/open-with";
 
 export type Thing =
   /** An item of a source, opened at its address. `kind` is the address's kind, not the source's word. */
-  | { kind: "ticket" | "pr" | "repo" | "branch" | "page" | "asset" | "note" | "set" | "item"; id: string; hash: string }
+  | { kind: "ticket" | "pr" | "repo" | "branch" | "page" | "asset" | "note" | "set" | "item"; id: string; hash: string; marked?: ItemMarked }
   /**
    * A pipeline. `unread` where the Builds rail draws it (#2527, #2543, #2575), read when the menu opens: the N of its
    * *Mark N runs as read*, its red and blue over its whole history (the counts); the press marks the pipeline, and what
@@ -73,9 +73,12 @@ export type Thing =
   | { kind: "branch-name"; repoId: string; name: string }
   /**
    * A scope of an adapter page's rail (#2753): `keep` opens the shell's *Keep finished…* dialog where the scope is a
-   * parent of an expiring kind's items (its row names the item), `null` otherwise.
+   * parent of an expiring kind's items (its row names the item), `null` otherwise. `marks` where its counts name what
+   * can be read (#3020): how many are unread, and the press that marks them.
    */
-  | { kind: "scope"; label: string; keep: (() => void) | null }
+  | { kind: "scope"; label: string; keep: (() => void) | null; marks?: ScopeMarks | null }
+  /** An adapter page's nav entry (#3020), whose *Mark all as read* marks every source of the page. */
+  | { kind: "page-entry"; label: string; hash: string; mark: () => void }
   /** A test of a run, by its name. */
   | { kind: "test"; name: string }
   /** A link to a page on the web, in synced text or drawn by the app. */
@@ -88,6 +91,18 @@ export type Thing =
   | { kind: "space"; id: string; name: string; hash: string }
   /** An Inbox line, by its key: the Inbox page's own writes on it (`ops`, the backend's offer on the line). */
   | { kind: "inbox"; key: string; title: string; open: string | null; ops: readonly string[]; entityId: string | null; sourceId: string | null };
+
+/** What a *Mark … as read* over a scope of an adapter page says and does (#3020). */
+export interface ScopeMarks {
+  count: number;
+  mark: () => void;
+}
+
+/** An item of an adapter page's list that can be read (#3020): whether it is, and the press that marks it the other way. */
+export interface ItemMarked {
+  read: boolean;
+  toggle: () => void;
+}
 
 /** What a document view does for a value's rows. */
 export interface ValueDoes {

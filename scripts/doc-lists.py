@@ -13,6 +13,21 @@ no row, and a row naming no member.
   testenv/README.md     live suites  every public justfile recipe named `<x>-live[-<y>]`
   testenv/README.md     live-up      every product `_live_main` in testenv/live-lib.sh knows
 
+The glossary's anchors are held here too (#2693), so that a link to a term
+lands on the term: GitHub gives a bold line no anchor of its own.
+
+  CONTEXT.md            every term   `<a id="external-adapter"></a>` on the line
+                                     above `**External adapter**:`
+  CONTEXT.md, README.md and docs/    every link to a term or heading of the
+                                     glossary names one that is there
+
+The id is the bold words in lower case, each run of other characters a hyphen.
+Where two terms share the bold words, one that has a qualifier adds it:
+`**Note** (on a card or a field):` is `note-on-a-card-or-a-field`. Further
+anchors above the first are a term's second names. A heading has GitHub's own
+id, and a link takes the first of two equal ones, so a term may share a
+heading's only directly below it (`## Estate`, `**Estate**:`).
+
 The tree is what git lists (tracked, or untracked and not ignored) and is still
 on disk, so an ignored `target/` or a directory a branch switch left empty does
 not count. Exit 1 naming each miss. Run with `python3 -I scripts/doc-lists.py`
@@ -26,6 +41,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEV_MD = "docs/development.md"
 TESTENV_README = "testenv/README.md"
+GLOSSARY = "CONTEXT.md"
+ANCHOR = re.compile(r'<a id="([a-z0-9-]+)"></a>')
 
 
 def tree_files():
@@ -114,19 +131,73 @@ def live_products(_files):
     return both_ways(f"{TESTENV_README}, live-up", have, named, "a product testenv/live-lib.sh's _live_main knows")
 
 
+def slug(words):
+    return re.sub(r"[^a-z0-9]+", "-", words.lower()).strip("-")
+
+
+def glossary(files):
+    if GLOSSARY not in files:
+        raise LookupError(f"{GLOSSARY}: no such file")
+    lines = (ROOT / GLOSSARY).read_text().splitlines()
+    misses, terms, anchors, headings = [], [], [], {}
+    for at, line in enumerate(lines):
+        if m := re.fullmatch(r"\*\*([^*]+)\*\*(?: \((.+)\))?:", line):
+            terms.append((at, slug(m.group(1)), slug(m.group(2) or "")))
+        elif line.startswith("**"):
+            misses.append(f"{GLOSSARY}:{at + 1}: starts in bold and is no term line, `**Term**:` or `**Term** (qualifier):`: {line[:60]}")
+        elif m := ANCHOR.fullmatch(line):
+            anchors.append((at, m.group(1)))
+        elif m := re.fullmatch(r"#+ (.+)", line):
+            # GitHub's own id for a heading: punctuation dropped, each space a hyphen.
+            headings[re.sub(r"[^\w\- ]", "", m.group(1).lower()).replace(" ", "-")] = at
+    if not terms:
+        raise LookupError(f"{GLOSSARY}: no term line `**Term**:`")
+
+    names = [name for _, name, _ in terms]
+    for at, name, qualifier in terms:
+        want = f"{name}-{qualifier}" if qualifier and names.count(name) > 1 else name
+        if at == 0 or lines[at - 1] != f'<a id="{want}"></a>':
+            misses.append(f'{GLOSSARY}:{at + 1}: no <a id="{want}"></a> on the line above {lines[at]}')
+    ids = [i for _, i in anchors]
+    misses += [f"{GLOSSARY}: `{i}` is the id of {ids.count(i)} anchors; drop the stray one, or give one of two terms a qualifier" for i in sorted(set(ids)) if ids.count(i) > 1]
+    term_lines = {at for at, _, _ in terms}
+    for at, i in anchors:
+        below = at + 1
+        while below < len(lines) and ANCHOR.fullmatch(lines[below]):
+            below += 1
+        if below not in term_lines:
+            misses.append(f"{GLOSSARY}:{at + 1}: the anchor `{i}` stands above no term")
+        if i in headings and (headings[i] > at or any(l and not ANCHOR.fullmatch(l) for l in lines[headings[i] + 1 : at])):
+            misses.append(f"{GLOSSARY}:{at + 1}: the anchor `{i}` is also the heading `{lines[headings[i]]}`, and a link reaches only the first of them; move the term directly below it, or rename one")
+    return misses + glossary_links(files, {*headings, *ids})
+
+
+def glossary_links(files, targets):
+    """Every link to the glossary, in it, in README.md and under docs/, that
+    names none of TARGETS."""
+    misses = []
+    for doc in [GLOSSARY] + [f for f in files if f == "README.md" or re.fullmatch(r"docs/.*\.md", f)]:
+        for at, line in enumerate((ROOT / doc).read_text().splitlines()):
+            found = re.findall(r"(CONTEXT\.md)#([^\s)\]`\"'<>,;]*)", line)
+            if doc == GLOSSARY:
+                found += re.findall(r"\]\(()#([^\s)]*)", line)
+            misses += [f"{doc}:{at + 1}: links {prefix}#{i}, which no term or heading of {GLOSSARY} has" for prefix, i in found if i.rstrip(".:") not in targets]
+    return misses
+
+
 def main():
     files = tree_files()
     misses = []
-    for check in (crates, frontend, live_suites, live_products):
+    for check in (crates, frontend, live_suites, live_products, glossary):
         try:
             misses += check(files)
         except LookupError as e:
             misses.append(str(e))
     if misses:
-        print("doc-lists: FAILED, a hand-written table and the tree disagree:", file=sys.stderr)
+        print("doc-lists: FAILED, a table and the tree disagree, or a glossary anchor or link is wrong:", file=sys.stderr)
         for m in misses:
             print(f"  {m}", file=sys.stderr)
-        print("doc-lists: add or remove the row (or fix the table's header the check finds it by)", file=sys.stderr)
+        print("doc-lists: add or remove the row (or fix the table's header the check finds it by), or correct the anchor or the link", file=sys.stderr)
         return 1
     print("doc-lists: ok")
     return 0

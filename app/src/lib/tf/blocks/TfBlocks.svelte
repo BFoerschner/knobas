@@ -18,9 +18,11 @@
 -->
 <script module lang="ts">
   import type { Snippet } from "svelte";
-  import type { FileListEntry, TableRow, ViewAction } from "../../ipc/entity";
+  import type { FileListEntry, TableRow, Tone, ViewAction, ViewBlock } from "../../ipc/entity";
+  import type { Stand } from "../adapter-page/item-marks.svelte";
   import type { ViewState } from "../adapter-page/address";
   import type { EscTarget } from "../escape";
+  import type { ViewZone } from "../../time/zone";
   import type { OlderState } from "../adapter-page/older.svelte";
   import type { LeftOutRow } from "../adapter-page/left-out.svelte";
   import type { Crumb } from "../TfCrumbs.svelte";
@@ -32,6 +34,7 @@
   import type { ValuesPlace } from "./values-views";
   import type { ListWords } from "./list-words.svelte";
   import type { BranchRead, TreeKeep } from "./call-tree.svelte";
+  import type { EchoSaid } from "../queued.svelte";
 
   /**
    * The view state of the address a view stands on (#2729, #2734): a key's values, the address with a key holding other
@@ -84,10 +87,33 @@
     on: ActOn;
   }
 
+  /** What a list on a page whose items can be read does with the reader's marks (#3020, ADR-0073). */
+  export interface ReadsHost {
+    /** Ask what the items a table draws stand at. Read in an effect, it asks again when the marks or the mirror changed. */
+    look: (entities: readonly string[]) => void;
+    /** Whether item `entity` is unread or read; `undefined` for one that can't be read, or not asked yet. */
+    of: (entity: string) => Stand | undefined;
+    /** Mark one item read if it is unread, else unread. */
+    toggle: (entity: string) => void;
+    /** What the list is narrowed to, by its tone, and how many are unread; `null` for the whole list. */
+    narrowed: () => { tone: Tone; count: number } | null;
+    /** Take the narrowing off. */
+    widen: () => void;
+    /** *Mark all as read* over the scope the page stands on, `null` while it can't act, and its tip. */
+    readAll: () => { mark: (() => void) | null; said: string };
+  }
+
   /** What a block may ask of where it stands. */
   export interface BlockHost {
+    /** The reader's marks, on a page whose items can be read (#3020); absent, nothing of them is drawn. */
+    marks?: ReadsHost | undefined;
     /** The address an entity row opens, as its link's `href`. */
     hrefOf: (entityId: string) => string;
+    /**
+     * The zone the drawn view says its times in (#3002, `viewZone`): every clock time and day a block words from an
+     * instant is said in it, the reader's own clock in the time's title. Absent or `null`, the reader's clock.
+     */
+    zone?: () => ViewZone;
     /**
      * The address of a path on the adapter page the view stands on (spec #2719, #2726), with view state `state` (none:
      * nothing set), as its link's `href`: a page head's crumb, a timeline's chip (#2794). `null` where the view stands on no page, an item's detail, which draws the place unlinked.
@@ -110,10 +136,10 @@
      */
     act: (action: ViewAction, on: ActOn) => void;
     /**
-     * The echo of a write the page queued from `on` (#2748, CONTEXT.md *echo*): its words, *Pause queued* then *Pause
-     * sent*, until a read shows the state itself; `null` for none. An item's detail draws its own too (#2812).
+     * The echo of a write the page queued from `on` (#2748, CONTEXT.md *echo*): what the write is called and
+     * where it is, *Pause queued* then *Pause sent*, until a read shows the state itself; `null` for none. An item's detail draws its own too (#2812).
      */
-    echo?: (actions: readonly ViewAction[], on: ActOn) => string | null;
+    echo?: (actions: readonly ViewAction[], on: ActOn) => EchoSaid | null;
     /**
      * A bulk action pressed on a table's bulk bar (spec #2784, #2800): `action` as the bar draws it, and the picked rows
      * it acts on, each with its own action and where it stands, in the table's order, out of `picked` rows picked. It
@@ -214,6 +240,20 @@
      * children on the address drawn. Absent on a detail, whose tree keeps its own folds and reads no branch.
      */
     callTree?: CallTreeHost | undefined;
+    /**
+     * The panel drawn over the whole window (#3017), which the page keeps for each entry of its history. Absent on a
+     * detail, whose panels offer no *Larger*.
+     */
+    large?: LargeHost | undefined;
+  }
+
+  /** What a panel whose block is cut asks of its page (#3017). */
+  export interface LargeHost {
+    /** Whether `panel` is the one drawn large on the address shown, and how high its box stood in the page, in px; `null` while it isn't. */
+    of: (panel: ViewBlock) => { height: number } | null;
+    /** Draw `panel` large, its box in the page `height` px high. */
+    open: (panel: ViewBlock, height: number) => void;
+    close: () => void;
   }
 
   /** What a call tree asks of its page (#2982). */
@@ -279,6 +319,11 @@
      * stands on it as on a step the address names. Answers its leave, as the row closes or the block goes.
      */
     opened: (key: string, value: string) => () => void;
+    /**
+     * The values view state key `key` holds where the reader stands: the address's, and where it names no step, the one
+     * *Step by step* opened by itself. The model's ring and a *Steps* bar's mark (#3006) both read it.
+     */
+    at: (key: string) => readonly string[];
   }
 
   /** A file list's viewer as the page's keys reach it (#2846). */
@@ -329,7 +374,7 @@
 </script>
 
 <script lang="ts">
-  import type { Fact, ViewBlock } from "../../ipc/entity";
+  import type { Fact } from "../../ipc/entity";
   import TfStepsBar from "../TfStepsBar.svelte";
   import TfProblem from "../TfProblem.svelte";
   import { blockSegments, openSteps, stateKeys } from "../steps-bar";
@@ -345,7 +390,7 @@
   import TfPicture from "./TfPicture.svelte";
   import TfMarkLegend from "./TfMarkLegend.svelte";
   import TfChip from "./TfChip.svelte";
-  import { modelCopy } from "./panel";
+  import TfBlockPanel from "./TfBlockPanel.svelte";
   import TfForm from "./TfForm.svelte";
   import TfCallTree from "./TfCallTree.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
@@ -354,12 +399,17 @@
   import { windowLinks, windowTitle, windowWords } from "./values-by-step";
   import { shownLine } from "./timeline";
   import { thousands } from "../counted";
+  import { echoSays } from "../queued.svelte";
   import TfBlocks from "./TfBlocks.svelte";
 
   let { blocks, host }: { blocks: ViewBlock[]; host: BlockHost } = $props();
 
-  /** What a timeline or a file list in a panel says under it (#2972), as its count line would; `null` for nothing. */
+  /**
+   * What a timeline or a file list in a panel says under it (#2972), as its count line would; a stack, what each of its
+   * blocks would (#3014). `null` for nothing.
+   */
   function footOf(block: ViewBlock): string | null {
+    if (block.type === "stack") return block.blocks.flatMap((inner) => (inner.type === "stack" ? [] : (footOf(inner) ?? []))).join(" ") || null;
     if (block.type === "timeline") return shownLine(block.entries.length, block.entries.length, block.total, block.start);
     if (block.type !== "file_list") return null;
     const said = [
@@ -395,11 +445,13 @@
 <!-- A *Steps* block (#2792): the shared steps bar, a segment per step. A step that names a view state is a link to the
      address with that state; one that names none, or one on a detail, which has no view state, draws no press. A bar drawn
      from a part of a longer whole says which at its start (#2861). A loop's passes are pressed as a step is (#2865). The
-     step the address stands on is marked under its segment (#2976): every key its state names holds the address's value. -->
+     step the address stands on is marked under its segment (#2976): every key its state names holds the address's value, or the
+     step *Step by step* opened by itself where the address names none (#3006), as the model's ring does. -->
 {#snippet stepsBar({ steps, window: part }: Extract<ViewBlock, { type: "steps" }>)}
   {@const state = host.viewState}
   <!-- The steps and passes the address stands on (#2976), reckoned once for the bar. -->
-  {@const open = state === null ? null : openSteps(steps, Object.fromEntries(stateKeys(steps).map((key) => [key, [...state.values(key)]])))}
+  {@const at = host.steps?.at ?? state?.values}
+  {@const open = at === undefined ? null : openSteps(steps, Object.fromEntries(stateKeys(steps).map((key) => [key, [...at(key)]])))}
   <TfStepsBar
     segments={blockSegments(steps, part !== undefined)}
     link={(segment) => (segment.step.state === undefined || state === null ? null : { href: state.hrefAt(segment.step.state) })}
@@ -421,12 +473,22 @@
 <!-- A timeline (#2794), and in a panel (#2972) its compact form, whose count line the panel's foot says. -->
 {#snippet timeline(block: Extract<ViewBlock, { type: "timeline" }>, panelled: boolean)}
   {@const others = windowLinks(block, host.viewState?.hrefAt ?? null)}
-  <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} {others} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} {panelled} />
+  {@const ends = block.later === undefined && (block.start ?? 0) + block.entries.length >= (block.total ?? 0)}
+  <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} {others} {ends} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} zone={host.zone?.() ?? null} {panelled} />
 {/snippet}
 
 <!-- A file list (#2842), and in a panel (#2972) a line a file, whose count line the panel's foot says. -->
 {#snippet fileList(block: Extract<ViewBlock, { type: "file_list" }>, panelled: boolean)}
   <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null || block.opens !== undefined ? null : (host.loose ?? null)} keys={host.files ?? null} opens={block.opens ?? null} total={block.total ?? null} part={block.window ?? null} {panelled} />
+{/snippet}
+
+<!-- A block as a panel draws it (#2972): facts in columns, a timeline and a file list compact, any other as it is, its box
+     the panel's. -->
+{#snippet inPanel(block: ViewBlock)}
+  {#if block.type === "facts"}{@render factColumns(block.facts)}
+  {:else if block.type === "timeline"}{@render timeline(block, true)}
+  {:else if block.type === "file_list"}{@render fileList(block, true)}
+  {:else}<TfBlocks blocks={[block]} {host} />{/if}
 {/snippet}
 
 {#each blocks as block, n (n)}
@@ -457,7 +519,7 @@
   {:else if block.type === "page_head"}
     <!-- An adapter page's head (#2726): its crumbs after the page's and the source's, then the header a page draws. -->
     {@const parts = pageCrumbs(host.place?.lead ?? [], block.crumbs, host.hrefOfPath)}
-    {@const echo = host.echo?.(block.actions, { entity: null, title: block.title, place: "head" }) ?? null}
+    {@const echo = echoSays(host.echo?.(block.actions, { entity: null, title: block.title, place: "head" }))}
     {@const model = host.model?.words() ?? null}
     {#if parts.length > 0}<TfCrumbs {parts} back={host.place?.back ?? null} />{/if}
     <!-- Builds' run header, as the mockup's page head is: the title and its chip, the toolbar right, the sub line under. -->
@@ -509,7 +571,7 @@
     <TfBlockTable {block} {host} />
   {:else if block.type === "filters"}
     <!-- Its pills, search and range are keys of the address's view state (#2734): a detail, which has none, says so (#2770). -->
-    {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} words={host.words} />{:else}<p class="tf-item-meta">A filters block is drawn on an adapter's page, not here.</p>{/if}
+    {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} words={host.words} marks={host.marks} />{:else}<p class="tf-item-meta">A filters block is drawn on an adapter's page, not here.</p>{/if}
   {:else if block.type === "note"}
     <!-- A line with a tone and the writes that answer it (#2731), as the app's banners are; its actions press as an actions block's do. -->
     <div class={["tf-banner tf-bnote", toneClass(block)]}>
@@ -575,7 +637,7 @@
   {:else if block.type === "values_by_step"}
     <!-- What an item held by step (#2862, #2863): its views are built from the block alone; a chip and a column's name open an address. -->
     {#key host.valuesView?.address()}
-      <TfValuesByStep {block} kept={host.valuesView ?? null} place={host.viewState} keys={host.steps ?? null} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
+      <TfValuesByStep {block} kept={host.valuesView ?? null} place={host.viewState} keys={host.steps ?? null} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} zone={host.zone?.() ?? null} />
     {/key}
   {:else if block.type === "picture"}
     <!-- An image with marks on it (#2866), its bytes read from the page's source; a detail has no page to read from. One
@@ -599,29 +661,15 @@
     <!-- Items under the items that started them (#2982): the page keeps its folds and branches as the reader jumps in it. -->
     <TfCallTree {block} {host} />
   {:else if block.type === "panel"}
-    <!-- One block in a box (#2972), the mockup's panel: a header row on the table head's tint (the heading, a quiet line
-         beside it, a link at its right end), the block, and a quiet foot on the same tint. The box is the block's frame, so
-         a table or a list in it draws none of its own. A panel with no link of its own around the inline copy of the
-         model's dialog offers *Larger*, which opens the dialog as `M` does. -->
-    {@const link = block.link === undefined ? null : host.hrefOfPath(block.link.path, block.link.state ?? {})}
-    {@const larger = block.link === undefined && host.model !== undefined && modelCopy(block.block, host.model.key())}
-    <!-- A timeline's and a file list's count line is the panel's foot, where the panel names none of its own. -->
-    {@const foot = block.foot ?? footOf(block.block)}
-    <section class="tf-bpanel" aria-label={block.heading}>
-      <header>
-        <h3>{block.heading}</h3>
-        {#if block.sub !== undefined}<span class="tf-bpanel-sub">{block.sub}</span>{/if}
-        {#if link !== null && block.link !== undefined}<a class="tf-bpanel-link" href={link}>{block.link.label}</a>
-        {:else if larger}<button type="button" class="tf-open tf-bpanel-larger" aria-keyshortcuts="M" title="Larger (M)" onclick={() => host.model?.open()}>Larger</button>{/if}
-      </header>
-      <div class="tf-bpanel-box" data-block="0">
-        {#if block.block.type === "facts"}{@render factColumns(block.block.facts)}
-        {:else if block.block.type === "timeline"}{@render timeline(block.block, true)}
-        {:else if block.block.type === "file_list"}{@render fileList(block.block, true)}
-        {:else}<TfBlocks blocks={[block.block]} {host} />{/if}
-      </div>
-      {#if foot !== null}<p class="tf-bpanel-foot">{foot}</p>{/if}
-    </section>
+    <!-- One block in a box (#2972). A stack that is the panel's block is its content (#3014): each of its blocks stands in
+         the box as it would alone, a rule between two. A timeline's and a file list's count line is the panel's foot, where
+         the panel names none of its own. -->
+    <TfBlockPanel {block} {host} foot={block.foot ?? footOf(block.block)}>
+      {#snippet inner()}
+        {#if block.block.type === "stack"}{#each block.block.blocks as one, i (i)}<div class="tf-bpanel-box tf-bpanel-part" data-block={i}>{@render inPanel(one)}</div>{/each}
+        {:else}{@render inPanel(block.block)}{/if}
+      {/snippet}
+    </TfBlockPanel>
   {:else if block.type === "lead"}
     <!-- The sentence the page opens with (#2972): plain words, larger than body text and in no box, as the mockup's. -->
     <p class="tf-blead">{block.text}</p>

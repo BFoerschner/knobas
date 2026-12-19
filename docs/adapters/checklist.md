@@ -16,6 +16,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 - [ ] `Capability::Write` exactly when `write_ops` is not empty; `Capability::Refresh` exactly when `refresh` answers for some kind, and `refreshes` set per kind.
 - [ ] Each kind's `full_sync_exhaustive` is true only if a full sync hands over all of it.
 - [ ] A kind whose items are opened and drawn but never looked for (kept messages, kept traces) says `searchable: false` (from 1.20.0).
+- [ ] A kind whose items mean nothing without their parent (a process's kept messages) says `leaves_with_parent` (from 1.21.0), so they leave the mirror when it expires ([pages.md](pages.md#expiry)).
 - [ ] `config_schema` holds no secret. With `UserPassword`, it declares `username`. No property name ends in a credential word (`key`, `token`, `pat`, `password`, …): the Add-source form refuses to draw it ([reference/descriptor.md](reference/descriptor.md#config_schema)).
 - [ ] A unit test resolves every declared path on a payload your sync builds. A path that runs into a string reads as nothing, and no check catches it ([sync.md](sync.md#declared-paths-and-the-trap-of-a-string)).
 
@@ -62,8 +63,9 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 - [ ] `page-draw` and `rail-draw` draw from the records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
 - [ ] `page-draw-with-counts` (1.20.0) counts a list's pills from the counts it is handed where they say what a pill counts (a parent and a tone), and from the records where the view state narrows further; the battery's clause 55 passes ([pages.md](pages.md#reads-and-draws)).
 - [ ] `rail-draw-with-counts` (1.12.0) counts the rail from the counts it is handed, not the records, and draws its rows as `rail-draw` does; the battery's clause 42 passes ([pages.md](pages.md#reads-and-draws)).
+- [ ] A rail count of failed items names them in `unread` (from 1.21.0), and the kind declares the tone in its own `unread`, so the reader can mark them as read; the battery's clause 58 passes ([pages.md](pages.md#a-count-the-reader-can-clear)).
 - [ ] A row's `key` is stable from read to read; `no_match` is set only while a filter is; every length is a typed size.
-- [ ] A kind's `opens_at`, `nav_counts` and `expiry` keep their rules (below), and `page-view` answers each such kind's address.
+- [ ] A kind's `opens_at`, `nav_counts`, `unread`, `expiry` and `leaves_with_parent` keep their rules (below), and `page-view` answers each such kind's address.
 - [ ] Each kind an `opens_at` names in `with` is a declared child of the opening kind, its first `parent` declaration naming it with `names` and `key`.
 - [ ] An item a page needs beside the shown item that is not its child (a process's model of its own version) is named in `opens_at.beside` (from 1.20.0), by a key built from strings the shown item's record holds.
 - [ ] A `steps`, `problem` or `timeline` block (1.11.0) sets only `state_keys` in the state of a step, a pass (1.14.0), a chip, an `earlier` or a `later` link (1.14.0), a `problem` block's heading is not blank, and a timeline keeps at most 500 entries, oldest first, with its `focus` read from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too ([pages.md](pages.md#steps)).
@@ -79,8 +81,10 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 - [ ] A `picture` block (1.14.0) names an `unchanging` image by a key no other picture in your source has, `loose_bytes` answers its bytes, its width and height go out together or not at all, each mark lies within it and names its item's `shape` where you know it, and a picture your marks don't fit goes out without them under a note; the battery's clause 45 passes ([pages.md](pages.md#picture)).
 - [ ] From 1.16.0, a picture opened with `M` says `dialog`, goes out on every tab's view, numbers its marks as the steps' `number` and sends them in the order the item reached them, each with a worded `detail` where you have one; a table's `chip` and `span` cells keep clause 48 ([pages.md](pages.md#the-picture-as-a-dialog)).
 - [ ] From 1.17.0, a form's queued *Save* is checked before it stores: a changed field your server holds as neither its value as read (`"knobas:read"`) nor its new one is refused with `moved`, `base` every changed field's value now, and no `knobas:` key is stored or passed on ([pages.md](pages.md#save-queued)).
+- [ ] From 1.21.0, a *Save* whose `write` makes that check for every field it carries is listed in `compares_read`, and no other is; `refuses_a_moved_save` passes for each against the test instance ([testing.md](testing.md#writes)).
 - [ ] From 1.18.0, a form that previews an earlier version carries `proposal` (`from`, optional `dismiss` on `state_keys`, and `unchanged_secrets` naming any `secret` fields that differed) and `proposed` on each changed editable field; clause 53 passes ([pages.md](pages.md#proposed-values)).
 - [ ] From 1.19.0, a call tree row or a table `state` cell whose descendants hold a louder state than its own may carry `below` (`word`, `tone`), never blank and never on a `line` row; clauses 48 and 51 pass ([pages.md](pages.md#table), [Call tree](pages.md#call-tree)).
+- [ ] From 1.21.0, a view whose server keeps another clock than your readers names its `zone`, in its reads and its draws alike, and its facts and texts are written in the same one; a call tree row's length is a `length`, not a worded text; clauses 48, 51 and 57 pass ([pages.md](pages.md#the-zone-a-views-times-are-said-in)).
 - [ ] A unit test holds each of these blocks on the items that carry its unusual cases, which the battery does not open ([pages.md](pages.md#what-knobas-checks)).
 - [ ] If your cursor follows items, `sync_anew` (1.12.0) hands each one the walk from the top no longer lists, as it stands now; it walks from the top whatever cursor it is handed, and one it cannot read is no failure. The battery's clause 40 passes.
 - [ ] `knobas-adapter-check` passes, names the page, and prints a line for each kind you expect a write to be followed on ([testing.md](testing.md#static-what-install-checks)); `knobas-adapter-check … --views instance.json` over a test instance passes too, which holds every view your pages draw, forms included, to the view clauses ([testing.md](testing.md#reading-your-views---views)).
@@ -88,7 +92,7 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 ## The gate
 
 - [ ] `cargo test`, `cargo clippy -- -D warnings` on the host and on `wasm32-wasip2`.
-- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to nineteen rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
+- [ ] The static checks pass on the built component and its manifest. Beside the role claims, install holds the descriptor to twenty-two rules, and refuses a release that breaks one ([testing.md](testing.md#static-what-install-checks)):
   - [ ] **write ops**: each of `write_ops` is an op knobas knows, and `Capability::Write` is declared exactly when `write_ops` is not empty;
   - [ ] **source actions**: `source_actions` is declared exactly when `write_ops` lists `source_action`, each id once and none blank;
   - [ ] **URL forms**: each of `url_forms` names a declared kind, starts with `/` (or is `{*}` alone), and has exactly one field per placeholder; the refusal names which of the form's rules it breaks;
@@ -105,9 +109,12 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
   - [ ] **saved view paths**: `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` sit only on a saved-view kind, and each path names non-blank keys ([reference/descriptor.md](reference/descriptor.md));
   - [ ] **pages**: a `page` sits only on a claim of the adapter's own custom role, one per role, with a name that is not blank and at most 32 characters ([reference/descriptor.md](reference/descriptor.md#a-custom-roles-page)).
   - [ ] **expiry**: a kind whose items expire declares where its finished instant is, at least one resting state, each a value of its own state map and none twice, and a group, if it has one, with a label of at most 32 characters and a path ([reference/descriptor.md](reference/descriptor.md#a-kind-whose-items-expire)).
+  - [ ] **leaves with parent**: a kind whose items leave with their parent declares a `parent` with an `at` and a `key` ([reference/descriptor.md](reference/descriptor.md#a-kind-whose-items-leave-with-their-parent)).
   - [ ] **opens at**: a kind whose items open on a page names a page a role it claims declares, and a path of plain segments holding `{key}` once, with no `?` or `#` ([reference/descriptor.md](reference/descriptor.md#where-a-kinds-items-open)).
   - [ ] **nav counts**: each tone a kind counts on the nav is one its own state map draws, named once ([reference/descriptor.md](reference/descriptor.md#tones-that-count-on-the-nav)).
+  - [ ] **unread**: each tone a kind says its items can be read in is one its own state map draws, named once ([reference/descriptor.md](reference/descriptor.md#items-that-can-be-read)).
   - [ ] **direct actions**: each of `direct_actions` is one of your `source_actions`, named once, and none says both `only` and `check` ([reference/descriptor.md](reference/descriptor.md#direct_actions)).
+  - [ ] **compares read**: each of `compares_read` is one of your `source_actions`, named once ([reference/descriptor.md](reference/descriptor.md#compares_read)).
 - [ ] Against the real instance: the role data check, the docs contract and the whole contract battery pass, run with a user that does not exist for the unauthorized case.
 - [ ] Every declared write performed and read back against the test instance.
 - [ ] Installed once into a real knobas from the local manifest, a source added, *Test connection* run, a sync looked at.
@@ -153,8 +160,11 @@ The reader sees the refusal's text. Each is one static check ([testing.md](testi
 | `the adapter's descriptor breaks the saved view paths rule (payload_paths): …` | declare `view_kind`, `view_id`, `view_query`, `view_columns` and `view_keys` on a saved-view kind only, with non-blank keys |
 | `the adapter's descriptor breaks the pages rule (roles): …` | a page on a built-in role or on a role that is not your adapter's own custom role, two pages on one role, or a name that is blank or over 32 characters |
 | `the adapter's descriptor breaks the expiry rule (payload_paths): …` | an expiring kind with no path to its finished instant, no resting state, a resting state its state map does not name or names twice, or a group with a blank label or no path |
+| `the adapter's descriptor breaks the leaves with parent rule (payload_paths): …` | a kind that leaves with its parent and declares no path to its parent's key, or that the descriptor does not declare |
 | `the adapter's descriptor breaks the opens at rule (payload_paths): …` | a kind that opens on a page no role it claims declares, or at a path without `{key}` once, with `?` or `#`, a space, a backslash, or an empty, `.` or `..` segment |
 | `the adapter's descriptor breaks the nav counts rule (payload_paths): …` | a kind that counts a tone on the nav its state map does not draw, counts one twice, or is not a kind the descriptor declares |
+| `the adapter's descriptor breaks the unread rule (payload_paths): …` | a kind that says its items can be read in a tone its state map does not draw, says one twice, or is not a kind the descriptor declares |
 | `the adapter's descriptor breaks the direct actions rule (direct_actions): …` | a direct action that is not in `source_actions` (add it there, or drop it from `direct_actions`), one named twice, or one declared direct only and a check (drop `only` or `check`) |
+| `the adapter's descriptor breaks the compares read rule (compares_read): …` | an action that is not in `source_actions` (add it there, or drop it from `compares_read`), or one named twice |
 
 A rule a knobas release adds does not strand an adapter a reader already has. It loads and its sources run, and Settings › Sources › *Installed adapters* names each rule it breaks on its row. The next release you publish is held to the rule, so fix it there.

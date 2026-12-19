@@ -1,6 +1,6 @@
-# sqlx-core 0.9.0, patched for knobas (ux28)
+# sqlx-core 0.9.1, patched for knobas (ux28)
 
-This is the published `sqlx-core` 0.9.0 (MIT OR Apache-2.0, see `LICENSE-MIT`
+This is the published `sqlx-core` 0.9.1 (MIT OR Apache-2.0, see `LICENSE-MIT`
 and `LICENSE-APACHE`) with one change, so that knobas can reach its own
 embedded PostgreSQL over a Unix-domain socket on Windows. A firewall rule or
 security software that blocks the app's loopback TCP connect (os error 10013,
@@ -23,9 +23,18 @@ Nothing else differs from the registry copy (`Cargo.toml.orig`, `Cargo.lock`,
 
 ## On an upgrade
 
-Cargo refuses to resolve a newer `sqlx` while this copy is 0.9.0, so an
-upgrade fails loudly. Copy the new `sqlx-core` from the registry here, apply
-the same change, and run the Windows socket test (a scratch start on Windows
-whose log says `link=socket`). A tokio or mio upgrade can break the reactor
-half: knobas then falls back to TCP at connect time, and the Windows check is
-owed at each tokio bump too.
+Copy the new `sqlx-core` from the registry here, apply the same change, raise
+`sqlx` in the workspace's `Cargo.toml` to the same version and move the
+lockfile (`cargo update sqlx --precise <version>`).
+
+Cargo doesn't hold the two together. Where this copy isn't the version
+`Cargo.lock` wants, it warns that the patch "was not used in the crate graph",
+downloads the published crate and builds that, and no test on a Mac or Linux
+fails for it. `scripts/patches-used.py` does (#3122), in `just witness-unit`,
+which every full gate runs.
+
+Then see the Windows socket test pass: `windows.yml` runs it on every pull
+request that changes this folder. A tokio or mio upgrade can break the reactor
+half: knobas then falls back to TCP at connect time. So the Windows check is
+owed at each tokio bump too, where nothing starts it by itself:
+`gh workflow run windows.yml --ref <branch>`.

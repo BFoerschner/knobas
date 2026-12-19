@@ -24,7 +24,7 @@
     the address: *Clock times* says *Began* on the clock in place of the time since the run began; *Every step open*
     opens every row, each step and each pass, and a press then closes one (a press on a closed one opens it again and
     stands there), while `J` and `K` move over every row without closing any; and the panel, shown or hidden.
-  - **The panel** (#2944, `TfStepPanel.svelte`) stands beside the table, stacked under it below 900 px: the item's own
+  - **The panel** (#2944, `TfStepPanel.svelte`) stands beside the table, stacked under it in a block under 910 px wide: the item's own
     values as the row the address holds left them, *at the end* with none.
 
   - **What a step called** (#2945): *It called*, after *Of the run*, its chips (`TfChip.svelte`), each opening its address
@@ -41,6 +41,7 @@
 -->
 <script lang="ts">
   import type { PageLink } from "../../ipc/entity";
+  import type { ViewZone } from "../../time/zone";
   import type { StepsHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfStepGroups from "./TfStepGroups.svelte";
   import TfStepPanel from "./TfStepPanel.svelte";
@@ -51,6 +52,7 @@
   import { panelOf } from "./step-panel";
   import { chipHref as hrefOfChip } from "./chip-href";
   import TfChip from "./TfChip.svelte";
+  import TfSpanBar from "./TfSpanBar.svelte";
   import { problemRows, rowTone } from "./step-calls";
   import { untrack } from "svelte";
   import { joinStepKeys, keepInView, runNow, stepPick } from "./step-pick.svelte";
@@ -85,6 +87,7 @@
     hrefOf,
     switches,
     onvalue = null,
+    zone = null,
   }: {
     block: ValuesBlock;
     /** The address's view state, which the block's `pick` names the open step in; `null` on a detail. */
@@ -97,6 +100,8 @@
     switches: PageSwitches;
     /** Opens the value dialog on a value of a step's groups, its panel or a loop's box (#2973); `null` where none is drawn. */
     onvalue?: OpenValue | null;
+    /** The zone the view says its times in (#3002), which *Clock times* follows; `null` for the reader's clock. */
+    zone?: ViewZone;
   } = $props();
 
   /** The switches' states (#2944), each by its name on the page: `<view>.<switch>`. */
@@ -170,13 +175,6 @@
     (from, by) => walk(rows, from, by, block.window, every, isDrawn),
     (row) => closed.delete(row.key),
   );
-  /** Puts a step's bar at its place on the run's length, through the CSSOM: the CSP refuses an inline `style`. */
-  const spanAt =
-    ({ left, width }: { left: number; width: number }) =>
-    (node: HTMLElement) => {
-      node.style.left = `${left * 100}%`;
-      node.style.width = `max(3px, ${width * 100}%)`;
-    };
   function pressed(event: MouseEvent, row: StepRow) {
     // A press on a chip is the chip's (#2945): a link opens its address, a gone one leads nowhere.
     if (event.target instanceof Element && event.target.closest(".tf-cchip") !== null) return;
@@ -197,16 +195,17 @@
   {@const pieces = loop ? (row.column.passes ?? []).map(stepTimes) : [times]}
   <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
   <tr class={["tf-sbs-row", `tf-sbs-${rowTone(row.column)}`, { "tf-sbs-on": on, "tf-sbs-pass": row.pass !== null, "tf-sbs-loop": loop }]} onclick={(event) => pressed(event, row)}>
-    {@render stepHead(row, unfolded, block.window, run === null ? null : whenWords(row.column.began, clock, run), now)}
+    {@render stepHead(row, unfolded, block.window, run === null ? null : whenWords(row.column.began, clock, run, zone), now)}
     <td class="tf-sbs-run">
       {#if run !== null && times.began !== null}
-        <span class="tf-sbs-span">
-          <!-- A loop's bar is in a piece a pass (#2946); one that found nothing is its own. -->
-          {#each pieces.length > 0 ? pieces : [times] as piece, n (n)}
-            {@const bar = barOf(piece, run, now)}
-            {#if bar !== null}<i {@attach spanAt(bar)}></i>{/if}
-          {/each}
-        </span>
+        <!-- A loop's bar is in a piece a pass (#2946); one that found nothing is its own. -->
+        <TfSpanBar
+          pieces={(pieces.length > 0 ? pieces : [times]).flatMap((piece) => {
+            const bar = barOf(piece, run, now);
+            return bar === null ? [] : [{ left: bar.left * 100, width: bar.width * 100 }];
+          })}
+          tone={rowTone(row.column)}
+        />
       {/if}
     </td>
     <td class="tf-sbs-call">{#each row.column.called ?? [] as chip, n (n)}<TfChip {chip} href={chipHref(chip)} />{/each}</td>

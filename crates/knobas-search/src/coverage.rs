@@ -55,68 +55,50 @@
 //! unable to answer a query it can in fact answer. Strict existence is the only
 //! non-arbitrary boundary, and it is the boundary the ruling named.
 //!
-//! # What it costs, measured
+//! # What it costs
 //!
 //! Nothing for an ordinary keystroke: all of it is asked only for a query that
 //! filtered by author or by parent. A query that did pays up to four reads, and
 //! the first two exist so that the third is usually not asked.
 //!
-//! 1. **[`NEWEST_ROWS_SQL`], one bounded walk per source.** Each source's newest
-//!    64 rows, withdrawn or not. Almost every source settles there, which is
-//!    about 1 ms for the four of the benchmark, whatever the mirror holds.
-//! 2. **[`NEWEST_OF_EACH_KIND_SQL`], a bounded look at each kind's newest rows, over
-//!    the sources the walk left open.** Skipped when there are none. It settles a
-//!    source under its own left-out rows, like a Gitea under its commits, for about
-//!    1 ms.
-//! 3. **[`AUTHOR_COVERAGE_SQL`], one grouped read over the sources still open.**
-//!    Skipped when there are none.
+//! 1. **[`NAMED_SQL`], a look at who the sources name**, for `author:` alone. The
+//!    newest items that carry an author, 64 of each kind, off `item_named_idx`
+//!    (migration `0123`), which holds no other item. A source that names nobody is
+//!    an empty range of it.
+//! 2. **[`KEPT_SQL`], the same look at what they hold at all**, off
+//!    `item_kind_newest_idx`, over the sources the first did not answer for. It is
+//!    what tells a source that names nobody from one with nothing in this corpus.
+//! 3. **[`AUTHOR_COVERAGE_SQL`], one grouped read over the sources still open**, each
+//!    read whole. Nearly always there are none, and it is skipped. What leaves one
+//!    open is below.
 //! 4. **[`UNDER_COVERAGE_SQL`], for `under:` alone.** An index range per source,
 //!    looked at from its far end first.
 //!
-//! **Proving an absence reads that source's rows however it is written.** "Does
-//! this source have an authored row" has no index behind it
-//! (`item_source_updated_idx` is `(source_id, item_updated_at)` and carries no
-//! author), and neither does "does it have a row the launcher keeps", since
-//! left-out kinds are a list to exclude. That is why the bounded reads come first.
-//! One row is the answer for most sources and they find it, and the rest cost one
-//! scan between them, whatever their number.
+//! The looks cost some buffers for each kind a source holds, however many items it
+//! has and however old the one that answers. Withdrawn items at the head of a kind
+//! cost about five each, 64 at most. `tests/it/coverage_looks.rs` holds a source to 150,
+//! and to 500 more for a kind with a run of withdrawn named items. Until #3115 the looks were at each source's newest 64 items and
+//! each kind's, where an absence proves nothing, so a source that names nobody was
+//! read whole on every `author:` keystroke: 55,869 buffers for 302,000 items of an
+//! Orchestra server.
 //!
-//! Measured on the 100,000-row fixture with a third of it unauthored, through the
-//! plan cache, in one run on a shared machine at load about 10, p50 ms:
+//! **What is still read whole** is a source where a look found no live item in any
+//! kind, and in one of them stopped at 64 withdrawn ones with more behind. The index
+//! holds a withdrawn item, because a sweep keeps the mirror's row, and only the
+//! entity says it is withdrawn. A look that stopped short says so and is never
+//! taken for a proof. Ending that takes the live state stored per source and kind,
+//! with a move in every writer of an item and of its tombstone.
 //!
-//! | query | grouped read alone | one `limit 1` per source | walk, then grouped |
-//! |---|---:|---:|---:|
-//! | `under:`, no kind scope | 40 | 0.2 | **1.0** |
-//! | `author:`, no kind scope | 40 | 28 | **26** |
-//! | `author:` and `kind:ticket` | 36 | 27 | **6.5** |
-//! | a kind one source has | 14 | 60 | **4.3** |
-//! | a kind nothing has | 0.4 | 77 | **1.1** |
-//! | every kind left out | 23 | 95 | **18** |
+//! **What a look walks past** is an index entry whose item no search can see yet or
+//! any more: those of a source's first sync until it commits, and those of deleted
+//! items until something clears them. The grouped read had to pass them too.
 //!
-//! The third column is why this is not simply a `limit 1`. It reads each source
-//! down its index to the first row in scope, which costs next to nothing when that
-//! row is near, but a kind scope a source cannot meet walks all of it. `asset:
-//! under:x` went from 0.4 ms to 77 ms, because a generic plan cannot use the kind
-//! index behind `cardinality($2) = 0 or kind = any($2)`. So the walk has a budget,
-//! and the grouped read stays as what a source falls back to. No row of the table
-//! costs more than a millisecond over the grouped read alone.
-//!
-//! That table cannot see a source under its own left-out rows, since the benchmark
-//! cycles five kinds through every source. Add a Gitea of 20,000 commits over 430
-//! rows it keeps, and that source took the grouped read on every `under:` keystroke:
-//! 25 to 44 ms at p50 once analyzed and 155 to 160 never analyzed, against about 1
-//! through the look at each kind (#2503). Three sources still go to the grouped read:
-//! one another source crowds out of every kind it holds, one that holds no kept kind
-//! at all, and under `author:` one in the corpus that names nobody, as a TeamCity does.
-//! The look that settled nothing adds about 0.1 ms to that read under a kind scope and
-//! about 1 ms without one, which every such `author:` keystroke pays (0.5 to 1.9 ms over
-//! six runs of 60 pairs).
-//!
-//! `sync.item` is cheaper than `sync.live_item` for that read and is **not** used:
-//! half of the statement's cost is the tombstone join, and dropping it would let an
-//! authored item a source has since withdrawn vouch for a capability the live corpus
-//! no longer has -- reinstating this issue's own silence in the one case where it
-//! matters most, a source that has *stopped* naming people.
+//! The grouped read is over `sync.live_item` and not `sync.item`, which is cheaper:
+//! dropping the tombstone join would let an authored item a source has since
+//! withdrawn vouch for a capability the live corpus no longer has -- reinstating
+//! this issue's own silence in the one case where it matters most, a source that
+//! has *stopped* naming people. The looks ask each item's entity for the same
+//! reason.
 //!
 //! The end-to-end reading is
 //! `tests/coverage.rs::the_author_probe_stays_inside_the_launchers_budget`, the whole
@@ -125,7 +107,7 @@
 //! gate** -- seeding 100,000 rows costs tens of seconds and a timing on a shared
 //! runner is a coin flip, which is `tests/perf.rs`'s reasoning and the same trade. It
 //! is a measurement anyone can re-run, not a promise CI keeps. What the gate does
-//! hold is the plans, with no clock: `tests/it/coverage_plans.rs`.
+//! hold is the buffers, with no clock.
 
 use sqlx::PgPool;
 
@@ -134,116 +116,154 @@ use crate::query::EffectiveFilters;
 use crate::types::{FilterAnswer, FilterCoverage, FilterDimension, SourceAnswer};
 use crate::vocab::{SourceVocab, Vocabulary};
 
-/// A look at each named source's newest rows: one row per source, quiet ones too.
+/// A look at the newest items of each kind a source holds: one row per source
+/// that holds a kind this query keeps, and none for any other.
 ///
-/// * `in_scope`: one of them is in this query's corpus.
-/// * `authored`: one of those carries an author.
-/// * `read_every_row`: the source ran out before the walk did, so what the walk
-///   did not see is nothing and its answers are final.
+/// * `live`: one of the items seen is live, so the source has one.
+/// * `more`: some kind ended the look with no live item seen and more behind it,
+///   so the source may have one all the same.
 ///
-/// [`settle`] says what follows from those. `$2` and `$3` are
-/// [`AUTHOR_COVERAGE_SQL`]'s, with its reasons.
+/// With both false the source has none. `$named` says which items are looked at.
+/// `$newest` is the order within a kind and `$first` what it adds to the order a kind
+/// is asked for in, each an index's own ([`NAMED_SQL`], [`KEPT_SQL`]). `$2` and `$3`
+/// are [`AUTHOR_COVERAGE_SQL`]'s.
 ///
-/// **The `order by` is what makes this bounded.** The rows are counted, so their
-/// order changes no answer. It is the order `item_source_updated_idx` keeps,
-/// `(source_id, item_updated_at desc nulls last)`, and it stops the planner
-/// taking a table scan for this: under a `limit` a scan looks as if it would find
-/// its rows soon, and for a source with no rows it reads the whole table. A scan
-/// has to read everything before a sort gives its first row, so no estimate makes
-/// that look cheap (#2500, and `tests/it/coverage_plans.rs`).
-///
-/// **The `limit` is on `sync.item`, and liveness joins after it.** So a withdrawn
-/// row spends the walk's budget and vouches for nothing. Counted on
-/// `sync.live_item`, the limit waits for 64 live rows and reads past every
-/// withdrawn row to find them: 70 ms on every keystroke for a source of 33,333
-/// withdrawn rows and 183 ms for 100,000, against about 50 ms for the whole
-/// grouped read. Such a source now stops at 64 and goes on.
-/// `read_every_row` counts the same rows, so it is true only when the source ran
-/// out.
-///
-/// **Why 64.** It costs about 5 µs a row, through the item and the entity, so
-/// about 1 ms for the benchmark's three sources with rows. A walk four times
-/// the length costs 1 ms more over 100,000 items and took a top-N sort of the
-/// table at 3,000. The length only moves how often the reads behind it are asked: a
-/// walk that runs out only sends its source on to them.
-pub(crate) const NEWEST_ROWS_SQL: &str = r"
-select s.id as source_id,
-       walk.in_scope,
-       walk.authored,
-       walk.read_every_row
-  from unnest($1::text[]) s(id)
- cross join lateral (
-   select count(*) filter (where live.entity_id is not null
-                             and (cardinality($2::text[]) = 0 or newest.kind = any($2))
-                             and newest.kind <> all($3::text[])) > 0 as in_scope,
-          count(*) filter (where live.entity_id is not null
-                             and (cardinality($2::text[]) = 0 or newest.kind = any($2))
-                             and newest.kind <> all($3::text[])
-                             and nullif(newest.author, '') is not null) > 0 as authored,
-          count(*) < 64 as read_every_row
-     from (select i.entity_id, i.kind, i.author
-             from sync.item i
-            where i.source_id = s.id
-            order by i.item_updated_at desc nulls last
-            limit 64) newest
-     left join sync.live_item live on live.entity_id = newest.entity_id
- ) walk
-";
-
-/// The newest rows of each kind this query keeps, over the sources [`NEWEST_ROWS_SQL`]
-/// left open: one row per source it saw in the corpus (#2503).
-///
-/// A source under its own left-out rows has shown nothing to the walk down
-/// `item_source_updated_idx`, however many rows it keeps beneath them. A Gitea's
-/// newest rows are commits and a TeamCity's are builds. This comes at the source
-/// from the other index: `item_kind_updated_idx` holds a kind's rows in one place,
-/// so the first rows of `branch` or `pipeline` are that source's without reading
-/// past a single commit.
-///
-/// * **It can say yes and never no.** Another source can hold all 64 rows of a
-///   kind, so seeing nothing proves nothing, and a source still open goes on to
-///   [`AUTHOR_COVERAGE_SQL`]. So `authored` here means one of the rows seen names
-///   somebody, and false means only that none of them does.
 /// * **The kinds are read off the index**, one descent each, and not off the
-///   declarations: a row of a kind nothing declares is in the corpus too.
-/// * **`$2` and `$3` filter the kinds, not the rows.** So a generic plan still has
-///   an equality on the kind for the index, which `cardinality($2) = 0 or kind =
-///   any($2)` on the rows would hide from it. [`NEWEST_ROWS_SQL`] says why the
-///   `order by` keeps this off a table scan.
-/// * **`$1` is outside the `limit`**, so the budget is 64 rows a kind whoever holds
-///   them. Inside it the read would go past every row of the kind for a source
-///   that has none.
-/// * **Liveness is a scalar read per row, not a join.** Joined, a generic plan
-///   expects every row of every kind to pass `$1` and can hash the whole of
-///   `knobas.entity` to save those lookups. A scalar subquery cannot be pulled up
-///   into a join, and it comes last among the filters, so only a row of an open
-///   source pays it. `entity_id` is `sync.item`'s key, so it returns one row at most.
-pub(crate) const NEWEST_OF_EACH_KIND_SQL: &str = r"
-with recursive kinds(kind) as (
-    (select i.kind from sync.item i order by i.kind limit 1)
+///   declarations: an item of a kind nothing declares is in the corpus too.
+/// * **`$2` and `$3` filter the kinds, not the rows**, so a kind out of scope costs
+///   its descent and no more, and a generic plan still bounds the index by the kind,
+///   which `cardinality($2) = 0 or kind = any($2)` on the rows would hide from it.
+/// * **Ranges and an `order by` that leads with the source, not equalities.** They
+///   match the same rows. A column equated to the outer row is dropped from the
+///   sort, and an index in the order of the date alone, or a scan of the table, then
+///   looks fast under the `limit`: it expects a row soon and reads everything when
+///   there is none (#2500, [`UNDER_COVERAGE_SQL`]). A range cannot be dropped.
+/// * **The tombstone is asked last and one item at a time**, as a scalar subquery,
+///   which no plan turns into a join over every entity. The look stops at the first
+///   live item. `entity_id` is `sync.item`'s key, so it returns one row at most.
+/// * **`offset 0` keeps `live` one answer.** Read through, the subquery would be
+///   written out, and run, once for each place that names it.
+/// * **A source turned off has no kind**, as `sync.live_item` has none of its items.
+///   One nobody configured is kept, as there.
+///
+/// **Why 64.** A live item is nearly always the first. The length is what a run of
+/// withdrawn ones may cost, about five buffers an item, before the source is read
+/// whole instead.
+macro_rules! look_sql {
+    ($named:literal, $first:literal, $newest:literal) => {
+        concat!(
+            r"
+with recursive kinds(source_id, kind) as (
+    select s.id,
+           (select i.kind
+              from sync.item i
+             where i.source_id >= s.id and i.source_id <= s.id",
+            $named,
+            r"
+             order by i.source_id, i.kind",
+            $first,
+            r"
+             limit 1)
+      from unnest($1::text[]) s(id)
+     where coalesce((select c.enabled from knobas.source_config c where c.id = s.id), true)
     union all
-    select (select i.kind from sync.item i where i.kind > k.kind order by i.kind limit 1)
+    select k.source_id,
+           (select i.kind
+              from sync.item i
+             where (i.source_id, i.kind) > (k.source_id, k.kind)
+               and i.source_id <= k.source_id",
+            $named,
+            r"
+             order by i.source_id, i.kind",
+            $first,
+            r"
+             limit 1)
       from kinds k
      where k.kind is not null
 )
-select newest.source_id                     as source_id,
-       count(nullif(newest.author, '')) > 0 as authored
-  from kinds k
- cross join lateral (select i.entity_id, i.source_id, i.author
-                       from sync.item i
-                      where i.kind = k.kind
-                      order by i.item_updated_at desc nulls last
-                      limit 64) newest
- where (cardinality($2::text[]) = 0 or k.kind = any($2))
-   and k.kind <> all($3::text[])
-   and newest.source_id = any($1)
-   and (select true from sync.live_item live where live.entity_id = newest.entity_id)
- group by newest.source_id
-";
+select look.source_id     as source_id,
+       bool_or(look.live) as live,
+       bool_or(look.more) as more
+  from (select k.source_id,
+               seen.live,
+               case when seen.live then false
+                    else exists (select 1
+                                   from (select i.entity_id
+                                           from sync.item i
+                                          where (i.source_id, i.kind) >= (k.source_id, k.kind)
+                                            and (i.source_id, i.kind) <= (k.source_id, k.kind)",
+            $named,
+            r"
+                                          order by i.source_id, i.kind, ",
+            $newest,
+            r", i.entity_id
+                                         offset 64
+                                          limit 1) behind)
+               end as more
+          from kinds k
+         cross join lateral (
+               select exists (select 1
+                                from (select i.entity_id
+                                        from sync.item i
+                                       where (i.source_id, i.kind) >= (k.source_id, k.kind)
+                                         and (i.source_id, i.kind) <= (k.source_id, k.kind)",
+            $named,
+            r"
+                                       order by i.source_id, i.kind, ",
+            $newest,
+            r", i.entity_id
+                                       limit 64) newest
+                               where (select e.deleted_at is null
+                                        from knobas.entity e
+                                       where e.id = newest.entity_id)) as live
+               offset 0) seen
+         where k.kind is not null
+           and (cardinality($2::text[]) = 0 or k.kind = any($2))
+           and k.kind <> all($3::text[])) look
+ group by look.source_id
+"
+        )
+    };
+}
+
+/// What the looks are planned under, for their transaction alone: no sort, bitmap or
+/// scan of a table where an index gives the order asked for, whatever the estimates
+/// say. `tests/it/coverage_looks.rs` holds what that reads in the five states of the
+/// tables it lists.
+///
+/// Left to its estimates the planner may sort instead. On a mirror of 16,000 items,
+/// vacuumed and never analyzed, it took `item_source_updated_idx`, whose order begins
+/// as the look's does, sorted each source's items by the rest of it, and read the
+/// source once for each of its kinds: 1,384 buffers for 4,000 items. It did not on the
+/// larger mirrors measured (#3115), which is an estimate's luck and no promise.
+pub(crate) const LOOK_PLANNING: &str = "select set_config('enable_sort', 'off', true), \
+     set_config('enable_incremental_sort', 'off', true), \
+     set_config('enable_bitmapscan', 'off', true), \
+     set_config('enable_seqscan', 'off', true)";
+
+/// The look at the items that name somebody. The predicate is `item_named_idx`'s,
+/// letter for letter, or the planner could not use it. Blank is nobody, as in
+/// [`AUTHOR_COVERAGE_SQL`].
+///
+/// **A kind is asked for in the index's whole order**, though any item of it would
+/// do. `item_kind_newest_idx` leads with the source and the kind too, so ordered by
+/// those alone it needs no sort either, with the author left to a filter. An index
+/// keeps its size when a source leaves the mirror, and `item_named_idx`, mostly empty
+/// then, may look the dearer of the two: every item of a source that names nobody
+/// would be read to find none.
+pub(crate) const NAMED_SQL: &str = look_sql!(
+    "
+               and nullif(i.author, '') is not null",
+    ", i.item_updated_at desc nulls last, i.entity_id",
+    "i.item_updated_at desc nulls last"
+);
+
+/// The look at every item, in the order of `item_kind_newest_idx`.
+pub(crate) const KEPT_SQL: &str =
+    look_sql!("", "", "coalesce(i.item_updated_at, i.changed_at) desc");
 
 /// One row per named source that put **anything** into this query's corpus. Asked
-/// only for the sources the bounded reads could not settle, because it reads all
-/// their rows.
+/// only for the sources the looks left open, because it reads all their rows.
 ///
 /// A source with nothing in scope contributes no row, and [`coverage_of`] leaves
 /// it out of the report entirely: the grouping saying "there was nothing here to
@@ -263,13 +283,11 @@ select newest.source_id                     as source_id,
 /// "no user" must not read as able to answer a question it cannot.
 ///
 /// **`$4` is the sources already known to be in the corpus**, for which only an
-/// authored row can change anything. It is what makes the source this module
-/// exists for cheap: a TeamCity that names nobody passes no row out of the scan, so
-/// the join to the entities has nothing to do, 23 ms against 43 at the benchmark's
-/// 100,000 items. A source it does not name passes every row in scope, since the
+/// authored row can change anything: its other rows stay out of the join to the
+/// entities. A source it does not name passes every row in scope, since the
 /// corpus question is still open. A known source has a row here only if it is
 /// authored, so its `authored` is true whenever it appears, and [`report`] keeps
-/// what the bounded reads said when it does not.
+/// what the looks said when it does not.
 ///
 /// `sync.live_item`, never `sync.item` -- see the module docs for what that
 /// costs and why it is worth it. The columns are named rather than `select *`ed:
@@ -298,8 +316,7 @@ select i.source_id                            as source_id,
 ///   returns the parent itself, so `kind:repo under:payout` shows the repo,
 ///   and Gitea answers it because its commits name repos -- a kind-scoped test
 ///   would call it unable to while it showed the repo. The kind scope still
-///   decides *who is listed*, through [`NEWEST_ROWS_SQL`] and
-///   [`AUTHOR_COVERAGE_SQL`].
+///   decides *who is listed*, through [`KEPT_SQL`] and [`AUTHOR_COVERAGE_SQL`].
 /// * **Existence**, as for `author:` (the module docs): one row answers. So a
 ///   source whose adapter declares a parent but whose corpus names none -- a
 ///   Jira project where no ticket is in an epic -- gets
@@ -324,14 +341,14 @@ select i.source_id                            as source_id,
 ///   the proof for a source with none. Its cost is unchanged, plus the look, which
 ///   is 0.5 ms for a source whose far end is a withdrawn run. A run at each end costs
 ///   the head's run and that look, and the far run is not read past its 256 rows.
-/// * **Why 256, not the walk's 64.** Equal keys share posting lists of about 220
+/// * **Why 256, not a look's 64.** Equal keys share posting lists of about 220
 ///   rows, a sixth of a page, and a backward scan reads each one from its low end
 ///   (`_bt_readpage`). So the live rows at the very end of the range can sit behind
 ///   the first 220 rows it reads. Fewer than that can miss them: over 750 run lengths
 ///   the last row written sat up to 221 rows in, past a budget of 64 in 71% of them,
-///   128 in 41%, 200 in 9% and 222 in none. `tests/it/coverage_plans.rs` holds 64 and
-///   not the rest, since a budget too small only costs this one shape a slower read.
-///   The budget is only spent on withdrawn rows: the look stops at the first live one.
+///   128 in 41%, 200 in 9% and 222 in none. A budget too small only costs this one
+///   shape a slower read. The budget is only spent on withdrawn rows: the look stops
+///   at the first live one.
 /// * **No grouped join behind the look,** which is what #2504 proposed. It reads
 ///   every child row of the source and has nothing to stop it at the first live one,
 ///   so it would read a source's whole range to answer for one with a short run of
@@ -361,7 +378,6 @@ select i.source_id                            as source_id,
 ///   750 ms at two rows an item and 1.3 s at ten (#2500). A range cannot be dropped
 ///   from the sort, a scan has to read everything before a sort gives its first
 ///   row, and so no estimate makes the scan look fast.
-///   `tests/it/coverage_plans.rs` holds the plan in every state that moved it.
 pub(crate) const UNDER_COVERAGE_SQL: &str = r"
 select s.id
   from knobas.source_config s
@@ -397,109 +413,103 @@ pub(crate) struct SourceProbe {
     authored: bool,
 }
 
-/// One source's row of [`NEWEST_ROWS_SQL`].
+/// One source's row of a look ([`NAMED_SQL`], [`KEPT_SQL`]).
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
-struct NewestRows {
+struct Look {
     source_id: String,
-    in_scope: bool,
-    authored: bool,
-    read_every_row: bool,
+    live: bool,
+    more: bool,
 }
 
-/// What a walk settled: a probe for every source it saw in the corpus, and the
-/// sources whose verdict may lie past where it stopped.
+/// What the looks settled: a probe for every source they saw in the corpus, and the
+/// sources whose verdict may lie past where one stopped.
 ///
-/// A source is settled by what the query needs of it. One row in scope answers
-/// the corpus question, so `under:` needs nothing else and an `author:` query
-/// needs one authored row too. A walk that read every row is final either way,
-/// and a source with no row in scope then has no probe at all, which is how
-/// [`coverage_of`] knows to leave it out.
+/// * A named item is in the corpus, so `named` alone settles a source that has one.
+/// * Any other is in the corpus if `kept` saw a live item of it, and out of it, with no
+///   probe at all, if that look ran out: that is how [`coverage_of`] knows to leave it
+///   out.
+/// * A look that stopped short proves no absence, so the source goes to the grouped
+///   read. If `kept` saw a live item of it, it has a probe already, which says nobody is
+///   named until that read says otherwise.
 ///
-/// A source can be both: in the corpus with no authored row yet. Its probe says
-/// so until a later read says otherwise.
-fn settle(walks: Vec<NewestRows>, by_author: bool) -> (Vec<SourceProbe>, Vec<String>) {
+/// For `under:` alone nobody is looked for, and `named` is empty.
+fn settle(ids: &[String], named: &[Look], kept: &[Look]) -> (Vec<SourceProbe>, Vec<String>) {
+    let of = |looks: &[Look], id: &String| {
+        looks
+            .iter()
+            .find(|look| look.source_id == *id)
+            .map_or((false, false), |look| (look.live, look.more))
+    };
     let mut probes = Vec::new();
     let mut unsettled = Vec::new();
-    for walk in walks {
-        let answered = walk.in_scope && (walk.authored || !by_author);
-        if !answered && !walk.read_every_row {
-            unsettled.push(walk.source_id.clone());
-        }
-        if walk.in_scope {
+    for id in ids {
+        let (names_somebody, more_named) = of(named, id);
+        let (holds_one, more_held) = of(kept, id);
+        if names_somebody || holds_one {
             probes.push(SourceProbe {
-                source_id: walk.source_id,
-                authored: walk.authored,
+                source_id: id.clone(),
+                authored: names_somebody,
             });
+        }
+        if !names_somebody && (more_named || (!holds_one && more_held)) {
+            unsettled.push(id.clone());
         }
     }
     (probes, unsettled)
 }
 
-/// What the bounded reads settle before anything has to read a source whole: a
-/// probe for every source they saw in the corpus, and the sources left for
+/// Ask one of the looks about these sources, on a transaction that has set
+/// [`LOOK_PLANNING`].
+async fn look(
+    tx: &mut sqlx::PgTransaction<'_>,
+    statement: &'static str,
+    ids: &[String],
+    kinds: &[String],
+    hidden: &[String],
+) -> Result<Vec<Look>, SearchError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_as(statement)
+        .bind(ids)
+        .bind(kinds)
+        .bind(hidden)
+        .fetch_all(&mut **tx)
+        .await?)
+}
+
+/// What the looks settle before anything has to read a source whole: a probe for
+/// every source they saw in the corpus, and the sources left for
 /// [`AUTHOR_COVERAGE_SQL`].
-pub(crate) async fn walk_sources(
+pub(crate) async fn look_at_sources(
     pool: &PgPool,
     ids: &[String],
     kinds: &[String],
     hidden: &[String],
     by_author: bool,
 ) -> Result<(Vec<SourceProbe>, Vec<String>), SearchError> {
-    let walks: Vec<NewestRows> = sqlx::query_as(NEWEST_ROWS_SQL)
-        .bind(ids)
-        .bind(kinds)
-        .bind(hidden)
-        .fetch_all(pool)
-        .await?;
-    let (mut probes, mut unsettled) = settle(walks, by_author);
-    if !unsettled.is_empty() {
-        let seen: Vec<SourceProbe> = sqlx::query_as(NEWEST_OF_EACH_KIND_SQL)
-            .bind(&unsettled)
-            .bind(kinds)
-            .bind(hidden)
-            .fetch_all(pool)
-            .await?;
-        take_what_was_seen(&mut probes, &mut unsettled, seen, by_author);
-    }
-    Ok((probes, unsettled))
+    let mut tx = pool.begin().await?;
+    sqlx::query(LOOK_PLANNING).execute(&mut *tx).await?;
+    let named = if by_author {
+        look(&mut tx, NAMED_SQL, ids, kinds, hidden).await?
+    } else {
+        Vec::new()
+    };
+    let rest: Vec<String> = ids
+        .iter()
+        .filter(|id| !named.iter().any(|look| look.live && look.source_id == **id))
+        .cloned()
+        .collect();
+    let kept = look(&mut tx, KEPT_SQL, &rest, kinds, hidden).await?;
+    tx.commit().await?;
+    Ok(settle(ids, &named, &kept))
 }
 
-/// What a look at each kind's newest rows adds to the walk's answers, and who it
-/// settles. A row there is evidence and nothing more: a source it does not name
-/// stays as it was, and a known source only ever gains an author.
-///
-/// The assertion is the gate's only witness that the look is asked about the open
-/// sources alone. A row for any other source changes no answer, because
-/// [`coverage_of`] reads only the sources in scope, and costs only the entity
-/// lookups that bind exists to save.
-fn take_what_was_seen(
-    probes: &mut Vec<SourceProbe>,
-    unsettled: &mut Vec<String>,
-    seen: Vec<SourceProbe>,
-    by_author: bool,
-) {
-    for row in seen {
-        debug_assert!(
-            unsettled.contains(&row.source_id),
-            "$1 let {row:?} past the look at each kind"
-        );
-        match probes.iter_mut().find(|p| p.source_id == row.source_id) {
-            Some(known) => known.authored |= row.authored,
-            None => probes.push(row),
-        }
-    }
-    unsettled.retain(|id| {
-        !probes
-            .iter()
-            .any(|p| p.source_id == *id && (p.authored || !by_author))
-    });
-}
-
-/// The grouped read's rows over what the bounded reads already said: a source it
+/// The grouped read's rows over what the looks already said: a source it
 /// names takes its answer, and a source it does not name keeps theirs.
 ///
 /// The assertion is the gate's only witness that [`report`] binds `$4`. An unbound
-/// `$4` changes no answer, only the cost, 43 ms against 23. No lock can show it
+/// `$4` changes no answer, only the cost. No lock can show it
 /// either, because both read the same relations. But without it a known source
 /// with no authored row comes back as a row saying so, and that row is what `$4`
 /// exists to keep out of the join.
@@ -557,7 +567,7 @@ pub(crate) async fn report(
     let ids: Vec<String> = scoped.iter().map(|source| source.id.clone()).collect();
     let kinds = filters.kind_scope();
     let (mut probes, unsettled) =
-        walk_sources(pool, &ids, &kinds, &filters.hidden_kinds, by_author).await?;
+        look_at_sources(pool, &ids, &kinds, &filters.hidden_kinds, by_author).await?;
     if !unsettled.is_empty() {
         let read: Vec<SourceProbe> = sqlx::query_as(AUTHOR_COVERAGE_SQL)
             .bind(&unsettled)
@@ -690,6 +700,43 @@ mod tests {
             source_id: source_id.to_owned(),
             authored,
         }
+    }
+
+    fn seen(source_id: &str, live: bool, more: bool) -> Look {
+        Look {
+            source_id: source_id.to_owned(),
+            live,
+            more,
+        }
+    }
+
+    /// A look that stopped short proves nothing, and one that ran out does.
+    #[test]
+    fn only_a_look_that_ran_out_proves_an_absence() {
+        let ids = ["named", "nobody", "out", "short", "held-short"].map(str::to_owned);
+        let (probes, unsettled) = settle(
+            &ids,
+            &[
+                seen("named", true, true),
+                seen("short", false, true),
+                seen("nobody", false, false),
+            ],
+            &[
+                seen("nobody", true, true),
+                seen("out", false, false),
+                seen("short", true, false),
+                seen("held-short", false, true),
+            ],
+        );
+        assert_eq!(
+            probes,
+            [
+                probe("named", true),
+                probe("nobody", false),
+                probe("short", false)
+            ]
+        );
+        assert_eq!(unsettled, ["short", "held-short"]);
     }
 
     #[test]

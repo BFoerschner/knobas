@@ -1,6 +1,7 @@
 //! The checks on a kind whose items expire (ADR-0068, #2751): the static one
 //! install and the battery hold a descriptor to, and the data one a source's
-//! first sync holds its records to.
+//! first sync holds its records to. Beside them, the static one on a kind
+//! whose items leave with their parent (#2855).
 //!
 //! The declaration itself is [`knobas_spi_types::expiry`]'s, on the kind's
 //! [`KindPaths`](crate::KindPaths), so the engine and an adapter read it
@@ -82,6 +83,40 @@ pub fn check(descriptor: &SourceDescriptor) -> Result<(), String> {
                     "kind {kind:?} declares the group {label:?} with no path to it"
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Each kind whose items leave with their parent
+/// ([`KindPaths::leaves_with_parent`]) is declared, and has a `parent` that
+/// says where the parent is and its key: knobas finds the parent by that key
+/// alone, so without one no item of the kind would ever leave (#2855).
+/// Static: install holds it as its *leaves with parent* rule, and the
+/// battery as clause 56.
+///
+/// # Errors
+///
+/// A sentence naming the kind and the fault.
+pub fn check_leaves_with_parent(descriptor: &SourceDescriptor) -> Result<(), String> {
+    for paths in &descriptor.payload_paths {
+        if !paths.leaves_with_parent {
+            continue;
+        }
+        let kind = paths.kind.as_str();
+        if !descriptor.entity_kinds.iter().any(|k| k.id == kind) {
+            return Err(format!(
+                "kind {kind:?} leaves with its parent, and the descriptor declares no such kind"
+            ));
+        }
+        let keyed = paths
+            .parent
+            .iter()
+            .any(|parent| !blank(&parent.at) && parent.key.iter().any(|key| !blank(key)));
+        if !keyed {
+            return Err(format!(
+                "kind {kind:?} leaves with its parent, and declares no path to its parent's key"
+            ));
         }
     }
     Ok(())
@@ -234,7 +269,7 @@ impl ExpiryCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{KindInfo, StatePath, StateValue};
+    use crate::{KindInfo, ParentPath, StatePath, StateValue};
 
     fn kind_info(id: &str) -> KindInfo {
         KindInfo {
@@ -359,6 +394,61 @@ mod tests {
         assert_eq!(
             check(&d).unwrap_err(),
             "kind \"run\" expires, and the descriptor declares no such kind"
+        );
+    }
+
+    #[test]
+    fn a_kind_that_leaves_with_its_parent_says_where_its_parent_s_key_is() {
+        let keyed = ParentPath {
+            kind: "lane".into(),
+            at: PayloadPath::of(["lane"]),
+            names: vec![PayloadPath::of(["name"])],
+            key: vec![PayloadPath::of(["key"])],
+        };
+        let declaring = |leaves_with_parent: bool, parent: Vec<ParentPath>| {
+            let mut d = descriptor(good());
+            d.payload_paths = vec![KindPaths {
+                kind: "run".into(),
+                parent,
+                leaves_with_parent,
+                ..KindPaths::default()
+            }];
+            d
+        };
+        // With no keep times of its own.
+        assert_eq!(
+            check_leaves_with_parent(&declaring(true, vec![keyed.clone()])),
+            Ok(())
+        );
+        assert_eq!(
+            check_leaves_with_parent(&declaring(false, Vec::new())),
+            Ok(())
+        );
+
+        let keyless = ParentPath {
+            key: Vec::new(),
+            ..keyed.clone()
+        };
+        let blank_key = ParentPath {
+            key: vec![PayloadPath::of([" "])],
+            ..keyed.clone()
+        };
+        // The empty `at` addresses the record itself, never its own parent.
+        let nowhere = ParentPath {
+            at: PayloadPath::default(),
+            ..keyed.clone()
+        };
+        for parent in [Vec::new(), vec![keyless, blank_key, nowhere]] {
+            assert_eq!(
+                check_leaves_with_parent(&declaring(true, parent)).unwrap_err(),
+                "kind \"run\" leaves with its parent, and declares no path to its parent's key"
+            );
+        }
+        let mut undeclared = declaring(true, vec![keyed]);
+        undeclared.entity_kinds.clear();
+        assert_eq!(
+            check_leaves_with_parent(&undeclared).unwrap_err(),
+            "kind \"run\" leaves with its parent, and the descriptor declares no such kind"
         );
     }
 

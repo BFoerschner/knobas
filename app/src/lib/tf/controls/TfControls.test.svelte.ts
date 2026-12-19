@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
+import { TEST_TIMEOUT_MS } from "../../shell/test-budget";
 import { until } from "../../shell/test-wait";
 import { pageFor } from "../pages";
 import { parseTfHash } from "../route";
@@ -30,7 +31,7 @@ beforeEach(async () => {
   view = mount(page.component, { target, props: page.props({} as never) });
   flushSync();
   await until(() => target.querySelector("h1") !== null, "the specimen loads");
-});
+}, TEST_TIMEOUT_MS);
 
 afterEach(() => {
   if (view) unmount(view);
@@ -72,7 +73,7 @@ test("the dialog footer is the extra action, then a ghost Cancel, then the prima
 test("every icon-only button has a name, and the specimen sets no style of its own", () => {
   for (const icon of target.querySelectorAll(".tf-iconbtn")) expect(icon.getAttribute("aria-label")).toBeTruthy();
   // A long wait's bar sets its fill's width through the element's style object, the control's own and not the
-  // specimen's (`TfProgress.svelte`).
-  expect(target.querySelector("[style]:not(.tf-prog-fill)")).toBeNull();
+  // specimen's (`TfProgress.svelte`), and so do an adapter page's columns and tables their tracks (`blocks/size.ts`).
+  expect(target.querySelector("[style]:not(.tf-prog-fill, .tf-bcols, .tf-bcols *)")).toBeNull();
   expect(target.querySelector("style")).toBeNull();
 });

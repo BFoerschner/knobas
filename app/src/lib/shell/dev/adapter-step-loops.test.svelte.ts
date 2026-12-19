@@ -22,7 +22,7 @@ const rowWords = (name: string): string[] => {
   return stepByStep()[rows.indexOf(stepByStep.row(name))]!;
 };
 /** The pieces of the bar on the row named `name`. */
-const pieces = (name: string): number => stepByStep.row(name).querySelectorAll(".tf-sbs-span > i").length;
+const pieces = (name: string): number => stepByStep.row(name).querySelectorAll(".tf-span > i").length;
 
 /** Presses `name` and waits until `open` is the open row (a step's number, a pass's label). */
 async function walk(name: string, open: string | null): Promise<void> {

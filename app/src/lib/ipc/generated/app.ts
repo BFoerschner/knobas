@@ -82,7 +82,8 @@ export type CommandStepDraft = { id: string | null, name: string, command: strin
  * the check that identifies which state this is.
  *
  * - `starting`: coming up.
- * - `migrating`: up, and running migrations.
+ * - `migrating`: up, and running migrations. Bare until one is about to run
+ *   (#3004): a start with nothing pending sends no count.
  * - `ready`: up, migrated, and answering queries.
  * - `failed`: it will not come up.
  *
@@ -102,7 +103,25 @@ detail: string | null,
  * the line (#2980, an adapter's changed declarations). Absent for a
  * step that does not count.
  */
-progress?: StartProgress, } | { "state": "migrating" } | { "state": "ready" } | { "state": "failed", 
+progress?: StartProgress, 
+/**
+ * The step is known to take a while and nothing counts it: a first
+ * start's database setup, a PostgreSQL to unpack or download. The
+ * boot screen draws the walking track (#3004). Absent otherwise.
+ */
+long?: boolean, } | { "state": "migrating", 
+/**
+ * The migrations applied of those this start found pending, sent as
+ * each one begins (#3004). Absent before the first, and for a
+ * database with nothing pending.
+ */
+progress?: StartProgress, 
+/**
+ * The migration that runs now, in its file name's words (*the names
+ * a run changed*): it is one step however long it takes. Absent
+ * when `progress` is.
+ */
+name?: string, } | { "state": "ready" } | { "state": "failed", 
 /**
  * Why, shown to the user as text.
  */
@@ -915,7 +934,8 @@ scope?: string, };
 export type RendererInput = "text" | "bytes";
 
 /**
- * `done` of `total` items, for the boot screen's bar (`DbState::Starting`).
+ * `done` of `total`, for the boot screen's bar: the items a step of
+ * `DbState::Starting` reads, or the migrations of `DbState::Migrating`.
  */
 export type StartProgress = { done: number, total: number, };
 

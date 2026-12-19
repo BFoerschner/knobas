@@ -76,12 +76,12 @@ pub use query::{
 pub use saved::{Refusal, SavedList, SmartListSummary};
 pub use suggest::{FIELD_SUGGESTIONS, PARENT_SUGGESTIONS};
 pub use types::{
-    EntityRow, EverythingMatches, Excerpt, FieldSuggestion, FileAt, FilesFound, FilesInRepo,
-    FilterAnswer, FilterCoverage, FilterDimension, FilterSuggestions, KindSuggestion, PageSearch,
-    ParentSuggestion, ParsedQuery, Prefix, ResultGroup, SearchFilters, SearchHit, SearchQuery,
-    SearchResponse, Segment, SourceAnswer, SourceSuggestion,
+    AnswerOrder, EntityRow, EverythingMatches, Excerpt, FieldSuggestion, FileAt, FilesFound,
+    FilesInRepo, FilterAnswer, FilterCoverage, FilterDimension, FilterSuggestions, KindSuggestion,
+    PageSearch, ParentSuggestion, ParsedQuery, Prefix, ResultGroup, SearchFilters, SearchHit,
+    SearchQuery, SearchResponse, Segment, SourceAnswer, SourceSuggestion,
 };
-pub use vocab::{KindCatalog, SourceVocab, Vocabulary};
+pub use vocab::{KindCatalog, SourceVocab, Vocabulary, identity};
 
 /// Longest raw query the launcher will parse.
 ///
@@ -100,18 +100,6 @@ const MAX_LIMIT: u32 = 200;
 /// instances than any installation has and far fewer than an `= any(...)` that
 /// costs anything.
 pub(crate) const MAX_FILTER_VALUES: usize = 32;
-
-/// The most bytes the future of [`Searcher::search`] or
-/// [`Searcher::page_search`] may take (the ux21 Windows pass, 2026-11-19).
-///
-/// A Tauri command's future is built and moved by value several times on
-/// the thread that answers the webview before it is spawned, and on Windows
-/// that is the main thread, whose stack is 1 MB, and each of those frames
-/// holds several copies of it. ux20's search future was 10 kB and its largest
-/// such frame 146 kB; ux21's inline branches made the future 37 kB, the
-/// frames 444 kB, and the launcher's first letter overflowed the stack. A
-/// branch that grows the future past this goes on the heap.
-pub const FUTURE_MOST: usize = 16 * 1024;
 
 /// How far a declaration change's recompute is: `done` of the `total` items
 /// it owed have been read again (#2980). [`Searcher::declaring_with`] reports
@@ -260,11 +248,9 @@ pub struct Searcher {
 }
 
 impl Searcher {
-    /// A searcher with **derived** kind metadata.
-    ///
-    /// The honest default while nothing wires the adapter registry through
-    /// (open question **E-Q2**): a group is labelled from its kind id, which
-    /// is what a kind no compiled-in adapter declares needs anyway (spec §3a).
+    /// A searcher that has heard from no adapter: a group is labelled from
+    /// its kind id, as a kind no adapter declares is anyway (spec §3a).
+    /// [`Self::with_payload_paths`] gives it the adapters' words.
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
         Self {
@@ -400,6 +386,29 @@ impl Searcher {
         self
     }
 
+    /// `stored` as a search with these filters reads it, or `None` where its authors
+    /// wrote nothing, so that nothing can answer. How much they wrote is counted
+    /// first ([`corpus::written`]), and only where the copy would be asked for them:
+    /// it holds the author and no index of it, so it is the read for many items.
+    async fn read_for_authors(
+        &self,
+        stored: corpus::Stored,
+        filters: &EffectiveFilters,
+    ) -> Result<Option<corpus::Stored>, sqlx::Error> {
+        if !filters.filters_by_author() || !stored.authors {
+            return Ok(Some(stored));
+        }
+        // No further than what is ranked whole, or the two reads could answer
+        // differently: a test's bound can be the smaller one.
+        let few = corpus::WRITTEN_FEW.min(self.bounds.0);
+        let wrote = corpus::written(&self.pool, &filters.authors(), few).await?;
+        Ok(match wrote {
+            corpus::Written::Nothing => None,
+            corpus::Written::Few => Some(stored.by_their_items()),
+            corpus::Written::Many => Some(stored),
+        })
+    }
+
     /// The corpora a statement is built over: [`corpus::ALL`], less notes
     /// while they are hidden.
     fn corpora(&self) -> &'static [&'static corpus::Corpus] {
@@ -433,7 +442,8 @@ impl Searcher {
     /// payloads -- their **templates**, since where a source keeps its parent
     /// is a property of the adapter kind and not of the instance (#277's
     /// reading, which `knobas_app::sources::paths` makes too). Their search
-    /// aliases too (#2654).
+    /// aliases too (#2654), and the words they declare for their kinds, which
+    /// a group and a `kind:` suggestion are labelled with (#2931).
     #[must_use]
     pub fn with_payload_paths(
         mut self,
@@ -464,10 +474,15 @@ impl Searcher {
                 )
             })
             .collect();
+        let mut kinds = Vec::new();
         self.payload_paths = templates
             .into_iter()
-            .map(|template| (template.adapter_kind, template.payload_paths))
+            .map(|template| {
+                kinds.extend(template.entity_kinds);
+                (template.adapter_kind, template.payload_paths)
+            })
             .collect();
+        self.kinds = KindCatalog::from_infos(kinds);
         self
     }
 
@@ -746,6 +761,13 @@ impl Searcher {
             ..parsed.query.clone()
         };
 
+        // What the authors asked for wrote decides how they are read (#3110).
+        let read = self.read_for_authors(stored, &filters).await?;
+        // Nothing can answer: a parent with nothing admitted beneath it, or a
+        // name no item carries.
+        let admits_nothing = known_under.admits_nothing || read.is_none();
+        let stored = read.unwrap_or(stored);
+
         let text = (!parsed.query.text.is_empty()).then_some(parsed.query.text.as_str());
 
         // An empty box is the *board's* job (see `launcher_board`), and so is
@@ -766,7 +788,7 @@ impl Searcher {
         let picking = self
             .picker
             .as_ref()
-            .filter(|picker| picker.holds_names() && !known_under.admits_nothing)
+            .filter(|picker| picker.holds_names() && !admits_nothing)
             .and(text)
             .and_then(|typed| {
                 picker::Typed::read(typed)
@@ -793,8 +815,11 @@ impl Searcher {
         // nothing, it reads the whole mirror twice, for the live items and
         // for the run logs (#2495).
         let ask = async |text: Option<&str>, prefix_last: bool| {
-            if known_under.admits_nothing {
-                return Ok::<Vec<RawHit>, SearchError>(Vec::new());
+            if admits_nothing {
+                return Ok::<(Vec<RawHit>, AnswerOrder), SearchError>((
+                    Vec::new(),
+                    AnswerOrder::Whole,
+                ));
             }
             // A word's first characters are read off the stored ones only
             // once every item has its own (`Stored::names`): until bring-up's
@@ -808,7 +833,7 @@ impl Searcher {
                 )
                 .await?;
             Ok(match named {
-                Named::Rows(rows) => rows,
+                Named::Rows(rows) => (rows, AnswerOrder::Names),
                 words => {
                     // The mirror's match stage off its search copies alone,
                     // once every copy holds what the stage reads (migration
@@ -817,22 +842,37 @@ impl Searcher {
                         corpus::searched(self.corpora(), filters.titles, !filters.no_logs),
                         stored.mirror,
                     );
-                    let rows = self
+                    // An author who wrote much is a filter of the copy, once every
+                    // copy holds its item's (migration `0122`). A word's first
+                    // characters with one are ranked whole still: the names'
+                    // index holds no author (ruling 11 of 2026-11-16).
+                    let author_bounded = !filters.filters_by_author()
+                        || (stored.authors
+                            && !text.is_some_and(|typed| prefix_last && named_by_its_start(typed)));
+                    let (rows, order) = self
                         .rows_by_words(
                             &corpora,
                             text,
                             prefix_last,
                             &filters,
                             query.limit,
-                            by_name && stored.whole(),
+                            by_name && stored.whole() && author_bounded,
                         )
                         .await?;
                     match words {
                         // Few names: the text's rows in the room they leave.
-                        Named::Few(names) => group::filled(names, rows, PER_GROUP, query.limit),
+                        // They lead the answer, so it is the names' unless
+                        // better matches can be missing from the text's.
+                        Named::Few(names) => (
+                            group::filled(names, rows, PER_GROUP, query.limit),
+                            match order {
+                                AnswerOrder::Newest => order,
+                                _ => AnswerOrder::Names,
+                            },
+                        ),
                         // No name holds the characters, or they are no
                         // word's first: the words' answer whole.
-                        _ => rows,
+                        _ => (rows, order),
                     }
                 }
             })
@@ -849,7 +889,7 @@ impl Searcher {
             .files
             .as_ref()
             .filter(|files| files.holds_files())
-            .filter(|_| !filters.titles && !file_reads.none() && !known_under.admits_nothing)
+            .filter(|_| !filters.titles && !file_reads.none() && !admits_nothing)
             .filter(|_| {
                 let kinds = filters.kind_scope();
                 kinds.is_empty() || kinds.iter().any(|kind| kind == "repo")
@@ -877,10 +917,8 @@ impl Searcher {
         };
         let parts = async {
             match reading.parts.as_deref() {
-                Some(parts) if !known_under.admits_nothing => {
-                    ask(Some(parts), false).await.map(Some)
-                }
-                _ => Ok::<Option<Vec<RawHit>>, SearchError>(None),
+                Some(parts) if !admits_nothing => ask(Some(parts), false).await.map(Some),
+                _ => Ok::<Option<(Vec<RawHit>, AnswerOrder)>, SearchError>(None),
             }
         };
         // The corrected text is known before the first answer: asked beside it,
@@ -888,25 +926,24 @@ impl Searcher {
         // a word nobody wrote waits for one round trip, not two.
         let corrected = async {
             match reading.corrected.as_deref() {
-                Some(corrected) if !known_under.admits_nothing => {
-                    ask(Some(corrected), parsed.prefix_last_term)
-                        .await
-                        .map(Some)
-                }
-                _ => Ok::<Option<Vec<RawHit>>, SearchError>(None),
+                Some(corrected) if !admits_nothing => ask(Some(corrected), parsed.prefix_last_term)
+                    .await
+                    .map(Some),
+                _ => Ok::<Option<(Vec<RawHit>, AnswerOrder)>, SearchError>(None),
             }
         };
         let keyed_answer = async {
             match keyed.as_deref() {
                 Some(keyed) => ask(Some(keyed), parsed.prefix_last_term).await.map(Some),
-                None => Ok::<Option<Vec<RawHit>>, SearchError>(None),
+                None => Ok::<Option<(Vec<RawHit>, AnswerOrder)>, SearchError>(None),
             }
         };
         // Each branch on the heap (the ux21 Windows pass, 2026-11-19): four
         // of them hold a whole `ask`, so inline they made this future 37 kB,
         // and Windows copies a command's future several times on the main
-        // thread's 1 MB stack before it is spawned: the launcher's first
-        // letter overflowed it (`0xc00000fd`). [`FUTURE_MOST`] holds it.
+        // thread before it is spawned: the launcher's first letter overflowed
+        // the 1 MB of stack it had then (`0xc00000fd`). It has 8 MB since
+        // #3121. Nothing holds this future to a size.
         let (rows, parted, picked, corrected_rows, keyed_rows) = tokio::join!(
             Box::pin(ask(text, parsed.prefix_last_term)),
             Box::pin(parts),
@@ -914,11 +951,11 @@ impl Searcher {
             Box::pin(corrected),
             Box::pin(keyed_answer)
         );
-        let mut rows = rows?;
+        let (mut rows, mut order) = rows?;
         let corrected_rows = corrected_rows?;
         // The key's answer, where it holds a row: the text found something,
         // so no word of it is corrected.
-        let keyed_rows = keyed_rows?.filter(|keyed| keyed.iter().any(RawHit::is_hit));
+        let keyed_rows = keyed_rows?.filter(|(keyed, _)| keyed.iter().any(RawHit::is_hit));
         let mut needles = query::needles(&parsed.query.text);
         let mut needles_of = |asked: &str| {
             for needle in query::needles(asked) {
@@ -931,9 +968,12 @@ impl Searcher {
             && keyed_rows.is_none()
             && let (Some(corrected), Some(answer)) = (reading.corrected.as_deref(), corrected_rows)
         {
-            rows = answer;
+            (rows, order) = answer;
             needles_of(corrected);
         }
+        // Where the words found no row, the text's rows on the page are the longer
+        // forms' or the key's, and so is what the answer says of them (#3119).
+        let found = rows.iter().any(RawHit::is_hit);
         // The picker's names join the text's own answer (D6), and the rows of
         // the longer words follow in the room both leave (D10): a name the
         // second ask also found stands where the merge put it, not after a
@@ -958,13 +998,19 @@ impl Searcher {
             rows = group::with_names(rows, picked, &named, PER_GROUP, query.limit);
             filed = Some((last, found));
         }
-        if let Some(parted) = parted?.filter(|parted| !parted.is_empty()) {
+        if let Some((parted, parts_order)) = parted?.filter(|(parted, _)| !parted.is_empty()) {
+            if !found {
+                order = parts_order;
+            }
             if let Some(asked) = reading.parts.as_deref() {
                 needles_of(asked);
             }
             rows = group::filled(rows, parted, PER_GROUP, query.limit);
         }
-        if let (Some(keyed), Some(answer)) = (keyed.as_deref(), keyed_rows) {
+        if let (Some(keyed), Some((answer, keyed_order))) = (keyed.as_deref(), keyed_rows) {
+            if !found {
+                order = keyed_order;
+            }
             needles_of(keyed);
             rows = group::keyed_first(answer, rows, PER_GROUP, query.limit);
         }
@@ -1002,6 +1048,12 @@ impl Searcher {
 
         Ok(SearchResponse {
             interpreted,
+            // Nothing found was looked for whole.
+            order: if groups.is_empty() {
+                AnswerOrder::Whole
+            } else {
+                order
+            },
             total: groups.iter().map(|g| g.total).sum(),
             groups,
             coverage,
@@ -1220,14 +1272,15 @@ impl Searcher {
     ///   holds it ([`sql::broad_sql`]). Ranking 18,553 matches to keep ten a
     ///   kind was 54 ms of `payout` on Björn's scale; this is 10.
     ///
-    /// Both run under one plan a connection ([`sql::fetch_kept`]).
+    /// Both run under one plan a connection ([`sql::fetch_kept`]), and which of
+    /// the two it was is answered beside the rows ([`AnswerOrder`], #3119).
     ///
     /// `bounded` says the stored reads those statements take are whole
-    /// (`corpus::Stored::whole`) and a word's first characters are answered
-    /// by names: where it is false, and for a browse or a query that asks
-    /// what the narrow relations do not hold (an author, a parent, a reach,
-    /// a name glob, a ticket key), [`sql::search_sql`] answers, planned for
-    /// the query, as before.
+    /// (`corpus::Stored::whole`, and `Stored::authors` for a query with one)
+    /// and a word's first characters are answered by names: where it is false,
+    /// and for a browse, a query that asks what the narrow relations do not hold
+    /// (a parent, a reach, a name glob) or one with a ticket key,
+    /// [`sql::search_sql`] answers, planned for the query, as before.
     async fn rows_by_words(
         &self,
         corpora: &[&'static corpus::Corpus],
@@ -1236,14 +1289,14 @@ impl Searcher {
         filters: &EffectiveFilters,
         limit: u32,
         bounded: bool,
-    ) -> Result<Vec<RawHit>, sqlx::Error> {
+    ) -> Result<(Vec<RawHit>, AnswerOrder), sqlx::Error> {
         let whole = || sql::search_sql(corpora, text, prefix_last, filters, PER_GROUP, limit);
         let Some(typed) = text.filter(|_| bounded) else {
-            return self.rows_of(whole(), text).await;
+            return Ok((self.rows_of(whole(), text).await?, AnswerOrder::Whole));
         };
         let (ranked_whole, walk) = self.bounds;
         let Some(probe) = sql::probe_sql(typed, prefix_last, filters, ranked_whole) else {
-            return self.rows_of(whole(), text).await;
+            return Ok((self.rows_of(whole(), text).await?, AnswerOrder::Whole));
         };
         // The count and the answer in one transaction, on one connection.
         let mut kept = sql::Kept::begin(&self.pool).await?;
@@ -1254,15 +1307,18 @@ impl Searcher {
             .copied()
             .unwrap_or_default();
         let cap = i64::from(ranked_whole);
-        let built = if matched <= cap {
-            sql::kept_search_sql(corpora, typed, prefix_last, filters, PER_GROUP, limit)
+        let (built, order) = if matched <= cap {
+            (
+                sql::kept_search_sql(corpora, typed, prefix_last, filters, PER_GROUP, limit),
+                AnswerOrder::Whole,
+            )
         } else {
             let names = if named <= cap {
                 sql::Names::Ranked
             } else {
                 sql::Names::Newest
             };
-            sql::broad_sql(
+            let built = sql::broad_sql(
                 corpora,
                 typed,
                 prefix_last,
@@ -1272,15 +1328,16 @@ impl Searcher {
                 names,
                 walk,
                 ranked_whole,
-            )
+            );
+            (built, AnswerOrder::Newest)
         };
         let Some(built) = built else {
             kept.end().await?;
-            return self.rows_of(whole(), text).await;
+            return Ok((self.rows_of(whole(), text).await?, AnswerOrder::Whole));
         };
         let rows = kept.fetch(built).await?;
         kept.end().await?;
-        Ok(rows)
+        Ok((rows, order))
     }
 
     /// The rows of a statement [`sql::search_sql`] built: through the indexes
@@ -1288,8 +1345,8 @@ impl Searcher {
     /// read whole for a single character
     /// ([`sql::fetch_matched_by_a_letter`]), as the planner chooses for a
     /// browse. A single character reaches it from the Docs search, and from
-    /// the launcher only where no name holds it or it is a finished word
-    /// ([`Self::rows_by_name`]).
+    /// the launcher only where no name holds it, it is a finished word, or an
+    /// author or a ticket key is asked with it ([`Self::rows_by_name`]).
     async fn rows_of(
         &self,
         built: sql::SearchSql,
@@ -1459,6 +1516,9 @@ impl Searcher {
             });
         }
         let stored = corpus::stored(&self.pool).await?;
+        let Some(stored) = self.read_for_authors(stored, &filters).await? else {
+            return Ok(Some(answer(Vec::new(), 0)));
+        };
         let whole = || {
             sql::search_sql(
                 &[stored.mirror],
@@ -1846,25 +1906,24 @@ impl Searcher {
     }
 
     /// Every list a reader saved (#506), in the order they were saved, each
-    /// with its count, or the reason it needs attention.
+    /// with its text, or the reason it needs attention.
     ///
-    /// Two round trips: the vocabulary, then [`saved::summaries`]. Not on the
-    /// `⌘K` path since #2423: the board draws no lists, and `#l` finds them
-    /// through [`Self::search`].
+    /// The vocabulary, then [`saved::summaries`]: neither asks the mirror what
+    /// a list holds (#3110). Not on the `⌘K` path since #2423: the board draws
+    /// no lists, and `#l` finds them through [`Self::search`].
     ///
     /// # Errors
     ///
     /// [`SearchError::Db`] if the summary cannot be read.
     pub async fn smart_lists(&self) -> Result<Vec<SmartListSummary>, SearchError> {
         let vocab = self.vocabulary().await?;
-        saved::summaries(&self.pool, &vocab, self.corpora()).await
+        saved::summaries(&self.pool, &vocab).await
     }
 
     /// Save the launcher's current query as a smart list (story 56).
     ///
-    /// Answers with the row as the rail will draw it, so a caller that has
-    /// just saved one has the count and the badge without re-reading the
-    /// board.
+    /// Answers with the row as [`Self::smart_lists`] reads it, so a caller that
+    /// has just saved one holds its id without reading them all.
     ///
     /// # Errors
     ///
@@ -1874,15 +1933,7 @@ impl Searcher {
     pub async fn save_list(&self, label: &str, raw: &str) -> Result<SmartListSummary, SearchError> {
         let vocab = self.vocabulary().await?;
         let created = saved::create(&self.pool, &vocab, label, raw).await?;
-        // Read back through the same function the rail reads, rather than
-        // assembling a summary here: a second way to build this row is a
-        // second answer to "what does a saved list look like", and the one the
-        // caller gets on save is the one it would get on the next opening.
-        saved::summaries(&self.pool, &vocab, self.corpora())
-            .await?
-            .into_iter()
-            .find(|list| list.id == created.id)
-            .ok_or_else(|| SearchError::UnknownList(created.id))
+        Ok(saved::summary(created, &vocab))
     }
 
     /// Give a saved list a different name (story 58). The id does not move.
@@ -2071,15 +2122,15 @@ impl knobas_core::mini_board::CardsNarrowing for Narrowing {
 /// A saved list whose text today's grammar refuses says so (#2423): its
 /// state is the refusal, in the warning tone, so the row is coloured by it and
 /// the launcher refuses to apply it with the reason. Read here and not in the
-/// corpus's SQL because the grammar is this crate's Rust ([`saved::plan`]),
-/// and a list hit's path line is the text it plans.
+/// corpus's SQL because the grammar is this crate's Rust ([`saved::check`]),
+/// and a list hit's path line is the text it checks.
 fn flag_lists_needing_attention(groups: &mut [ResultGroup], vocab: &Vocabulary) {
     for group in groups.iter_mut().filter(|group| group.kind == "list") {
         for hit in &mut group.hits {
             let Some(text) = hit.row.path.as_deref() else {
                 continue;
             };
-            if let Err(refusal) = saved::plan(text, vocab) {
+            if let Err(refusal) = saved::check(text, vocab) {
                 hit.row.state = Some(knobas_core::payload::StateChip {
                     text: refusal.description(),
                     tone: Some(knobas_core::tone::Tone::Warn),
@@ -2159,6 +2210,7 @@ fn empty(interpreted: ParsedQuery, started: Instant) -> SearchResponse {
         groups: Vec::new(),
         total: 0,
         coverage: Vec::new(),
+        order: AnswerOrder::Whole,
         took_ms: took_ms(started),
     }
 }

@@ -3,7 +3,7 @@
  * the Add-source dialog's writes.
  */
 import { GITEA_SCHEMA, JIRA_SCHEMA, TEAMCITY_SCHEMA } from "../../../sources/fixtures";
-import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, Keep, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow, ValuesView } from "../../../ipc/sources";
+import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, Keep, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncProgress, SyncRunRow, ValuesView } from "../../../ipc/sources";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
 import { contentEnding, typeAfter } from "../../../render/defaults";
@@ -11,11 +11,11 @@ import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
-import type { DirectAction, LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
+import type { DirectAction, ItemMarkScope, LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
 import { fakeLaneDirect, widenLaneChoices, widenLaneForms } from "./views/lane-settings";
 import { fakeLooseBytes, fakeLoosePiped, lengthenInvoices } from "./views/messages";
 import { drawPicturesAs, fakePictureBytes } from "./views/pictures";
-import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, RECOVER_WITH_CHANGES, fakeYardCounts, fakeYardDirect, fakeKeeps, fakePageBranch, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces, passOnFailures } from "./views/adapter-page";
+import { carryFourActions, FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, RECOVER_WITH_CHANGES, fakeMark, fakeNarrowed, fakeOpened, fakeStand, fakeUnmark, fakeUnread, fakeYardCounts, fakeYardDirect, fakeKeeps, fakePageBranch, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces, passOnFailures } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -444,14 +444,52 @@ const FIXTURE_DB_STATS = {
   newest_synced_at: SYNCED_AT,
 };
 
-/** `sync_status` for one fixture source, derived from its last run. */
+/** The runs under way: each source's run, and whether it is its first (#3004). */
+const UNDER_WAY = new Map<string, { run_id: number; first: boolean }>();
+/** The sources whose run {@link endFakeSync} ended: they have synced from then on. */
+const FINISHED = new Set<string>();
+let nextRun = 700;
+
+/**
+ * Starts a source's run and tells the window, as the scheduler does (#3004: `?fake-hooks`' `startSync`). It goes until
+ * {@link endFakeSync}; `first` is a source that never finished one.
+ */
+export function startFakeSync(id: string, first = false): void {
+  const source = FIXTURE_SOURCES.find((row) => row.id === id);
+  if (source === undefined) throw new Error(`fake: no source ${id} to sync`);
+  UNDER_WAY.set(id, { run_id: ++nextRun, first });
+  bridge?.emit("sync:state", fakeStatus(source));
+}
+
+/** Ends the run {@link startFakeSync} started. */
+export function endFakeSync(id: string): void {
+  const run = UNDER_WAY.get(id);
+  const source = FIXTURE_SOURCES.find((row) => row.id === id);
+  if (run === undefined || source === undefined) return;
+  UNDER_WAY.delete(id);
+  FINISHED.add(id);
+  bridge?.emit("sync:state", { ...fakeStatus(source), run_id: run.run_id, last_outcome: "ok", last_changed: false });
+}
+
+/** `watch_sync` (#1384): the run under way, with one reading of its walk on the channel; `null` on an idle source. */
+function watchSync(args: Record<string, unknown>): number | null {
+  const id = String(args["sourceId"] ?? "");
+  const run = UNDER_WAY.get(id);
+  if (run === undefined) return null;
+  const said: SyncProgress = { run_id: run.run_id, source_id: id, phase: "fetching", items: 1240, elapsed_ms: 83_000, message: null, walked: 120, of: 300, unit: "projects" };
+  (args["progress"] as { onmessage?: (message: SyncProgress) => void } | undefined)?.onmessage?.(said);
+  return run.run_id;
+}
+
+/** `sync_status` for one fixture source, derived from its last run, or the one under way. */
 function fakeStatus(source: (typeof FIXTURE_SOURCES)[number]): SourceSyncStatus {
+  const run = UNDER_WAY.get(source.id);
   return {
     source_id: source.id,
-    running: false,
-    run_id: source.last_run?.id ?? null,
+    running: run !== undefined,
+    run_id: run?.run_id ?? source.last_run?.id ?? null,
     started_at: null,
-    last_finished_at: source.last_run?.finished_at ?? null,
+    last_finished_at: run?.first ? null : (source.last_run?.finished_at ?? (run === undefined && !FINISHED.has(source.id) ? null : SYNCED_AT)),
     last_outcome: source.last_run?.outcome ?? null,
     next_run_at: source.next_run_at,
     backoff_until: null,
@@ -661,6 +699,7 @@ function installedPages(hidden: ReadonlySet<string>): InstalledPage[] {
               item_paths: claim.role === FIXTURE_PAGE_ROLE ? { ...FIXTURE_ITEM_PATHS } : {},
               // What its adapter declares direct only (#2882): a waiting transfer's recovery with changes.
               direct_only: claim.role === FIXTURE_PAGE_ROLE ? [RECOVER_WITH_CHANGES] : [],
+              readable: claim.role === FIXTURE_PAGE_ROLE,
               hidden: hidden.has(claim.role),
             },
           ]
@@ -791,6 +830,8 @@ export function attach(installed: FakeBridge): void {
 }
 onFakeReset(() => {
   bridge = null;
+  UNDER_WAY.clear();
+  FINISHED.clear();
 });
 
 let changedRun = 900;
@@ -838,10 +879,16 @@ function syncAll(): number[] {
   const on = FIXTURE_SOURCES.filter((source) => source.enabled && !signInFails(source.health.state));
   // Past every fixture's last run, which `sync_status` answers: a press must wait for each run's own ending.
   const runs = on.map((source, index) => ({ source, run_id: 291 + index }));
-  for (const { source, run_id } of runs) bridge?.emit("sync:state", { ...fakeStatus(source), running: true, run_id });
+  for (const { source, run_id } of runs) {
+    UNDER_WAY.set(source.id, { run_id, first: false });
+    bridge?.emit("sync:state", fakeStatus(source));
+  }
   if (!new URLSearchParams(location.search).has("fake-sync-held")) {
     setTimeout(() => {
-      for (const { source, run_id } of runs) bridge?.emit("sync:state", { ...fakeStatus(source), run_id });
+      for (const { source, run_id } of runs) {
+        UNDER_WAY.delete(source.id);
+        bridge?.emit("sync:state", { ...fakeStatus(source), run_id });
+      }
     }, 4000);
   }
   return runs.map((run) => run.run_id);
@@ -927,6 +974,8 @@ export function seed(params: URLSearchParams): void {
   if (Number.isFinite(traces) && traces > 0) lengthenTraces(traces);
   // `?fake-page-passed-on` (#2978): a failed transfer fails at its second step and its steps after it pass the error on.
   if (params.has("fake-page-passed-on")) passOnFailures(true);
+  // `?fake-page-actions` (#3015): a waiting transfer's row carries four actions, for the table's *…*.
+  if (params.has("fake-page-actions")) carryFourActions(true);
   // `?fake-page-message=<n>` (#2853): each transfer's invoice holds n lines of goods, a message to scroll.
   const invoiceLines = Number(params.get("fake-page-message"));
   if (Number.isFinite(invoiceLines) && invoiceLines > 0) lengthenInvoices(invoiceLines);
@@ -940,11 +989,13 @@ export function seed(params: URLSearchParams): void {
   // `?fake-page-picture=large|gone|refused|shapes|big|small` (#2866, #2902, #2981): how the read of every transfer's
   // picture ends, for a shot of its line, or a picture with a mark of each shape, or a model large or small, in its place.
   drawPicturesAs(params.get("fake-page-picture"));
+  // `?fake-page-zone=UTC` (#3002): the yard's views say their times in that zone.
+  const zone = params.get("fake-page-zone");
   if (params.has("fake-page") && !FIXTURE_ADAPTERS.some((adapter) => adapter.adapter_kind === "wasm-fixture")) {
     const manifest = "/releases/harbour/knobas-adapter.json";
     installAdapter({ manifest, sha256: previewFor(manifest).confirm_sha256 });
     handlers()["add_source"]!({
-      input: { id: "yard", display_name: "Harbour yard", adapter_kind: "wasm-fixture", base_url: "https://yard.example", auth_kind: "Pat", config: { lanes: true }, sync_interval_secs: 900, enabled: true },
+      input: { id: "yard", display_name: "Harbour yard", adapter_kind: "wasm-fixture", base_url: "https://yard.example", auth_kind: "Pat", config: { lanes: true, ...(zone === null ? {} : { zone }) }, sync_interval_secs: 900, enabled: true },
     });
   }
   if (!params.has("fake-sources-healthy")) return;
@@ -1010,10 +1061,17 @@ export function handlers(): Handlers {
           role: page.role,
           counts: [
             { tone: "warn" as const, count: per.warn * yards.length },
-            { tone: "err" as const, count: per.err * yards.length },
+            // The failed ones can be read (#3020): the nav counts the unread.
+            { tone: "err" as const, count: yards.reduce((sum, yard) => sum + fakeUnread(yard.id).reduce((all, one) => all + one.count, 0), 0) },
           ],
         };
       }),
+    // The reader's marks (#3020), kept by the fake as the backend keeps them: local, for the transfers of its mirror.
+    mark_items_read: (args) => fakeMark(args["scope"] as ItemMarkScope, answeredSources().filter((one) => one.adapter_kind === "wasm-fixture").map((one) => one.id)),
+    mark_items_unread: (args) => fakeUnmark(args["items"] as string[], args["at"] as string | undefined),
+    mark_item_opened: (args) => fakeOpened(String(args["sourceId"] ?? ""), args["address"] as PageAddress),
+    items_stand: (args) => fakeStand(String(args["sourceId"] ?? ""), args["items"] as string[]),
+    page_unread: (args) => fakeUnread(String(args["sourceId"] ?? "")),
     counted_on_nav: (args) => !uncounted.has(String(args["id"] ?? "")),
     set_counted_on_nav: (args) => {
       const id = String(args["id"] ?? "");
@@ -1032,6 +1090,8 @@ export function handlers(): Handlers {
     page_view: (args) => {
       const id = String(args["sourceId"] ?? "");
       const view = fakePageView(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress);
+      // A list narrowed to its unread items (#3020) is the mirror's and held nowhere.
+      if (args["unread"] !== undefined) return view === null ? null : fakeNarrowed(view, id);
       if (view !== null) heldPages.set(heldPageKey(id, args["address"] as PageAddress), { ...view, held_at: new Date().toISOString() });
       return view;
     },
@@ -1125,6 +1185,10 @@ export function handlers(): Handlers {
     page_held: (args) => {
       const id = String(args["sourceId"] ?? "");
       const address = args["address"] as PageAddress;
+      if (args["unread"] !== undefined) {
+        const whole = fakePageDraw(answeredSources().find((source) => source.id === id), address);
+        return whole === null ? null : { ...fakeNarrowed(whole, id), held_at: pageSyncedAt, drawn: true };
+      }
       const held = heldPages.get(heldPageKey(id, address));
       if (held !== undefined) return held;
       const drawn = fakePageDraw(answeredSources().find((source) => source.id === id), address);
@@ -1168,9 +1232,7 @@ export function handlers(): Handlers {
     list_sync_runs: (args) => fakeRuns(args),
     db_stats: () => FIXTURE_DB_STATS,
     sync_now: () => 91,
-    // No fixture source is running (`fakeStatus`), so there is no run to join
-    // and the channel hears nothing, as on an idle source (#1384).
-    watch_sync: () => null,
+    watch_sync: (args) => watchSync(args),
     // As the scheduler does: a running `sync:state` before it answers, and its end a moment later (F-645).
     sync_all: () => syncAll(),
     sync_role: (args) => syncRole(args),

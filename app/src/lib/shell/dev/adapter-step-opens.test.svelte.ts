@@ -199,3 +199,60 @@ test("Changes stays folded", async () => {
   expect(changes.open()).toEqual([]);
   expect(changes.picked()).toBeNull();
 });
+
+/**
+ * Every read of a transfer answered with its *Steps* bar leading to its own *Step by step* tab, as *Changes* hands its
+ * own: step `n` opens the column `n` there, a loop's pass the pass.
+ */
+const barOnVariables = (handlers: Handlers): Handlers => {
+  const change = (view: unknown): unknown => {
+    const blocks = (view as SourceView | null)?.sections.flatMap((section) => section.blocks) ?? [];
+    const columns = blocks.flatMap((block) => (block.type === "values_by_step" ? block.columns : []));
+    const at = (step: string) => ({ tab: ["variables"], step: [step] });
+    for (const block of blocks) {
+      if (block.type !== "steps" || columns.length === 0) continue;
+      block.steps = columns.map((column) => ({
+        name: column.label ?? "",
+        tone: column.tone ?? "ok",
+        tip: column.label ?? "",
+        state: at(String(column.first)),
+        ...(column.passes === undefined ? {} : { passes: column.passes.map((pass) => ({ label: pass.label ?? "", tone: pass.tone ?? "ok", state: at(`${column.first}/${pass.first}`) })) }),
+      }));
+    }
+    return view;
+  };
+  return {
+    ...handlers,
+    page_view: async (args: Record<string, unknown>) => change(await handlers["page_view"]!(args)),
+    page_held: async (args: Record<string, unknown>) => change(await handlers["page_held"]!(args)),
+  };
+};
+/** What the bar marks: the steps and passes it says are open, and how many segments have the line under them. */
+const marked = () => [...(shown()?.querySelectorAll('.tf-stepsbar [aria-current="step"]') ?? [])].map((one) => one.getAttribute("aria-label"));
+const underlined = () => shown()?.querySelectorAll(".tf-sbcur").length;
+
+test("the Steps bar marks the step knobas opened, moves with the reader's, and marks none once every row is folded (#3006)", async () => {
+  await openStepByStep(LOAD, "", barOnVariables);
+  expect(stepByStep.open()).toBe("1");
+  await until(() => marked().length > 0, "the bar never marked the step knobas opened");
+  expect(marked()).toEqual(["Pick"]);
+  expect(underlined()).toBe(1);
+  expect(location.hash, "the address still names no step").toBe(variables(LOAD));
+
+  await stepByStep.press("2");
+  await until(() => marked()[0] === "Lift", "the mark never moved to the step the reader opened");
+  expect(marked(), "the address's step alone").toEqual(["Lift"]);
+
+  await stepByStep.press("2");
+  expect(stepByStep.open(), "folded").toBeNull();
+  await until(() => marked().length === 0, "a folded table left a step marked");
+  expect(underlined()).toBe(0);
+});
+
+test("the Steps bar marks the loop and the pass knobas opened in a transfer that failed there (#3006)", async () => {
+  await openStepByStep(STOPPED_COUNT, "", barOnVariables);
+  expect(stepByStep.open()).toBe("B03");
+  await until(() => marked().length > 0, "the bar never marked the pass knobas opened");
+  expect(marked()).toEqual([expect.stringContaining("Count"), "B03"]);
+  expect(underlined()).toBe(1);
+});

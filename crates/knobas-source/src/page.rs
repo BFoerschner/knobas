@@ -120,6 +120,29 @@ pub struct PageRail {
     /// the whole source's, as the adapter counts them.
     #[serde(default)]
     pub counts: Vec<RailCount>,
+    /// The unread items the rail's counts mean (#3020, ADR-0073), by kind,
+    /// tone and parent, as the mirror holds them: what knobas draws in place
+    /// of each count that names an [`unread`](RailCount::unread). knobas
+    /// writes it beside the adapter's rail; one an adapter sends is dropped.
+    /// Off the wire when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<UnreadCount>>", optional)]
+    pub unread: Vec<UnreadCount>,
+}
+
+/// How many items of `kind` under one parent are unread in `tone` (#3020):
+/// part of [`PageRail::unread`], never zero.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct UnreadCount {
+    pub kind: String,
+    pub tone: crate::Tone,
+    /// The parent's entity id, as a row's [`entity`](RailRow::entity) names
+    /// it; `None` for items that name no parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent: Option<String>,
+    pub count: u64,
 }
 
 /// One row of a [`PageRail`]: a scope of the page, whose address shows its
@@ -153,7 +176,8 @@ pub struct RailRow {
     /// one column each by its place in the list: keep a column's tone the
     /// same on every row, and give a zero rather than leave one out, so the
     /// columns line up. A group row's counts are the adapter's own: the
-    /// shell sums nothing. Past three are not drawn.
+    /// shell sums nothing, but for a count that says what can be read
+    /// ([`RailCount::unread`]). Past three are not drawn.
     #[serde(default)]
     pub counts: Vec<RailCount>,
     /// The item the row is a scope of, by entity id, where it is one: a
@@ -181,6 +205,105 @@ pub struct RailCount {
     #[serde(default)]
     #[ts(type = "Record<string, string[]>")]
     pub state: ViewState,
+    /// That it counts items the reader can read, and which (#3020,
+    /// ADR-0073): knobas then draws how many of them are unread under the
+    /// row's `entity`, from the mirror, in place of `count`, and says both
+    /// in the title, its own before this one. `None` for a count that is the
+    /// adapter's own, which nothing the reader does clears. Off the wire
+    /// when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unread: Option<UnreadOf>,
+}
+
+/// The items a [`RailCount`] counts that can be read (#3020): those of
+/// `kind`, one of the page's `draws`, whose state chip draws `tone`, one of
+/// the tones the kind declares can be read
+/// ([`KindPaths::unread`](crate::KindPaths::unread)). On the wire
+/// `{"kind": "transfer", "tone": "err"}`. Clause 58 holds a rail to it
+/// ([`PageRail::check_unread`]); knobas leaves a count that names another
+/// kind or tone the adapter's own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct UnreadOf {
+    pub kind: String,
+    pub tone: crate::Tone,
+}
+
+impl UnreadOf {
+    /// Whether knobas can count it: `kind` is one of `draws`, the page's
+    /// kinds, and declares in `paths` that its items in `tone` can be read.
+    #[must_use]
+    pub fn declared(&self, draws: &[String], paths: &[crate::KindPaths]) -> bool {
+        draws.contains(&self.kind)
+            && paths
+                .iter()
+                .any(|paths| paths.kind == self.kind && paths.unread.contains(&self.tone))
+    }
+}
+
+impl PageRail {
+    /// Every count of the rail, with the label of the row it stands on
+    /// (`None` for the source's top row), in the order drawn.
+    pub fn every_count(&self) -> impl Iterator<Item = (Option<&str>, &RailCount)> {
+        fn down<'r>(rows: &'r [RailRow], out: &mut Vec<(Option<&'r str>, &'r RailCount)>) {
+            for row in rows {
+                out.extend(row.counts.iter().map(|count| (Some(&*row.label), count)));
+                down(&row.rows, out);
+            }
+        }
+        let mut counts = self.counts.iter().map(|count| (None, count)).collect();
+        down(&self.rows, &mut counts);
+        counts.into_iter()
+    }
+
+    /// Every count of the rail, to change it.
+    pub fn every_count_mut(&mut self) -> impl Iterator<Item = &mut RailCount> {
+        fn down<'r>(rows: &'r mut [RailRow], out: &mut Vec<&'r mut RailCount>) {
+            for row in rows {
+                out.extend(row.counts.iter_mut());
+                down(&mut row.rows, out);
+            }
+        }
+        let mut counts = self.counts.iter_mut().collect();
+        down(&mut self.rows, &mut counts);
+        counts.into_iter()
+    }
+
+    /// Clause 58's half on a rail (#3020): each count that names what can be
+    /// read names a kind of the page's `draws` and a tone that kind declares
+    /// in `paths`. Anything else counts nothing the reader could mark.
+    ///
+    /// # Errors
+    ///
+    /// A sentence naming the row, the kind and the tone.
+    pub fn check_unread(&self, draws: &[String], paths: &[crate::KindPaths]) -> Result<(), String> {
+        for (row, count) in self.every_count() {
+            let Some(unread) = count.unread.as_ref() else {
+                continue;
+            };
+            if unread.declared(draws, paths) {
+                continue;
+            }
+            let on = row.map_or_else(
+                || "the source's own row".to_owned(),
+                |label| format!("the rail's row {label:?}"),
+            );
+            let tone = crate::contract::tone_word(unread.tone);
+            let kind = &unread.kind;
+            return Err(if draws.contains(kind) {
+                format!(
+                    "{on} counts the unread items of kind {kind:?} in the tone {tone:?}, which \
+                     the kind does not declare in its `unread`"
+                )
+            } else {
+                format!(
+                    "{on} counts the unread items of kind {kind:?}, which the page does not draw"
+                )
+            });
+        }
+        Ok(())
+    }
 }
 
 /// One record of the mirror a page's draw is handed (#2738,
@@ -539,6 +662,64 @@ fn check_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Clause 58 on a rail (#3020): a count that names what can be read is
+    /// held wherever it stands, a nested row's as the top row's, and the
+    /// sentence names the row. One that names nothing is the adapter's own.
+    #[test]
+    fn a_count_names_a_drawn_kind_and_a_tone_it_declares_on_every_row() {
+        use crate::{KindPaths, Tone};
+        let failed = |unread: Option<(&str, Tone)>| RailCount {
+            tone: Tone::Err,
+            count: 3,
+            title: "3 failed".into(),
+            path: String::new(),
+            state: ViewState::new(),
+            unread: unread.map(|(kind, tone)| UnreadOf {
+                kind: kind.into(),
+                tone,
+            }),
+        };
+        let row = |label: &str, rows: Vec<RailRow>, count: RailCount| RailRow {
+            key: label.into(),
+            label: label.into(),
+            tone: None,
+            path: String::new(),
+            state: ViewState::new(),
+            rows,
+            folded: false,
+            counts: vec![count],
+            entity: None,
+        };
+        let rail = |lane: RailCount| PageRail {
+            rows: vec![row(
+                "Lanes",
+                vec![row("Reefer lane", Vec::new(), lane)],
+                failed(Some(("transfer", Tone::Err))),
+            )],
+            counts: vec![failed(None)],
+            ..PageRail::default()
+        };
+        let draws = ["transfer".to_owned()];
+        let paths = [KindPaths {
+            kind: "transfer".into(),
+            unread: vec![Tone::Err],
+            ..KindPaths::default()
+        }];
+        let held = |lane| rail(lane).check_unread(&draws, &paths);
+        assert_eq!(held(failed(Some(("transfer", Tone::Err)))), Ok(()));
+        assert_eq!(held(failed(None)), Ok(()));
+        assert_eq!(
+            held(failed(Some(("transfer", Tone::Warn)))).unwrap_err(),
+            "the rail's row \"Reefer lane\" counts the unread items of kind \"transfer\" in the \
+             tone \"warn\", which the kind does not declare in its `unread`"
+        );
+        assert_eq!(
+            held(failed(Some(("slip", Tone::Err)))).unwrap_err(),
+            "the rail's row \"Reefer lane\" counts the unread items of kind \"slip\", which the \
+             page does not draw"
+        );
+    }
 
     /// #2826: records are counted by kind, by the key of the parent they
     /// name (the direct one, the last of a chain), and by their chip's

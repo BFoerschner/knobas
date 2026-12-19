@@ -478,6 +478,32 @@ const FORGET_COUNTS: &str = r#"with paths as (
             where source_id = $1 for update skip locked) t
     where c.ctid = t.ctid"#;
 
+/// Drop what is stored of the parents one source's items leave with (#2855,
+/// migration `0120`). Only the rows nobody holds, for [`FORGET_COUNTS`]'
+/// reason: a run writes them in its transaction, for items it did not write
+/// itself too. What it skips is taken when that run settles
+/// ([`purge_items`]), unless the source went and its items stayed: then the
+/// rows stay with them, and no run reads them.
+const FORGET_PARENTS: &str = "delete from sync.item_leaves_with l
+    using (select entity_id from sync.item_leaves_with
+            where source_id = $1 for update skip locked) t
+    where l.entity_id = t.entity_id";
+
+/// Drop what is kept of one source's items that can be read (#3020, migration
+/// `0121`), only the rows nobody holds, as [`FORGET_COUNTS`] and for its
+/// reason. The paths row a run in flight may have skipped leaves its items
+/// to [`purge_items`] too.
+const FORGET_READABLE: &str = "with paths as (
+     delete from sync.item_readable_paths p
+      using (select source_id, kind from sync.item_readable_paths
+              where source_id = $1 for update skip locked) t
+      where p.source_id = t.source_id and p.kind = t.kind
+   )
+   delete from sync.item_readable r
+    using (select entity_id from sync.item_readable
+            where source_id = $1 for update skip locked) t
+    where r.entity_id = t.entity_id";
+
 /// Apply [`PURGE_ITEMS`] on its own, outside any transaction of the caller's.
 ///
 /// The scheduler's half of #127: `delete_source` purged already, but the run
@@ -487,9 +513,24 @@ const FORGET_COUNTS: &str = r#"with paths as (
 /// # Errors
 /// [`sqlx::Error`] if the statement fails.
 pub async fn purge_items(pool: &PgPool, id: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(PURGE_ITEMS).bind(id).execute(pool).await?;
-    // The counts a run in flight at the delete still held (#2828).
-    sqlx::query(FORGET_COUNTS).bind(id).execute(pool).await?;
+    let mut conn = pool.acquire().await?;
+    sqlx::query(PURGE_ITEMS)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    // What a run in flight at the delete still held. The marks after what can
+    // be read: a press that takes their lock after this finds nothing to mark.
+    forget_derived(&mut conn, id).await?;
+    crate::item_read::forget(&mut conn, id).await
+}
+
+/// Drop what the engine derived from one source's items in tables with no
+/// foreign key: its kept counts (#2828), its items' parents (#2855) and what
+/// can be read of them (#3020).
+async fn forget_derived(conn: &mut sqlx::PgConnection, id: &str) -> Result<(), sqlx::Error> {
+    for forget in [FORGET_COUNTS, FORGET_PARENTS, FORGET_READABLE] {
+        sqlx::query(forget).bind(id).execute(&mut *conn).await?;
+    }
     Ok(())
 }
 
@@ -544,24 +585,43 @@ pub async fn purge_if_gone(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error>
 /// for a run it started (`Scheduler::forget_source`), by the demo load for its
 /// own ([`purge_if_gone`]) -- so until then the mirror can still hold them.
 ///
+/// **The reader's marks on purged items (#3020) go in the same transaction**,
+/// unless a press or a run's last step holds them at that moment. Then they go
+/// in one of their own right after, which waits for it: milliseconds, never a
+/// run's network work. An app that quits or a database that fails in between
+/// leaves them, and a source added again under the id in between loses the
+/// marks it got by then. Both are residuals.
+///
 /// # Errors
-/// [`sqlx::Error`] if any statement fails; all of them share one transaction.
+/// [`sqlx::Error`] if any statement fails; all of them share one transaction,
+/// but for those marks, whose failure is logged.
 pub async fn delete(pool: &PgPool, id: &str, purge_items: bool) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     if purge_items {
         sqlx::query(PURGE_ITEMS).bind(id).execute(&mut *tx).await?;
     }
-    // Its kept counts (#2828): no foreign key drops them with the row.
-    sqlx::query(FORGET_COUNTS)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
     let removed = sqlx::query("delete from knobas.source_config where id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
+    // After the source's row, which a run may hold until it commits: held
+    // before it, these rows would make that run wait for this delete in turn.
+    forget_derived(&mut tx, id).await?;
+    let marks_stay = purge_items && !crate::item_read::try_forget(&mut tx, id).await?;
     tx.commit().await?;
+    // Waited for once nothing of the source is held: a run's last step waits
+    // for the source's row. The source is gone by now, so a failure here is
+    // said and not answered.
+    if marks_stay {
+        let forgotten = async {
+            let mut conn = pool.acquire().await?;
+            crate::item_read::forget(&mut conn, id).await
+        };
+        if let Err(error) = forgotten.await {
+            tracing::warn!(source_id = id, %error, "the marks of a removed source's items stayed");
+        }
+    }
     Ok(removed > 0)
 }
 

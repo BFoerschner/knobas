@@ -1,7 +1,7 @@
 /**
  * **Typed sizes** (spec #2719, *Blocks*; #2732): an adapter gives a length as numbers, never as a style, and this is
  * the shell's one way of turning those numbers into a length. Each number is clamped to its bounds first, so a size out
- * of bounds draws at the nearest bound, and the result is a grid track, applied through the CSSOM by {@link tracks}
+ * of bounds draws at the nearest bound, and the result is a grid track, applied through the CSSOM by {@link tableTracks}
  * (CSP refuses an inline style in markup, `shell/house-rules.test.ts`). A table's columns take their widths here, and a
  * block that arranges others its tracks ({@link arranged}), which stack into one column on a narrow window.
  *
@@ -55,19 +55,51 @@ export function maxPx(size: Size | null | undefined): number | null {
   }
 }
 
+/** The least width the shell leaves a column that states none, a `fraction` or one with no width (#3015). */
+export const COLUMN_LEAST = 96;
+
+/**
+ * The least a column of `size` reads at, in pixels (#3015): a `pixels` column its length, a `between` its `least`, a
+ * `wrap` its width, and {@link COLUMN_LEAST} for one that states none. What a row's actions leave the other columns.
+ */
+export function leastPx(size: Size | null | undefined): number {
+  switch (size?.type) {
+    case "pixels":
+    case "wrap":
+      return clamp(size.px, PX_BOUNDS);
+    case "between":
+      return clamp(size.least, PX_BOUNDS);
+    default:
+      return COLUMN_LEAST;
+  }
+}
+
+/**
+ * One size as a track of a table (#2900): {@link track}, but a column that states no least keeps {@link COLUMN_LEAST}, so
+ * a narrow table cuts its last columns where they would else shrink to nothing and stand under their neighbour's header.
+ */
+export function tableTrack(size: Size | null | undefined): string {
+  if (size === null || size === undefined) return `minmax(${COLUMN_LEAST}px, 1fr)`;
+  return size.type === "fraction" ? `minmax(${COLUMN_LEAST}px, ${clamp(size.fr, FR_BOUNDS)}fr)` : track(size);
+}
+
 /** The grid tracks of `sizes`, in order: the value of a grid's template. */
 export function trackList(sizes: readonly (Size | null | undefined)[]): string {
   return sizes.map(track).join(" ");
 }
 
 /**
- * Puts `sizes` on the element as its `--tf-tracks`, which its CSS gives to `grid-template-columns` (a table's rows and
- * header each take it, so every row's columns stand where the header's do).
+ * Puts a table's tracks on the element (#2900), which its header and every row take, so a column stands under its
+ * header: the adapter's columns, `sizes`, as `--tf-tracks`, and the row's as `--tf-row-tracks`, where those columns
+ * share what the shell's own leave them. `start` and `end` are the widths of the shell's columns before and after, in
+ * pixels. The shell's never give way, so what doesn't fit is cut off the adapter's last columns.
  */
-export function tracks(sizes: readonly (Size | null | undefined)[]): Attachment<HTMLElement> {
-  const value = trackList(sizes);
+export function tableTracks(sizes: readonly (Size | null | undefined)[], start: readonly number[], end: readonly number[]): Attachment<HTMLElement> {
+  const columns = sizes.map(tableTrack).join(" ");
+  const row = [...start.map(px), "minmax(0, 1fr)", ...end.map(px)].join(" ");
   return (node) => {
-    node.style.setProperty("--tf-tracks", value);
+    node.style.setProperty("--tf-tracks", columns);
+    node.style.setProperty("--tf-row-tracks", row);
   };
 }
 

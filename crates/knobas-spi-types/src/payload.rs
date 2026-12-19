@@ -867,12 +867,28 @@ pub struct KindPaths {
     /// finished instant is, which values of [`state`](Self::state) rest with
     /// the keep time the adapter suggests for each, and optionally a group.
     /// The parent is [`parent`](Self::parent). knobas removes an item that
-    /// rested longer than its state is kept for. `None` for every kind whose
-    /// items stay. Off the wire when `None`; left out of the TypeScript
+    /// rested longer than its state is kept for. `None` for a kind whose
+    /// items have no keep time, which may still leave with their parent
+    /// ([`leaves_with_parent`](Self::leaves_with_parent)). Off the wire when `None`; left out of the TypeScript
     /// mirror, since the shell reads keep times through their own command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(skip)]
     pub expiry: Option<crate::expiry::Expiry>,
+    /// That this kind's items **leave the mirror with their parent**
+    /// (ADR-0068, #2855): once the item their [`parent`](Self::parent) keys
+    /// name is expired or tombstoned, knobas expires them after the next run
+    /// of the source, whatever their own state. For items with no life of
+    /// their own, such as the messages an integration server keeps of a
+    /// process. Independent of [`expiry`](Self::expiry), which a kind may
+    /// declare as well. A parent the mirror never held takes nothing along,
+    /// but one a run refuses on arrival takes what that run hands under it
+    /// and what the mirror holds (#3082).
+    /// `false` for every kind whose items stay. Off the wire when `false`,
+    /// so a declaration without it is stored as before; left out of the
+    /// TypeScript mirror, as `expiry` is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(skip)]
+    pub leaves_with_parent: bool,
     /// The tones of this kind's [`state`](Self::state) chip whose items
     /// **count on the nav** (spec #2719, #2741): the entry of the page of the
     /// adapter's custom role shows how many of the kind's live items stand
@@ -884,6 +900,19 @@ pub struct KindPaths {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(skip)]
     pub nav_counts: Vec<crate::tone::Tone>,
+    /// The tones of this kind's [`state`](Self::state) chip whose items **can
+    /// be read** (#3020, ADR-0073): an item whose chip draws one is unread
+    /// until the reader opens it or marks it, knobas' own mark, which no
+    /// source is told of. A count of the rail that names the kind and such a
+    /// tone (`RailCount::unread`) then counts the unread ones, and so does
+    /// the nav's count of it. Each must be a tone the kind's state map draws
+    /// (battery clause 58, `contract::check_unread`). Empty for a kind whose
+    /// items are never unread. Off the wire when empty, so a declaration
+    /// without it is stored as before; left out of the TypeScript mirror,
+    /// since the shell asks which items are unread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(skip)]
+    pub unread: Vec<crate::tone::Tone>,
     /// The address this kind's items **open at** (spec #2719, #2740,
     /// ADR-0066): a page the adapter brings and a path on it built from the
     /// item's key. An item of such a kind opens there from the launcher, a

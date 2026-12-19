@@ -608,6 +608,58 @@
      "longestTask": 60
     }
    },
+   "adapter-values-grid": {
+    "1": {
+     "fps": 58
+    },
+    "4": {
+     "fps": 55,
+     "longestTask": 60
+    },
+    "6": {
+     "fps": 55,
+     "longestTask": 60
+    }
+   },
+   "adapter-values-at-step": {
+    "1": {
+     "fps": 58
+    },
+    "4": {
+     "fps": 55,
+     "longestTask": 60
+    },
+    "6": {
+     "fps": 55,
+     "longestTask": 60
+    }
+   },
+   "adapter-values-changes": {
+    "1": {
+     "fps": 58
+    },
+    "4": {
+     "fps": 55,
+     "longestTask": 60
+    },
+    "6": {
+     "fps": 55,
+     "longestTask": 60
+    }
+   },
+   "adapter-values-steps": {
+    "1": {
+     "fps": 58
+    },
+    "4": {
+     "fps": 55,
+     "longestTask": 60
+    },
+    "6": {
+     "fps": 55,
+     "longestTask": 60
+    }
+   },
    "adapter-picked": {
     "1": {
      "fps": 58

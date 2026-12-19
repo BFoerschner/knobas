@@ -15,7 +15,8 @@
 # --real <port>  the windowless backend on the saved scale database (examples/headless_ipc.rs); the places are its
 #                pages (the SCLENG space, a TeamCity pipeline), so there is no fixture run. The nav pages' run first
 #                installs the fixture adapter into that copy, with a source whose page is the yard (`fixture-page.mjs`,
-#                #2755), so an adapter page is a place too; the fixture is built if it is stale (`just wasm-fixture`)
+#                #2755), so an adapter page is a place too; the fixture is built if it is stale (`just wasm-fixture`). It
+#                imports the asset tree the Assets places press too (`perf-estate.mjs`, #2763)
 # --inner        the inner pages instead (`open.mjs --set inner`): a repository's landing, tabs and files, a commit,
 #                Compare, a pull request's tabs and a run's tabs, against a live forge, checked against `inner` lines
 # --no-big       with --inner: no big folders or big compares, which are made on the live Gitea for the run: for a
@@ -106,6 +107,8 @@ set_args=() lines=real
 if [ -z "$inner$extremes$forge$syncing" ]; then
   env -C "$root" just wasm-fixture > "$out/wasm-fixture.log" 2>&1 || { tail -20 "$out/wasm-fixture.log" >&2; exit 1; }
   node "$here/fixture-page.mjs" --port "$real" --root "$root" || exit 1
+  # The Assets places' estate (#2763): the saved scale database holds no asset.
+  node "$here/perf-estate.mjs" --port "$real" || exit 1
 fi
 # open.mjs gives up after 45 minutes unless told otherwise; the nav pages at 1x, 4x and 6x outran that (2026-11-14), so they
 # get 45 a throttle.

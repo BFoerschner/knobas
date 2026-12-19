@@ -41,14 +41,14 @@
 //! one repository the walk is one request after another, and up to
 //! `concurrent_repos` repositories (default 8) are walked side by side
 //! (#2159), so a raised rate is not capped by one round trip at a time; at 1
-//! the run walks them one after another. The walks share the origin's two
-//! places in flight for the sync (`knobas_http::BACKGROUND_IN_FLIGHT`, the
-//! ux13 Windows pass, 2026-11-15): at most two of a run's requests are on the
-//! server at once, so a person's read never queues behind eight, and a forge
-//! that takes 300 ms an answer is synced at about 6.7 requests a second rather
-//! than the quota's ten. The `owners`/`repos` allowlist is the
-//! lever when the request count is too much, and `include_pr_comments` is the
-//! one that costs a discussion.
+//! the run walks them one after another. The walks share the origin's places
+//! in flight for the sync: two while a person reads the server and for a few
+//! seconds after (`knobas_http::BACKGROUND_IN_FLIGHT`, the ux13 Windows pass,
+//! 2026-11-15), when a forge that takes 300 ms an answer is synced at about
+//! 6.7 requests a second rather than the quota's ten, and eight while nobody
+//! does (`knobas_http::BACKGROUND_IN_FLIGHT_QUIET`, #2926). The
+//! `owners`/`repos` allowlist is the lever when the request count is too much,
+//! and `include_pr_comments` is the one that costs a discussion.
 //!
 //! **A refusal costs no extra request** (ADR-0004). It used to cost one
 //! identity probe per skipped repository and per refused discussion, because
@@ -367,6 +367,7 @@ pub fn descriptor_template() -> SourceDescriptor {
         tree_sections: None,
         held_shape: None,
         direct_actions: Vec::new(),
+        compares_read: Vec::new(),
         mirror_listings: Vec::new(),
         credential_spelling: None,
         undeclared_reasons: Default::default(),

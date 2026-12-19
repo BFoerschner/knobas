@@ -326,7 +326,7 @@
   {:else if id === "markdown"}
     <TfMarkdown text={textOf(content)} {render} lines={marksOn} />
   {:else if id === "html"}
-    <TfHtmlPage html={textOf(content)} title="{path} {NAME[side]}, drawn as a page" {frame} room=".tf-rstage" extra="tf-rstage-frame" />
+    <TfHtmlPage html={textOf(content)} title="{path} {NAME[side]}, drawn as a page" {frame} extra="tf-rstage-frame" />
   {:else if isDiagramEngine(id)}
     <TfDiagram engine={id} code={textOf(content)} {render} />
   {:else}

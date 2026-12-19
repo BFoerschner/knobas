@@ -56,6 +56,12 @@ it. Story 26 (a strong body match beats a weak title match) was written for that
    most.
 7. **No match is counted past the bound.** A kind's `total` is the rows the answer holds of it, as it is for one to
    three letters. No screen draws the count (#2421).
+   *Amended 2026-12-19 (#3119, Fable):* the launcher says that such an answer is not the ranking, in one line under its
+   last row: "Too many items match to rank them all. Matching names come first, then the newest of each kind. Add a word
+   or a filter to get the best matches." Under *Titles* it speaks of names. One to three letters that
+   names answer say nothing, since each row shows them in its name, and neither does the Docs search, which ranks
+   every page. `SearchResponse.order`
+   carries it, set by the read that was made.
 8. **The page is dealt a row a kind at a time, at every length.** Every kind's first row, then every kind's second,
    until the forty are dealt, where the forty best ranked of all were drawn. A rank compares rows of one kind. Across
    kinds it compares how long their bodies are. So `payout` draws seven tickets, seven repositories, seven pull
@@ -71,6 +77,9 @@ it. Story 26 (a strong body match beats a weak title match) was written for that
     yet. Not built; *Left* says what it would take.
 11. **Untouched:** a query with an author, a parent, a reach, a name glob or a ticket key, which reads the mirror's
     own rows and usually holds few; a browse with no words; the Docs search, which reads pages alone.
+    *Amended 2026-12-18 (`2026-12-18-a-word-with-an-author.md`): a query with an author is counted and answered by
+    this ruling too, where they wrote more than 500 items. A ticket key is matched in the search copy, and ranked
+    whole as before, with an author beside it too.*
 
 What moves: nothing. One answer is drawn. The count is made before anything of it is drawn.
 

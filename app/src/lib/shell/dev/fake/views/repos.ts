@@ -565,6 +565,8 @@ function xmlFiles(): Record<string, string> {
     if (order !== undefined) out["orders/order-big.xml"] = madeBig(order);
   }
   for (const [file, text] of Object.entries(XML_TEXT)) out[file.slice(XML_ROOT.length)] = text;
+  // `?fake-xml-line` (#3005): order-4711 on one line, as a system writes it, which the XML view lays out.
+  if (new URLSearchParams(globalThis.location?.search).has("fake-xml-line")) out["orders/order-line.xml"] = out["orders/order-4711.xml"]!.replace(/>\s+</g, "><");
   out["media/kugellager-6204-2rs.png"] = "";
   out["contracts/rahmenvertrag-2026.pdf"] = "";
   return out;

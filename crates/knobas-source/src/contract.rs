@@ -409,6 +409,31 @@ pub fn check_source_action_ids(d: &crate::SourceDescriptor) -> Result<(), String
     Ok(())
 }
 
+/// Clause 59 (#2966): each action `compares_read` names is a source action the
+/// descriptor declares, named once. Install holds an external adapter to it,
+/// and the battery panics with its sentence. That the adapter does compare is
+/// [`refuses_a_moved_save`]'s to show, since the battery performs no write.
+///
+/// # Errors
+///
+/// A sentence naming the action and what is wrong with it.
+pub fn check_compares_read(d: &crate::SourceDescriptor) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for id in &d.compares_read {
+        if !d.source_actions.contains(id) {
+            return Err(format!(
+                "`compares_read` names {id:?}, which is no source action the descriptor declares \
+                 in `source_actions` ({:?})",
+                d.source_actions
+            ));
+        }
+        if !seen.insert(id) {
+            return Err(format!("`compares_read` names {id:?} twice"));
+        }
+    }
+    Ok(())
+}
+
 /// Clause 20's static half (#2663): each op `undeclared_reasons` names is a
 /// [`WriteOp`] identifier the SPI knows and one `write_ops` does not
 /// declare, and each reason is non-blank. Install holds an external adapter
@@ -461,23 +486,68 @@ pub fn check_nav_counts(d: &crate::SourceDescriptor) -> Result<(), String> {
             ));
         }
         for (n, tone) in paths.nav_counts.iter().enumerate() {
-            let word = serde_json::to_value(tone)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default();
+            let word = tone_word(*tone);
             if paths.nav_counts[..n].contains(tone) {
                 return Err(format!(
                     "kind {kind:?} counts the tone {word:?} on the nav twice"
                 ));
             }
-            let drawn = paths
-                .state
-                .iter()
-                .flat_map(|candidate| &candidate.values)
-                .any(|value| value.tone == Some(*tone));
-            if !drawn {
+            if !draws_tone(paths, *tone) {
                 return Err(format!(
                     "kind {kind:?} counts the tone {word:?} on the nav, which its state map does not draw"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `tone` as a declaration spells it.
+pub(crate) fn tone_word(tone: crate::Tone) -> String {
+    serde_json::to_value(tone)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Whether a value of `paths`' state map draws `tone`.
+fn draws_tone(paths: &crate::KindPaths, tone: crate::Tone) -> bool {
+    paths
+        .state
+        .iter()
+        .flat_map(|candidate| &candidate.values)
+        .any(|value| value.tone == Some(tone))
+}
+
+/// Clause 58's half on the descriptor (#3020, ADR-0073): the tones whose
+/// items of a kind can be read are tones its state map draws, each named
+/// once, on a kind the descriptor declares. Static: install holds it as its
+/// *unread* rule. A rail's half is
+/// [`PageRail::check_unread`](crate::page::PageRail::check_unread).
+///
+/// # Errors
+///
+/// A sentence naming the kind and the tone.
+pub fn check_unread(d: &crate::SourceDescriptor) -> Result<(), String> {
+    for paths in d.payload_paths.iter().filter(|p| !p.unread.is_empty()) {
+        let kind = paths.kind.as_str();
+        if !d.entity_kinds.iter().any(|k| k.id == kind) {
+            return Err(format!(
+                "kind {kind:?} has items that can be read, and the descriptor declares no such \
+                 kind"
+            ));
+        }
+        for (n, tone) in paths.unread.iter().enumerate() {
+            let word = tone_word(*tone);
+            if paths.unread[..n].contains(tone) {
+                return Err(format!(
+                    "kind {kind:?} says twice that its items in the tone {word:?} can be read"
+                ));
+            }
+            if !draws_tone(paths, *tone) {
+                return Err(format!(
+                    "kind {kind:?} says its items in the tone {word:?} can be read, which its \
+                     state map does not draw"
                 ));
             }
         }
@@ -813,6 +883,14 @@ where
     //     A declared one is never sent: a direct write would change the
     //     source.
     check_direct_actions(&*s, &d).await;
+    // 59. The saves whose values as read the adapter compares (#2966,
+    //     interface 1.21.0): each a source action it declares, named once --
+    //     see `check_compares_read`. The comparison itself is a write, which
+    //     the battery never performs: `refuses_a_moved_save` holds it,
+    //     against a test instance.
+    if let Err(error) = check_compares_read(&d) {
+        panic!("descriptor.compares_read: clause 59: {error}");
+    }
     // 12. Web-address forms (#1475): each names a declared kind and reads as
     //     the paste resolver needs it to -- see `url_forms::check`.
     if let Err(error) = crate::url_forms::check(&d) {
@@ -1055,6 +1133,23 @@ where
     //     as clause 42, `page_draw_with_counts` draws what `page_draw` draws
     //     from the records alone.
     check_page_counts(&*s, &d, &sink.0);
+    // 56. A kind whose items leave with their parent (#2855, ADR-0068,
+    //     interface 1.21.0): a declared kind with a path to its parent's key
+    //     -- see `expiry::check_leaves_with_parent`.
+    if let Err(error) = crate::expiry::check_leaves_with_parent(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
+    // 58. What the reader can read (#3020, ADR-0073, interface 1.21.0): the
+    //     tones a kind says its items can be read in are drawn by its state
+    //     map, each named once -- see `check_unread` -- and each count of a
+    //     page's rail that names what can be read names a kind the page
+    //     draws and a tone that kind declares so -- see
+    //     `PageRail::check_unread`. Held on the rail drawn from the mirror
+    //     here, and on the one the source answers in `walk_page_views`.
+    if let Err(error) = check_unread(&d) {
+        panic!("descriptor.payload_paths: {error}");
+    }
+    check_drawn_unread(&*s, &d, &sink.0);
 }
 
 /// What a walk of a source's pages read ([`walk_page_views`]): every address
@@ -1068,10 +1163,11 @@ pub struct ViewWalk {
 }
 
 /// Walk `s`'s pages as the battery reads them and hold each view to the
-/// view clauses (33, 35 to 39, 41, 43 to 46 and 48): the first address of each
-/// page `d` declares, the address each row of its rail opens, every tab a
-/// page head of those names, and, for each kind that opens at an address,
-/// that address for the first of `items` of it (clause 31). The battery
+/// view clauses (33, 35 to 39, 41, 43 to 46, 48 to 53 and 57), and each
+/// page's rail to clause 58: the first address of each page `d` declares, the
+/// address each row of its rail opens, every tab a page head of those names,
+/// and, for each kind that opens at an address, that address for the first of
+/// `items` of it (clause 31). The battery
 /// hands its full sync's items and fails on the first fault; the local
 /// check (`knobas-adapter-check --views`) runs no sync, hands none, and
 /// names every fault (spec #2870, Björn's ruling of 2026-12-12).
@@ -1115,6 +1211,14 @@ pub async fn walk_page_views(
         let Ok(Some(rail)) = s.page_rail(&claim.role).await else {
             continue;
         };
+        // 58. A count of the rail that can be read names what the page can
+        //     count unread (#3020).
+        if let Err(error) = rail.check_unread(drawn_kinds(d, &claim.role), &d.payload_paths) {
+            faults.push(format!(
+                "page_rail of page {:?}: clause 58: {error}",
+                claim.role
+            ));
+        }
         let mut rows: Vec<&crate::page::RailRow> = rail.rows.iter().collect();
         while let Some(row) = rows.pop() {
             let mut address = crate::page::PageAddress::new(claim.role.clone(), row.path.clone());
@@ -1226,7 +1330,8 @@ pub async fn walk_page_views(
     //     interface 1.16.0): a chip worded, setting only keys the page
     //     names, a gone one leading nowhere; a span whose `to` is not before
     //     its `from`, instants in RFC 3339, its pieces inside it and in
-    //     order -- see `SourceView::check_table_cells`. On the same
+    //     order; from 1.21.0 (#3014) a column's `align` the word `end`, on a
+    //     `text` or a `mono` column -- see `SourceView::check_table_cells`. On the same
     //     addresses, the tabs among them, and on every item's detail, which
     //     names no keys.
     // 49. Direct only, the ask and the address after (spec #2879, #2882,
@@ -1248,7 +1353,8 @@ pub async fn walk_page_views(
     // 51. A call tree keeps its shape (#2982, interface 1.17.0): at most one
     //     a view; its rows keyed apart, each a chip worded and on the page's
     //     keys or a line with words and nothing else; a state worded; at
-    //     most two quiet values, of the kinds a row draws; children sent or
+    //     most two quiet values, of the kinds a row draws, from 1.21.0
+    //     (#3014) a `length` among them, its `since` RFC 3339; children sent or
     //     unsent, never both, an unsent count not 0; and exactly one row
     //     `here` -- see `SourceView::check_call_trees` and
     //     `call_tree::check_rows`. Each row's children that were not sent
@@ -1274,6 +1380,11 @@ pub async fn walk_page_views(
     //     the form, once -- see `SourceView::check_form_proposals`. Held in
     //     this loop, the tabs it reads included, and on every item's detail,
     //     which names no keys.
+    // 57. A view's `zone` is one the shell can say its times in (#3002,
+    //     interface 1.21.0): not blank, and `UTC` or a place of the IANA
+    //     database by its name, no offset and no abbreviation -- see
+    //     `SourceView::check_zone`. Held in this loop, the tabs it reads
+    //     included, and on every answer of an item's detail.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1374,6 +1485,9 @@ pub async fn walk_page_views(
                 if let Err(error) = view.check_form_proposals(keys) {
                     faults.push(format!("page_view of {address:?}: clause 53: {error}"));
                 }
+                if let Err(error) = view.check_zone() {
+                    faults.push(format!("page_view of {address:?}: clause 57: {error}"));
+                }
                 let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
                 if let Err(error) = view.check_loose_items(&kinds) {
                     faults.push(format!("page_view of {address:?}: clause 43: {error}"));
@@ -1458,10 +1572,37 @@ fn check_rail_counts(
     }
 }
 
+/// Clause 58 on the rail each page draws from the mirror.
+fn check_drawn_unread(
+    s: &dyn crate::Source,
+    d: &crate::SourceDescriptor,
+    items: &[crate::SyncItem],
+) {
+    for (role, records, counts) in drawn_pages(d, items) {
+        let Some(rail) = s.rail_draw_with_counts(role, &records, &counts) else {
+            continue;
+        };
+        if let Err(error) = rail.check_unread(drawn_kinds(d, role), &d.payload_paths) {
+            panic!("rail_draw_with_counts of page {role:?}: clause 58: {error}");
+        }
+    }
+}
+
+/// The kinds the page `role` of `d` draws from.
+fn drawn_kinds<'d>(d: &'d crate::SourceDescriptor, role: &str) -> &'d [String] {
+    d.roles
+        .iter()
+        .find(|claim| claim.role == role)
+        .and_then(|claim| claim.page.as_ref())
+        .map(|page| page.draws.as_slice())
+        .unwrap_or_default()
+}
+
 /// Each page of `d` drawn from the mirror, by its role: the live items of
 /// the kinds it draws, as records, and their counts
 /// ([`RecordCount::of`](crate::page::RecordCount::of)). What clauses 42
-/// and 55 hand a draw with counts and one without.
+/// and 55 hand a draw with counts and one without, and what clause 58 draws a
+/// rail from.
 fn drawn_pages<'d>(
     d: &'d crate::SourceDescriptor,
     items: &[crate::SyncItem],
@@ -2669,6 +2810,62 @@ async fn check_direct_actions(s: &dyn crate::Source, d: &crate::SourceDescriptor
     }
 }
 
+/// What an adapter promises for an action in
+/// [`compares_read`](crate::SourceDescriptor::compares_read) (#2966), held
+/// by writes. `save` is a form's queued *Save* of one such action, made
+/// against the values the server holds now. It is sent once for each field it
+/// carries, that one field's value as read made up, and each has to come
+/// back [`SourceError::Moved`](crate::SourceError::Moved) with `base` the
+/// values `save` was read as. One field at a time, so an adapter that checks
+/// some fields and not others is caught.
+///
+/// The value made up is a line of text whatever the field's kind. Compare a
+/// value as read as the text it is: an adapter that reads it as a number
+/// first, and refuses it as none, fails here.
+///
+/// [`battery`] never performs a declared write, as it may run against a live
+/// server, so this is a call of its own, for a **test instance**: an adapter
+/// that breaks the promise stores `save`. Hand it a save that changes every
+/// field it carries, since a field already at the value to store is no move.
+///
+/// # Panics
+///
+/// When the write queue would still hold `save` on the whole record (the
+/// action is not in `compares_read`, or `save` names no value as read for a
+/// field it sets), or when the source answers any of them another way.
+pub async fn refuses_a_moved_save(source: &dyn crate::Source, save: crate::WriteOp) {
+    let d = source.descriptor();
+    assert_eq!(
+        save.projection(Some(&d)),
+        knobas_spi_types::delivery::Projection::Liveness,
+        "{save:?} is no save whose values as read the descriptor says it compares ({:?})",
+        d.compares_read
+    );
+    let held = save.values_as_read().unwrap_or_default();
+    for field in held.keys() {
+        let mut read = held.clone();
+        read.insert(field.clone(), "a value the contract check made up".into());
+        let mut moved = save.clone();
+        if let crate::WriteOp::SourceAction { fields, .. } = &mut moved {
+            fields.insert(crate::READ_FIELD.to_owned(), crate::read_field(&read));
+        }
+        let answered = source.write(moved).await;
+        let Err(crate::SourceError::Moved { base, .. }) = answered else {
+            panic!(
+                "a save whose field {field:?} the source holds as neither the value read nor the \
+                 one to store must be refused with SourceError::Moved, as \
+                 descriptor.compares_read promises, got {answered:?}"
+            );
+        };
+        let now: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&base).unwrap_or_default();
+        assert_eq!(
+            now, held,
+            "the base of a save refused over {field:?} must hold every changed field's value now"
+        );
+    }
+}
+
 /// The data half of the role check (#1199, ADR-0028), held to a corpus that
 /// should hold every kind its roles need: a full sync of `source`, and every
 /// built-in role its descriptor claims **filled** on what it emitted, by
@@ -2790,7 +2987,7 @@ async fn check_views(
     }
 }
 
-/// Clauses 35 to 39, 44 and 48 to 51 on one answer of an item's detail
+/// Clauses 35 to 39, 44, 48 to 53 and 57 on one answer of an item's detail
 /// (`check_views`), the first or a deferred section's: `id` names it in the
 /// panic, and `direct` is the descriptor's direct actions.
 fn hold_a_detail(view: &crate::view::SourceView, id: &str, direct: &[crate::direct::DirectDecl]) {
@@ -2834,6 +3031,9 @@ fn hold_a_detail(view: &crate::view::SourceView, id: &str, direct: &[crate::dire
     }
     if let Err(error) = view.check_form_proposals(&[]) {
         panic!("the source view of {id}, which names no view state: clause 53: {error}");
+    }
+    if let Err(error) = view.check_zone() {
+        panic!("the source view of {id}: clause 57: {error}");
     }
     // A detail sends nothing directly (`TfForm` on a detail has no `direct`),
     // so a form there saved by a direct-only action could only be queued,
@@ -4177,6 +4377,31 @@ mod tests {
         /// `ticket/{key}`, and answers that address: conforming (clause 31,
         /// #2740).
         OpensItsTicketsOnItsPage,
+        /// Says its tickets leave with their parent, and declares none
+        /// (clause 56, #2855).
+        LeavesWithAParentItDoesNotDeclare,
+        /// Says its tickets in `warn` can be read, which its state map does
+        /// not draw (clause 58, #3020).
+        ReadsAToneItDoesNotDraw,
+        /// Its rail counts its unread tickets in a tone it declares no
+        /// ticket can be read in (clause 58, #3020).
+        CountsUnreadInAToneItDoesNotDeclare,
+        /// The rail its source answers counts the unread items of a kind its
+        /// page does not draw (clause 58, #3020).
+        AnswersARailThatCountsUnreadOfAKindItDoesNotDraw,
+        /// Declares the source action `add_label` and says it compares the
+        /// values `ship_label` was read as (clause 59, #2966).
+        ComparesReadOfAnActionItDoesNotDeclare,
+        /// The same, naming `add_label` twice (clause 59).
+        ComparesReadOfOneActionTwice,
+        /// Declares the source action `save_thing` as comparing the values
+        /// as read, over a thing whose speed is 25 and mode steady, and does
+        /// (#2966).
+        ComparesASave,
+        /// The same, but looks at the speed alone.
+        ComparesOneFieldOfASave,
+        /// The same, but stores whatever it is handed.
+        ComparesNoFieldOfASave,
         /// Opens its tickets on its page, whose view it never answers.
         OpensItsTicketsWhereItAnswersNoPage,
         /// Claims `test:thing` with a page whose first address answers two
@@ -4197,6 +4422,9 @@ mod tests {
         DrawsABulkAbleToolbarAction,
         /// Marks its item detail's toolbar action bulk-able (clause 35).
         MarksItsDetailToolbarBulkAble,
+        /// Its item detail says its times in `CET`, an abbreviation (clause
+        /// 57, #3002).
+        SaysItsDetailsTimesInAnAbbreviation,
         /// Claims `test:thing` with a page whose first address draws a note
         /// whose action names two items: conforming (clause 39, #2801).
         DrawsANoteNamingItsItems,
@@ -4361,6 +4589,12 @@ mod tests {
         /// `tab=trace` on a press, with a length, two chips and a column said
         /// from a start: conforming (clauses 37, 48 and 51).
         DrawsAWayIn,
+        /// The same, its times said in `Europe/Berlin`: conforming (clause
+        /// 57, #3002).
+        DrawsAWayInInAZone,
+        /// The same, its times said in `Europe/Berln`, no zone of the
+        /// database (clause 57).
+        DrawsAWayInInAZoneNobodyKnows,
         /// The same, its panel holding another panel in a stack (clause 52).
         DrawsAPanelInAPanel,
         /// The same, its row opening `view`, a key the page does not name
@@ -4558,6 +4792,7 @@ mod tests {
                 Behavior::DrawsItsRailWithCounts
                     | Behavior::DrawsItsRailWithCountsUnlikeItsRecords
                     | Behavior::DrawsItsListWithCountsUnlikeItsRecords
+                    | Behavior::CountsUnreadInAToneItDoesNotDeclare
             )
         }
 
@@ -4598,7 +4833,14 @@ mod tests {
                     title: format!("{n} tickets"),
                     path: String::new(),
                     state: crate::page::ViewState::new(),
+                    unread: (self.behavior == Behavior::CountsUnreadInAToneItDoesNotDeclare).then(
+                        || crate::page::UnreadOf {
+                            kind: "ticket".into(),
+                            tone: crate::Tone::Err,
+                        },
+                    ),
                 }],
+                ..crate::page::PageRail::default()
             })
         }
     }
@@ -4646,6 +4888,11 @@ mod tests {
                     | Behavior::DrawsAFormWithProposal
                     | Behavior::DrawsAFormWithProposedWithoutProposal
                     | Behavior::DrawsAFormWithProposalDismissingUnknownKey
+                    | Behavior::ComparesReadOfAnActionItDoesNotDeclare
+                    | Behavior::ComparesReadOfOneActionTwice
+                    | Behavior::ComparesASave
+                    | Behavior::ComparesOneFieldOfASave
+                    | Behavior::ComparesNoFieldOfASave
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction
                     | Behavior::PerformsAnUndeclaredSourceAction
@@ -4729,12 +4976,14 @@ mod tests {
                         | Behavior::DrawsARowActionNamingItsItems
                         | Behavior::OpensItsTicketsOnItsPage
                         | Behavior::OpensItsTicketsWhereItAnswersNoPage
-                        | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
+                        | Behavior::OpensItsTicketsAtAPathWithoutTheKey
+                        | Behavior::AnswersARailThatCountsUnreadOfAKindItDoesNotDraw => {
                             vec![RoleClaim::new("test:thing", []).with_page("Things")]
                         }
                         Behavior::DrawsItsRailWithCounts
                         | Behavior::DrawsItsRailWithCountsUnlikeItsRecords
-                        | Behavior::DrawsItsListWithCountsUnlikeItsRecords => {
+                        | Behavior::DrawsItsListWithCountsUnlikeItsRecords
+                        | Behavior::CountsUnreadInAToneItDoesNotDeclare => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page("Things")
@@ -4770,6 +5019,8 @@ mod tests {
                         | Behavior::DrawsASpanWithPiecesOutOfOrder
                         | Behavior::DrawsAStateCellWithBlankBelow
                         | Behavior::DrawsAWayIn
+                        | Behavior::DrawsAWayInInAZone
+                        | Behavior::DrawsAWayInInAZoneNobodyKnows
                         | Behavior::DrawsAPanelInAPanel
                         | Behavior::DrawsARowOpeningAKeyThePageLacks
                         | Behavior::DrawsAFormOnATab
@@ -4880,6 +5131,11 @@ mod tests {
                     | Behavior::DrawsAFormWithProposal
                     | Behavior::DrawsAFormWithProposedWithoutProposal
                     | Behavior::DrawsAFormWithProposalDismissingUnknownKey
+                    | Behavior::ComparesReadOfAnActionItDoesNotDeclare
+                    | Behavior::ComparesReadOfOneActionTwice
+                    | Behavior::ComparesASave
+                    | Behavior::ComparesOneFieldOfASave
+                    | Behavior::ComparesNoFieldOfASave
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction => {
                         vec!["source_action".into()]
@@ -4894,8 +5150,13 @@ mod tests {
                     | Behavior::PerformsAnUndeclaredSourceAction
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction
+                    | Behavior::ComparesReadOfAnActionItDoesNotDeclare
+                    | Behavior::ComparesReadOfOneActionTwice
                     | Behavior::SourceActionsWithoutTheOp => vec!["add_label".into()],
                     Behavior::RepeatsASourceAction => vec!["add_label".into(), "add_label".into()],
+                    Behavior::ComparesASave
+                    | Behavior::ComparesOneFieldOfASave
+                    | Behavior::ComparesNoFieldOfASave => vec!["save_thing".into()],
                     Behavior::DrawsAFormOnATab
                     | Behavior::DrawsAFormWithProposal
                     | Behavior::DrawsAFormWithProposedWithoutProposal
@@ -4917,6 +5178,19 @@ mod tests {
                     | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
                         vec!["save_thing".into(), "check_thing".into()]
                     }
+                    _ => Vec::new(),
+                },
+                compares_read: match self.behavior {
+                    Behavior::DeclaresASourceAction => vec!["add_label".into()],
+                    Behavior::ComparesReadOfAnActionItDoesNotDeclare => {
+                        vec!["ship_label".into()]
+                    }
+                    Behavior::ComparesReadOfOneActionTwice => {
+                        vec!["add_label".into(), "add_label".into()]
+                    }
+                    Behavior::ComparesASave
+                    | Behavior::ComparesOneFieldOfASave
+                    | Behavior::ComparesNoFieldOfASave => vec!["save_thing".into()],
                     _ => Vec::new(),
                 },
                 direct_actions: match self.behavior {
@@ -5114,6 +5388,15 @@ mod tests {
                         }
                         Behavior::EditorNameOnATicket => vec![KindPaths {
                             editor_name: vec![PayloadPath::of(["fields", "status", "name"])],
+                            ..good
+                        }],
+                        Behavior::LeavesWithAParentItDoesNotDeclare => vec![KindPaths {
+                            leaves_with_parent: true,
+                            parent: Vec::new(),
+                            ..good
+                        }],
+                        Behavior::ReadsAToneItDoesNotDraw => vec![KindPaths {
+                            unread: vec![crate::Tone::Warn],
                             ..good
                         }],
                         Behavior::OpensItsTicketsOnItsPage
@@ -6057,7 +6340,9 @@ mod tests {
             // An item's way in (#2972): the key its row opens, and whether its
             // panel holds a panel.
             let way_in = match self.behavior {
-                Behavior::DrawsAWayIn => Some(("tab", false)),
+                Behavior::DrawsAWayIn
+                | Behavior::DrawsAWayInInAZone
+                | Behavior::DrawsAWayInInAZoneNobodyKnows => Some(("tab", false)),
                 Behavior::DrawsAPanelInAPanel => Some(("tab", true)),
                 Behavior::DrawsARowOpeningAKeyThePageLacks => Some(("view", false)),
                 _ => None,
@@ -6102,15 +6387,21 @@ mod tests {
                 ]);
                 let blocks =
                     serde_json::from_value::<Vec<crate::view::Block>>(blocks).expect("blocks");
-                return Ok(Some(crate::view::SourceView::new(vec![
-                    crate::view::ViewSection {
+                let zone = match self.behavior {
+                    Behavior::DrawsAWayInInAZone => Some("Europe/Berlin".to_owned()),
+                    Behavior::DrawsAWayInInAZoneNobodyKnows => Some("Europe/Berln".to_owned()),
+                    _ => None,
+                };
+                return Ok(Some(crate::view::SourceView {
+                    zone,
+                    ..crate::view::SourceView::new(vec![crate::view::ViewSection {
                         id: "page".into(),
                         title: "Things".into(),
                         count: None,
                         deferred: false,
                         blocks,
-                    },
-                ])));
+                    }])
+                }));
             }
             // The picture as a dialog (spec #2939, #2949): its words, and the
             // key its mark's chip opens.
@@ -6511,6 +6802,23 @@ mod tests {
                 // this adapter is otherwise required to do.
                 unreachable!("battery must not perform a write the descriptor declares");
             }
+            if let WriteOp::SourceAction { id, .. } = &op
+                && id == "save_thing"
+                && matches!(
+                    self.behavior,
+                    Behavior::ComparesASave
+                        | Behavior::ComparesOneFieldOfASave
+                        | Behavior::ComparesNoFieldOfASave
+                )
+            {
+                let moved = op.moved_since_read(|field| match (field, self.behavior) {
+                    (_, Behavior::ComparesNoFieldOfASave) => None,
+                    ("speed", _) => Some(("Speed", "25".to_owned())),
+                    ("mode", Behavior::ComparesASave) => Some(("Mode", "steady".to_owned())),
+                    _ => None,
+                });
+                return moved.map_or_else(|| Ok(crate::WriteReceipt::none()), Err);
+            }
             if self.behavior == Behavior::AcceptsUndeclaredWrite
                 || self.behavior == Behavior::PerformsAnUndeclaredSourceAction
                     && matches!(op, WriteOp::SourceAction { .. })
@@ -6599,6 +6907,23 @@ mod tests {
             &self,
             page: &str,
         ) -> Result<Option<crate::page::PageRail>, SourceError> {
+            if self.behavior == Behavior::AnswersARailThatCountsUnreadOfAKindItDoesNotDraw {
+                return Ok((page == "test:thing").then(|| crate::page::PageRail {
+                    rows: Vec::new(),
+                    counts: vec![crate::page::RailCount {
+                        tone: crate::Tone::Err,
+                        count: 1,
+                        title: "1 failed gadget".into(),
+                        path: String::new(),
+                        state: crate::page::ViewState::new(),
+                        unread: Some(crate::page::UnreadOf {
+                            kind: "gadget".into(),
+                            tone: crate::Tone::Err,
+                        }),
+                    }],
+                    ..crate::page::PageRail::default()
+                }));
+            }
             let scoped = self.behavior == Behavior::DrawsAFormNamedAlikeOnARailRowsTab;
             if !(scoped || self.behavior == Behavior::DrawsAFormNamedAlikeWhereItsRailLeads)
                 || page != "test:thing"
@@ -6632,6 +6957,7 @@ mod tests {
             Ok(Some(crate::page::PageRail {
                 rows: vec![row("all", crate::page::ViewState::new(), vec![settings])],
                 counts: Vec::new(),
+                unread: Vec::new(),
             }))
         }
 
@@ -6754,14 +7080,17 @@ mod tests {
                 (Behavior::DrawsNoView, _) => Ok(None),
                 (Behavior::FailsTheView, _) => Err(SourceError::protocol("no view today")),
                 (Behavior::RepeatsASectionId, _) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![],
                     sections: vec![overview("overview"), overview("overview")],
                 })),
                 (Behavior::DefersASectionItCannotRead, Some(_)) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![],
                     sections: vec![overview("overview")],
                 })),
                 (Behavior::NamesItemsAndAnEntityOnItsDetail, None) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![crate::view::ViewAction {
                         items: vec!["test:one".into(), "test:two".into()],
                         entity: Some("test:three".into()),
@@ -6776,11 +7105,18 @@ mod tests {
                     let mut section = overview("overview");
                     section.blocks = vec![serde_json::from_value(form).expect("a form")];
                     Ok(Some(SourceView {
+                        zone: None,
                         actions: vec![],
                         sections: vec![section],
                     }))
                 }
+                (Behavior::SaysItsDetailsTimesInAnAbbreviation, None) => Ok(Some(SourceView {
+                    zone: Some("CET".into()),
+                    actions: vec![],
+                    sections: vec![overview("overview")],
+                })),
                 (Behavior::MarksItsDetailToolbarBulkAble, None) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![crate::view::ViewAction {
                         bulk: true,
                         ..crate::view::ViewAction::new("source_action", "Pause")
@@ -6816,6 +7152,7 @@ mod tests {
                         ] },
                     ]);
                     Ok(Some(SourceView {
+                        zone: None,
                         actions: vec![],
                         sections: vec![ViewSection {
                             blocks: serde_json::from_value(blocks).expect("three blocks"),
@@ -6841,6 +7178,7 @@ mod tests {
                         }],
                     }]);
                     Ok(Some(SourceView {
+                        zone: None,
                         actions: vec![],
                         sections: vec![ViewSection {
                             blocks: serde_json::from_value(blocks).expect("a values by step block"),
@@ -6849,10 +7187,12 @@ mod tests {
                     }))
                 }
                 (_, None) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![],
                     sections: vec![overview("overview"), log(true)],
                 })),
                 (Behavior::DrawsABlankProblemOnADeferredTab, Some("log")) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![],
                     sections: vec![ViewSection {
                         blocks: vec![Block::Problem {
@@ -6866,6 +7206,7 @@ mod tests {
                     }],
                 })),
                 (_, Some("log")) => Ok(Some(SourceView {
+                    zone: None,
                     actions: vec![],
                     sections: vec![log(false)],
                 })),
@@ -7162,6 +7503,124 @@ mod tests {
         rejects(
             Behavior::DeclaresAPageWithABlankName,
             r#"descriptor.roles: role "test:thing" declares a page with a blank name"#,
+        )
+        .await;
+    }
+
+    // -- clause 56: a kind whose items leave with their parent (#2855) ----
+
+    #[tokio::test]
+    async fn rejects_a_kind_that_leaves_with_a_parent_it_does_not_declare() {
+        rejects(
+            Behavior::LeavesWithAParentItDoesNotDeclare,
+            r#"descriptor.payload_paths: kind "ticket" leaves with its parent, and declares no path to its parent's key"#,
+        )
+        .await;
+    }
+
+    // -- clause 57: the zone a view's times are said in (#3002) -----------
+
+    #[tokio::test]
+    async fn accepts_a_view_that_says_its_times_in_a_zone() {
+        run(Behavior::DrawsAWayInInAZone)
+            .await
+            .expect("`Europe/Berlin` is a place of the IANA database");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_view_in_a_zone_nobody_knows() {
+        rejects(
+            Behavior::DrawsAWayInInAZoneNobodyKnows,
+            "clause 57: the view's `zone` is \"Europe/Berln\", no zone knobas knows",
+        )
+        .await;
+        rejects(
+            Behavior::SaysItsDetailsTimesInAnAbbreviation,
+            "clause 57: the view's `zone` is \"CET\", no zone knobas knows",
+        )
+        .await;
+    }
+
+    // -- clause 58: what the reader can read (#3020) ----------------------
+
+    #[tokio::test]
+    async fn rejects_a_kind_that_reads_a_tone_its_state_map_does_not_draw() {
+        rejects(
+            Behavior::ReadsAToneItDoesNotDraw,
+            r#"descriptor.payload_paths: kind "ticket" says its items in the tone "warn" can be read, which its state map does not draw"#,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_rail_that_counts_unread_items_of_a_tone_the_kind_does_not_declare() {
+        rejects(
+            Behavior::CountsUnreadInAToneItDoesNotDeclare,
+            r#"clause 58: the source's own row counts the unread items of kind "ticket" in the tone "err", which the kind does not declare in its `unread`"#,
+        )
+        .await;
+    }
+
+    /// The rail the source answers is held too: the battery and
+    /// `knobas-adapter-check --views` walk it ([`super::walk_page_views`]).
+    #[tokio::test]
+    async fn rejects_an_answered_rail_that_counts_unread_items_of_a_kind_it_does_not_draw() {
+        rejects(
+            Behavior::AnswersARailThatCountsUnreadOfAKindItDoesNotDraw,
+            r#"page_rail of page "test:thing": clause 58: the source's own row counts the unread items of kind "gadget", which the page does not draw"#,
+        )
+        .await;
+    }
+
+    #[test]
+    fn the_tones_a_kind_s_items_can_be_read_in_are_drawn_by_its_state_map() {
+        use crate::{KindPaths, PayloadPath, StatePath, StateValue};
+        use knobas_spi_types::tone::Tone;
+        let mut d = TestSource {
+            fault: Fault::None,
+            behavior: Behavior::Good,
+        }
+        .descriptor();
+        let kind = d.entity_kinds[0].id.clone();
+        d.payload_paths = vec![KindPaths {
+            kind: kind.clone(),
+            state: vec![StatePath {
+                at: PayloadPath::of(["state"]),
+                values: vec![StateValue::of("failed", Tone::Err)],
+                ..StatePath::default()
+            }],
+            unread: vec![Tone::Err],
+            ..KindPaths::default()
+        }];
+        assert_eq!(super::check_unread(&d), Ok(()));
+
+        d.payload_paths[0].unread = vec![Tone::Err, Tone::Err];
+        assert_eq!(
+            super::check_unread(&d).unwrap_err(),
+            format!("kind {kind:?} says twice that its items in the tone \"err\" can be read")
+        );
+
+        d.payload_paths[0].unread = vec![Tone::Err];
+        d.payload_paths[0].kind = "berth".into();
+        assert_eq!(
+            super::check_unread(&d).unwrap_err(),
+            "kind \"berth\" has items that can be read, and the descriptor declares no such kind"
+        );
+    }
+
+    // -- clause 59: the saves whose values as read are compared (#2966) ---
+
+    #[tokio::test]
+    async fn rejects_a_compared_save_that_is_no_source_action_or_is_named_twice() {
+        rejects(
+            Behavior::ComparesReadOfAnActionItDoesNotDeclare,
+            "descriptor.compares_read: clause 59: `compares_read` names \"ship_label\", which is \
+             no source action the descriptor declares",
+        )
+        .await;
+        rejects(
+            Behavior::ComparesReadOfOneActionTwice,
+            "descriptor.compares_read: clause 59: `compares_read` names \"add_label\" twice",
         )
         .await;
     }
@@ -9121,6 +9580,51 @@ mod tests {
         })
     }
 
+    /// A *Save* of the thing's speed and mode, made against what it holds.
+    fn save_thing() -> WriteOp {
+        WriteOp::SourceAction {
+            entity: "test:thing".into(),
+            id: "save_thing".into(),
+            fields: [
+                ("speed".to_owned(), "30".to_owned()),
+                ("mode".to_owned(), "rush".to_owned()),
+                (
+                    crate::READ_FIELD.to_owned(),
+                    r#"{"mode":"steady","speed":"25"}"#.to_owned(),
+                ),
+            ]
+            .into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_adapter_that_compares_every_field_refuses_a_moved_save() {
+        super::refuses_a_moved_save(&*source(Behavior::ComparesASave), save_thing()).await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a save whose field \"mode\" the source holds as neither")]
+    async fn an_adapter_that_compares_one_field_of_two_is_caught() {
+        super::refuses_a_moved_save(&*source(Behavior::ComparesOneFieldOfASave), save_thing())
+            .await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "must be refused with SourceError::Moved")]
+    async fn an_adapter_that_compares_nothing_is_caught() {
+        super::refuses_a_moved_save(&*source(Behavior::ComparesNoFieldOfASave), save_thing()).await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "is no save whose values as read the descriptor says it compares")]
+    async fn an_adapter_that_declares_no_compared_save_is_not_asked() {
+        super::refuses_a_moved_save(
+            &*source(Behavior::PerformsAnUndeclaredDirectAction),
+            save_thing(),
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn a_ticket_system_whose_tickets_resolve_its_paths_fills_its_role() {
         super::fills_its_roles(&*source(Behavior::ClaimsTicketSystem)).await;
@@ -9591,6 +10095,7 @@ mod password_tests {
                 tree_sections: None,
                 held_shape: None,
                 direct_actions: Vec::new(),
+                compares_read: Vec::new(),
                 credential_spelling: None,
                 undeclared_reasons: Default::default(),
                 by_hand_by_default: true,

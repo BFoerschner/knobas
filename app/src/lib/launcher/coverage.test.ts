@@ -24,6 +24,7 @@ function response(
     total: 0,
     took_ms: 3,
     coverage: sources === null ? [] : [{ dimension: "author", sources }],
+    order: "whole",
   };
 }
 

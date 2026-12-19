@@ -32,7 +32,7 @@ test("a page's script, handler and javascript: link are gone, and the frame is s
   const tauri: FrameBridge = { isTauri: () => true, convertFileSrc: (p, s) => `${s}://localhost/${p}` };
   app = mount(TfHtmlPage, {
     target,
-    props: { html: HOSTILE, title: "index.html, drawn as a page", frame: (doc: string) => (kept.push(doc), Promise.resolve("t1")), room: ".tf-fileview", bridge: tauri },
+    props: { html: HOSTILE, title: "index.html, drawn as a page", frame: (doc: string) => (kept.push(doc), Promise.resolve("t1")), bridge: tauri },
   });
   await settle();
   const frame = target.querySelector("iframe")!;

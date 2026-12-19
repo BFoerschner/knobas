@@ -10,11 +10,13 @@
 //! fixture keeps a lane's settings in its kept memory (the component's memory
 //! alone) once a save lands, and until then each lane has its own first
 //! settings ([`first`]). The lane's item carries its settings in its payload,
-//! so a landed save changes the lane in the mirror, and a save queued before
-//! it is held as one whose target changed. From 1.17.0 (#2935) a queued
-//! *Save* carries each changed field's value as read too, and one made
+//! so a landed save changes the lane in the mirror. From 1.17.0 (#2935) a
+//! queued *Save* carries each changed field's value as read too, and one made
 //! against a value the lane no longer holds, neither the one read nor the
-//! one to store, is refused as moved, naming the setting as it is now.
+//! one to store, is refused as moved, naming the setting as it is now. From
+//! 1.21.0 (#2966) knobas leaves the hold on such a *Save* to that refusal
+//! (`compares_read`). One without its values as read, or sent by an older
+//! build, is held where the lane changed in the mirror since it was queued.
 //! *Save* refuses a speed limit that is no number (an empty one is none), a
 //! mode it has no option for, a blank name and a field the form doesn't
 //! draw, with the fixture's reason.
