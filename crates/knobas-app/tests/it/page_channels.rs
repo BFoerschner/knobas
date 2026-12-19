@@ -38,13 +38,33 @@ pub(crate) async fn synced(state: &SourcesState) {
     synced_source(state, "yard").await;
 }
 
-/// Sync source `id` once and wait for the run to end.
+/// Sync source `id` once: a run that began after this call, waited to its end,
+/// which must be a good one.
+///
+/// **Not the run `trigger` names, whichever it is.** A run's row is closed a few
+/// statements before the scheduler lets the source go, and a trigger in between is
+/// answered with that run. It has an end already and read the source before this
+/// call, so waiting for it synced nothing: on a slow machine the mirror then held
+/// the state from before.
 pub(crate) async fn synced_source(state: &SourcesState, id: &str) {
-    let run = state
-        .scheduler
-        .trigger(id, knobas_sync::SyncTrigger::Manual, None)
-        .await
-        .expect("a run");
+    let before: i64 =
+        sqlx::query_scalar("select coalesce(max(id), 0) from knobas.sync_run where source_id = $1")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    let run = std::sync::atomic::AtomicI64::new(before);
+    crate::refresh::until("a run of its own starts", || async {
+        let named = state
+            .scheduler
+            .trigger(id, knobas_sync::SyncTrigger::Manual, None)
+            .await
+            .expect("a run");
+        run.store(named, std::sync::atomic::Ordering::Relaxed);
+        named > before
+    })
+    .await;
+    let run = run.into_inner();
     crate::refresh::until("the sync ends", || async {
         sqlx::query_scalar::<_, bool>(
             "select finished_at is not null from knobas.sync_run where id = $1",
@@ -55,6 +75,13 @@ pub(crate) async fn synced_source(state: &SourcesState, id: &str) {
         .unwrap()
     })
     .await;
+    let ended: (Option<String>, Option<String>) =
+        sqlx::query_as("select outcome, error from knobas.sync_run where id = $1")
+            .bind(run)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(ended, (Some("ok".to_owned()), None), "the sync of {id}");
 }
 
 /// The row of channel `reference` on the yard's *Channels* tab.
