@@ -1479,6 +1479,7 @@
             {sourceOf}
             within={seedLabel}
             filtered={narrowed(session.answered, session.response.interpreted.text)}
+            titles={session.answeredTitles}
             selected={session.selected}
             files={filesOwed}
             {optionId}

@@ -798,7 +798,10 @@ impl Searcher {
         // for the run logs (#2495).
         let ask = async |text: Option<&str>, prefix_last: bool| {
             if known_under.admits_nothing {
-                return Ok::<Vec<RawHit>, SearchError>(Vec::new());
+                return Ok::<(Vec<RawHit>, AnswerOrder), SearchError>((
+                    Vec::new(),
+                    AnswerOrder::Whole,
+                ));
             }
             // A word's first characters are read off the stored ones only
             // once every item has its own (`Stored::names`): until bring-up's
@@ -812,7 +815,7 @@ impl Searcher {
                 )
                 .await?;
             Ok(match named {
-                Named::Rows(rows) => rows,
+                Named::Rows(rows) => (rows, AnswerOrder::Names),
                 words => {
                     // The mirror's match stage off its search copies alone,
                     // once every copy holds what the stage reads (migration
@@ -821,7 +824,7 @@ impl Searcher {
                         corpus::searched(self.corpora(), filters.titles, !filters.no_logs),
                         stored.mirror,
                     );
-                    let rows = self
+                    let (rows, order) = self
                         .rows_by_words(
                             &corpora,
                             text,
@@ -833,10 +836,18 @@ impl Searcher {
                         .await?;
                     match words {
                         // Few names: the text's rows in the room they leave.
-                        Named::Few(names) => group::filled(names, rows, PER_GROUP, query.limit),
+                        // They lead the answer, so it is the names' unless
+                        // better matches can be missing from the text's.
+                        Named::Few(names) => (
+                            group::filled(names, rows, PER_GROUP, query.limit),
+                            match order {
+                                AnswerOrder::Newest => order,
+                                _ => AnswerOrder::Names,
+                            },
+                        ),
                         // No name holds the characters, or they are no
                         // word's first: the words' answer whole.
-                        _ => rows,
+                        _ => (rows, order),
                     }
                 }
             })
@@ -884,7 +895,7 @@ impl Searcher {
                 Some(parts) if !known_under.admits_nothing => {
                     ask(Some(parts), false).await.map(Some)
                 }
-                _ => Ok::<Option<Vec<RawHit>>, SearchError>(None),
+                _ => Ok::<Option<(Vec<RawHit>, AnswerOrder)>, SearchError>(None),
             }
         };
         // The corrected text is known before the first answer: asked beside it,
@@ -897,13 +908,13 @@ impl Searcher {
                         .await
                         .map(Some)
                 }
-                _ => Ok::<Option<Vec<RawHit>>, SearchError>(None),
+                _ => Ok::<Option<(Vec<RawHit>, AnswerOrder)>, SearchError>(None),
             }
         };
         let keyed_answer = async {
             match keyed.as_deref() {
                 Some(keyed) => ask(Some(keyed), parsed.prefix_last_term).await.map(Some),
-                None => Ok::<Option<Vec<RawHit>>, SearchError>(None),
+                None => Ok::<Option<(Vec<RawHit>, AnswerOrder)>, SearchError>(None),
             }
         };
         // Each branch on the heap (the ux21 Windows pass, 2026-11-19): four
@@ -918,11 +929,13 @@ impl Searcher {
             Box::pin(corrected),
             Box::pin(keyed_answer)
         );
-        let mut rows = rows?;
+        let (mut rows, mut order) = rows?;
         let corrected_rows = corrected_rows?;
         // The key's answer, where it holds a row: the text found something,
         // so no word of it is corrected.
-        let keyed_rows = keyed_rows?.filter(|keyed| keyed.iter().any(RawHit::is_hit));
+        let keyed_rows = keyed_rows?
+            .map(|(keyed, _)| keyed)
+            .filter(|keyed| keyed.iter().any(RawHit::is_hit));
         let mut needles = query::needles(&parsed.query.text);
         let mut needles_of = |asked: &str| {
             for needle in query::needles(asked) {
@@ -935,7 +948,7 @@ impl Searcher {
             && keyed_rows.is_none()
             && let (Some(corrected), Some(answer)) = (reading.corrected.as_deref(), corrected_rows)
         {
-            rows = answer;
+            (rows, order) = answer;
             needles_of(corrected);
         }
         // The picker's names join the text's own answer (D6), and the rows of
@@ -962,7 +975,7 @@ impl Searcher {
             rows = group::with_names(rows, picked, &named, PER_GROUP, query.limit);
             filed = Some((last, found));
         }
-        if let Some(parted) = parted?.filter(|parted| !parted.is_empty()) {
+        if let Some((parted, _)) = parted?.filter(|(parted, _)| !parted.is_empty()) {
             if let Some(asked) = reading.parts.as_deref() {
                 needles_of(asked);
             }
@@ -1006,10 +1019,15 @@ impl Searcher {
 
         Ok(SearchResponse {
             interpreted,
+            // Nothing found was looked for whole.
+            order: if groups.is_empty() {
+                AnswerOrder::Whole
+            } else {
+                order
+            },
             total: groups.iter().map(|g| g.total).sum(),
             groups,
             coverage,
-            order: AnswerOrder::Whole,
             took_ms: took_ms(started),
         })
     }
@@ -1225,7 +1243,8 @@ impl Searcher {
     ///   holds it ([`sql::broad_sql`]). Ranking 18,553 matches to keep ten a
     ///   kind was 54 ms of `payout` on Björn's scale; this is 10.
     ///
-    /// Both run under one plan a connection ([`sql::fetch_kept`]).
+    /// Both run under one plan a connection ([`sql::fetch_kept`]), and which of
+    /// the two it was is answered beside the rows ([`AnswerOrder`], #3119).
     ///
     /// `bounded` says the stored reads those statements take are whole
     /// (`corpus::Stored::whole`) and a word's first characters are answered
@@ -1241,14 +1260,14 @@ impl Searcher {
         filters: &EffectiveFilters,
         limit: u32,
         bounded: bool,
-    ) -> Result<Vec<RawHit>, sqlx::Error> {
+    ) -> Result<(Vec<RawHit>, AnswerOrder), sqlx::Error> {
         let whole = || sql::search_sql(corpora, text, prefix_last, filters, PER_GROUP, limit);
         let Some(typed) = text.filter(|_| bounded) else {
-            return self.rows_of(whole(), text).await;
+            return Ok((self.rows_of(whole(), text).await?, AnswerOrder::Whole));
         };
         let (ranked_whole, walk) = self.bounds;
         let Some(probe) = sql::probe_sql(typed, prefix_last, filters, ranked_whole) else {
-            return self.rows_of(whole(), text).await;
+            return Ok((self.rows_of(whole(), text).await?, AnswerOrder::Whole));
         };
         // The count and the answer in one transaction, on one connection.
         let mut kept = sql::Kept::begin(&self.pool).await?;
@@ -1259,15 +1278,18 @@ impl Searcher {
             .copied()
             .unwrap_or_default();
         let cap = i64::from(ranked_whole);
-        let built = if matched <= cap {
-            sql::kept_search_sql(corpora, typed, prefix_last, filters, PER_GROUP, limit)
+        let (built, order) = if matched <= cap {
+            (
+                sql::kept_search_sql(corpora, typed, prefix_last, filters, PER_GROUP, limit),
+                AnswerOrder::Whole,
+            )
         } else {
             let names = if named <= cap {
                 sql::Names::Ranked
             } else {
                 sql::Names::Newest
             };
-            sql::broad_sql(
+            let built = sql::broad_sql(
                 corpora,
                 typed,
                 prefix_last,
@@ -1277,15 +1299,16 @@ impl Searcher {
                 names,
                 walk,
                 ranked_whole,
-            )
+            );
+            (built, AnswerOrder::Newest)
         };
         let Some(built) = built else {
             kept.end().await?;
-            return self.rows_of(whole(), text).await;
+            return Ok((self.rows_of(whole(), text).await?, AnswerOrder::Whole));
         };
         let rows = kept.fetch(built).await?;
         kept.end().await?;
-        Ok(rows)
+        Ok((rows, order))
     }
 
     /// The rows of a statement [`sql::search_sql`] built: through the indexes

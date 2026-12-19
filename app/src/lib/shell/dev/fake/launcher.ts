@@ -625,7 +625,8 @@ function wordSearch(raw: string, titles: boolean): SearchResponse | null {
     total: groups.reduce((sum, group) => sum + group.total, 0),
     took_ms: 3,
     coverage: [],
-    order: "whole",
+    // The engine cuts past 2,000 matches, the fixture past eight of a kind.
+    order: groups.some((group) => group.total > group.hits.length) ? "newest" : "whole",
   };
 }
 
