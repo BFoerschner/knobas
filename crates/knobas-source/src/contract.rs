@@ -4883,6 +4883,11 @@ mod tests {
                     | Behavior::DrawsAFormWithProposal
                     | Behavior::DrawsAFormWithProposedWithoutProposal
                     | Behavior::DrawsAFormWithProposalDismissingUnknownKey
+                    | Behavior::ComparesReadOfAnActionItDoesNotDeclare
+                    | Behavior::ComparesReadOfOneActionTwice
+                    | Behavior::ComparesASave
+                    | Behavior::ComparesOneFieldOfASave
+                    | Behavior::ComparesNoFieldOfASave
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction
                     | Behavior::PerformsAnUndeclaredSourceAction
