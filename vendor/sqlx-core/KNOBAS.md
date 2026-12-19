@@ -25,7 +25,7 @@ Nothing else differs from the registry copy (`Cargo.toml.orig`, `Cargo.lock`,
 
 Cargo refuses to resolve a newer `sqlx` while this copy is 0.9.1, so an
 upgrade fails loudly. Copy the new `sqlx-core` from the registry here, apply
-the same change, and run the Windows socket test (a scratch start on Windows
-whose log says `link=socket`). A tokio or mio upgrade can break the reactor
+the same change, and see the Windows socket test pass: `windows.yml` runs it on
+every pull request that changes this folder (#3122). A tokio or mio upgrade can break the reactor
 half: knobas then falls back to TCP at connect time, and the Windows check is
 owed at each tokio bump too.

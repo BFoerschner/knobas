@@ -22,6 +22,10 @@
 # changed file. The job compares every read with the runner's own git, and
 # moves the working tree's stamp by Windows's file metadata.
 #
+# And since 2026-12-19, the database reached over its Unix-domain socket
+# (ADR-0053): the patch in `vendor/sqlx-core` is Windows code, which no other
+# runner compiles, and it is made again on every sqlx upgrade (#3122).
+#
 # Narrow on purpose, unlike `check.yml`: one crate's tests filtered to these,
 # on a pull request that changes what they cover or this file, or by hand.
 name: windows
@@ -35,7 +39,9 @@ on:
       - crates/knobas-db/src/migrate.rs
       - crates/knobas-db/migrations/**
       - crates/knobas-db/migrations.sha384
+      - crates/knobas-db/tests/embedded/link.rs
       - crates/knobas-git/**
+      - vendor/sqlx-core/**
       - .gitattributes
       - .github/workflows/windows.yml
   workflow_dispatch:
@@ -138,6 +144,11 @@ jobs:
         run: |
           cargo test -p knobas-db --test schema -- line_endings --nocapture
           cargo test -p knobas-db --test embedded -- a_started_server_listens_on_the_ipv4_loopback_alone --nocapture
+
+      # `vendor/sqlx-core`'s one patch: with TCP refused, the start, the pool
+      # and a backup all go over the socket (`link=socket`).
+      - name: the database is reached over its socket where TCP is refused
+        run: cargo test -p knobas-db --test embedded -- a_start_whose_tcp_is_refused_ends_on_the_socket --nocapture
 
       # A release installer's first start (`knobas_db::install`): this
       # machine's PostgreSQL packed as upstream's archive is, unpacked into an
