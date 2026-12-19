@@ -47,6 +47,7 @@ function ticketsByKey(raw: string): SearchResponse | null {
     total: hits.length,
     took_ms: 2,
     coverage: [],
+    order: "whole",
   };
 }
 
@@ -70,6 +71,7 @@ function actionPalette(raw: string): SearchResponse | null {
     total: 0,
     took_ms: 0,
     coverage: [],
+    order: "whole",
   };
 }
 
@@ -157,6 +159,7 @@ function estateSearch(args: Record<string, unknown>): SearchResponse {
     total: hits.length,
     took_ms: 2,
     coverage: [],
+    order: "whole",
   };
 }
 
@@ -178,6 +181,7 @@ function helpCard(raw: string): SearchResponse | null {
     total: 0,
     took_ms: 0,
     coverage: [],
+    order: "whole",
   };
 }
 
@@ -621,6 +625,7 @@ function wordSearch(raw: string, titles: boolean): SearchResponse | null {
     total: groups.reduce((sum, group) => sum + group.total, 0),
     took_ms: 3,
     coverage: [],
+    order: "whole",
   };
 }
 
@@ -645,6 +650,7 @@ function leftOutAnswer(raw: string): SearchResponse | null {
     total: 0,
     took_ms: 2,
     coverage: [],
+    order: "whole",
   };
 }
 

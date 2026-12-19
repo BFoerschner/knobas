@@ -9,6 +9,23 @@ import type { CredentialHealth } from "./sources";
 export type ActionKey = { kind: string, chord: string, action_id: string, };
 
 /**
+ * How the rows of an answer were chosen among those that match.
+ *
+ * - `whole`: every match was read and ordered. A browse, and an answer that
+ *   holds nothing, too.
+ * - `names`: one to three typed letters, answered by the names a word of which
+ *   begins with them: the names that begin with them first, then the newest.
+ * - `newest`: more rows match than are ranked whole (2,000), so what the words
+ *   name comes first, then each kind's newest. Better matches can be missing.
+ *
+ * Read off the way the search took, so a filter that comes to be answered
+ * another way says so with no change here. It is the answer to the words as
+ * typed, or as corrected where nobody wrote them: the rows of a word's longer
+ * forms, of a typed key, of the picker and of the files join it and don't say.
+ */
+export type AnswerOrder = "whole" | "names" | "newest";
+
+/**
  * [`CARD_FIELDS`]: what a card can show (R-3.16).
  */
 export type CardField = "type" | "signals" | "comments" | "assignee" | "epic" | "labels";
@@ -824,7 +841,15 @@ total: number, took_ms: number,
  * response worth refusing. The generated TypeScript declares it required,
  * and the backend always sends it.
  */
-coverage: Array<FilterCoverage>, };
+coverage: Array<FilterCoverage>, 
+/**
+ * How the rows were chosen, for a reader who can't tell from the page
+ * (#3119): every match weighed, or the newest of more than that.
+ *
+ * `#[serde(default)]` for `coverage`'s reason: added to a frozen struct
+ * (§10.8), and a peer that sends none weighed every match.
+ */
+order: AnswerOrder, };
 
 /**
  * What Settings › Search draws: the boxes, and beside each how much of the

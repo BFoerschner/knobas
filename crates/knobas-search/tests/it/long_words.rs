@@ -25,7 +25,7 @@
 
 use std::collections::BTreeMap;
 
-use knobas_search::{SearchQuery, SearchResponse, Searcher};
+use knobas_search::{AnswerOrder, SearchQuery, SearchResponse, Searcher};
 
 use super::item_search::{seed_scale_words, source};
 use super::one_letter::{Answer, at, item, pool, query, read, said};
@@ -198,6 +198,71 @@ async fn a_word_many_rows_hold_is_answered_by_its_names_then_the_newest_text() {
         let past = bounded(&pool, &s, raw, false, (6, 500), 200).await;
         assert_eq!(read(&past), read(&answer), "{raw:?}");
     }
+}
+
+/// **An answer says how its rows were chosen** (#3119), since the page can't: at
+/// the bound every match is ranked, one row past it the newest lead, under
+/// *Everything* and under *Titles*, and where names alone fill the answer. Letters
+/// say that names answered them, unless their text was past the bound. What is
+/// ranked whole whatever it holds says so, and so does an answer of nothing.
+#[tokio::test]
+async fn an_answer_says_how_its_rows_were_chosen() {
+    let pool = pool().await;
+    let s = source("order");
+    // Three rows name `payout`, four more say it in their text. One name and one
+    // more text begin with `qu`, and no name but a text with `zy`.
+    for (key, title, body, minutes) in [
+        ("OPS-1", "Payout scheduler", "", 1),
+        ("OPS-2", "Payout rounding", "", 2),
+        ("OPS-3", "The payout runbook", "", 3),
+        ("OPS-4", "Ledger drift", "a payout", 4),
+        ("OPS-5", "Quiet hours", "a payout", 5),
+        ("OPS-6", "Cache key", "a payout, quietly", 6),
+        ("OPS-7", "Backlog", "a payout and a zygote", 7),
+    ] {
+        item(&pool, &s, "ticket", key, title, body, at(minutes)).await;
+    }
+    use AnswerOrder::{Names, Newest, Whole};
+    for (raw, titles, bound, order) in [
+        ("payout", false, 7, Whole),
+        ("payout", false, 6, Newest),
+        // The names are past the bound too.
+        ("payout", false, 2, Newest),
+        ("payout", true, 3, Whole),
+        ("payout", true, 2, Newest),
+        // Letters a name begins with, the text of two letters within the bound and past it.
+        ("q", false, 1, Names),
+        ("qu", true, 1, Names),
+        ("qu", false, 2, Names),
+        ("qu", false, 1, Newest),
+        // Letters no name begins with are the text's.
+        ("zy", false, 1, Whole),
+        ("payout zy", false, 1, Whole),
+        // Ranked whole however many rows match.
+        ("name:*a* payout", false, 1, Whole),
+        ("-status:done payout", false, 1, Whole),
+        ("#t", false, 1, Whole),
+        // Nothing found, by words and by letters.
+        ("nobodywrotethis", false, 1, Whole),
+        ("xq", true, 1, Whole),
+    ] {
+        let answer = bounded(&pool, &s, raw, titles, (bound, 500), 40).await;
+        assert_eq!(
+            answer.order, order,
+            "{raw:?}, titles: {titles}, at {bound}, {} rows",
+            answer.total
+        );
+    }
+
+    // On the wire by its name, and an answer without one ranked every match.
+    let answer = bounded(&pool, &s, "payout", false, (6, 500), 40).await;
+    let mut sent = serde_json::to_value(&answer).unwrap();
+    assert_eq!(
+        sent.as_object_mut().unwrap().remove("order"),
+        Some("newest".into())
+    );
+    let older: SearchResponse = serde_json::from_value(sent).unwrap();
+    assert_eq!(older.order, Whole);
 }
 
 /// **Names that fill a kind are that kind's answer.** Ten tickets the word

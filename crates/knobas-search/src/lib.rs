@@ -76,10 +76,10 @@ pub use query::{
 pub use saved::{Refusal, SavedList, SmartListSummary};
 pub use suggest::{FIELD_SUGGESTIONS, PARENT_SUGGESTIONS};
 pub use types::{
-    EntityRow, EverythingMatches, Excerpt, FieldSuggestion, FileAt, FilesFound, FilesInRepo,
-    FilterAnswer, FilterCoverage, FilterDimension, FilterSuggestions, KindSuggestion, PageSearch,
-    ParentSuggestion, ParsedQuery, Prefix, ResultGroup, SearchFilters, SearchHit, SearchQuery,
-    SearchResponse, Segment, SourceAnswer, SourceSuggestion,
+    AnswerOrder, EntityRow, EverythingMatches, Excerpt, FieldSuggestion, FileAt, FilesFound,
+    FilesInRepo, FilterAnswer, FilterCoverage, FilterDimension, FilterSuggestions, KindSuggestion,
+    PageSearch, ParentSuggestion, ParsedQuery, Prefix, ResultGroup, SearchFilters, SearchHit,
+    SearchQuery, SearchResponse, Segment, SourceAnswer, SourceSuggestion,
 };
 pub use vocab::{KindCatalog, SourceVocab, Vocabulary, identity};
 
@@ -1009,6 +1009,7 @@ impl Searcher {
             total: groups.iter().map(|g| g.total).sum(),
             groups,
             coverage,
+            order: AnswerOrder::Whole,
             took_ms: took_ms(started),
         })
     }
@@ -2154,6 +2155,7 @@ fn empty(interpreted: ParsedQuery, started: Instant) -> SearchResponse {
         groups: Vec::new(),
         total: 0,
         coverage: Vec::new(),
+        order: AnswerOrder::Whole,
         took_ms: took_ms(started),
     }
 }

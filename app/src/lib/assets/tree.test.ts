@@ -11,6 +11,7 @@ function answer(groups: { kind: string; hits: { id: string; title: string; path?
     total: groups.reduce((count, group) => count + group.hits.length, 0),
     took_ms: 1,
     coverage: [],
+    order: "whole",
     groups: groups.map((group) => ({
       kind: group.kind,
       label: group.kind,

@@ -28,6 +28,7 @@ import type {
 } from "./generated/search";
 
 export type {
+  AnswerOrder,
   EverythingMatches,
   KeptOut,
   FileAt,

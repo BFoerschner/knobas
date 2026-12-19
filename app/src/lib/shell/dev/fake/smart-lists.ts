@@ -91,6 +91,7 @@ export function fakeListSearch(raw: string): SearchResponse | null {
     total: hits.length,
     took_ms: 1,
     coverage: [],
+    order: "whole",
   };
 }
 
