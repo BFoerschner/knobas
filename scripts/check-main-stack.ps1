@@ -39,6 +39,7 @@ try {
 }
 
 if ($reserve -ne $want) {
-    throw "$Exe reserves $reserve bytes of stack for its main thread, not $want. crates/knobas-app/build.rs links it with /STACK."
+    Write-Host "::error::$Exe reserves $reserve bytes of stack for its main thread, not $want. crates/knobas-app/build.rs links it with /STACK."
+    exit 1
 }
 Write-Host "check-main-stack: $Exe reserves $reserve bytes of stack for its main thread"
