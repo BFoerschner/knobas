@@ -293,11 +293,17 @@ async fn withdrawn_named_items_are_looked_at_up_to_a_bound() {
     assert_eq!(left, ["past"], "a look that stopped short is no proof");
 }
 
-/// Blocks of `item_named_idx` touched by running `sql`. A plan over the table is
-/// made first: a connection's first one reads each index's first page, whatever
-/// the statement does. For an insert that is a plan in its triggers, since the
-/// table inserted into is not planned over.
-async fn index_blocks(pool: &PgPool, sql: &'static str) -> i64 {
+/// Blocks of `item_named_idx` touched by running `sql`, which is rolled back. A
+/// plan over the table is made first: a connection's first one reads each index's
+/// first page, whatever the statement does. For an insert that is a plan in its
+/// triggers, since the table inserted into is not planned over.
+///
+/// **Over `most`, it runs again, three times in all, and the least counts.** A
+/// connection that falls too far behind what other tests create and drop on the
+/// same server forgets its whole cache, and then reads that first page once more:
+/// one or two blocks, in the gate on a slow machine. What the statement itself
+/// touches it touches every time.
+async fn index_blocks(pool: &PgPool, sql: &'static str, most: i64) -> i64 {
     let read = "select (idx_blks_hit + idx_blks_read)::bigint from pg_statio_all_indexes
                  where schemaname = 'sync' and indexrelname = 'item_named_idx'";
     let one = one_connection(pool, "auto").await;
@@ -313,9 +319,18 @@ async fn index_blocks(pool: &PgPool, sql: &'static str) -> i64 {
         .execute(&one)
         .await
         .unwrap();
-    let before = count().await;
-    sqlx::query(sql).execute(&one).await.unwrap();
-    count().await - before
+    let mut least = i64::MAX;
+    for _ in 0..3 {
+        let before = count().await;
+        let mut written = one.begin().await.unwrap();
+        sqlx::query(sql).execute(&mut *written).await.unwrap();
+        written.rollback().await.unwrap();
+        least = least.min(count().await - before);
+        if least <= most {
+            break;
+        }
+    }
+    least
 }
 
 /// What the index costs a sync: nothing for an item that names nobody and for
@@ -379,7 +394,7 @@ async fn an_item_that_names_nobody_costs_the_index_of_the_named_nothing() {
                 and entity_id in (select 'named:' || g from generate_series(1001, 2000) g)",
         ),
     ] {
-        let blocks = index_blocks(&pool, sql).await;
+        let blocks = index_blocks(&pool, sql, most).await;
         let line = format!("{what}: {blocks} blocks of {most}");
         println!("{line}");
         if blocks > most {
