@@ -1460,7 +1460,11 @@ async fn the_seeded_trees_are_walked_and_a_seeded_file_is_drawn() {
             "directories first: {entries:#?}"
         );
         let last = depth + 1 == steps.len();
-        let kind = if last { EntryKind::File } else { EntryKind::Dir };
+        let kind = if last {
+            EntryKind::File
+        } else {
+            EntryKind::Dir
+        };
         let next = entries
             .iter()
             .find(|e| e.kind == kind && e.name == steps[depth])
