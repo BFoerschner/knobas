@@ -10,7 +10,8 @@
 #    MacBook on a low battery, 2026-10-23: 6 of 12 at 4 %): the budget is the
 #    recommended count, so a load the full machine would carry is over.
 # 4. On battery below 20 %: exit 1 whatever the load.
-# 5. The real machine: one line in the same shape, exit 0 or 1.
+# 5. A mask of -1, as a virtual Mac reads it: every core is recommended.
+# 6. The real machine: one line in the same shape, exit 0 or 1.
 set -uo pipefail # no -e: a failed check is counted, and the run goes on
 here=$(cd "$(dirname "$0")" && pwd)
 fails=0
@@ -59,11 +60,18 @@ contains "battery is named as the reason" "$(body "$r")" "on battery at 19%"
 r=$(run 2 2 4095 12 battery 20)
 check "battery at 20% is settled" "$(last "$r")" 0
 
+# 5. A virtual Mac's mask: all cores, and a load above them is still over.
+r=$(run 2 2 -1 3 AC 100)
+check "a mask of -1 is settled" "$(last "$r")" 0
+contains "a mask of -1 is every core" "$(body "$r")" "cores 3/3"
+r=$(run 2 4 -1 3 AC 100)
+check "a load over every core of a virtual Mac backs off" "$(last "$r")" 1
+
 # A malformed sample is an error (2), never a silent "settled".
 r=$(run 2 2)
 check "malformed sample exits 2" "$(last "$r")" 2
 
-# 5. The real machine.
+# 6. The real machine.
 out=$("$here/machine-load.sh" 2>&1); code=$?
 case $code in 0|1) echo "ok: real machine exits 0 or 1" ;; *) echo "FAIL: real machine exited $code: $out" >&2; fails=$((fails + 1)) ;; esac
 contains "real machine line has the shape" "$out" "machine: load1 "

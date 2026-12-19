@@ -96,7 +96,8 @@ published=$(head_at)
 [ "$(git -C "$origin" show main:docs/screenshots/job.webp)" = new ] || fail "the picture is not on the branch"
 git -C "$origin" show main:README.md | grep -q 'shots-version -->v1.1.0<!--' || fail "the stamp does not name the release"
 [ "$(git -C "$origin" log -1 --format=%s main)" = "Refresh the README's screenshots for v1.1.0" ] || fail "the commit's subject: $(git -C "$origin" log -1 --format=%s main)"
-[ "$(git -C "$origin" diff --name-only "$stood" main | sort | tr '\n' ' ')" = "README.md docs/screenshots/job.webp " ] || fail "the commit holds more than the pictures and the stamp"
+# In byte order: since macOS 26 an English or German locale sorts `docs` before `README.md`.
+[ "$(git -C "$origin" diff --name-only "$stood" main | LC_ALL=C sort | tr '\n' ' ')" = "README.md docs/screenshots/job.webp " ] || fail "the commit holds more than the pictures and the stamp"
 [ "$(g rev-parse HEAD)" = "$stood" ] || fail "the checkout moved off what it stood on"
 [ "$(g worktree list | wc -l)" -eq 1 ] || fail "the worktree was left: $(g worktree list)"
 

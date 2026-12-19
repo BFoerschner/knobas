@@ -47,6 +47,8 @@ else
     pct=$(printf '%s\n' "$batt" | sed -n 's/.*[[:space:]]\([0-9][0-9]*\)%;.*/\1/p' | head -1)
     pct=${pct:-100}
 fi
+# A virtual Mac reads -1, every bit set (GitHub's macOS runner, 2026-12-19): no core is held back.
+if [ "${mask:-}" = -1 ] && [[ ${ncpu:-} =~ ^[0-9]+$ ]]; then mask=$(( (1 << ncpu) - 1 )); fi
 num='^[0-9]+([.][0-9]+)?$'
 for v in "${load1:-}" "${load5:-}"; do
     [[ $v =~ $num ]] || { echo "machine-load: cannot read the load average (got '$v')" >&2; exit 2; }
