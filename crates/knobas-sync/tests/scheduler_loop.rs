@@ -1067,6 +1067,124 @@ async fn a_sync_after_a_write_with_nothing_in_flight_starts_one_run_and_no_more(
     retire(&pool, &ids).await;
 }
 
+// -- #3127: a run that is over takes nobody in --------------------------------
+
+/// Holds the first run that ends inside its own ending: after its row is
+/// closed, and before its source is let go. `sync:state` is told in between, so
+/// a listener that does not return keeps the gap open for as long as a test
+/// needs it, where it is 3 to 64 ms by itself.
+struct HoldsTheEnding {
+    inside: tokio::sync::Semaphore,
+    let_go: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl HoldsTheEnding {
+    /// The listener, and what lets the run it holds go: anything sent, or the
+    /// sender dropped with a test that failed.
+    fn new() -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
+        let (go, let_go) = std::sync::mpsc::channel();
+        let held = Self {
+            inside: tokio::sync::Semaphore::new(0),
+            let_go: std::sync::Mutex::new(Some(let_go)),
+        };
+        (Arc::new(held), go)
+    }
+
+    /// Wait until a run is held in its ending.
+    async fn a_run_is_held(&self) {
+        tokio::time::timeout(HANG_GUARD, self.inside.acquire())
+            .await
+            .expect("a run ends")
+            .expect("never closed")
+            .forget();
+    }
+}
+
+impl SyncEvents for HoldsTheEnding {
+    fn sync_state(&self, s: SourceSyncStatus) {
+        if s.running {
+            return;
+        }
+        let held = self.let_go.lock().unwrap().take();
+        if let Some(let_go) = held {
+            self.inside.add_permits(1);
+            let _ = let_go.recv_timeout(HANG_GUARD);
+        }
+    }
+    fn source_health(&self, _h: knobas_sync::config::CredentialHealth) {}
+    fn activity_new(&self, _r: knobas_core::activity::ActivityRow) {}
+}
+
+/// How long a trigger in the gap is given to answer before the run is let go.
+/// One that joins the ended run answers in milliseconds. One that waits for a
+/// run of its own can't answer before that, so this only bounds the test: too
+/// short a span on a slow machine makes it pass over the old defect, and never
+/// fail on correct code.
+const ANSWERS_AT_ONCE: Duration = Duration::from_secs(2);
+
+/// **A sync asked for while a run is being closed gets a run of its own**
+/// (#3127). The run before has read the source already, so being handed its id
+/// means that nothing is read: *Sync now* did nothing, and the removals a
+/// reader accepted were not carried out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sync_asked_for_while_a_run_is_closed_gets_a_run_of_its_own() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    let id = ids[0].clone();
+    let (mut deps, _) = deps(sched_pool, Duration::ZERO).await;
+    let (ending, let_go) = HoldsTheEnding::new();
+    deps.events = Arc::clone(&ending) as Arc<dyn SyncEvents>;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+
+    let over = scheduler
+        .trigger(&id, SyncTrigger::Manual, None)
+        .await
+        .unwrap();
+    ending.a_run_is_held().await;
+    let row = run_log::get(&pool, over).await.unwrap().expect("the run");
+    assert!(
+        row.finished_at.is_some(),
+        "held after its row is closed: {row:?}"
+    );
+
+    let heard = Heard::new();
+    let mut asked = tokio::spawn({
+        let (scheduler, id, sink) = (scheduler.clone(), id.clone(), heard.sink());
+        async move {
+            scheduler
+                .trigger(&id, SyncTrigger::Manual, Some(sink))
+                .await
+        }
+    });
+    let at_once = tokio::time::timeout(ANSWERS_AT_ONCE, &mut asked).await;
+    let_go.send(()).expect("the run is still held");
+    let answered = match at_once {
+        Ok(answered) => answered,
+        Err(_) => tokio::time::timeout(HANG_GUARD, asked)
+            .await
+            .expect("the trigger answers once the source is let go"),
+    };
+    let own = answered.unwrap().unwrap();
+    assert_ne!(
+        own, over,
+        "it was handed the run that had read the source before it asked"
+    );
+    // The id comes with that run's ending (ADR-0005), and the run began after
+    // the one before it was over.
+    let told = await_ending(&heard).await;
+    assert_eq!(told.run_id, own, "{told:?}");
+    let own_row = run_log::get(&pool, own).await.unwrap().expect("the run");
+    assert!(
+        own_row.started_at >= row.finished_at.unwrap(),
+        "{row:?} then {own_row:?}"
+    );
+    scheduler.shutdown().await;
+    let runs = run_log::list(&pool, Some(&id), 10).await.unwrap();
+    assert_eq!(runs.len(), 2, "one run each, and no more: {runs:?}");
+    retire(&pool, &ids).await;
+}
+
 /// **A run whose adapter panics is recorded, and its source stops running**
 /// (#1638, SYNC-4).
 ///
