@@ -510,6 +510,7 @@ function matchesFor(query: SearchQuery, estate: AssetRow[]): SearchResponse {
     total: hits.length,
     took_ms: 1,
     coverage: [],
+    order: "whole",
   };
 }
 

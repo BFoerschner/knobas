@@ -126,6 +126,8 @@
 .tf-ln-go .tf-ln-nm { overflow-wrap: anywhere; }
 /* How far the files pass is (#3004), under the last row: its room is the bar's, held once it has stood there. */
 .tf-ln-pass { padding: 12px 18px 14px; min-height: 54px; }
+/* What an answer of the newest items says under its last row (#3119), as quiet as the help's note. */
+.tf-ln-order { padding: 8px 18px 10px; font-size: calc(var(--t-xs) * var(--fs)); line-height: 1.5; color: var(--ink-2); }
 .tf-ln-none { padding: 14px 18px; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); line-height: 1.5; }
 .tf-ln-none.tf-ln-err { color: var(--err); }
 /* The paste that missed: a sentence, the link as typed, and the one thing left to do with it. */

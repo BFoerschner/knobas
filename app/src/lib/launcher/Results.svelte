@@ -43,6 +43,7 @@
     sourceOf = () => null,
     within = null,
     filtered = false,
+    titles = false,
     files = null,
     now,
     onopen,
@@ -64,6 +65,8 @@
     within?: string | null;
     /** Whether filters narrowed the search, so an empty answer is no claim about everything. */
     filtered?: boolean;
+    /** Whether the answer was asked of *Titles*, so it is names that were too many. */
+    titles?: boolean;
     /** How far the files pass is, while files this answer looked through are still to read (#3004): they can't be in the list. */
     files?: FilesGoing | null;
     onopen: (row: LauncherRow) => void;
@@ -279,6 +282,17 @@
       </button>
     {/if}
   {/each}
+{/if}
+
+<!--
+  An answer of the newest and not of the best matches says so (#3119), since the rows can't. Under every row and with the
+  last of them, so it moves none. No count (#2421) and no typed word, which a corrected one would make false.
+-->
+{#if wholeNow && response.order === "newest"}
+  <p class="tf-ln-order">
+    {#if titles}Too many names match to rank them all. These are the newest of each kind.{:else}Too many items match to rank them all. Matching names come first, then the newest of each kind.{/if}
+    Add a word or a filter to get the best matches.
+  </p>
 {/if}
 
 <!-- Last, under every row, and only with the last of them drawn: it moves nothing as it comes. -->

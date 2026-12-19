@@ -48,6 +48,7 @@ function response(raw: string, rows: number): SearchResponse {
     total: rows,
     took_ms: 3,
     coverage: [],
+    order: "whole",
   };
 }
 

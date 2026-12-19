@@ -96,6 +96,7 @@ function response(over: Partial<SearchResponse> = {}): SearchResponse {
     total: 44,
     took_ms: 7,
     coverage: [],
+    order: "whole",
     ...over,
   };
 }

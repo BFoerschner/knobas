@@ -40,6 +40,7 @@ function response(raw: string): SearchResponse {
     total: hits.length,
     took_ms: 1,
     coverage: [],
+    order: "whole",
   };
 }
 

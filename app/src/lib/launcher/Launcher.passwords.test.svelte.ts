@@ -30,6 +30,7 @@ function response(raw: string): SearchResponse {
     total: 1,
     took_ms: 2,
     coverage: [],
+    order: "whole",
   };
 }
 

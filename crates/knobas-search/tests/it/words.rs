@@ -14,7 +14,7 @@
 //! the list take a scratch database.
 
 use knobas_search::picker::Picker;
-use knobas_search::{SearchFilters, SearchQuery, SearchResponse, Searcher};
+use knobas_search::{AnswerOrder, SearchFilters, SearchQuery, SearchResponse, Searcher};
 
 use super::item_search::source;
 use super::one_letter::{at, item, pool};
@@ -191,6 +191,18 @@ async fn a_word_nobody_wrote_finds_the_rows_that_say_the_nearest_one() {
         let r = ask(&pool, &picker, query(&s, typed, true)).await;
         assert!(!ids(&r).contains(wanted), "{typed} under Titles: {r:?}");
     }
+    // The answer is the corrected word's, and so is what it says of its rows
+    // (#3119): past a bound of no row the newest, where the typed word has none.
+    for (bound, order) in [(1, AnswerOrder::Whole), (0, AnswerOrder::Newest)] {
+        let r = Searcher::new(pool.clone())
+            .with_picker(picker.clone())
+            .bounded_at(bound, 500)
+            .search(query(&s, "shceduler", false))
+            .await
+            .unwrap();
+        assert!(ids(&r).contains(&scheduler), "at {bound}: {r:?}");
+        assert_eq!(r.order, order, "at {bound}");
+    }
     // `proxy`: the page that says it, then the page that says `ADProxy`.
     let r = ask(&pool, &picker, query(&s, "proxy", false)).await;
     let pages: Vec<String> = r
@@ -203,6 +215,32 @@ async fn a_word_nobody_wrote_finds_the_rows_that_say_the_nearest_one() {
     // A word somebody wrote is never corrected: `payout` finds what says it.
     let r = ask(&pool, &picker, query(&s, "payout", false)).await;
     assert_eq!(ids(&r), std::slice::from_ref(&scheduler));
+}
+
+/// **A page that only a word's longer forms filled says how those were chosen**
+/// (#3119): `zorblatt` is written on a page, and among the tickets only inside
+/// `ADZorblatt`. With a row of the word as typed, the answer is that word's.
+#[tokio::test]
+async fn an_answer_of_longer_words_alone_says_how_they_were_chosen() {
+    let pool = pool().await;
+    let s = source("longer");
+    item(&pool, &s, "page", "1", "Notes", "a zorblatt", at(0)).await;
+    let inside = item(&pool, &s, "ticket", "2", "Setup", "the ADZorblatt", at(0)).await;
+    let picker = picker(&pool).await;
+    for (raw, bound, order) in [
+        ("#t zorblatt", 1, AnswerOrder::Whole),
+        ("#t zorblatt", 0, AnswerOrder::Newest),
+        ("zorblatt", 1, AnswerOrder::Whole),
+    ] {
+        let r = Searcher::new(pool.clone())
+            .with_picker(picker.clone())
+            .bounded_at(bound, 500)
+            .search(query(&s, raw, false))
+            .await
+            .unwrap();
+        assert!(ids(&r).contains(&inside), "{raw} at {bound}: {r:?}");
+        assert_eq!(r.order, order, "{raw} at {bound}");
+    }
 }
 
 /// The words `dl<tag>w0000` to `dl<tag>w0999`: zero-padded, so their order as
