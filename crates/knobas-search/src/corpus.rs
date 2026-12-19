@@ -1433,6 +1433,18 @@ pub enum Written {
     Many,
 }
 
+/// The most items the named authors can have written together and still be read off
+/// the mirror ([`Written::Few`]). More are asked of the search copy.
+///
+/// Up to here the mirror's read is the cheaper one for every word but the rarest,
+/// and this is the most the count costs for each name, where no vacuum has marked
+/// the items' pages since they were written (Fable's ruling of 2026-12-19, with the numbers in
+/// `docs/decisions/2026-12-18-a-word-with-an-author.md`). **It decides a cost and
+/// no answer**, as long as it is no more than [`crate::sql::RANKED_WHOLE`]: up to
+/// that many matches are ranked whole off either.
+pub const WRITTEN_FEW: u32 = 500;
+const _: () = assert!(WRITTEN_FEW <= crate::sql::RANKED_WHOLE);
+
 /// How many items the names in `$1` wrote, each counted no further than one past
 /// `$2`: [`written`]'s read, entries of `item_author_idx` and nothing else.
 ///
@@ -1444,7 +1456,7 @@ pub enum Written {
 ///
 /// **The limit is a subquery so that the planner does not see its size.** The
 /// name is not known to it either, so it expects a fixed 0.5 % of the table in
-/// the range: 500 rows of 100,000. Beside a limit of 2,001 in the open that is a
+/// the range: 500 rows of 100,000. Beside a limit of 501 in the open that is a
 /// read with nothing to cut, and on pages a sync had just written it took every
 /// row the author has and sorted them, 16,694 buffers for `@me`. Of a limit it
 /// can't read it expects a tenth of the rows, whatever the table holds, and
@@ -1462,8 +1474,8 @@ select count(*) from unnest($1::text[]) a(name) \
 /// 12,000 buffers for a mistyped name beside a word 5,000 rows hold, where that
 /// name's own items, none, took 2,200 (#3110). **Few items are few matches**: a
 /// query can hold no more rows than its authors wrote, so within
-/// [`crate::sql::RANKED_WHOLE`] it is ranked whole by ruling 2 of 2026-11-16,
-/// which is the mirror's read and the same answer.
+/// [`WRITTEN_FEW`] it is ranked whole by ruling 2 of 2026-11-16, off the mirror as
+/// off the copy, with the same answer.
 ///
 /// # Errors
 ///

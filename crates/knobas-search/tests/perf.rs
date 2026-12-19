@@ -1032,8 +1032,11 @@ async fn a_word_with_an_author_reads_what_a_word_in_a_source_reads() {
 ///   pages, for a later one. That is the first state here, as `prepare` leaves a
 ///   hundred changed items. `index_cleanup on` makes the second.
 ///
-/// The Docs search is held to the same two. It makes no coverage read, so a name
-/// nobody has is the count and what every Docs search reads beside its words.
+/// * **The count alone** stops at its bound, stamped and vacuumed, under a plan made
+///   for the name and one made for any, and a search counts no further than that.
+///
+/// The Docs search is held to the same in both states. It makes no coverage read, so
+/// a name nobody has is the count and what every Docs search reads beside its words.
 #[tokio::test]
 #[ignore = "needs a mirror large enough for a probe a match to show"]
 async fn a_rare_author_reads_their_own_items() {
@@ -1133,10 +1136,17 @@ async fn a_rare_author_reads_their_own_items() {
     // The count itself, for authors of none, of a hundred, of one less than the
     // bound and of a third of the rows. On pages a sync has just stamped it reads
     // each counted item once, and never more items than the bound and one.
+    let few = i64::from(corpus::WRITTEN_FEW);
+    sqlx::query(
+        "update sync.item set author = 'busy.person'
+          where entity_id in (select 'bench:' || g * 100 + 1 from generate_series(1, $1) g)",
+    )
+    .bind(few - 1)
+    .execute(&pool)
+    .await
+    .unwrap();
     for statement in [
         "alter table sync.item set (autovacuum_enabled = false)",
-        "update sync.item set author = 'busy.person'
-          where entity_id in (select 'bench:' || g * 50 + 1 from generate_series(1, 1999) g)",
         "update sync.item set synced_at = now()",
         "analyze sync.item",
     ] {
@@ -1158,11 +1168,11 @@ async fn a_rare_author_reads_their_own_items() {
             for (author, wrote, items) in [
                 ("nobody", corpus::Written::Nothing, 0),
                 ("rare.person", corpus::Written::Few, 102),
-                ("busy.person", corpus::Written::Few, 1_999),
-                ("mara.lindqvist", corpus::Written::Many, 2_001),
+                ("busy.person", corpus::Written::Few, few - 1),
+                ("mara.lindqvist", corpus::Written::Many, few + 1),
             ] {
                 let names = [author.to_owned()];
-                let count = || corpus::written(&one, &names, sql::RANKED_WHOLE);
+                let count = || corpus::written(&one, &names, corpus::WRITTEN_FEW);
                 count().await.unwrap();
                 let before = touched(&one).await;
                 assert_eq!(count().await.unwrap(), wrote, "{state} {author}");
@@ -1176,6 +1186,38 @@ async fn a_rare_author_reads_their_own_items() {
                 }
             }
         }
+    }
+    // And a search counts no further: beside a word no row holds, an author of a
+    // third of the rows costs the count and a search of the copy that finds nothing,
+    // about 27. The count is measured here, since her items share pages.
+    sqlx::query("update sync.item set synced_at = now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("set plan_cache_mode = auto")
+        .execute(&one)
+        .await
+        .unwrap();
+    let hers = ["mara.lindqvist".to_owned()];
+    corpus::written(&one, &hers, corpus::WRITTEN_FEW)
+        .await
+        .unwrap();
+    let before = touched(&one).await;
+    corpus::written(&one, &hers, corpus::WRITTEN_FEW)
+        .await
+        .unwrap();
+    let most = touched(&one).await - before + 50;
+    let mut beside = Vec::new();
+    for raw in ["by:nobody zzzznothing", "by:mara.lindqvist zzzznothing"] {
+        searcher.search(q(raw)).await.unwrap();
+        let before = touched(&one).await;
+        searcher.search(q(raw)).await.unwrap();
+        beside.push(touched(&one).await - before);
+    }
+    let counted = beside[1] - beside[0];
+    println!("count of a search, stamped {counted:>6} buffers of {most}");
+    if counted > most {
+        over.push(format!("a search counts {counted} of {most}"));
     }
     assert!(over.is_empty(), "the count reads past its bound: {over:#?}");
 }
