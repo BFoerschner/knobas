@@ -2,7 +2,8 @@
  * **The counts on an adapter page's nav entry** (spec #2719, #2741): the items that wait for the reader (`warn`, amber)
  * and the ones that failed (`err`, red), as `page_counts` reads them from the mirror over the sources whose *Count on
  * the navigation* is on. A closed page costs no request to its source: the counts are read again when a run or a
- * refresh changed a page source's items, when the pages or a switch changed, and when a state's colour was set.
+ * refresh changed a page source's items, when the pages or a switch changed, when a state's
+ * colour was set, and when the reader marked or opened an item that can be read (#3020).
  *
  * The shell hands this the read ({@link useCountsRead}) and asks ({@link askCounts}); one read is in flight at a time,
  * and asks while it is out make one more read after it, so a burst of refreshes is two reads, not one per refresh.
@@ -22,6 +23,13 @@ let held = $state.raw<ReadonlyMap<string, NavCounts>>(new Map());
 let read: (() => Promise<PageCounts[]>) | null = null;
 let reading = false;
 let again = false;
+/** Moves with each ask: what changed the nav's counts changed the unread numbers beside a page's rail too (#3020). */
+let asks = $state(0);
+
+/** How often the counts were asked, for a page to follow. */
+export function countsAsked(): number {
+  return asks;
+}
 
 /** The read the shell has: `page_counts`, once the database answers. */
 export function useCountsRead(next: (() => Promise<PageCounts[]>) | null): void {
@@ -30,6 +38,7 @@ export function useCountsRead(next: (() => Promise<PageCounts[]>) | null): void 
 
 /** Read the counts again, now or once the read in flight is back. Nothing happens before the shell hands the read. */
 export function askCounts(): void {
+  asks += 1;
   const now = read;
   if (now === null) return;
   if (reading) {
@@ -76,4 +85,5 @@ export function forgetCounts(): void {
   read = null;
   reading = false;
   again = false;
+  asks = 0;
 }

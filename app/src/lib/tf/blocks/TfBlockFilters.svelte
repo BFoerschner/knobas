@@ -17,6 +17,10 @@
   `Enter`, and the page reads nothing for them. `Enter` opens the one match or picks the first once the ranking has
   answered. The field's choice is not in the box then: the table's foot draws it beside the way to the server's own
   search (`search.ask`).
+
+  On a page whose items can be read (#3020, ADR-0073) the bar ends in *Mark all as read*, Builds' control, over the scope
+  the page stands on. Before it stands the *New* pill while the list is narrowed to its unread items, with how many
+  they are; a press takes it off. Its room is kept while it is off, so neither moves anything.
 -->
 <script module lang="ts">
   /** How long the search waits after the last key before it changes the address. */
@@ -30,13 +34,15 @@
   import { inTextField } from "../../shell/keys";
   import { thousands } from "../counted";
   import { toneClass } from "../tone";
+  import { countText } from "../adapter-page/rail.svelte";
+  import TfReadAllButton from "../TfReadAllButton.svelte";
   import { filterKeys } from "../filter-keys";
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
-  import type { ViewStateHost } from "./TfBlocks.svelte";
+  import type { ReadsHost, ViewStateHost } from "./TfBlocks.svelte";
   import type { ListWords } from "./list-words.svelte";
 
-  let { block, place, words }: { block: Extract<ViewBlock, { type: "filters" }>; place: ViewStateHost; words?: ListWords | undefined } = $props();
+  let { block, place, words, marks }: { block: Extract<ViewBlock, { type: "filters" }>; place: ViewStateHost; words?: ListWords | undefined; marks?: ReadsHost | undefined } = $props();
 
   /** The pills by key, in the order the adapter gave them: one group a key. */
   const groups = $derived.by(() => {
@@ -189,7 +195,7 @@
       {/each}
     </div>
   {/each}
-  {#if range !== null || block.note !== null}
+  {#if range !== null || block.note !== null || marks !== undefined}
     <div class="tf-ftail">
       {#if range !== null}
         <label class="tf-fsel">
@@ -206,7 +212,16 @@
           </select>
         </label>
       {/if}
-      {#if block.note !== null}<span class="tf-vf-note">{block.note}</span>{/if}
+      {#if block.note !== null}<span class="tf-vf-note" class:tf-vf-cut={marks !== undefined} title={marks === undefined ? undefined : block.note}>{block.note}</span>{/if}
+      {#if marks !== undefined}
+        {@const now = marks.narrowed()}
+        <div class="tf-fchips tf-vf-new" class:tf-unseen={now === null} role="group" aria-label="Show only" aria-hidden={now === null ? "true" : undefined}>
+          <button type="button" aria-pressed="true" tabindex={now === null ? -1 : undefined} title="Show every item, read ones too" onclick={() => marks.widen()}
+            >New {" "}<span class="tf-vf-n {now === null ? '' : toneClass(now)}">{now === null ? "" : countText(now.count)}</span></button
+          >
+        </div>
+        <TfReadAllButton {...marks.readAll()} />
+      {/if}
     </div>
   {/if}
 </div>

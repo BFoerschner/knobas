@@ -101,6 +101,11 @@
 .tf-vt-span-v.tf-vt-span-run { fill: color-mix(in srgb, var(--info) 18%, transparent); stroke: var(--info); stroke-width: 1px; }
 .tf-vt-span-v.tf-vt-span-cut:not(.tf-vt-span-run) { fill: transparent; stroke: var(--ink-2); stroke-width: 1px; }
 .tf-vt-span-piece { fill: var(--ink-2); }
+/* An unread item (#3020): Builds' dot in its state's tone, hung in the row's own gutter (a cell's 10 px), so a mark moves
+   nothing. */
+.tf-vt-new { position: absolute; left: 1px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--muted); }
+.tf-vt-new.tf-err { background: var(--err); } .tf-vt-new.tf-warn { background: var(--warn); }
+.tf-vt-new.tf-ok { background: var(--ok); } .tf-vt-new.tf-info { background: var(--info); }
 /* A row's tone (#2972), as *Step by step* draws a step's row: `err` and `warn` a rule at its start, its first words and
    its span in the tone; `info` its span; `muted` its words quieter; `ok` nothing. */
 .tf-vt-body > .tf-vt-row.tf-vt-tone-err { box-shadow: inset 3px 0 0 var(--err); }
@@ -151,7 +156,14 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-vf-n.tf-warn { color: var(--warn); }
 .tf-vf-n.tf-ok { color: var(--ok); }
 .tf-vf-n.tf-info { color: var(--info); }
+/* The *New* pill and *Mark all as read* (#3020) stand last in the bar; the pill keeps its room while it is off, its
+   number the room of *999+*. */
+.tf-vf .tf-vf-new { margin-left: auto; }
+.tf-vf .tf-vf-new.tf-unseen { visibility: hidden; }
+.tf-vf .tf-vf-new .tf-vf-n { display: inline-block; min-width: 4ch; text-align: left; }
 .tf-vf-note { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+/* Beside them the note takes the room that is left and is cut there, its words its tip: the bar keeps the line it had. */
+.tf-vf-note.tf-vf-cut { flex: 1 1 0; width: 0; min-width: 8ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- An adapter page's rail (#2735, `TfPageRail.svelte`): Builds' rail beside the page's own column ---------- */
 /* The rail's column is the reader's width (`--side-page-rail`, `side-width.svelte.ts`), as Builds' is; under 900 px it
