@@ -917,6 +917,7 @@ select c.id,
          ),
          now()
        ) <= now()
+   and ($1::text is null or c.id = $1)
  order by c.id
 "#;
 
@@ -928,7 +929,10 @@ pub async fn due(pool: &PgPool) -> Result<Vec<DueSource>, sqlx::Error> {
         id: String,
         first_run: bool,
     }
-    let rows: Vec<Row> = sqlx::query_as(DUE).fetch_all(pool).await?;
+    let rows: Vec<Row> = sqlx::query_as(DUE)
+        .bind(None::<&str>)
+        .fetch_all(pool)
+        .await?;
     Ok(rows
         .into_iter()
         .map(|r| DueSource {
@@ -936,6 +940,19 @@ pub async fn due(pool: &PgPool) -> Result<Vec<DueSource>, sqlx::Error> {
             first_run: r.first_run,
         })
         .collect())
+}
+
+/// Whether `source_id` is due right now, by the same statement as [`due`]. A
+/// source that does not exist is not.
+///
+/// # Errors
+/// [`sqlx::Error`] if the query fails.
+pub async fn is_due(pool: &PgPool, source_id: &str) -> Result<bool, sqlx::Error> {
+    let row = sqlx::query(DUE)
+        .bind(source_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.is_some())
 }
 
 /// Whether `source_id` syncs only when a person presses *Sync now*

@@ -614,13 +614,18 @@ async fn the_ticker_runs_a_due_source_by_itself() {
 
 /// A look at what is due that comes to a source late: it found the source due
 /// while its run was going, as every look does, and that run is over by the
-/// time the ticker gets to it (#3136). Answers the runs the source has then.
+/// time the ticker gets to it (#3136). Answers that run, and any after it.
+/// `found_as` is the ticker's spelling for the source it found: a first run
+/// where none has finished yet, a scheduled one after.
 ///
 /// The gap is made, not waited for. The ticker triggers what it found due one
 /// after the other, in id order, and is held at the first of three sources
 /// until the run of the second is over. That the third one has a run says the
 /// ticker has been past the second.
-async fn a_tick_that_comes_late(fault: Option<fn() -> SourceError>) -> Vec<run_log::SyncRunRow> {
+async fn a_tick_that_comes_late(
+    found_as: SyncTrigger,
+    fault: Option<fn() -> SourceError>,
+) -> Vec<run_log::SyncRunRow> {
     let _serial = serially().await;
     let (pool, sched_pool) = pools().await;
     let mut ids = seed_quiet(&pool, 3).await;
@@ -640,6 +645,10 @@ async fn a_tick_that_comes_late(fault: Option<fn() -> SourceError>) -> Vec<run_l
     deps.events = Arc::clone(&start) as Arc<dyn SyncEvents>;
     let scheduler = Scheduler::start(deps).await.unwrap();
 
+    if found_as == SyncTrigger::Schedule {
+        held.door.admit(1);
+        a_run_an_hour_ago(&pool, &scheduler, late).await;
+    }
     let heard = Heard::new();
     let run = scheduler
         .trigger(late, SyncTrigger::Schedule, Some(heard.sink()))
@@ -654,6 +663,9 @@ async fn a_tick_that_comes_late(fault: Option<fn() -> SourceError>) -> Vec<run_l
         .await
         .unwrap();
     start.a_run_is_held().await;
+    let due = config::due(&pool).await.unwrap();
+    let found = due.iter().find(|d| d.id == *late).expect("due as it runs");
+    assert_eq!(found.first_run, found_as == SyncTrigger::FirstRun);
 
     // The run ends, and its ending is sent as its source is let go.
     held.door.open();
@@ -670,25 +682,74 @@ async fn a_tick_that_comes_late(fault: Option<fn() -> SourceError>) -> Vec<run_l
     await_source_idle(&pool, last).await;
     await_source_idle(&pool, first).await;
     scheduler.shutdown().await;
-    let runs = run_log::list(&pool, Some(late), 10).await.unwrap();
+    let mut runs = run_log::list(&pool, Some(late), 10).await.unwrap();
+    runs.retain(|r| r.id >= run);
     retire(&pool, &ids).await;
     runs
+}
+
+/// Run `source` to its end and set the run back an hour, past the interval.
+async fn a_run_an_hour_ago(pool: &PgPool, scheduler: &Scheduler, source: &str) {
+    let heard = Heard::new();
+    let run = scheduler
+        .trigger(source, SyncTrigger::Manual, Some(heard.sink()))
+        .await
+        .unwrap();
+    await_ending(&heard).await;
+    sqlx::query(
+        "update knobas.sync_run
+            set started_at = started_at - interval '1 hour',
+                finished_at = finished_at - interval '1 hour'
+          where id = $1",
+    )
+    .bind(run)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 /// **A source whose run ended after the ticker found it due is not run again**
 /// (#3136): its next run is an interval away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tick_that_comes_after_the_run_it_saw_going_starts_no_second_one() {
-    let runs = a_tick_that_comes_late(None).await;
-    assert_eq!(runs.len(), 1, "a second scheduled run: {runs:?}");
+    for found_as in [SyncTrigger::FirstRun, SyncTrigger::Schedule] {
+        let runs = a_tick_that_comes_late(found_as, None).await;
+        assert_eq!(runs.len(), 1, "{found_as:?}, a second run: {runs:?}");
+    }
 }
 
 /// **Nor is one whose run failed**: that run has just set the backoff, and a
 /// second one would ask a source that is down again at once (P7).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tick_that_comes_after_a_failed_run_waits_out_its_backoff() {
-    let runs = a_tick_that_comes_late(Some(|| SourceError::protocol("it is down"))).await;
-    assert_eq!(runs.len(), 1, "a run past the backoff: {runs:?}");
+    for found_as in [SyncTrigger::FirstRun, SyncTrigger::Schedule] {
+        let down = || SourceError::protocol("it is down");
+        let runs = a_tick_that_comes_late(found_as, Some(down)).await;
+        assert_eq!(runs.len(), 1, "{found_as:?}, past the backoff: {runs:?}");
+    }
+}
+
+/// **A source that has run is run again once it falls due**: what the ticker
+/// leaves alone is a source whose interval has not passed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_ticker_runs_a_source_again_once_it_falls_due() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    let (deps, held) = held_deps(sched_pool).await;
+    held.door.open();
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    // Its run ended ok, which lifts the hold `seed_quiet` put on it.
+    a_run_an_hour_ago(&pool, &scheduler, &ids[0]).await;
+    let mut newest = run_log::list(&pool, Some(&ids[0]), 1).await.unwrap();
+    let deadline = tokio::time::Instant::now() + HANG_GUARD;
+    while newest[0].trigger != SyncTrigger::Schedule && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        newest = run_log::list(&pool, Some(&ids[0]), 1).await.unwrap();
+    }
+    assert_eq!(newest[0].trigger, SyncTrigger::Schedule, "{newest:?}");
+    scheduler.shutdown().await;
+    retire(&pool, &ids).await;
 }
 
 /// Carry-over: "quitting mid-sync stalls on `pool.close()` until the run's
