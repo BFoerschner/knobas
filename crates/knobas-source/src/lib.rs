@@ -233,6 +233,27 @@ pub struct SourceDescriptor {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(skip)]
     pub direct_actions: Vec<direct::DirectDecl>,
+    /// The [source actions](Self::source_actions) that **compare the values
+    /// as read** (#2966, `knobas:adapter@1.21.0`). For each id here the
+    /// adapter promises to refuse, with [`SourceError::Moved`], a form's
+    /// *Save* whose changed field its server holds as neither the value read
+    /// ([`READ_FIELD`]) nor the value to store, as
+    /// [`WriteOp::moved_since_read`] answers it, and to check every field the
+    /// save carries. The write queue then stops holding such a save on a
+    /// change to the mirrored record and leaves the comparison to the source
+    /// ([`WriteOp::projection`]). An adapter that declares an action and
+    /// doesn't compare overwrites changes nobody was shown.
+    ///
+    /// [`contract::check_compares_read`] holds the list to its shape (battery
+    /// clause 59, install's *compares read* rule): each a declared source
+    /// action, named once. Read on the Rust side; the shell never does.
+    ///
+    /// `#[serde(default)]`, and off the wire when empty. The host drops it
+    /// from a component built against 1.20.0 or earlier, so such an adapter
+    /// declares none and its saves hold on the whole record.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(skip)]
+    pub compares_read: Vec<String>,
     /// Which of an instance's typed addresses a repository is cloned from,
     /// in order of preference: the code-host read `clone_urls` (#1197,
     /// [`clone_urls::CloneFrom`]). *Clone* appends the checked
@@ -1561,13 +1582,14 @@ pub enum WriteOp {
     /// act on is promoted to a variant of its own, in a §10.8 entry.
     ///
     /// Hold detection takes the whole mirrored record: knobas cannot know
-    /// what the action overwrites, so any change to the target holds it. A
-    /// resend is not harmless for the same reason, so a write sent once and
-    /// unanswered is held for a person. A form's queued *Save* also carries
-    /// each changed field's value as read under [`READ_FIELD`] (#2935), so
-    /// the adapter, which reads the source and not the mirror, refuses one
-    /// whose changed field moved ([`WriteOp::moved_since_read`]) and the
-    /// queue holds it with both.
+    /// what the action overwrites, so any change to the target holds it, but
+    /// for a form's *Save* whose adapter declares that it compares the values
+    /// as read ([`WriteOp::projection`], #2966). A resend is not harmless for
+    /// the same reason, so a write sent once and unanswered is held for a
+    /// person. A form's queued *Save* also carries each changed field's value
+    /// as read under [`READ_FIELD`] (#2935), so the adapter, which reads the
+    /// source and not the mirror, refuses one whose changed field moved
+    /// ([`WriteOp::moved_since_read`]) and the queue holds it with both.
     SourceAction {
         entity: String,
         /// The adapter's own name for the action (#1194, ADR-0029).
@@ -1678,6 +1700,12 @@ pub fn address_field(address: &page::PageAddress) -> String {
 /// from one that also changed on the source since the form was read, and
 /// refuse the save there ([`WriteOp::moved_since_read`]), as a direct write
 /// does from its [`direct::DirectField::Plain`]'s `read`.
+///
+/// The value as read is the one the form last drew, or, behind the reader's
+/// own earlier *Save* of the same field that is still on its way, the one
+/// that save stores (#2966): the write queue rewrites it as it queues the
+/// write. An adapter that compares them declares the action in
+/// [`SourceDescriptor::compares_read`].
 ///
 /// [`WriteOp::values_as_read`] reads it and [`read_field`] spells it. A
 /// component built against an earlier minor is never handed it: the host
@@ -2173,6 +2201,55 @@ impl WriteOp {
         Delivery {
             effects: self.effects(),
             ..delivery
+        }
+    }
+
+    /// **What a hold compares for this op at a source that declares
+    /// `descriptor`**: its [`delivery`](WriteOp::delivery)'s projection, but
+    /// for a form's *Save* whose adapter compares the values as read itself
+    /// (#2966). That one is held only on its target leaving the mirror
+    /// ([`Projection::Liveness`](knobas_spi_types::delivery::Projection::Liveness)),
+    /// as a `commit_file` is whose source checks `base_sha`: the source's
+    /// comparison is the hold, over the values the reader was shown.
+    ///
+    /// All of this has to be so, and anything else keeps the whole record:
+    ///
+    /// * the descriptor lists the action in
+    ///   [`compares_read`](SourceDescriptor::compares_read);
+    /// * the write carries [`READ_FIELD`], and it reads as text by field id;
+    /// * that names every field the write sets, and it sets at least one. A
+    ///   key that starts with `knobas:` ([`LABELS_FIELD`]) is knobas's own and
+    ///   sets no field.
+    ///
+    /// This is the one statement that decides it. It reads knobas's own
+    /// `WriteOp` and a declaration, never a source's payload, and it **fails
+    /// wide** (ADR-0007, requirements 2 and 3): a shape it doesn't recognise
+    /// is a false hold, one press of *Send mine anyway*, never a missed one.
+    /// The key alone is no reason, since an adapter may be handed it and
+    /// ignore it. `only_a_declared_save_that_names_every_field_is_held_on_liveness`
+    /// pins each way it stays wide. `None` is a source with no descriptor at
+    /// hand, which declares nothing.
+    #[must_use]
+    pub fn projection(
+        &self,
+        descriptor: Option<&SourceDescriptor>,
+    ) -> knobas_spi_types::delivery::Projection {
+        let compared = match (self, self.values_as_read(), descriptor) {
+            (WriteOp::SourceAction { id, fields, .. }, Some(read), Some(descriptor)) => {
+                let mut sets = fields
+                    .keys()
+                    .filter(|field| !field.starts_with("knobas:"))
+                    .peekable();
+                descriptor.compares_read.contains(id)
+                    && sets.peek().is_some()
+                    && sets.all(|field| read.contains_key(field))
+            }
+            _ => false,
+        };
+        if compared {
+            knobas_spi_types::delivery::Projection::Liveness
+        } else {
+            self.delivery().projection
         }
     }
 
@@ -3853,6 +3930,7 @@ pub(crate) mod tests {
             tree_sections: None,
             held_shape: None,
             direct_actions: Vec::new(),
+            compares_read: Vec::new(),
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,
@@ -3946,6 +4024,7 @@ pub(crate) mod tests {
             tree_sections: None,
             held_shape: None,
             direct_actions: Vec::new(),
+            compares_read: Vec::new(),
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,
@@ -5105,6 +5184,85 @@ pub(crate) mod tests {
                 op.delivery().projection.reads_declared_status(),
                 status,
                 "{}",
+                op.identifier()
+            );
+        }
+    }
+
+    /// #2966: a form's *Save* is held on liveness alone only where its
+    /// adapter declares the action, the write says what each value was read
+    /// as, and that names every field it sets. Each way one of these is
+    /// missing keeps the whole record, so a false hold never becomes a
+    /// missed one.
+    #[test]
+    fn only_a_declared_save_that_names_every_field_is_held_on_liveness() {
+        use knobas_spi_types::delivery::Projection;
+        let wire = |compares: serde_json::Value| -> SourceDescriptor {
+            serde_json::from_value(serde_json::json!({
+                "id": "yard", "adapter_kind": "yard", "name": "Yard",
+                "capabilities": ["Write"], "adapter_version": "1.0.0", "auth_methods": [],
+                "write_ops": ["source_action"], "source_actions": ["save_lane", "save_berth"],
+                "entity_kinds": [], "config_schema": {}, "compares_read": compares
+            }))
+            .unwrap()
+        };
+        let declaring = wire(serde_json::json!(["save_lane"]));
+        let save = |id: &str, fields: &[(&str, &str)]| WriteOp::SourceAction {
+            entity: "yard:lane-feeder".into(),
+            id: id.into(),
+            fields: fields
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
+        };
+        let read = (READ_FIELD, r#"{"mode":"steady","speed":"25"}"#);
+        let labels = (LABELS_FIELD, r#"{"speed":"Speed limit"}"#);
+        let full = save(
+            "save_lane",
+            &[("speed", "30"), ("mode", "rush"), read, labels],
+        );
+        assert_eq!(full.projection(Some(&declaring)), Projection::Liveness);
+
+        let undeclared = wire(serde_json::json!([]));
+        for (why, op, descriptor) in [
+            ("no descriptor", full.clone(), None),
+            ("an adapter that declares none", full, Some(&undeclared)),
+            (
+                "another action",
+                save("save_berth", &[("speed", "30"), read]),
+                Some(&declaring),
+            ),
+            (
+                "no values as read",
+                save("save_lane", &[("speed", "30"), labels]),
+                Some(&declaring),
+            ),
+            (
+                "a field the values as read leave out",
+                save("save_lane", &[("speed", "30"), ("note", "x"), read]),
+                Some(&declaring),
+            ),
+            (
+                "values as read in a shape it doesn't know",
+                save(
+                    "save_lane",
+                    &[("speed", "30"), (READ_FIELD, r#"["speed"]"#)],
+                ),
+                Some(&declaring),
+            ),
+            (
+                "no field set at all",
+                save("save_lane", &[read, labels]),
+                Some(&declaring),
+            ),
+        ] {
+            assert_eq!(op.projection(descriptor), Projection::WHOLE, "{why}");
+        }
+        for op in every_write_op() {
+            assert_eq!(
+                op.projection(Some(&declaring)),
+                op.delivery().projection,
+                "{}: every other write as its delivery says",
                 op.identifier()
             );
         }

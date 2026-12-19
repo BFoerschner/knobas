@@ -150,6 +150,10 @@ struct Fake {
     /// [`SourceError::Moved`] with this version and its text, as Gitea's
     /// `sha` check answers a stale base.
     file_at: Arc<Mutex<Option<String>>>,
+    /// Whether the source built compares no save's values as read, though
+    /// the registry's template says its adapter does (#2966): one built
+    /// before its adapter was updated.
+    compares_none: Arc<Mutex<bool>>,
     /// A door for some targets only, and which of their writes reached it;
     /// see [`Doors`].
     doors: Arc<Mutex<Doors>>,
@@ -171,7 +175,11 @@ impl Source for Fake {
     }
 
     fn descriptor(&self) -> SourceDescriptor {
-        fake_descriptor(&self.id)
+        let mut descriptor = fake_descriptor(&self.id);
+        if *self.compares_none.lock().unwrap() {
+            descriptor.compares_read.clear();
+        }
+        descriptor
     }
 
     async fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
@@ -369,6 +377,7 @@ struct FakeRegistry {
     receipt: Arc<Mutex<Option<String>>>,
     interrupt: Arc<Mutex<Option<Interrupt>>>,
     file_at: Arc<Mutex<Option<String>>>,
+    compares_none: Arc<Mutex<bool>>,
     doors: Arc<Mutex<Doors>>,
     pool: sqlx::PgPool,
 }
@@ -388,6 +397,7 @@ impl AdapterRegistry for FakeRegistry {
             receipt: Arc::clone(&self.receipt),
             interrupt: Arc::clone(&self.interrupt),
             file_at: Arc::clone(&self.file_at),
+            compares_none: Arc::clone(&self.compares_none),
             doors: Arc::clone(&self.doors),
             pool: self.pool.clone(),
         }))
@@ -411,7 +421,9 @@ fn fake_descriptor(id: &str) -> SourceDescriptor {
         accepts_account: false,
         min_sync_interval_secs: 60,
         roles: Vec::new(),
-        source_actions: vec!["add_label".to_owned(), "save_lane_settings".to_owned()],
+        source_actions: ["add_label", "save_lane_settings", "save_berth"]
+            .map(str::to_owned)
+            .to_vec(),
         clone_from: Vec::new(),
         url_forms: Vec::new(),
         mirror_listings: Vec::new(),
@@ -421,6 +433,9 @@ fn fake_descriptor(id: &str) -> SourceDescriptor {
         tree_sections: None,
         held_shape: None,
         direct_actions: Vec::new(),
+        // The lane's *Save*, and not the berth's, which the fake compares as
+        // well and doesn't say so (#2966).
+        compares_read: vec!["save_lane_settings".to_owned()],
         credential_spelling: None,
         undeclared_reasons: Default::default(),
         code_pages: None,
@@ -576,6 +591,7 @@ struct Harness {
     receipt: Arc<Mutex<Option<String>>>,
     interrupt: Arc<Mutex<Option<Interrupt>>>,
     file_at: Arc<Mutex<Option<String>>>,
+    compares_none: Arc<Mutex<bool>>,
     doors: Arc<Mutex<Doors>>,
     source: String,
 }
@@ -945,6 +961,7 @@ async fn harness() -> Harness {
     let receipt = Arc::new(Mutex::new(None));
     let interrupt = Arc::new(Mutex::new(None));
     let file_at = Arc::new(Mutex::new(None));
+    let compares_none = Arc::new(Mutex::new(false));
     let doors = Arc::new(Mutex::new(Doors::default()));
     let events = Arc::new(Recorder::default());
     let locked_with: LockedWith = Arc::new(Mutex::new(None));
@@ -961,6 +978,7 @@ async fn harness() -> Harness {
                 receipt: Arc::clone(&receipt),
                 interrupt: Arc::clone(&interrupt),
                 file_at: Arc::clone(&file_at),
+                compares_none: Arc::clone(&compares_none),
                 doors: Arc::clone(&doors),
                 pool,
             }),
@@ -983,6 +1001,7 @@ async fn harness() -> Harness {
         receipt,
         interrupt,
         file_at,
+        compares_none,
         doors,
         source,
     }
@@ -1920,6 +1939,125 @@ async fn a_bulk_s_second_save_is_made_against_its_first() {
     for write in queued {
         assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
     }
+}
+
+/// #2966: a change the mirror sees to the record doesn't hold a *Save* whose
+/// adapter compares the values as read.
+#[tokio::test]
+async fn a_declared_save_is_sent_though_the_mirrored_record_changed() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-c", "Feeder lane").await;
+    h.file_at("25");
+    let save = flusher::queue(&h.deps, &h.source, save_speed(&lane, "25", "30"))
+        .await
+        .unwrap();
+    h.mirror("lane-2966-c", "Feeder lane, resurfaced").await;
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+    let sent = h.reload(save.id).await;
+    assert_eq!(sent.state, WriteState::Sent, "{sent:?}");
+}
+
+/// #2966: a *Save* the source held as moved, sent again with *Send mine
+/// anyway* after the mirror caught up with the source's change, is sent: the
+/// reader already agreed to overwrite it.
+#[tokio::test]
+async fn a_declared_save_sent_anyway_is_not_held_again_by_the_mirror_catching_up() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-d", "Feeder lane").await;
+    h.file_at("35");
+    let save = flusher::submit(&h.deps, &h.source, save_speed(&lane, "25", "30"))
+        .await
+        .unwrap();
+    assert_eq!(h.reload(save.id).await.state, WriteState::Held);
+    h.mirror("lane-2966-d", "Feeder lane at 35").await;
+    flusher::apply_anyway(&h.deps, save.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let sent = h.reload(save.id).await;
+    assert_eq!(sent.state, WriteState::Sent, "{sent:?}");
+}
+
+/// #2966: a declared save's queue holds on one thing still, its target
+/// leaving the mirror.
+#[tokio::test]
+async fn a_declared_save_whose_target_left_the_mirror_is_held() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-g", "Feeder lane").await;
+    h.file_at("25");
+    let save = flusher::queue(&h.deps, &h.source, save_speed(&lane, "25", "30"))
+        .await
+        .unwrap();
+    sqlx::query("delete from sync.item where entity_id = $1")
+        .bind(lane.to_string())
+        .execute(h.pool())
+        .await
+        .unwrap();
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+    let held = h.reload(save.id).await;
+    assert_eq!(held.state, WriteState::Held, "{held:?}");
+    assert_eq!(held.held_snapshot.unwrap()["live"], false);
+    assert!(h.delivered().is_empty());
+}
+
+/// #2966: the flush asks the source it is about to send to. One built
+/// before its adapter was updated compares nothing, whatever the updated
+/// adapter's descriptor says, so a save queued by that descriptor is held
+/// rather than stored over the change.
+#[tokio::test]
+async fn a_save_is_held_by_what_the_source_it_is_sent_to_declares() {
+    let h = harness().await;
+    let lane = h.mirror("lane-2966-i", "Feeder lane").await;
+    let save = flusher::queue(&h.deps, &h.source, save_speed(&lane, "25", "30"))
+        .await
+        .unwrap();
+    assert_eq!(
+        save.target_snapshot,
+        serde_json::json!({ "op": "source_action", "live": true }),
+        "queued by the template, which compares it"
+    );
+    *h.compares_none.lock().unwrap() = true;
+    h.mirror("lane-2966-i", "Feeder lane, resurfaced").await;
+    flusher::flush_source(&h.deps, &h.source).await.unwrap();
+    assert_eq!(h.reload(save.id).await.state, WriteState::Held);
+    assert!(h.delivered().is_empty());
+}
+
+/// #2966: what isn't a declared save with every value as read holds on the
+/// whole record as before: an action its adapter doesn't declare, a save
+/// without its values as read, and one whose values as read leave a field
+/// out. Each is held over a change the mirror saw, and nothing is sent.
+#[tokio::test]
+async fn every_other_save_is_held_where_the_mirrored_record_changed() {
+    type Change = fn(&mut String, &mut std::collections::BTreeMap<String, String>);
+    let h = harness().await;
+    h.file_at("25");
+    let berth = |op: &mut String, _: &mut std::collections::BTreeMap<String, String>| {
+        "save_berth".clone_into(op);
+    };
+    let cases: [(&str, Change); 3] = [
+        ("an undeclared action", berth),
+        ("no values as read", |_, fields| {
+            fields.remove(knobas_source::READ_FIELD);
+        }),
+        ("a field left out of them", |_, fields| {
+            fields.insert("note".to_owned(), "Resurfaced".to_owned());
+        }),
+    ];
+    for (n, (why, change)) in cases.into_iter().enumerate() {
+        let key = format!("lane-2966-h{n}");
+        let lane = h.mirror(&key, "Feeder lane").await;
+        let mut op = save_speed(&lane, "25", "30");
+        let WriteOp::SourceAction { id, fields, .. } = &mut op else {
+            unreachable!()
+        };
+        change(id, fields);
+        let save = flusher::queue(&h.deps, &h.source, op).await.unwrap();
+        h.mirror(&key, "Feeder lane, resurfaced").await;
+        flusher::flush_source(&h.deps, &h.source).await.unwrap();
+        assert_eq!(h.reload(save.id).await.state, WriteState::Held, "{why}");
+    }
+    assert!(h.delivered().is_empty());
 }
 
 /// #2935: *Apply anyway* writes the source's `base` into a source action's

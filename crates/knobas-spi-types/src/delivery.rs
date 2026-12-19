@@ -44,7 +44,8 @@ pub struct Delivery {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Projection {
     /// Only whether the target is in the mirror: the op adds beside what the
-    /// container holds and overwrites nothing.
+    /// container holds and overwrites nothing, or its source compares what it
+    /// overwrites itself (a `commit_file`, a declared form's *Save*, #2966).
     Liveness,
     /// The target's state as its source declares it for the kind (#752):
     /// the op adds to a discussion, and only the item's state moving is a

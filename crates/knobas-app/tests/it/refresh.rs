@@ -427,6 +427,7 @@ fn descriptor(reads: Reads) -> SourceDescriptor {
         tree_sections: None,
         held_shape: None,
         direct_actions: vec![knobas_source::direct::DirectDecl::new(RETITLE)],
+        compares_read: Vec::new(),
         credential_spelling: None,
         undeclared_reasons: Default::default(),
         code_pages: None,

@@ -612,9 +612,11 @@ pub async fn target_of(pool: &PgPool, entity: &EntityRef) -> Result<Option<Targe
 /// `"delete_branch"` and `"update_pull_request_branch"`, the ops that put a
 /// *judgement* onto a target whose current state is the whole reason for the
 /// judgement, `"set_parameter"`, which overwrites a value, and `"source_action"`
-/// (#1194), whose effect knobas cannot know. Any change to the target at
-/// all holds the write. `"edit_pull_request"` takes this shape only when it
-/// changes the pull request's state; see **Per field** below.
+/// (#1194), whose effect knobas cannot know, but for a form's *Save* whose
+/// adapter compares the values as read (**Liveness alone**, below). Any
+/// change to the target at all holds the write. `"edit_pull_request"` takes
+/// this shape only when it changes the pull request's state; see **Per
+/// field** below.
 ///
 /// * `"merge_pull_request"` because it acts on a specific state of the pull
 ///   request (issue #667): a merge lands whatever the pull request carries *at the flush*, so
@@ -764,6 +766,17 @@ pub async fn target_of(pool: &PgPool, entity: &EntityRef) -> Result<Option<Targe
 /// flush turns into a hold through [`moved`] and [`hold`], both versions
 /// carried. What the projection still holds it on is the repository leaving
 /// the mirror.
+///
+/// **A form's *Save* whose adapter compares the values as read is in that
+/// group for the same reason** (#2966), though its op, `"source_action"`,
+/// states the whole record: the save carries what each changed field was
+/// read as, the source refuses it with `SourceError::Moved` where one moved,
+/// and the flush holds it with both sides. The mirror's record can't say more:
+/// it changes with every other field, and with the refresh after the reader's
+/// own last save. It is so only where the adapter **declares** it
+/// (`SourceDescriptor::compares_read`), which `knobas_source`'s
+/// `WriteOp::projection` decides in one statement that fails wide; every
+/// other source action stays on the whole record.
 ///
 /// `"create_page"` is in that group for the additive reason and not by
 /// analogy: a new page goes *beside* whatever else sits under its parent, so a

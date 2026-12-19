@@ -45,7 +45,7 @@ use knobas_core::entity::EntityRef;
 use knobas_core::payload::KindPaths;
 use knobas_core::write_queue::{self as store, QueuedWrite, WaitReason, WriteState};
 use knobas_http::LocalQuota;
-use knobas_source::{Source, SourceError, WriteOp, WriteReceipt};
+use knobas_source::{Source, SourceDescriptor, SourceError, WriteOp, WriteReceipt};
 
 use crate::config;
 use crate::scheduler::{RunFailure, SchedulerDeps};
@@ -863,6 +863,19 @@ async fn declared_paths(
     else {
         return Ok(None);
     };
+    Ok(template(deps, entity)
+        .await?
+        .and_then(|d| d.payload_paths.into_iter().find(|p| p.kind == target.kind)))
+}
+
+/// The template descriptor of `entity`'s source, by its adapter's kind.
+/// `None` for a source knobas has no configuration of, and for one whose
+/// adapter is not compiled in or installed. An external component's is as
+/// the host read it, what its interface version can't declare dropped.
+async fn template(
+    deps: &SchedulerDeps,
+    entity: &EntityRef,
+) -> Result<Option<SourceDescriptor>, FlushError> {
     let Some(source) = config::get(&deps.pool, &entity.namespace).await? else {
         return Ok(None);
     };
@@ -870,22 +883,24 @@ async fn declared_paths(
         .registry
         .descriptors()
         .into_iter()
-        .filter(|d| d.adapter_kind == source.adapter_kind)
-        .flat_map(|d| d.payload_paths)
-        .find(|paths| paths.kind == target.kind))
+        .find(|d| d.adapter_kind == source.adapter_kind))
 }
 
-/// The op's target as the mirror holds it now, projected by the shape its
-/// delivery states: the snapshot a queued write is taken with and the value a
-/// held one is compared against. With it, the declared paths the projection
-/// read, which the comparison reads again ([`store::same_target`]).
+/// The op's target as the mirror holds it now, projected by the shape
+/// [`WriteOp::projection`] answers for a source that declares `descriptor`:
+/// the op's delivery's, or liveness for a form's *Save* whose adapter
+/// compares the values as read (#2966). The snapshot a queued write is taken
+/// with and the value a held one is compared against. With it, the declared
+/// paths the projection read, which the comparison reads again
+/// ([`store::same_target`]).
 async fn project_now(
     deps: &SchedulerDeps,
     op: &WriteOp,
     entity: &EntityRef,
     payload: &serde_json::Value,
+    descriptor: Option<&SourceDescriptor>,
 ) -> Result<(serde_json::Value, Option<KindPaths>), FlushError> {
-    let shape = op.delivery().projection;
+    let shape = op.projection(descriptor);
     let target = store::target_of(&deps.pool, entity).await?;
     let paths = declared_paths(deps, entity, shape, target.as_ref()).await?;
     let projected = store::project(
@@ -918,7 +933,13 @@ async fn snapshot(
     if let Some(address) = op.address() {
         return Ok(address_snapshot(deps, op, entity, &address).await);
     }
-    let (mut snapshot, _) = project_now(deps, op, entity, payload).await?;
+    // No source is built to queue a write, so its template says what it
+    // compares; only a save with its values as read asks.
+    let template = match op.values_as_read() {
+        Some(_) => template(deps, entity).await?,
+        None => None,
+    };
+    let (mut snapshot, _) = project_now(deps, op, entity, payload, template.as_ref()).await?;
     if op.delivery().projection.reads_declared_status() {
         let mut after = store::statuses_on_their_way(&deps.pool, entity, amended).await?;
         after.extend(ahead.iter().copied().filter_map(store::status_of));
@@ -984,9 +1005,11 @@ async fn address_snapshot(
 ///
 /// It is the one decider of how a write is delivered, and it reads every
 /// answer off [`WriteOp::delivery`] (ADR-0006, amended 2026-10-19): the
-/// target it projects, the projection a hold compares, whether a send that
-/// got no answer may go again, and, through [`unclaimed`], whether a
-/// withdrawal in flight is disclosed.
+/// target it projects, whether a send that got no answer may go again, and,
+/// through [`unclaimed`], whether a withdrawal in flight is disclosed. The
+/// projection a hold compares is the delivery's too, but for a form's *Save*
+/// whose adapter compares the values as read ([`WriteOp::projection`],
+/// #2966).
 ///
 /// # Resending a send that got no answer (#1125)
 ///
@@ -1054,7 +1077,13 @@ async fn attempt(
     // (#2749, ADR-0066): the mirror holds no record of an address, so there
     // is nothing to compare, and it is never held for a changed target.
     if op.address().is_none() {
-        let (current, paths) = project_now(deps, &op, &entity, &write.payload).await?;
+        // What the source about to be sent to declares, not the registry's
+        // template: an adapter updated since this flush built its source may
+        // compare values the older one stores over (#2966). Where the two
+        // disagree the projections differ, and the write is held.
+        let built = source.descriptor();
+        let (current, paths) =
+            project_now(deps, &op, &entity, &write.payload, Some(&built)).await?;
         if !store::same_target(&write.target_snapshot, &current, paths.as_ref()) {
             if let Some(held) = store::hold(&deps.pool, write.id, current).await? {
                 announce(deps, "held", &held).await;
