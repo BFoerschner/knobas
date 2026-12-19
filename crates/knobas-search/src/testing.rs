@@ -219,10 +219,11 @@ const AUTHORS: [&str; 3] = ["mara.lindqvist", "jonas.becker", "priya.nair"];
 ///
 /// **Each ticket's payload holds a status and a project and each page's a
 /// space** (#3110), at the paths Jira and Confluence declare them: four
-/// statuses, so `Open` is a quarter of the tickets and of the ones that hold
-/// each marker, and three projects that are the spaces too. The database stores them only where the declarations say
-/// where they are, so a searcher that declares nothing reads a mirror without
-/// them, as every reading before #3110 did.
+/// statuses, so `Open` is a quarter of the tickets and of those that hold `payout`
+/// or `settlement`, and half of those that hold `tombstone`, which are Open or In
+/// Review; and three projects that are the spaces too. The database stores
+/// them only where the declarations say where they are, so a searcher that
+/// declares nothing reads a mirror without them, as every reading before #3110 did.
 ///
 /// # Errors
 ///

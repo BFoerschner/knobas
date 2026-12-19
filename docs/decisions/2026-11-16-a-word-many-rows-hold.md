@@ -73,7 +73,7 @@ it. Story 26 (a strong body match beats a weak title match) was written for that
     own rows and usually holds few; a browse with no words; the Docs search, which reads pages alone.
     *Amended 2026-12-18 (`2026-12-18-a-word-with-an-author.md`): a query with an author is counted and answered by
     this ruling too, where they wrote more than 500 items. A ticket key is matched in the search copy, and ranked
-    whole as before.*
+    whole as before, with an author beside it too.*
 
 What moves: nothing. One answer is drawn. The count is made before anything of it is drawn.
 

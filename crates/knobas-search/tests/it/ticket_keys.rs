@@ -8,11 +8,11 @@
 //! is the adapter's own descriptor. One database for the file (#572), a
 //! project key unique to each test, so tests never see each other's rows.
 
-use knobas_search::corpus::{Corpus, LIVE_ITEM, LIVE_ITEM_FILLED, LIVE_ITEM_PROBED};
+use knobas_search::corpus::{self, Corpus, LIVE_ITEM, LIVE_ITEM_FILLED, LIVE_ITEM_PROBED, Written};
 use knobas_search::query::{EffectiveFilters, merge, parse};
 use knobas_search::{SearchFilters, SearchQuery, SearchResponse, Searcher, sql};
 
-use super::one_letter::{Answer, answer as grouped, at, item};
+use super::one_letter::{Answer, answer as grouped, at, item, read};
 
 fn q(raw: &str) -> SearchQuery {
     SearchQuery {
@@ -1138,4 +1138,91 @@ async fn every_key_answers_off_the_copy_what_it_answers_off_the_mirror() {
         ["wiki:p2"],
         "what was typed wins"
     );
+
+    a_key_beside_an_author_is_ranked_whole_off_every_read(&pool, templates).await;
+}
+
+/// **A key beside an author answers the same off the author's own items, off the
+/// copy, and before the copies hold their authors** (#3110), through the app's own
+/// searches, which choose between the three by what the author wrote
+/// ([`corpus::written`]). And it is ranked whole off each: at a bound of one row,
+/// where the same words without a key are answered names first.
+async fn a_key_beside_an_author_is_ranked_whole_off_every_read<const N: usize>(
+    pool: &sqlx::PgPool,
+    templates: impl Fn() -> [knobas_source::SourceDescriptor; N],
+) {
+    let bounded = |bound| {
+        Searcher::new(pool.clone())
+            .with_payload_paths(templates())
+            .bounded_at(bound, 500)
+    };
+    for (bound, wrote) in [(100, Written::Few), (1, Written::Many)] {
+        let counted = corpus::written(pool, &["mara".to_owned()], bound).await;
+        assert_eq!(counted.unwrap(), wrote, "at {bound}");
+    }
+    let launched = async |searcher: &Searcher, raw: &str| {
+        let found = searcher.search(q(&format!("{raw} payout"))).await.unwrap();
+        assert!(found.interpreted.unknown_tokens.is_empty(), "{raw}");
+        read(&found)
+    };
+    let paged = async |searcher: &Searcher, raw: &str, space: &str| {
+        let found = searcher
+            .page_search(&format!("{raw} payout"), Some(("wiki", space)), 50)
+            .await
+            .unwrap()
+            .expect("words");
+        let ids: Vec<String> = found.hits.into_iter().map(|h| h.row.entity_id).collect();
+        (found.total, ids)
+    };
+    let (few, many) = (bounded(100), bounded(1));
+    let asked = [
+        "by:mara status:done",
+        "by:mara -status:done",
+        "by:mara project:PAY",
+        "by:mara -project:Platform -label:urgent",
+        "by:mara has:blocker",
+        "by:mara -has:blocker",
+    ];
+    let mut off_the_copy = Vec::new();
+    for raw in asked {
+        let copy = launched(&many, raw).await;
+        assert_eq!(launched(&few, raw).await, copy, "{raw}, off her items");
+        off_the_copy.push(copy);
+    }
+    assert!(off_the_copy[0] != off_the_copy[1] && !off_the_copy[0].is_empty());
+    let matched: u32 = off_the_copy[1].iter().map(|(_, total, _)| total).sum();
+    assert!(
+        matched > 1,
+        "past a bound of one row, and every one counted"
+    );
+
+    let mut pages = Vec::new();
+    for space in ["PAY", "OPS"] {
+        let copy = paged(&many, "by:mara", space).await;
+        assert_eq!(paged(&few, "by:mara", space).await, copy, "{space}");
+        pages.push(copy);
+    }
+    assert_eq!(pages[0].0 + pages[1].0, 1, "one of the two pages is hers");
+    for searcher in [&few, &many] {
+        assert!(
+            launched(searcher, "by:nobody -status:done")
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            paged(searcher, "by:nobody", "PAY").await,
+            (0, Vec::<String>::new())
+        );
+    }
+
+    sqlx::query("delete from sync.item_search_author_whole")
+        .execute(pool)
+        .await
+        .unwrap();
+    for (raw, copy) in asked.iter().zip(&off_the_copy) {
+        assert_eq!(&launched(&many, raw).await, copy, "{raw}, not filled yet");
+    }
+    for (space, copy) in ["PAY", "OPS"].into_iter().zip(&pages) {
+        assert_eq!(&paged(&many, "by:mara", space).await, copy, "{space}");
+    }
 }

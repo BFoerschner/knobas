@@ -2732,8 +2732,8 @@ const LETTER_PLANNING: &str = "select set_config('parallel_tuple_cost', '0', tru
 /// [`LETTER_PLANNING`] on Windows: **no worker** (the workers pass,
 /// 2026-11-16). The one character read whole reaches this only where the
 /// names do not answer it: the launcher while bring-up's fill of the names
-/// runs, once after an upgrade, and a character no page's name holds in
-/// the Docs search. On Björn's PC the fill-time `r` is 169 ms with none
+/// runs, once after an upgrade, or beside an author or a ticket key (#3110), and
+/// a character no page's name holds in the Docs search. On Björn's PC the fill-time `r` is 169 ms with none
 /// against 95 with three, and `x` 14 against 38: Fable's ruling took the
 /// longer wait for the seconds of the fill over a process start on every
 /// key, as the fill already answers *the same answers, a longer wait*.

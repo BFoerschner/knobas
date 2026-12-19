@@ -30,8 +30,10 @@
 //! Every budget in this file is wall-clock. Load changes none of what
 //! [`the_match_set_is_not_joined_row_by_row`],
 //! [`the_saved_lists_are_read_and_not_counted`],
-//! [`a_word_with_an_author_reads_what_a_word_in_a_source_reads`] and the two after
-//! it, [`a_word_with_a_key_is_matched_in_the_search_copy`] and
+//! [`a_word_with_an_author_reads_what_a_word_in_a_source_reads`],
+//! [`a_rare_author_reads_their_own_items`],
+//! [`a_date_that_moves_writes_no_index_of_the_copy`],
+//! [`a_word_with_a_key_is_matched_in_the_search_copy`] and
 //! [`an_undeclared_key_opens_no_row`] count, buffers and rows, and all of the
 //! rest. On a machine carrying another agent's
 //! `just check` this file fails on cases that have never been near the budget:
@@ -82,7 +84,7 @@
 //! (#541, #3062), so it now counts what the app's own searches touch.
 //!
 //! **One database, so what a test seeds the later ones inherit.**
-//! `knobas_db::test_util` gives this *binary* one database (two tests take one
+//! `knobas_db::test_util` gives this *binary* one database (four tests take one
 //! of their own) and libtest runs the
 //! tests in name order, which puts the two budget gates and the estate test
 //! before the plan pin and
