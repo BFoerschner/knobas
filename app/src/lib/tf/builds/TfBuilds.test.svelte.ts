@@ -15,6 +15,7 @@ import { railOf } from "./builds";
 import { echoEvents } from "../echo-events.fixture";
 import { echoWrite, forgetEchoes } from "../queued.svelte";
 import { QUEUED_RUN } from "./pipeline";
+import { waitFor } from "../../shell/test-wait";
 
 // Only the default *This job* read (#1537) reaches these; the other tests pass `ports.jobPipelines`.
 vi.mock("../../ipc/sources", async (original) => ({
@@ -244,13 +245,7 @@ test("a run queued here says queued on the rail at once; its row is read again w
   // is, is `runs-in-flight`'s), and draws it running.
   list = LIST.map((p) => (p.name === "Payout_Lint" ? { ...p, recent: [{ ...queued, started: "2026-08-22T10:06:00Z", state: { text: "running", tone: "info" } }, ...p.recent] } : p));
   heard.forEach((handler) => handler({ payload: { entity_id: "teamcity:build:905", write_id: null, ended: "refreshed" } }));
-  await vi.waitFor(
-    () => {
-      flushSync();
-      expect(lint().querySelector(".tf-rg")?.getAttribute("aria-label"), "the row read again, running").toBe("Running");
-    },
-    { timeout: 12_000, interval: 50 },
-  );
+  await waitFor(() => expect(lint().querySelector(".tf-rg")?.getAttribute("aria-label"), "the row read again, running").toBe("Running"));
   expect(reads).toBe(2);
   forgetEchoes();
 });

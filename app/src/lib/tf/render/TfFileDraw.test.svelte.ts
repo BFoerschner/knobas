@@ -75,7 +75,7 @@ test("a file with no repository asks jq through where it came from, and opens no
 
   const field = () => target.querySelector<HTMLInputElement>("input[aria-label='jq filter']");
   // The XML and JSON view loads with the first document opened.
-  await until(() => field() !== null, "the JSON view never drew its query", { timeout: 10_000 });
+  await until(() => field() !== null, "the JSON view never drew its query");
   field()!.value = ".orders[].id";
   field()!.dispatchEvent(new Event("input", { bubbles: true }));
   await settle();
@@ -102,11 +102,11 @@ test.each([
   await settle();
 
   const field = () => target.querySelector<HTMLInputElement>("input[aria-label='XPath query']");
-  await until(() => field() !== null, "the XML view never drew its query", { timeout: 10_000 });
+  await until(() => field() !== null, "the XML view never drew its query");
   field()!.value = "//attachment/text()";
   field()!.dispatchEvent(new Event("input", { bubbles: true }));
   const copy = () => [...target.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Copy ▾");
-  await until(() => copy() !== undefined, "the query found nothing to copy", { timeout: 10_000 });
+  await until(() => copy() !== undefined, "the query found nothing to copy");
   copy()!.click();
   await settle();
   const use = [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find((b) => b.textContent === "Use as this file's pipeline");
