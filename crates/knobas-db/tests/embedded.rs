@@ -2,6 +2,8 @@
 #[cfg(unix)]
 #[path = "embedded/app_end.rs"]
 mod app_end;
+#[path = "embedded/called_off.rs"]
+mod called_off;
 #[path = "embedded/link.rs"]
 mod link;
 #[path = "embedded/locale.rs"]
