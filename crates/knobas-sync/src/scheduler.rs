@@ -1966,6 +1966,10 @@ pub enum TriggerError {
     Db(#[from] sqlx::Error),
     #[error("the scheduler is shutting down")]
     ShuttingDown,
+    /// [`Scheduler::backfill`] alone: an ordinary run of the source is still
+    /// reading, which is no backfill and is not joined as one (#3135).
+    #[error("a run of the source is in flight")]
+    RunInFlight,
 }
 
 /// The running scheduler.

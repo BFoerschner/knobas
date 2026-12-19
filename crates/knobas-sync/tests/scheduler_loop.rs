@@ -35,11 +35,29 @@ use sqlx::PgPool;
 /// A semaphore with no permits. [`admit`](Door::admit) lets a counted number
 /// of waits through, and [`open`](Door::open) closes the semaphore, which makes
 /// every wait return at once, the ones already parked and the ones to come.
-struct Door(tokio::sync::Semaphore);
+struct Door(tokio::sync::Semaphore, CutShort);
 
 impl Door {
     fn shut() -> Arc<Door> {
-        Arc::new(Door(tokio::sync::Semaphore::new(0)))
+        Arc::new(Door(tokio::sync::Semaphore::new(0), CutShort::default()))
+    }
+
+    /// Hold the next run that is dropped while it waits here, inside that
+    /// drop: told to stop, and not at its verdict yet (#3135). Until the test
+    /// sends, or lets go of the sender.
+    fn hold_the_next_cut_short(&self) -> std::sync::mpsc::Sender<()> {
+        let (go, let_go) = std::sync::mpsc::channel();
+        *self.1.let_go.lock().unwrap() = Some(let_go);
+        go
+    }
+
+    /// Wait until a run is held in its drop.
+    async fn a_run_is_cut_short(&self) {
+        tokio::time::timeout(HANG_GUARD, self.1.held.acquire())
+            .await
+            .expect("a run is dropped at the door")
+            .expect("never closed")
+            .forget();
     }
 
     /// Let the next `waits` through, and keep the door shut behind them.
@@ -53,9 +71,42 @@ impl Door {
     }
 
     async fn pass(&self) {
+        let waiting = AtTheDoor(&self.1);
         // `Err` is the closed semaphore: the door is open.
         if let Ok(permit) = self.0.acquire().await {
             permit.forget();
+        }
+        std::mem::forget(waiting);
+    }
+}
+
+/// What [`Door::hold_the_next_cut_short`] holds a dropped run with.
+struct CutShort {
+    held: tokio::sync::Semaphore,
+    let_go: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Default for CutShort {
+    fn default() -> Self {
+        Self {
+            held: tokio::sync::Semaphore::new(0),
+            let_go: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+/// A run waiting at a [`Door`]. Forgotten once it is let through, so its drop
+/// is that of a run cut short there.
+struct AtTheDoor<'a>(&'a CutShort);
+
+impl Drop for AtTheDoor<'_> {
+    fn drop(&mut self) {
+        let held = self.0.let_go.lock().unwrap().take();
+        if let Some(let_go) = held {
+            self.0.held.add_permits(1);
+            // As `HoldsTheEnding` does: this worker may drive the runtime.
+            // A test that failed has let go of the sender, which ends it too.
+            let _ = tokio::task::block_in_place(|| let_go.recv_timeout(4 * HANG_GUARD));
         }
     }
 }
@@ -1299,6 +1350,149 @@ async fn a_backfill_pressed_while_a_run_is_being_closed_is_logged_as_one() {
     assert_ne!(own, t.over, "nothing was read again");
     let row = run_log::get(&t.pool, own).await.unwrap().expect("the run");
     assert_eq!(row.trigger, SyncTrigger::Backfill, "{row:?}");
+    t.done().await;
+}
+
+/// One source whose run is inside the adapter and stays there, and the
+/// scheduler it runs on.
+struct Reading {
+    pool: PgPool,
+    id: String,
+    scheduler: Scheduler,
+    held: Held,
+    /// Last, as in [`BeingClosed`].
+    _serial: tokio::sync::MutexGuard<'static, ()>,
+}
+
+impl Reading {
+    async fn idle() -> Reading {
+        let serial = serially().await;
+        let (pool, sched_pool) = pools().await;
+        let id = seed_quiet(&pool, 1).await.remove(0);
+        let (deps, held) = held_deps(sched_pool).await;
+        let scheduler = Scheduler::start(deps).await.unwrap();
+        Reading {
+            pool,
+            id,
+            scheduler,
+            held,
+            _serial: serial,
+        }
+    }
+
+    async fn runs(&self) -> Vec<run_log::SyncRunRow> {
+        run_log::list(&self.pool, Some(&self.id), 10).await.unwrap()
+    }
+
+    async fn done(self) {
+        self.held.door.open();
+        self.scheduler.shutdown().await;
+        retire(&self.pool, &[self.id]).await;
+    }
+}
+
+/// **A backfill is not joined to a sync that is reading** (#3135): that sync
+/// reads what changed and nothing again, and answering with its id tells the
+/// reader that everything is. Refused, it starts nothing and leaves the sync
+/// alone, and once that is over the same press starts a backfill.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_backfill_pressed_while_a_sync_reads_is_refused_and_starts_nothing() {
+    let t = Reading::idle().await;
+    for trigger in [SyncTrigger::Manual, SyncTrigger::Schedule] {
+        let heard = Heard::new();
+        let sync = t.scheduler.trigger(&t.id, trigger, Some(heard.sink()));
+        let sync = sync.await.unwrap();
+        await_inside(&t.held.inside).await;
+        let before = t.runs().await.len();
+        let refused = t.scheduler.backfill(&t.id).await;
+        assert!(
+            matches!(refused, Err(TriggerError::RunInFlight)),
+            "{trigger:?}, run {sync}: {refused:?}"
+        );
+        assert_eq!(t.runs().await.len(), before, "{:?}", t.runs().await);
+        t.held.door.admit(1);
+        let ending = await_ending(&heard).await;
+        assert_eq!((ending.run_id, ending.phase), (sync, SyncPhase::Finished));
+    }
+    let own = t.scheduler.backfill(&t.id).await.unwrap();
+    let row = run_log::get(&t.pool, own).await.unwrap().expect("the run");
+    assert_eq!(row.trigger, SyncTrigger::Backfill, "{row:?}");
+    t.done().await;
+}
+
+/// **Whatever is pressed while a backfill reads is joined to it.** A second
+/// *Backfill* is the double-click that must not start two full re-reads, and a
+/// *Sync now* asks for nothing a backfill doesn't read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whatever_is_pressed_while_a_backfill_reads_is_joined_to_it() {
+    let t = Reading::idle().await;
+    let backfill = t.scheduler.backfill(&t.id).await.unwrap();
+    await_inside(&t.held.inside).await;
+    let again = t.scheduler.backfill(&t.id).await;
+    assert!(matches!(again, Ok(id) if id == backfill), "{again:?}");
+    for trigger in [SyncTrigger::Manual, SyncTrigger::Schedule] {
+        let joined = t.scheduler.trigger(&t.id, trigger, None).await;
+        assert!(
+            matches!(joined, Ok(id) if id == backfill),
+            "{trigger:?}: {joined:?}"
+        );
+    }
+    assert_eq!(t.runs().await.len(), 1, "{:?}", t.runs().await);
+    t.done().await;
+}
+
+/// **A backfill pressed while a run stands aside gets a run of its own**
+/// (#3135). That run was told to stop for a landed write's item, so it commits
+/// nothing, and the sync that follows the write is an ordinary one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_backfill_pressed_while_a_run_stands_aside_gets_a_run_of_its_own() {
+    let t = Reading::idle().await;
+    // A run stands aside only where the source has a position and has synced.
+    let heard = Heard::new();
+    t.held.door.admit(1);
+    let first = t
+        .scheduler
+        .trigger(&t.id, SyncTrigger::Manual, Some(heard.sink()));
+    first.await.unwrap();
+    await_ending(&heard).await;
+    let aside = t
+        .scheduler
+        .trigger(&t.id, SyncTrigger::Schedule, None)
+        .await
+        .unwrap();
+    await_inside(&t.held.inside).await;
+    let let_go = t.held.door.hold_the_next_cut_short();
+    assert!(
+        t.scheduler
+            .stand_aside(&t.id, run_log::LandedWrite::Direct)
+            .await,
+        "the run stands aside"
+    );
+    t.held.door.a_run_is_cut_short().await;
+    let row = run_log::get(&t.pool, aside).await.unwrap().expect("a run");
+    assert!(row.finished_at.is_none(), "it has no verdict yet: {row:?}");
+
+    let pressed = tokio::spawn({
+        let (scheduler, id) = (t.scheduler.clone(), t.id.clone());
+        async move { scheduler.backfill(&id).await }
+    });
+    // It waits for that run to be closed, or was answered without.
+    while !pressed.is_finished() && t.scheduler.watching(&t.id).await == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let_go.send(()).expect("the run is still held");
+    let own = answer(pressed).await.unwrap();
+    assert_ne!(
+        own, aside,
+        "it was handed the run that stands aside, which reads nothing again"
+    );
+    let row = run_log::get(&t.pool, own).await.unwrap().expect("the run");
+    assert_eq!(row.trigger, SyncTrigger::Backfill, "{row:?}");
+    let row = run_log::get(&t.pool, aside).await.unwrap().expect("a run");
+    assert!(
+        row.finished_at.is_some() && row.error.is_some(),
+        "stopped, not read to its end: {row:?}"
+    );
     t.done().await;
 }
 
