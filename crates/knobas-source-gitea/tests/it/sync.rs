@@ -1655,6 +1655,18 @@ async fn a_refusal_that_ends_a_full_sync_names_the_repository() {
     );
 }
 
+/// No request since the first `asked` named the second repository: one out of
+/// scope is not read by name to see whether it is gone (#3152).
+async fn assert_nothing_read_of_elsewhere(fake: &Fake, asked: usize) {
+    let paths = fake.paths().await;
+    assert!(
+        paths[asked..]
+            .iter()
+            .all(|path| !path.contains("elsewhere")),
+        "{paths:?}"
+    );
+}
+
 /// #2186: an owner taken out of `owners[]` leaves repositories in the cursor
 /// the narrowed scope no longer holds. The run walks what is left in full and
 /// says it walked the repositories and branches whole, so the engine retires
@@ -1687,10 +1699,12 @@ async fn an_owner_taken_out_of_the_scope_leaves_the_repositories_walked_whole() 
         serde_json::json!({ "owners": ["tidewater"] }),
     );
     let mut run = Walking::default();
+    let asked = fake.paths().await.len();
     let after = narrowed
         .sync(Some(cursor), &mut run)
         .await
         .expect("narrowed sync");
+    assert_nothing_read_of_elsewhere(&fake, asked).await;
     assert_eq!(
         ids(&run.items, "repo"),
         vec!["gitea:tidewater/payout-service"]
@@ -1765,6 +1779,7 @@ async fn a_backfill_after_an_owner_was_taken_out_keeps_its_repositories_in_the_p
         serde_json::json!({ "owners": ["tidewater"] }),
     );
     let stood: serde_json::Value = serde_json::from_str(&cursor).unwrap();
+    let asked = fake.paths().await.len();
 
     let mut position = cursor;
     let mut handed = Vec::new();
@@ -1786,6 +1801,7 @@ async fn a_backfill_after_an_owner_was_taken_out_keeps_its_repositories_in_the_p
 
     let after = owes_the_full_sync(&*narrowed, position, &handed).await;
     assert!(!after.contains("elsewhere/unrelated"), "{after}");
+    assert_nothing_read_of_elsewhere(&fake, asked).await;
 }
 
 /// A position no run can resume from owes a full sync too: one of another
@@ -1911,7 +1927,7 @@ async fn a_second_backfill_still_keeps_the_branch() {
 /// only where its head moved (#3144).
 #[tokio::test]
 async fn a_kept_branch_the_forge_has_again_is_not_handed_gone() {
-    const ELSEWHERE: &str = "2222222222222222222222222222222222222222";
+    const MOVED_TO: &str = "2222222222222222222222222222222222222222";
     let mut state = State::tidewater();
     let back = state.branches.clone();
     let fake = Fake::start(&state).await;
@@ -1929,7 +1945,7 @@ async fn a_kept_branch_the_forge_has_again_is_not_handed_gone() {
 
     state.branches.get_mut(PAYOUT).unwrap()[1] = branch(
         FEATURE,
-        ELSEWHERE,
+        MOVED_TO,
         "PAY-231: bound the jitter",
         "2026-08-22T14:05:00Z",
     );
@@ -1937,26 +1953,310 @@ async fn a_kept_branch_the_forge_has_again_is_not_handed_gone() {
     let (moved, after) = again(&*source, &position).await;
     assert_eq!(ids(&moved, "branch"), [FEATURE_ID]);
     assert!(moved.iter().all(|i| !i.deleted), "{moved:?}");
-    assert_eq!(kept_feature(&after), ELSEWHERE);
+    assert_eq!(kept_feature(&after), MOVED_TO);
     let (idle, _) = again(&*source, &after).await;
     assert!(idle.is_empty(), "{idle:?}");
 }
 
-/// A repository the listing no longer names is found by no ordinary run, so a
-/// backfill has nothing to keep of it: no entry, and nothing handed as gone.
-/// It leaves with a whole walk, as without the backfill (#3152).
+const ELSEWHERE: &str = "elsewhere/unrelated";
+
+/// What was handed as gone, sorted.
+fn gone(items: &[SyncItem]) -> Vec<String> {
+    let mut out: Vec<String> = items
+        .iter()
+        .filter(|i| i.deleted)
+        .map(|i| i.entity.to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+/// payout-service and the two branches its entry names, as they are handed
+/// gone with it.
+fn payout_and_its_branches() -> [String; 3] {
+    [
+        "gitea:tidewater/payout-service".to_owned(),
+        FEATURE_ID.to_owned(),
+        "gitea:tidewater/payout-service@refs/heads/main".to_owned(),
+    ]
+}
+
+/// payout-service is deleted at the forge: not listed, and 404 by name.
+fn delete_payout(state: &mut State) {
+    state.repos.retain(|repo| repo["full_name"] != PAYOUT);
+    state.missing.insert(PAYOUT.to_owned());
+}
+
+/// What `position` keeps of `full_name`, or null.
+fn entry(position: &str, full_name: &str) -> serde_json::Value {
+    let position: serde_json::Value = serde_json::from_str(position).unwrap();
+    position["repos"][full_name].clone()
+}
+
+/// The repository `elsewhere/unrelated` changes, so a run hands something of
+/// it and writes a new position.
+fn touch_elsewhere(state: &mut State) {
+    state
+        .repos
+        .iter_mut()
+        .find(|repo| repo["full_name"] == ELSEWHERE)
+        .expect("the fixture's second repository")["updated_at"] =
+        serde_json::json!("2026-08-23T09:00:00Z");
+}
+
+/// #3152: the listing of an ordinary run no longer names a repository its
+/// position holds, and the repository's own read answers 404. It leaves with
+/// that run, and so does each branch the position names under it. Its pull
+/// requests, tickets and commits stay, as they do after a whole walk.
 #[tokio::test]
-async fn a_backfill_keeps_nothing_of_a_repository_it_did_not_walk() {
+async fn a_repository_deleted_at_the_forge_leaves_with_the_next_run() {
     let mut state = State::tidewater().with_elsewhere();
     let fake = Fake::start(&state).await;
     let source = source(fake.base_url(), serde_json::json!({}));
     let (_, cursor) = full(&*source).await;
-    assert!(cursor.contains("elsewhere/unrelated"), "{cursor}");
-    state
+    delete_payout(&mut state);
+    touch_elsewhere(&mut state);
+    fake.remount(&state).await;
+
+    let (items, after) = again(&*source, &cursor).await;
+    assert_eq!(gone(&items), payout_and_its_branches());
+    assert_eq!(items.len(), 4, "those, and the one that changed: {items:?}");
+    assert!(entry(&after, PAYOUT).is_null(), "{after}");
+    assert!(entry(&after, ELSEWHERE).is_object(), "{after}");
+
+    let (idle, unmoved) = again(&*source, &after).await;
+    assert!(idle.is_empty(), "gone once: {idle:?}");
+    assert_eq!(unmoved, after);
+}
+
+/// The listing is paged by number, and a deletion below the walk hides a row
+/// from it (#1979). So a repository it lacks is read by its own name before
+/// it is called gone, and one Gitea still answers is walked from its entry.
+#[tokio::test]
+async fn a_repository_the_listing_lacks_and_gitea_still_answers_is_walked() {
+    let mut state = State::tidewater().with_elsewhere();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    state.unlisted.insert(PAYOUT.to_owned());
+    fake.remount(&state).await;
+    let (idle, unmoved) = again(&*source, &cursor).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(unmoved, cursor);
+
+    state.touch_pull(PAYOUT, 142, "2026-08-22T14:30:00Z");
+    fake.remount(&state).await;
+    let (items, after) = again(&*source, &cursor).await;
+    assert_eq!(ids(&items, "pr"), ["gitea:tidewater/payout-service#142"]);
+    assert_eq!(items.len(), 1, "walked from its entry: {items:?}");
+    assert_eq!(
+        entry(&after, PAYOUT)["branches"],
+        entry(&cursor, PAYOUT)["branches"]
+    );
+}
+
+/// A refusal is not an absence: a repository the listing lacks and its own
+/// read answers 403 for is skipped with its entry kept, as any refused one.
+#[tokio::test]
+async fn a_missing_repository_gitea_refuses_keeps_its_rows_and_its_entry() {
+    let mut state = State::tidewater().with_elsewhere();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    state.unlisted.insert(PAYOUT.to_owned());
+    state.forbidden.insert(PAYOUT.to_owned());
+    touch_elsewhere(&mut state);
+    fake.remount(&state).await;
+    let (items, after) = again(&*source, &cursor).await;
+    assert_eq!(ids(&items, "repo"), ["gitea:elsewhere/unrelated"]);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(entry(&after, PAYOUT), entry(&cursor, PAYOUT));
+}
+
+/// A run that could not find out whether a repository is gone fails, and the
+/// next one asks again from the same position.
+#[tokio::test]
+async fn a_failed_read_of_a_missing_repository_fails_the_run() {
+    let mut state = State::tidewater().with_elsewhere();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    state.unlisted.insert(PAYOUT.to_owned());
+    state.confirm_status.insert(PAYOUT.to_owned(), 503);
+    fake.remount(&state).await;
+    let mut sink = VecSink(Vec::new());
+    let error = source.sync(Some(cursor), &mut sink).await.unwrap_err();
+    assert_eq!(error.status(), Some(503), "{error:?}");
+    assert!(error.to_string().contains(PAYOUT), "{error}");
+    assert!(sink.0.iter().all(|i| !i.deleted), "{:?}", sink.0);
+}
+
+/// The other way to learn it: the listing still names the repository, and
+/// every read under it, its own included, answers 404 (#728).
+#[tokio::test]
+async fn a_repository_deleted_between_the_listing_and_its_walk_is_handed_gone() {
+    let mut state = State::tidewater().with_elsewhere();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    state.missing.insert(PAYOUT.to_owned());
+    fake.remount(&state).await;
+    let (items, after) = again(&*source, &cursor).await;
+    assert_eq!(gone(&items), payout_and_its_branches());
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert!(entry(&after, PAYOUT).is_null(), "{after}");
+}
+
+/// A name in `repos[]` that Gitea answers 404 for is gone while the position
+/// holds its entry. After that nothing is left to hand, and each run skips
+/// the name with one request.
+#[tokio::test]
+async fn a_configured_repository_gitea_answers_404_for_leaves_once() {
+    let mut state = State::tidewater().with_elsewhere();
+    let fake = Fake::start(&state).await;
+    let source = source(
+        fake.base_url(),
+        serde_json::json!({ "repos": [PAYOUT, ELSEWHERE] }),
+    );
+    let (_, cursor) = full(&*source).await;
+    delete_payout(&mut state);
+    fake.remount(&state).await;
+    let (items, after) = again(&*source, &cursor).await;
+    assert_eq!(gone(&items), payout_and_its_branches());
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert!(entry(&after, PAYOUT).is_null(), "{after}");
+
+    fake.remount(&state).await;
+    let (idle, unmoved) = again(&*source, &after).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(unmoved, after);
+    let named = format!("/api/v1/repos/{PAYOUT}");
+    let asked = fake.paths().await;
+    assert_eq!(
+        asked.iter().filter(|path| path.starts_with(&named)).count(),
+        1,
+        "{asked:?}"
+    );
+}
+
+/// The only name in `repos[]`, gone: the run that finds it hands it gone,
+/// and the next holds no position, so it is the full sync that fails on the
+/// name (#728). That failure tells the reader what the list still says.
+#[tokio::test]
+async fn the_last_configured_repository_leaves_before_the_source_fails_on_its_name() {
+    let mut state = State::tidewater();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({ "repos": [PAYOUT] }));
+    let (_, cursor) = full(&*source).await;
+    delete_payout(&mut state);
+    fake.remount(&state).await;
+    let (items, after) = again(&*source, &cursor).await;
+    assert_eq!(gone(&items), payout_and_its_branches());
+    let error = source
+        .sync(Some(after), &mut VecSink(Vec::new()))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(404), "{error:?}");
+}
+
+/// A renamed or transferred repository answers under its old name with the
+/// record of the new one. The old rows leave, and the new name arrives as
+/// the listing has it, on either selection path that names it.
+#[tokio::test]
+async fn a_repository_answered_under_another_name_is_gone_under_the_old_one() {
+    const NOW: &str = "tidewater/payouts";
+    let mut state = State::tidewater().with_elsewhere();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    let was = state
         .repos
-        .retain(|repo| repo["full_name"] != "elsewhere/unrelated");
+        .iter_mut()
+        .find(|repo| repo["full_name"] == PAYOUT)
+        .expect("the fixture's repository");
+    was["full_name"] = serde_json::json!(NOW);
+    was["name"] = serde_json::json!("payouts");
+    let branches = state.branches.remove(PAYOUT).unwrap();
+    state.branches.insert(NOW.to_owned(), branches);
+    state.renamed.insert(PAYOUT.to_owned(), NOW.to_owned());
+    // No pull requests or commits under the new name: not what this asks.
+    for records in state.pulls.values_mut() {
+        records.clear();
+    }
+    state.pulls.insert(NOW.to_owned(), Vec::new());
+    state.issues.insert(NOW.to_owned(), Vec::new());
+    for branch in ["main", FEATURE] {
+        let records = state.commits.remove(&format!("{PAYOUT}@{branch}")).unwrap();
+        state.commits.insert(format!("{NOW}@{branch}"), records);
+    }
+    fake.remount(&state).await;
+
+    let (items, after) = again(&*source, &cursor).await;
+    assert_eq!(gone(&items), payout_and_its_branches());
+    let live: Vec<SyncItem> = items.into_iter().filter(|i| !i.deleted).collect();
+    assert_eq!(ids(&live, "repo"), ["gitea:tidewater/payouts"]);
+    assert_eq!(ids(&live, "branch").len(), 2);
+    assert!(entry(&after, PAYOUT).is_null(), "{after}");
+    assert!(entry(&after, NOW).is_object(), "{after}");
+}
+
+/// #3152: a backfill hands nothing as gone, so it keeps the entry of a
+/// repository its walk did not list, as it stood, and the next run reads it
+/// by name. That run finds the same from the same position, which is where a
+/// run starts that was held (#2702).
+#[tokio::test]
+async fn a_backfill_keeps_the_entry_of_a_repository_in_scope_its_walk_did_not_list() {
+    let mut state = State::tidewater().with_elsewhere();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    delete_payout(&mut state);
+    fake.remount(&state).await;
+    let (handed, position) = backfill(&*source, &cursor).await;
+    assert_eq!(ids(&handed, "repo"), ["gitea:elsewhere/unrelated"]);
+    assert_eq!(entry(&position, PAYOUT), entry(&cursor, PAYOUT));
+
+    let mut after = String::new();
+    for _ in 0..2 {
+        let (found, next) = again(&*source, &position).await;
+        assert_eq!(gone(&found), payout_and_its_branches());
+        assert_eq!(found.len(), 3, "{found:?}");
+        after = next;
+    }
+    assert!(entry(&after, PAYOUT).is_null(), "{after}");
+    let (idle, unmoved) = again(&*source, &after).await;
+    assert!(idle.is_empty(), "gone once: {idle:?}");
+    assert_eq!(unmoved, after);
+}
+
+#[tokio::test]
+async fn a_second_backfill_still_keeps_the_repository() {
+    let mut state = State::tidewater().with_elsewhere();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    delete_payout(&mut state);
     fake.remount(&state).await;
     let (_, position) = backfill(&*source, &cursor).await;
-    assert!(position.contains(PAYOUT), "{position}");
-    assert!(!position.contains("elsewhere/unrelated"), "{position}");
+    let (_, position) = backfill(&*source, &position).await;
+    let (found, _) = again(&*source, &position).await;
+    assert_eq!(gone(&found), payout_and_its_branches());
+}
+
+/// A repository that stays refused is asked for on every run and changes
+/// nothing, so the position comes back byte for byte.
+#[tokio::test]
+async fn a_run_that_met_only_a_refused_repository_returns_its_cursor() {
+    let mut state = State::tidewater().with_elsewhere();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    state.unlisted.insert(PAYOUT.to_owned());
+    state.forbidden.insert(PAYOUT.to_owned());
+    fake.remount(&state).await;
+    for _ in 0..2 {
+        let (items, unmoved) = again(&*source, &cursor).await;
+        assert!(items.is_empty(), "{items:?}");
+        assert_eq!(unmoved, cursor);
+    }
 }
