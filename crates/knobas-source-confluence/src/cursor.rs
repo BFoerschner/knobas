@@ -7,7 +7,8 @@
 //!  "seen":[{"i":"98307","n":3,"u":"2026-08-22T10:40:00Z"}],
 //!  "positions":{"98307":0,"98311":1},     // each placed page's place (#1138)
 //!  "pages":["98307","98311"],             // every page the mirror holds (#3152)
-//!  "walked_at":"2026-08-22T09:00:00Z"}    // the last whole walk (#3152)
+//!  "walked_at":"2026-08-22T09:00:00Z",    // the last whole walk (#3152)
+//!  "owed":["98311"]}                      // pages with an undelivered comment (#3184)
 //! ```
 //!
 //! `seen` is the price of correctness. **CQL resolves to the minute**, so the
@@ -124,6 +125,16 @@ pub(crate) struct ConfluenceCursor {
     /// though refused, so that the next is a day away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walked_at: Option<DateTime<Utc>>,
+    /// The pages with a comment the mirror doesn't have: a run's comment walk
+    /// met it, and the run had counted the page as handed without reading it
+    /// (#3184). `seen` holds the comment, so no later run hands the page for
+    /// it. The first run that can read the page does. It leaves once a run
+    /// handed it, or `pages` no longer names it.
+    ///
+    /// Left out of the JSON when empty, as it nearly always is, so it came
+    /// without a version bump.
+    #[serde(default, skip_serializing_if = "Pages::is_empty")]
+    pub owed: Pages,
 }
 
 /// The content ids [`ConfluenceCursor::pages`] holds (#3152).
@@ -170,6 +181,7 @@ impl ConfluenceCursor {
             scope: None,
             pages: None,
             walked_at: None,
+            owed: Pages::new(),
         }
     }
 
@@ -210,6 +222,13 @@ impl ConfluenceCursor {
     pub(crate) fn with_pages(mut self, pages: Pages, walked_at: Option<DateTime<Utc>>) -> Self {
         self.pages = Some(pages);
         self.walked_at = walked_at;
+        self
+    }
+
+    /// This cursor, recording the pages with a comment the mirror doesn't have
+    /// (#3184).
+    pub(crate) fn with_owed(mut self, owed: Pages) -> Self {
+        self.owed = owed;
         self
     }
 
@@ -323,6 +342,7 @@ impl ConfluenceCursor {
             scope: None,
             pages: None,
             walked_at: None,
+            owed: Pages::new(),
         }
     }
 }
@@ -481,5 +501,15 @@ mod tests {
             "a record inside the band the query returns is remembered; one before it is not"
         );
         assert!(cursor.already_delivered("in-band", Some(1)));
+    }
+
+    /// A position from before #3184 owes nothing, and one that owes nothing is
+    /// written as before.
+    #[test]
+    fn a_position_that_owes_nothing_keeps_its_bytes() {
+        let old = r#"{"v":5,"modified_to":"2026-08-22T10:40:00Z","tz_offset_secs":0,"seen":[],"positions":{},"scope":"","pages":["98307"],"walked_at":"2026-08-22T09:00:00Z"}"#;
+        let cursor = ConfluenceCursor::parse(old).unwrap();
+        assert!(cursor.owed.is_empty());
+        assert_eq!(cursor.encode(), old);
     }
 }

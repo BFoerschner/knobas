@@ -87,7 +87,7 @@ A `discarded` you cannot read is no reason to fail. A backfill is also how a rea
 
 There are two ways a deleted record leaves the mirror.
 
-- **The sweep.** After a run the engine started without a cursor, knobas tombstones every item of each kind declared `full_sync_exhaustive` that the run did not touch. Declare a kind exhaustive only when a full sync really hands over all of it. A kind your full sync budgets (the newest 100 builds) is not exhaustive, or every run would tombstone the rest.
+- **The sweep.** After a run the engine started without a cursor, knobas tombstones every item of each kind declared `full_sync_exhaustive` that the run did not touch. Declare a kind exhaustive only when a full sync really hands over all of it. One handed item is enough for that sweep, so on a run without a cursor hand nothing of a kind from a side walk (the pages new comments lead to, say) when its main walk met none (#3182). A kind your full sync budgets (the newest 100 builds) is not exhaustive, or every run would tombstone the rest.
 - **A tombstone you hand over.** An item with `deleted: true`, its entity and kind set, and anything for the rest. knobas tombstones it.
 
 The engine starts a run without a cursor for a source's first run, when there is nothing to sweep, for a backfill, which deliberately sweeps nothing (`knobas_sync::run_backfill`; it is handed the cursor it discards, [above](#a-backfill-and-the-cursor-it-discards)), and for the first run after a backup is restored, which clears every source's cursor. Otherwise the sweep runs for an established source only when the adapter says it walked a kind whole.
