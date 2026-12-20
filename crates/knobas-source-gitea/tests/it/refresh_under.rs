@@ -210,8 +210,9 @@ async fn without_a_position_or_for_a_pull_request_the_walk_is_not_offered() {
     }
 }
 
-/// A repository whose own read answers 404 is its tombstone, and its entry
-/// leaves the position, so one that comes back is walked from blank.
+/// A repository whose own read answers 404 is its tombstone and each of its
+/// branches', as a run hands them (#3152). Its entry leaves the position, so
+/// one that comes back is walked from blank.
 #[tokio::test]
 async fn a_repository_gitea_answers_404_is_its_tombstone_and_leaves_the_position() {
     let mut state = State::tidewater().with_elsewhere();
@@ -222,8 +223,11 @@ async fn a_repository_gitea_answers_404_is_its_tombstone_and_leaves_the_position
     state.missing.insert("tidewater/payout-service".to_owned());
     fake.remount(&state).await;
     let (items, moved) = walked(&*source, REPO, &cursor).await;
-    assert_eq!(ids(&items), vec![REPO.to_owned()]);
-    assert!(items[0].deleted);
+    assert_eq!(
+        ids(&items),
+        vec![REPO.to_owned(), FEATURE.to_owned(), MAIN.to_owned()]
+    );
+    assert!(items.iter().all(|item| item.deleted), "{items:?}");
     let after = position(&moved.expect("the entry leaves the position"));
     assert!(after["repos"].get("tidewater/payout-service").is_none());
     assert_eq!(

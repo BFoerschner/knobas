@@ -192,6 +192,25 @@ impl Source for TeamCitySource {
         .await
     }
 
+    /// A backfill's walk from the top. It also reads by id the builds that
+    /// were in flight at the position it discards and that its queries did
+    /// not meet ([`sync::execute_anew`], #3153).
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        sync::execute_anew(
+            &self.id,
+            &self.base_url,
+            &self.cfg,
+            &self.rest,
+            discarded,
+            sink,
+        )
+        .await
+    }
+
     /// One build read by id ([`sync::refresh`], ADR-0031, #2099): what a
     /// landed trigger, re-run or custom run is followed by, so the mirror
     /// holds the queued build its receipt names before the run after the

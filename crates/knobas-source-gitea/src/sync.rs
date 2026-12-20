@@ -63,8 +63,9 @@
 //!   run's listing* and then answers 404 under it is the one case above that
 //!   does take this path: deleted between the listing and its read. When the
 //!   repository's own read (`GET /repos/{owner}/{repo}`) answers 404 too, it is
-//!   skipped on either kind of run, as #724 skips a deleted branch, and the next
-//!   sweep retires it. Any other answer to that read, a 5xx included, leaves
+//!   skipped on either kind of run, as #724 skips a deleted branch. An
+//!   incremental run hands it gone from its entry (#3152). After a full sync
+//!   the next sweep retires it. Any other answer to that read, a 5xx included, leaves
 //!   the 404 a hole.
 //!
 //!   **"Full sync" here is about the position, not the argument.** `cursor:
@@ -81,7 +82,7 @@
 //! added for repositories or branches fails there rather than quietly
 //! licensing a sweep over a bounded walk.
 //!
-//! # Hard deletes: two holes closed, two left open
+//! # Hard deletes: what retires a row, and the hole left open
 //!
 //! Before ADR-0003 this adapter declared one per-source `false` and **nothing**
 //! retired a row it stopped returning -- not the engine, and not this adapter.
@@ -89,8 +90,7 @@
 //!
 //! * **A repository** that stops appearing in the listing is now retired by the
 //!   engine's sweep after any cursor-less run **that emitted at least one
-//!   repository**. (Its cursor entry was already dropped the next time the run
-//!   emitted anything; the live `repo` row is what had no way to go.) The
+//!   repository**, and by this adapter on an incremental run (below). The
 //!   qualifier is the engine's emptiness guard and it is load-bearing here: a
 //!   listing that came back empty is exactly what a token which quietly lost
 //!   its repo scope returns, so a source whose *last* repository is deleted --
@@ -115,21 +115,24 @@
 //!   `tests/it/sync.rs::a_run_holding_no_position_cannot_tombstone_a_deleted_branch`
 //!   pins the adapter half, so the division of labour cannot drift silently.
 //!
-//! Two holes stay open, and both are ADR-0003's documented residual rather than
-//! anything this file can fix:
+//! **An incremental run finds a deleted repository itself** (#3152), since the
+//! engine sweeps only after a run that walked the kind whole. A repository the
+//! position holds and the listing lacks is read by its own name, and a 404
+//! hands it and the branches its entry names as gone (`select_repos`). One
+//! whose entry dropped out of the position before #3152 is in nothing to
+//! compare with, and stays until the next whole walk. A run this adapter makes
+//! a full sync although it was handed a cursor (an unreadable one, one naming
+//! no repository, a narrowed scope) is not incremental: it says it walked
+//! `repo` and `branch` whole (`Sink::walked_whole`, #2186), and the engine
+//! sweeps them as after a cursor-less run.
+//!
+//! One hole stays open, ADR-0003's documented residual rather than anything
+//! this file can fix:
 //!
 //! * **`commit` and `pr` are budgeted**, so for them "stopped being returned"
 //!   and "deleted upstream" are the same observation and the sweep must not
 //!   run. A stale row is the cheap side of that trade; sweeping would tombstone
 //!   everything past the cap on every full sync.
-//! * **An incremental run reconciles nothing**, for any kind: the engine sweeps
-//!   only after a run that walked the kind whole, and this adapter's own diff
-//!   only sees a branch that a *walked* repository stopped listing, so a
-//!   repository deleted at the forge stays until then (#3152). A run this
-//!   adapter makes a full sync although it was handed a cursor (an unreadable
-//!   one, one naming no repository, a narrowed scope) is not incremental: it
-//!   says it walked `repo` and `branch` whole (`Sink::walked_whole`, #2186),
-//!   and the engine sweeps them as after a cursor-less run.
 //!
 //! One consequence worth stating plainly, because it looks like a bug and is
 //! not: narrowing `owners[]`/`repos[]` retires the repositories that fell out
@@ -144,8 +147,8 @@
 //!
 //! A **backfill** sweeps nothing, so the full sync a position owes is still
 //! owed after one: [`run_anew`] returns a position the next run reads as the
-//! same full sync (#3142). Nor does it hand a deleted branch as gone. Its
-//! position keeps the name, and the next run does (#3144).
+//! same full sync (#3142). Nor does it hand a deleted branch or repository as
+//! gone. Its position keeps the name, and the next run does (#3144, #3152).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::OnceLock;
@@ -245,6 +248,9 @@ struct Selection {
     /// the walk loop cannot carry their stored positions forward and this is
     /// the only record that they were ever in scope.
     skipped: Vec<String>,
+    /// The entries of the position whose repository is gone, under the name
+    /// the position stores ([`Presence::Gone`], #3152).
+    gone: Vec<String>,
     /// The first refusal met, kept so a run that walked nothing can report it.
     first_skip: Option<SourceError>,
 }
@@ -345,31 +351,36 @@ fn cap_reached(what: &str, seen: usize) -> SourceError {
 /// drive the case that a real user with `repos: ["Tidewater/Payout-Service"]`
 /// hits on their first refusal.
 fn carry_skipped_forward(previous: &GiteaCursor, skipped: &[String], next: &mut GiteaCursor) {
-    for name in skipped {
-        if let Some((stored, position)) = previous.entry_like(name) {
-            // The *stored* key: inserting under the queried spelling would give
-            // one repository two entries, and the walk looks up neither by the
-            // name Gitea gives it.
+    // The *stored* key: inserting under the queried spelling would give one
+    // repository two entries, and the walk looks up neither by the name Gitea
+    // gives it. Every stored spelling, since a rename in case alone leaves
+    // two until a run reads the old one (#3152).
+    for (stored, position) in &previous.repos {
+        if skipped.iter().any(|name| name.eq_ignore_ascii_case(stored)) {
             next.repos.insert(stored.clone(), position.clone());
         }
     }
 }
 
 /// Leave in `next`, a backfill's position, what a run from `discarded` would
-/// have found gone or walked whole ([`run_anew`]).
-fn keep_owed(config: &crate::config::GiteaConfig, discarded: &str, next: &mut GiteaCursor) {
-    let held = GiteaCursor::parse(Some(discarded)).unwrap_or_else(GiteaCursor::empty);
-    if held.repos.is_empty() {
+/// have found gone or walked whole ([`run_anew`]). `None` is a position that
+/// could not be read.
+fn keep_owed(discarded: Option<&GiteaCursor>, next: &mut GiteaCursor) {
+    let Some(held) = discarded.filter(|held| !held.repos.is_empty()) else {
         next.repos.clear();
         return;
-    }
-    for (name, stood) in held.repos {
-        if !in_scope(config, &name) {
-            next.repos.insert(name, stood);
-        } else if let Some(walked) = next.repos.get_mut(&name) {
-            for (branch, head) in stood.branches {
-                walked.branches.entry(branch).or_insert(head);
+    };
+    for (name, stood) in &held.repos {
+        if let Some(walked) = next.repos.get_mut(name) {
+            for (branch, head) in &stood.branches {
+                walked
+                    .branches
+                    .entry(branch.clone())
+                    .or_insert_with(|| head.clone());
             }
+        } else {
+            // Out of scope, or in scope and not listed.
+            next.repos.insert(name.clone(), stood.clone());
         }
     }
 }
@@ -403,10 +414,11 @@ pub(crate) async fn run(
 ///   with the head it had (#3144). The next run reads it by name, as it does
 ///   any the listing lacks, and hands it as gone on a 404. So does a walk of
 ///   that repository ([`walk_one`]), which the engine judges as a walk.
-///
-/// A repository in scope that this walk did not find keeps nothing: no
-/// ordinary run hands one as gone either (module docs, *Two holes stay
-/// open*).
+/// * **A repository in scope that this walk did not list.** Its entry stays as
+///   it stood (#3152). The next run reads it by name, and hands it and its
+///   branches as gone on a 404.
+/// * **Pull requests changed beyond the budget.** The walk takes the watermark
+///   `discarded` held and a catch-up down to it ([`pulls`], #3153).
 pub(crate) async fn run_anew(
     source: &crate::GiteaSource,
     discarded: &str,
@@ -453,7 +465,13 @@ async fn walk_all(
             .keys()
             .any(|name| !in_scope(&source.config, name))
     });
-    let recovered = recovered.filter(|_| !narrowed);
+    // The position a walk from the top replaces, for what only it knows
+    // ([`pulls`], #3153): the one a backfill discards, or the narrowed one.
+    let (recovered, replaced) = if narrowed {
+        (None, recovered)
+    } else {
+        (recovered, GiteaCursor::parse(discarded))
+    };
     let full_sync = recovered
         .as_ref()
         .is_none_or(|position| position.repos.is_empty());
@@ -465,16 +483,26 @@ async fn walk_all(
     let Selection {
         walk,
         skipped,
+        gone,
         mut first_skip,
-    } = select_repos(source, full_sync).await?;
+    } = select_repos(source, &previous, full_sync).await?;
 
     // Carry a refused allowlist entry's stored position forward before the walk
-    // writes anything, exactly as the walk loop's own skip arm does. Without
+    // writes anything, exactly as the walk loop's own skip arm does, and that
+    // of one the listing left out and its own read refused. Without
     // this the entry is simply absent from the cursor this run returns, and one
     // transient refusal costs that repository its `repo_updated_at` and every
     // per-branch head sha -- after which the next run re-emits it whole and,
     // having no branch memory, can tombstone nothing deleted in between.
     carry_skipped_forward(&previous, &skipped, &mut next);
+
+    // The entries of the ones that are gone are not carried: `next` never
+    // holds them.
+    for name in &gone {
+        for item in tombstones(&source.id, name, previous.repos.get(name)) {
+            push(sink, item, &mut emitted).await?;
+        }
+    }
 
     // Up to `concurrent_repos` repositories walked side by side (#2159), all
     // in this one task: nothing is spawned, so returning drops every walk
@@ -505,6 +533,9 @@ async fn walk_all(
                 source,
                 selected,
                 previous.repo(&selected.full_name),
+                replaced
+                    .as_ref()
+                    .and_then(|position| position.repos.get(&selected.full_name)),
                 full_sync,
             ));
         }
@@ -526,6 +557,13 @@ async fn walk_all(
                     %error,
                     "gitea: repository deleted since the listing; skipping it"
                 );
+                // No entry, nothing to hand: on a full sync the sweep takes
+                // the rows, and one that is new to this run has none.
+                if let Some(entry) = previous.repos.get(&selected.full_name) {
+                    for item in tombstones(&source.id, &selected.full_name, Some(entry)) {
+                        push(sink, item, &mut emitted).await?;
+                    }
+                }
             }
             Outcome::Skipped(error, before) => {
                 tracing::warn!(
@@ -576,8 +614,8 @@ async fn walk_all(
     {
         return Ok(unchanged);
     }
-    if let Some(discarded) = discarded {
-        keep_owed(&source.config, discarded, &mut next);
+    if discarded.is_some() {
+        keep_owed(replaced.as_ref(), &mut next);
     }
     Ok(next.to_json())
 }
@@ -596,8 +634,9 @@ async fn walk_all(
 /// * **The repository read by name** (`GET /repos/{owner}/{repo}`), which
 ///   Gitea answers with the record its listing gives, so the fingerprint the
 ///   change gate compares is the run's.
-/// * **Gone is a 404 on that read**: the repository's tombstone, and its entry
-///   leaves the position, so one that comes back is walked from blank.
+/// * **Gone is a 404 on that read**: the repository's tombstone and those of
+///   the branches its entry names, as a run hands them ([`tombstones`]). The
+///   entry leaves the position, so one that comes back is walked from blank.
 /// * **Any other refusal fails the refresh**: `walk_repo`'s skip arms are a
 ///   run's, which goes on to the next repository; a refresh has none.
 /// * **The position moves only when the walk emitted something**, as a run's
@@ -627,11 +666,9 @@ pub(crate) async fn walk_one(
         Ok(raw) => raw,
         Err(error) if error.status() == Some(404) => {
             let stored = position.entry_like(&full_name).map(|(key, _)| key.clone());
-            if let Some(key) = stored {
-                position.repos.remove(&key);
-            }
+            let entry = stored.and_then(|key| position.repos.remove(&key));
             return Ok(UnderAnswer::Walked {
-                items: vec![map::repo_tombstone(&source.id, owner, name)],
+                items: tombstones(&source.id, &full_name, entry.as_ref()),
                 cursor: Some(position.to_json()),
             });
         }
@@ -662,6 +699,7 @@ pub(crate) async fn walk_one(
         source,
         &selected,
         &before,
+        None,
         &mut after,
         &mut buffer,
         &mut emitted,
@@ -691,8 +729,9 @@ enum Outcome {
     /// Ends the run.
     Fatal(SourceError),
     /// Listed a moment ago and deleted since: ruling B4 as amended by #728
-    /// (module docs). It holds no position; its row is the next sweep's to
-    /// retire.
+    /// (module docs). It holds no position any more. An incremental run hands
+    /// it gone from the entry it came in with; after a full sync the sweep
+    /// retires its rows.
     Gone(SourceError),
     /// A 403 or a 404 on an incremental run, and nothing else: a revoked
     /// credential answers 401, which `is_repo_scoped` reads as fatal and so
@@ -720,6 +759,7 @@ async fn walk_repo<'a>(
     source: &crate::GiteaSource,
     selected: &'a Selected,
     before: RepoCursor,
+    owed: Option<&RepoCursor>,
     full_sync: bool,
 ) -> (&'a Selected, Outcome) {
     let mut after = before.clone();
@@ -730,6 +770,7 @@ async fn walk_repo<'a>(
         source,
         selected,
         &before,
+        owed,
         &mut after,
         &mut buffer,
         &mut emitted,
@@ -753,13 +794,92 @@ async fn walk_repo<'a>(
     (selected, outcome)
 }
 
-/// Which repositories this run walks, and what was refused while deciding.
+/// What is handed when a repository is gone: its own tombstone, and one for
+/// each branch its `entry` in the position names (#3152). No run lists the
+/// branches of a repository that is gone, so nothing else would retire them
+/// before the next whole walk. Its pull requests, tickets and commits stay,
+/// as they do after a whole walk: their kinds are never swept, and the
+/// position doesn't name them.
+fn tombstones(source_id: &str, full_name: &str, entry: Option<&RepoCursor>) -> Vec<SyncItem> {
+    let Some((owner, name)) = full_name.split_once('/') else {
+        return Vec::new();
+    };
+    let at = RepoRef {
+        owner,
+        name,
+        full_name,
+        html_url: None,
+        default_branch: entry.and_then(|entry| entry.default_branch.as_deref()),
+    };
+    let branches = entry.into_iter().flat_map(|entry| entry.branches.keys());
+    std::iter::once(map::repo_tombstone(source_id, owner, name))
+        .chain(branches.map(|branch| map::branch_tombstone(source_id, at, branch)))
+        .collect()
+}
+
+/// What a repository's own read says of one the position holds and the
+/// selection did not meet (#3152).
+enum Presence {
+    /// 404, or the record of another name: a renamed or transferred
+    /// repository, whose old name Gitea and Forgejo redirect to the new one.
+    /// One spelled in another case is another name too, as an entity's key
+    /// keeps the case. The new name is the listing's business. Gitea answers 404 for a
+    /// deleted repository and for one the token no longer sees alike.
+    Gone,
+    /// Still there under this name: the listing missed it (#1979).
+    Here(Box<Selected>),
+    /// Refused (403), or answered with a record this adapter can't read:
+    /// neither shows that it is gone.
+    Unknown(SourceError),
+}
+
+/// Read `owner/name` by that name. `listed` as in [`Selected`].
+async fn presence(
+    source: &crate::GiteaSource,
+    (owner, name): (&str, &str),
+    listed: bool,
+) -> Result<Presence, SourceError> {
+    let full_name = format!("{owner}/{name}");
+    let raw = match source.client.get_repo(owner, name).await {
+        Ok(raw) => raw,
+        Err(error) if error.status() == Some(404) => return Ok(Presence::Gone),
+        Err(error) if is_repo_scoped(&error) => return Ok(Presence::Unknown(error)),
+        Err(error) => return Err(in_repository(&full_name, error)),
+    };
+    let repo = match serde_json::from_value::<model::Repo>(raw.clone()) {
+        Ok(repo) if repo.owner_repo().is_some() => repo,
+        _ => {
+            return Ok(Presence::Unknown(SourceError::protocol(format!(
+                "gitea: {full_name} answered a record this adapter cannot read"
+            ))));
+        }
+    };
+    if repo.full_name != full_name {
+        return Ok(Presence::Gone);
+    }
+    Ok(Presence::Here(Box::new(Selected {
+        full_name,
+        raw,
+        repo,
+        listed,
+    })))
+}
+
+/// Which repositories this run walks, what was refused while deciding, and
+/// which ones of `previous`, the position it starts from, are gone.
+///
+/// **A repository the position holds and the selection did not meet is read
+/// by its own name** (#3152). The listing alone doesn't show that it is gone
+/// (#1979). On a full sync `previous` holds nothing, and the sweep retires
+/// what the run did not return.
 async fn select_repos(
     source: &crate::GiteaSource,
+    previous: &GiteaCursor,
     full_sync: bool,
 ) -> Result<Selection, SourceError> {
     let mut out = Vec::new();
     let mut skipped = Vec::new();
+    let mut gone = Vec::new();
     let mut skip = None;
     let config = &source.config;
 
@@ -774,9 +894,8 @@ async fn select_repos(
         // walks the union of the two: a repository missed by one listing is in the other
         // unless a second deletion lands on the same row in the second. One
         // that is gone by then answers 404 when walked, and is skipped as
-        // deleted since the listing. An incremental run licenses no sweep;
-        // a repository its listing missed keeps no position this run, and
-        // the next run reads it whole.
+        // deleted since the listing. An incremental run licenses no sweep,
+        // and it reads a repository its listing missed by name (below).
         let listings = if full_sync { 2 } else { 1 };
         for _ in 0..listings {
             let mut walk = PageWalk::new(PageNumber, MAX_LIST_PAGES, |page| {
@@ -795,13 +914,42 @@ async fn select_repos(
             }
         }
     } else {
-        for entry in &config.repos {
+        for (nth, entry) in config.repos.iter().enumerate() {
+            // A name given twice is asked for once, or two answers could
+            // call one repository gone and walk it in the same run.
+            if config.repos[..nth]
+                .iter()
+                .any(|earlier| earlier.eq_ignore_ascii_case(entry))
+            {
+                continue;
+            }
             // `GiteaConfig::validate` has already refused anything else.
             let Some((owner, name)) = entry.split_once('/') else {
                 continue;
             };
             match source.client.get_repo(owner, name).await {
-                Ok(raw) => push_selected(&mut out, raw, config, false),
+                Ok(raw) => {
+                    let before = out.len();
+                    push_selected(&mut out, raw, config, false);
+                    if out.len() == before {
+                        // Gitea redirects an old name to the new one, which
+                        // `repos[]` does not admit (#3152).
+                        tracing::warn!(
+                            repository = %entry,
+                            "gitea: a configured repository answers under another name, or with \
+                             a record this adapter cannot read; it is not synced"
+                        );
+                    }
+                }
+                // Gone, while the position still holds it. Afterwards the name
+                // has no entry: the next arm skips it, and a full sync fails
+                // on it, which tells the reader what the list still names
+                // (#728, #3152).
+                Err(error)
+                    if error.status() == Some(404) && previous.entry_like(entry).is_some() =>
+                {
+                    gone.extend(previous.entry_like(entry).map(|(stored, _)| stored.clone()));
+                }
                 Err(error) if is_repo_scoped(&error) && !full_sync => {
                     // Again a 403 or a 404 only. A dead credential answers 401
                     // and raises through the `Err(error) => return` arm below,
@@ -822,6 +970,37 @@ async fn select_repos(
         }
     }
 
+    for stored in previous.repos.keys() {
+        // A key without an owner is no name Gitea could be asked for.
+        let Some(at) = stored.split_once('/') else {
+            continue;
+        };
+        // `skipped` holds what the reader typed in `repos[]`.
+        if out.iter().any(|met: &Selected| met.full_name == *stored)
+            || gone.contains(stored)
+            || skipped
+                .iter()
+                .any(|typed: &String| typed.eq_ignore_ascii_case(stored))
+        {
+            continue;
+        }
+        match presence(source, at, config.repos.is_empty()).await? {
+            Presence::Gone => gone.push(stored.clone()),
+            Presence::Here(selected) => out.push(*selected),
+            Presence::Unknown(error) => {
+                tracing::warn!(
+                    repository = %stored,
+                    %error,
+                    "gitea: a repository the listing no longer names is unavailable"
+                );
+                skipped.push(stored.clone());
+                if skip.is_none() {
+                    skip = Some(error);
+                }
+            }
+        }
+    }
+
     // Deterministic: the commit budget is spent in this order. A stable sort,
     // so of a row the listing repeated (`client::search_repos`, #1624) the
     // first read is the one kept, and it is walked once.
@@ -830,6 +1009,7 @@ async fn select_repos(
     Ok(Selection {
         walk: out,
         skipped,
+        gone,
         first_skip: skip,
     })
 }
@@ -896,6 +1076,7 @@ async fn sync_repo(
     source: &crate::GiteaSource,
     selected: &Selected,
     before: &RepoCursor,
+    owed: Option<&RepoCursor>,
     after: &mut RepoCursor,
     sink: &mut (dyn Sink + Send),
     emitted: &mut u64,
@@ -950,7 +1131,8 @@ async fn sync_repo(
     //    Not where the record says Gitea would answer 404 (a mirror, an empty
     //    repository, the unit switched off), which a cursor-less run would
     //    otherwise read as a hole and fail on.
-    pulls(source, at, &selected.repo, before, after, sink, emitted).await?;
+    let from = PullsFrom { before, owed };
+    pulls(source, at, &selected.repo, &from, after, sink, emitted).await?;
 
     // 3a. Issues, as tickets (#1206), down to their own watermark.
     issues(source, at, &selected.repo, before, after, sink, emitted).await?;
@@ -1160,15 +1342,29 @@ async fn branches(
 /// the top with what is left of the budget. Spec #1618 ruling A6; the cursor
 /// type says why the oldest examined is where the next run continues and the
 /// watermark stays put.
+///
+/// # A walk from the top over an older position (#3153)
+///
+/// A backfill, or a run under a narrowed scope, starts from no watermark and
+/// replaces a position that had one ([`PullsFrom::owed`]). Where the budget
+/// stops it above that watermark, nobody read what changed in between, and a
+/// pull request merged there would stay open in the mirror. So the walk ends
+/// as a cut-short incremental one does: on the old watermark, with a
+/// [`PullsCatchUp`] down to it. A catch-up the old position was in itself is
+/// not copied, because the new window reaches down to the same watermark.
+///
+/// Commits are left: one never changes, so a commit the budget did not reach
+/// is absent from the mirror and nothing there is wrong (ADR-0003).
 async fn pulls(
     source: &crate::GiteaSource,
     at: RepoRef<'_>,
     repo: &model::Repo,
-    before: &RepoCursor,
+    from: &PullsFrom<'_>,
     after: &mut RepoCursor,
     sink: &mut (dyn Sink + Send),
     emitted: &mut u64,
 ) -> Result<(), RepoError> {
+    let PullsFrom { before, owed } = *from;
     // Carried first, so every early return below leaves the position it came
     // in with rather than a blank one.
     after.pulls_updated_to = before.pulls_updated_to;
@@ -1240,12 +1436,25 @@ async fn pulls(
     let carried: Vec<u64> = seen.keys().copied().collect();
     let (newest, on_newest) = close_watermark(&walk.examined, watermark, &carried);
     let on_newest = fingerprints_of(on_newest, &walk.fingerprints, &seen);
+    let (below, on_below) = resume_below(&walk.examined, None, &[]);
+    // A walk from the top takes the watermark of the position it replaces
+    // where the budget stopped it above that.
+    if watermark.is_none()
+        && walk.stopped_on.is_some()
+        && let Some(owed) = owed
+        && let Some(mark) = owed.pulls_updated_to
+        && below.is_some_and(|oldest| oldest > mark)
+    {
+        watermark = Some(mark);
+        after.pulls_updated_to = watermark;
+        after
+            .pulls_seen_at_watermark
+            .clone_from(&owed.pulls_seen_at_watermark);
+    }
     match (walk.stopped_on, watermark, newest) {
-        // An incremental walk cut short before its watermark: continue below
-        // the oldest record it examined next time.
-        // The watermark stays where it is.
+        // Cut short before its watermark: continue below the oldest record
+        // it examined next time. The watermark stays where it is.
         (Some(page), Some(_), Some(newest)) => {
-            let (below, on_below) = resume_below(&walk.examined, None, &[]);
             after.pulls_catching_up = Some(PullsCatchUp {
                 below,
                 seen_at_below: fingerprints_of(on_below, &walk.fingerprints, &seen),
@@ -1254,14 +1463,22 @@ async fn pulls(
                 page,
             });
         }
-        // A full sync (the budget bounds the mirror, ADR-0003), or a walk
-        // that reached its watermark.
+        // A full sync that owes nothing (the budget bounds the mirror,
+        // ADR-0003), or a walk that reached its watermark.
         _ => {
             after.pulls_updated_to = newest;
             after.pulls_seen_at_watermark = on_newest;
         }
     }
     Ok(())
+}
+
+/// Where the pull-request walk of one repository starts.
+struct PullsFrom<'a> {
+    /// The position the run resumes from, blank on a full sync.
+    before: &'a RepoCursor,
+    /// The repository's entry in the position a walk from the top replaces.
+    owed: Option<&'a RepoCursor>,
 }
 
 /// The span of a budgeted walk, newest first: from `upper` (inclusive) down to
