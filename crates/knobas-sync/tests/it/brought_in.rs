@@ -3,8 +3,8 @@
 //!
 //! No position names such an item, so a whole walk that misses it looks the
 //! same as one that found it deleted. The engine spares it from the sweep for
-//! a day, and asks the source for it again on each run, so one that was
-//! deleted before any run met it leaves too.
+//! a day, and a run asks the source for it again, so one that was deleted
+//! before any run met it leaves too.
 
 use std::sync::Mutex;
 
@@ -834,7 +834,9 @@ async fn a_walk_from_the_top_asks_for_none_with_the_hold_gone() {
     f.has(&["1"]);
     f.holds(15, false).await;
     *f.wiki.drops_the_hold.lock().unwrap() = Some(f.pool.clone());
-    f.runs_from_the_top().await;
+    let says = f.runs_from_the_top().await.left_out.unwrap();
+    // The counts are of a hold that still stands.
+    assert!(!says.contains("were held back"), "{says}");
     assert!(f.asked().is_empty());
     assert_eq!(f.live().await, ["1", "2"]);
 }
