@@ -202,10 +202,12 @@ interface Drawn {
   goRun: (runId: string) => void;
   /** How many times the pipeline's runs were read. */
   reads: number;
-  /** What the next runs read answers. */
-  next: RunRow[];
+  /** What the next runs read answers; a code and its words refuse it. */
+  next: RunRow[] | { code: string; message: string } | Promise<RunRow[]>;
   /** Fire `sync:state` as the shell hears it, to every listener the page holds. */
   sync: (payload: unknown) => void;
+  /** Fire another event the page hears: `view:fresh` (ADR-0042), `item:refreshed`. */
+  fire: (event: string, payload: unknown) => void;
   /** How many `sync:state` listeners the page holds. */
   listening: () => number;
 }
@@ -219,6 +221,7 @@ function draw(
 ): Drawn {
   const props = $state({ rest: [PIPE, runId, ...(tab ? [tab] : [])] });
   const handlers = new Set<(event: { payload: unknown }) => void>();
+  const others = new Set<{ event: string; handler: (event: { payload: unknown }) => void }>();
   const drawn: Drawn = {
     downloads: [],
     writes: [],
@@ -230,6 +233,9 @@ function draw(
     next: runs,
     sync: (payload) => {
       for (const handler of [...handlers]) handler({ payload });
+    },
+    fire: (event, payload) => {
+      for (const one of [...others]) if (one.event === event) one.handler({ payload });
     },
     listening: () => handlers.size,
   };
@@ -269,7 +275,11 @@ function draw(
       return Promise.resolve(viewOf(id === "teamcity:build:1188"));
     },
     listen: (event, handler) => {
-      if (event !== "sync:state") return Promise.resolve(() => {});
+      if (event !== "sync:state") {
+        const other = { event, handler };
+        others.add(other);
+        return Promise.resolve(() => void others.delete(other));
+      }
       const mine = (e: { payload: unknown }) => handler(e);
       handlers.add(mine);
       return Promise.resolve(() => void handlers.delete(mine));
@@ -302,7 +312,7 @@ function draw(
       job: "PAY-231",
       runs: () => {
         drawn.reads += 1;
-        return Promise.resolve(drawn.next);
+        return "code" in drawn.next ? Promise.reject({ ...drawn.next, source_id: null }) : Promise.resolve(drawn.next);
       },
       crumbs,
       ports,
@@ -718,6 +728,254 @@ test("Edit and resend refused again keeps its dialog and its words, and writes n
   expect(inDialog()).toEqual(TYPED);
   typeIn("Ticket title", "Retries give up early");
   expect(drafts.has(DRAFT)).toBe(false);
+});
+
+// -- a run that leaves knobas while its page is open (#3156) ---------------------
+
+const WITHOUT = RUNS.filter((one) => one.entity_id !== RUN);
+const NO_LONGER = "knobas no longer holds this run. This is how it was last read.";
+const NOT_HELD = "knobas does not hold this run. It may not have synced yet.";
+
+/** A sync of the run's source ends, and the read again of the runs answers `next`. */
+async function syncEnds(drawn: Drawn, next: Drawn["next"]) {
+  drawn.next = next;
+  drawn.sync({ source_id: "teamcity", running: false });
+  await settle();
+}
+
+const banners = () => [...target.querySelectorAll(".tf-banner")].map((one) => one.textContent?.trim());
+const heading = () => target.querySelector("h1")?.textContent?.replace(/\s+/g, " ").trim();
+
+test("a run that leaves under Create ticket's dialog keeps its page and the dialog, and the ticket goes without the link", async () => {
+  const { asked, submitWrite } = sends(refusedWith("not_found", `${RUN} is not in the mirror`), queuedAs(41));
+  const drawn = draw(RUN, undefined, { submitWrite });
+  await settle();
+  await openAndType();
+  await syncEnds(drawn, WITHOUT);
+  expect(heading()).toContain("Payout_IntegrationTests #1187");
+  expect(banners()).toEqual([NO_LONGER]);
+  expect(inDialog()).toEqual(TYPED);
+  expect(drafts.has(DRAFT)).toBe(true);
+  dialogButton("Create ticket")!.click();
+  await settle();
+  expect(asked.map((one) => one.linkTo)).toEqual([RUN, undefined]);
+  expect(toasts.items.map((toast) => toast.text)).toEqual([`Queued without its link: ticket ${TYPED.title}. This run is no longer in knobas.`]);
+  expect(dialogOpen()).toBe(false);
+  expect(drafts.has(DRAFT)).toBe(false);
+});
+
+test("the page of a run that left stays once the dialog is closed, and Create ticket… opens on the typed words", async () => {
+  const drawn = draw(RUN);
+  await settle();
+  await openAndType();
+  await syncEnds(drawn, WITHOUT);
+  pressEscape();
+  expect(heading()).toContain("#1187");
+  expect(banners()).toEqual([NO_LONGER]);
+  button("Create ticket…")!.click();
+  await settle();
+  expect(inDialog()).toEqual(TYPED);
+});
+
+test("Run again with changes… keeps its branch when the run leaves, and runs it", async () => {
+  const drawn = draw(RUN);
+  await settle();
+  button("Run again with changes…")!.click();
+  await settle();
+  const branch = () => document.querySelector<HTMLInputElement>(".tf-dialog [role=combobox]")!;
+  branch().value = "release/2026-10";
+  branch().dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+  await syncEnds(drawn, WITHOUT);
+  expect(branch()?.value).toBe("release/2026-10");
+  dialogButton("Run")!.click();
+  await settle();
+  expect(drawn.writes).toHaveLength(1);
+  expect((drawn.writes[0] as { RunBuild: { branch: string } }).RunBuild.branch).toBe("release/2026-10");
+});
+
+test("the last read is kept for the address and the page it was drawn on, and nothing else", async () => {
+  const drawn = draw(RUN);
+  await settle();
+  await syncEnds(drawn, WITHOUT);
+  expect(banners()).toEqual([NO_LONGER]);
+  drawn.goRun("teamcity:build:1185");
+  await settle();
+  expect(heading()).toContain("#1185");
+  expect(banners()).toEqual([]);
+  drawn.goRun(RUN);
+  await settle();
+  expect(target.textContent).toContain(NOT_HELD);
+  expect(banners()).toEqual([]);
+  // From the state straight to a run knobas doesn't hold.
+  await syncEnds(drawn, RUNS);
+  await syncEnds(drawn, WITHOUT);
+  expect(banners()).toEqual([NO_LONGER]);
+  drawn.goRun("teamcity:build:1");
+  await settle();
+  expect(target.textContent).toContain(NOT_HELD);
+  expect(banners()).toEqual([]);
+  // A page opened on a run knobas doesn't hold has no last read to keep.
+  unmount(page!);
+  page = null;
+  draw(RUN, undefined, {}, WITHOUT);
+  await settle();
+  expect(target.textContent).toContain(NOT_HELD);
+  expect(banners()).toEqual([]);
+});
+
+test("a run a later read finds again is drawn as that read says, without the line", async () => {
+  const drawn = draw(RUN);
+  await settle();
+  await syncEnds(drawn, WITHOUT);
+  expect(banners()).toEqual([NO_LONGER]);
+  await syncEnds(drawn, RUNS.map((one) => (one.entity_id === RUN ? run(1187, "ok", FEATURE) : one)));
+  expect(banners()).toEqual([]);
+  expect(target.querySelector(".tf-run-chip")?.textContent?.trim()).toBe("Passed");
+});
+
+test("a run found again drops what was said of it while it was gone at once, not when its slow reads answer", async () => {
+  let gone = false;
+  let back = false;
+  const never = new Promise<never>(() => {});
+  const drawn = draw(RUN, undefined, {
+    getEntity: (id) => (back ? never : Promise.resolve(detailOf(id, gone ? { deleted_at: "2026-10-16T09:00:00Z" } : {}))),
+    view: (_id, section) =>
+      back ? never : gone ? Promise.reject({ code: "not_found", message: "no such build", source_id: null }) : Promise.resolve(section === "tests" ? TESTS : viewOf(false)),
+  });
+  await settle();
+  gone = true;
+  await syncEnds(drawn, WITHOUT);
+  expect(banners()).toEqual([NO_LONGER]);
+  back = true;
+  await syncEnds(drawn, RUNS);
+  expect(heading()).toContain("#1187");
+  expect(banners()).toEqual([]);
+  expect(target.textContent).not.toContain("could not be read");
+});
+
+test("a run in flight that left and that a refresh finds again is read whole, as one that moved on", async () => {
+  const IN_FLIGHT = "teamcity:build:1188";
+  let gone = false;
+  const drawn = draw(IN_FLIGHT, undefined, {
+    view: () => {
+      drawn.views.push("");
+      return gone ? Promise.reject({ code: "not_found", message: "no such build", source_id: null }) : Promise.resolve(viewOf(true));
+    },
+  });
+  await settle();
+  gone = true;
+  await syncEnds(drawn, RUNS.slice(1));
+  expect(banners()).toEqual([NO_LONGER]);
+  gone = false;
+  drawn.next = RUNS;
+  const views = drawn.views.length;
+  drawn.fire("item:refreshed", { entity_id: IN_FLIGHT, write_id: null, ended: "refreshed" });
+  await settle();
+  expect(banners()).toEqual([]);
+  expect(drawn.views.length).toBe(views + 1);
+  expect(target.textContent).not.toContain("could not be read");
+});
+
+test("a read of the runs that fails is no run gone: the last answer stays, and the page says the read failed", async () => {
+  const drawn = draw(RUN);
+  await settle();
+  await syncEnds(drawn, { code: "internal", message: "the database is not up yet" });
+  expect(heading()).toContain("#1187");
+  expect(banners()).toEqual([]);
+  expect(target.textContent).toContain("Runs could not be read: the database is not up yet");
+});
+
+test("a run whose pipeline left is gone too: the runs read answers not_found for a pipeline knobas doesn't hold", async () => {
+  const drawn = draw(RUN);
+  await settle();
+  await syncEnds(drawn, { code: "not_found", message: `${PIPE} is not a pipeline in the mirror` });
+  expect(heading()).toContain("#1187");
+  expect(banners()).toEqual([NO_LONGER]);
+  expect(target.textContent).not.toContain("could not be read");
+});
+
+test("older runs that can't be read leave it open whether the run is gone, whatever the source calls it", async () => {
+  const drawn = draw(RUN, undefined, { older: () => Promise.reject({ code: "not_found", message: "no such build type", source_id: "teamcity" }) });
+  await settle();
+  await syncEnds(drawn, WITHOUT);
+  expect(heading()).toContain("#1187");
+  expect(banners()).toEqual([]);
+  expect(target.textContent).toContain("Runs could not be read: no such build type");
+});
+
+test("what knobas held of the view keeps its own note beside the line, with the source's answer", async () => {
+  const heldAt = new Date(Date.now() - 10 * 60_000).toISOString();
+  const drawn = draw(RUN, undefined, {
+    view: (_id, section) => Promise.resolve(section === "tests" ? TESTS : { ...viewOf(false), held_at: heldAt }),
+  });
+  await settle();
+  await syncEnds(drawn, WITHOUT);
+  drawn.fire("view:fresh", { entity_id: RUN, section: null, failed: "no such build" });
+  await settle();
+  expect(banners()).toEqual([NO_LONGER]);
+  expect(target.querySelector(".tf-heldnote")?.textContent).toBe("As knobas read it 10 min ago. TeamCity did not answer: no such build");
+});
+
+test("a run that left before its view was ever read says both, and claims nothing about its changes or parameters", async () => {
+  const drawn = draw(RUN, "changes", { view: () => Promise.reject({ code: "unreachable", message: "connection refused", source_id: "teamcity" }) });
+  await settle();
+  await syncEnds(drawn, WITHOUT);
+  expect(banners()).toEqual([NO_LONGER]);
+  expect(target.textContent).toContain("The run could not be read from TeamCity: connection refused");
+  expect(target.textContent).not.toContain("No changes in this run.");
+  drawn.go("params");
+  await settle();
+  expect(target.querySelector("table[aria-label='Parameters']")).toBeNull();
+});
+
+test("a run that left is said once: no withdrawn banner and no failed view beside the line, also while the runs are still being read", async () => {
+  let gone = false;
+  const drawn = draw(RUN, "params", {
+    getEntity: (id) => Promise.resolve(detailOf(id, gone ? { deleted_at: "2026-10-16T09:00:00Z" } : {})),
+    view: (_id, section) =>
+      gone ? Promise.reject({ code: "not_found", message: "no such build", source_id: null }) : Promise.resolve(section === "tests" ? TESTS : viewOf(false)),
+  });
+  await settle();
+  const table = () => target.querySelector("table[aria-label='Parameters']")?.textContent;
+  const before = table();
+  expect(before).toContain("prod-dryrun");
+  gone = true;
+  let answer = (_: RunRow[]) => {};
+  await syncEnds(drawn, new Promise<RunRow[]>((resolve) => (answer = resolve)));
+  expect(banners()).toEqual([]);
+  expect(target.textContent).not.toContain("could not be read");
+  answer(WITHOUT);
+  await settle();
+  expect(banners()).toEqual([NO_LONGER]);
+  expect(target.textContent).not.toContain("could not be read");
+  expect(table()).toBe(before);
+});
+
+test("the header's buttons stay as they were when the run leaves, and Re-run queues", async () => {
+  const drawn = draw(RUN);
+  await settle();
+  const buttons = () =>
+    [...target.querySelectorAll<HTMLButtonElement>("header.tf-fhead button")].map((b) => [b.textContent?.trim(), b.disabled, b.getAttribute("aria-disabled")]);
+  const before = buttons();
+  expect(before.length).toBeGreaterThan(3);
+  await syncEnds(drawn, WITHOUT);
+  expect(banners()).toEqual([NO_LONGER]);
+  expect(buttons()).toEqual(before);
+  button("Re-run")!.click();
+  await settle();
+  expect(drawn.writes.map((write) => Object.keys(write)[0])).toEqual(["RunBuild"]);
+});
+
+test("an open Log tab keeps its lines when the run leaves and its log can't be read", async () => {
+  let gone = false;
+  const drawn = draw(RUN, "log", { log: () => (gone ? Promise.reject({ code: "not_found", message: "no such build", source_id: null }) : Promise.resolve(STEPPED)) });
+  await settle();
+  expect(target.textContent).toContain("Process exited with code 101");
+  gone = true;
+  await syncEnds(drawn, WITHOUT);
+  expect(banners()).toEqual([NO_LONGER]);
+  expect(target.textContent).toContain("Process exited with code 101");
 });
 
 // Which runs are in flight, so that a finished one is not refreshed, is `inFlight`'s, held in `runs-in-flight.test.ts`.

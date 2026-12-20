@@ -40,17 +40,22 @@
   - **Refresh** (#2137, after #2107): the run as `get_entity` reads it draws
     *Refresh* or *Sync now* at the end of the header's actions
     (`TfDetailRefresh`), and the withdrawn and turned-off banners under the
-    header (`TfDetailBanners`). A refresh reads the run again as a finished
+    header (`TfDetailBanners`; on a run that left, the line below stands in for
+    the withdrawn one). A refresh reads the run again as a finished
     sync does, over what the page drew. The Builds view's *Sync now*
     (`sync`, #2287) comes after it, last, unless the detail's
     button is itself a *Sync now* (its source reads no one item).
+
+  - **A run that leaves** (#3156): a page that drew its run keeps it as last read when a read again no longer finds it
+    (expired, or its source says it is gone), with one line under the header, its buttons, tabs and open dialogs as they
+    were. Opened anew at that address, the page says knobas doesn't hold the run.
 -->
 <script lang="ts">
   import TfStateChip from "../TfStateChip.svelte";
   import { clockLabel, secondsLabel } from "../../time/format";
   import { onDestroy, onMount, untrack, type Snippet } from "svelte";
 
-  import { ipcErrorMessage } from "../../ipc";
+  import { ipcErrorMessage, isIpcError } from "../../ipc";
   import type { EntityDetail, PipelineRow, PipelineSettings, RunLog, RunRow, ShownView, SourceView } from "../../ipc/entity";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { onViewFresh } from "../repo/view-fresh.svelte";
@@ -134,6 +139,7 @@
     crumbs,
     sync: syncNow,
     ports = RUN_BRIDGE,
+    ondrawn,
   }: {
     pipeline: PipelineRow;
     /** What follows `build` in the address: the pipeline, the run, then the tab. */
@@ -146,6 +152,8 @@
     /** The Builds view's *Sync now* (#2106), last in the header (#2287). */
     sync?: Snippet | undefined;
     ports?: RunPorts;
+    /** The page has its run to draw: from here on it stays up if the run's pipeline leaves Builds' list (#3156). */
+    ondrawn?: (() => void) | undefined;
   } = $props();
 
   const pipelineId = $derived(pipeline.entity_id);
@@ -157,6 +165,13 @@
   const OLDER_PAGES = 5;
 
   let held = $state<RunRow[] | null>(null);
+  /**
+   * The run left knobas while its page was open (#3156): `held` stays the last read that had it, so the page and its
+   * dialogs stay as they were, under a line that says so, until a read finds it again or the address changes.
+   */
+  let gone = $state(false);
+  /** The last runs a read answered, where `held` may be older: a run queued here is newer than the first of them. */
+  let newest: RunRow[] | null = null;
   let runsFailed = $state<string | null>(null);
   let view = $state<ShownView | SourceView | null>(null);
   /** Why the source did not answer the read behind a view drawn from what knobas held (ADR-0042). */
@@ -224,6 +239,8 @@
     // *Run again…* pressed in Builds' *Recent* opens this page with its dialog (2026-11-25).
     if (takeRunAgain(id)) dialog = true;
     held = null;
+    gone = false;
+    newest = null;
     runsFailed = null;
     view = null;
     viewRead = false;
@@ -237,7 +254,8 @@
     refresh.reset();
     clearTimeout(inFlightSoon);
     inFlightReads.reset();
-    void findRun(pipe, id, mine).then(() => {
+    const runs = findRun(pipe, id, mine);
+    void runs.then(() => {
       // Once the run has drawn, one in flight is read at the source: started or finished since the last run of the
       // source, it says so now (the TeamCity run fix, 2026-11-25). A page left meanwhile sets nothing.
       if (mine !== token) return;
@@ -246,15 +264,19 @@
       }, IN_FLIGHT_AFTER_MS);
     });
     void readLog(id, mine);
-    void readView(id, mine);
-    void readDetail(id, mine);
+    void readView(id, mine, runs);
+    void readDetail(id, mine, runs);
     readSettings(pipe, mine);
   }
 
-  /** The run's item (#2137); a failed read keeps the last one, and none draws no *Refresh*. */
-  function readDetail(id: string, mine: number): Promise<void> {
+  /**
+   * The run's item (#2137); a failed read keeps the last one, and none draws no *Refresh*. A withdrawn one waits for the
+   * `runs` read beside it, which says whether the run is gone: the page says that once (#3156).
+   */
+  function readDetail(id: string, mine: number, runs: Promise<void>): Promise<void> {
     return ports.getEntity(id).then(
-      (answer) => {
+      async (answer) => {
+        if (answer.deleted_at !== null) await runs;
         if (mine !== token) return;
         detail = answer;
         detailRead = true;
@@ -265,8 +287,11 @@
     );
   }
 
-  /** The run's view, and its first failed test where the view counts failures; a failed read keeps the last view. */
-  function readView(id: string, mine: number): Promise<void> {
+  /**
+   * The run's view, and its first failed test where the view counts failures; a failed read keeps the last view, and waits
+   * for the `runs` read beside it as a withdrawn item does.
+   */
+  function readView(id: string, mine: number, runs: Promise<void> = Promise.resolve()): Promise<void> {
     return ports.view(id).then(
       (answer) => {
         if (mine !== token) return;
@@ -277,7 +302,8 @@
         if ((sectionOf(answer, "tests")?.count ?? 0) > 0) readFailure(id, mine);
         else failure = null;
       },
-      (cause: unknown) => {
+      async (cause: unknown) => {
+        await runs;
         if (mine !== token) return;
         viewFailed = ipcErrorMessage(cause);
         viewRead = true;
@@ -314,10 +340,16 @@
     );
   }
 
-  /** The run among the pipeline's runs, older pages asked for while it is not there. */
+  /**
+   * The run among the pipeline's runs, older pages asked for while it is not there. Not there on a read again, it has left
+   * knobas (#3156). So it has where its pipeline left: the read answers `not_found` for a pipeline the mirror doesn't hold.
+   */
   async function findRun(pipe: string, id: string, mine: number) {
     try {
-      let rows = await readRuns(pipe);
+      let rows = await readRuns(pipe).catch((cause: unknown): RunRow[] => {
+        if (mine === token && run !== null && isIpcError(cause) && cause.code === "not_found") return [];
+        throw cause;
+      });
       for (let page = 0; page < OLDER_PAGES && rows.length > 0 && !rows.some((r) => r.entity_id === id); page += 1) {
         const older = await ports.older(pipe, rows.at(-1)!.entity_id);
         if (older.length === 0) break;
@@ -325,7 +357,15 @@
       }
       if (mine !== token) return;
       settleEchoes(pipe, runLanded(rows));
-      held = rows;
+      if (rows.length > 0) newest = rows;
+      const was = gone;
+      gone = run !== null && !rows.some((r) => r.entity_id === id);
+      if (!gone) held = rows;
+      if (was && !gone) {
+        // Found again: what was read of it while it was gone goes now. The reads beside this one say what holds.
+        if (view !== null) viewFailed = null;
+        if (detail !== null && detail.deleted_at !== null) detail = { ...detail, deleted_at: null };
+      }
       runsFailed = null;
     } catch (cause) {
       if (mine === token) runsFailed = ipcErrorMessage(cause);
@@ -336,13 +376,14 @@
    * A sync of the run's source finished (#1450), or a *Refresh* read the run
    * (#2137): the run, its item, its view, its log and the open tab again,
    * over what is drawn. The tab, its filter and an open dialog stay; a failed
-   * read keeps the last answer and says so. Settles once the page's own
-   * reads have answered.
+   * read keeps the last answer and says so, and so does one that finds the run
+   * gone (#3156). Settles once the page's own reads have answered.
    */
   function reread(pipe: string, id: string): Promise<unknown> {
     // A new token: a read again answering after a later one is dropped.
     const mine = ++token;
-    const reads = [findRun(pipe, id, mine), readLog(id, mine), readView(id, mine), readDetail(id, mine)];
+    const runs = findRun(pipe, id, mine);
+    const reads = [runs, readLog(id, mine), readView(id, mine, runs), readDetail(id, mine, runs)];
     // The first settings read, if still out, answers under the old token.
     if (settings === null) readSettings(pipe, mine);
     rereads += 1;
@@ -428,6 +469,11 @@
   });
 
   const run = $derived(held?.find((r) => r.entity_id === runId) ?? null);
+  $effect(() => {
+    if (run !== null) untrack(() => ondrawn?.());
+  });
+  /** Why the view could not be read, unless the run is gone and the page still holds its view: the line above says it. */
+  const whyNoView = $derived(gone && view !== null ? null : viewFailed);
 
   /** The run, refreshed by id when the page is shown while it is in flight (the TeamCity run fix). */
   const inFlightReads = new InFlightReads(untrack(() => ports.follow));
@@ -448,11 +494,13 @@
         (entity) => entity === wanted.runId,
         () => {
           const mine = token;
-          const was = phase(held?.find((r) => r.entity_id === wanted.runId) ?? null);
-          void Promise.all([findRun(wanted.pipelineId, wanted.runId, mine), readDetail(wanted.runId, mine)]).then(() => {
+          // A run that left has no phase, so one found again is read whole.
+          const phaseNow = () => phase(gone ? null : (held?.find((r) => r.entity_id === wanted.runId) ?? null));
+          const was = phaseNow();
+          const runs = findRun(wanted.pipelineId, wanted.runId, mine);
+          void Promise.all([runs, readDetail(wanted.runId, mine, runs)]).then(() => {
             if (mine !== token) return;
-            const is = phase(held?.find((r) => r.entity_id === wanted.runId) ?? null);
-            if (is !== was) void reread(wanted.pipelineId, wanted.runId);
+            if (phaseNow() !== was) void reread(wanted.pipelineId, wanted.runId);
           });
         },
       ),
@@ -531,7 +579,7 @@
     try {
       const write = await ports.submitWrite(request.payload);
       id = write.id;
-      echoRun(pipeline, write, runBranch(request.payload), held, ports.follower());
+      echoRun(pipeline, write, runBranch(request.payload), newest, ports.follower());
       // Once sent, the way to the run it started: the page's own runs, where it is drawn (F-338, F-350).
       toastQueued(queuedRunWhat(pipeline, request.summary), pipelineSource(pipeline), { write, where: { label: "Show in runs", run: () => (location.hash = pipelineHash(pipelineId)) } });
     } catch (cause) {
@@ -647,7 +695,11 @@
       <TfHeaderRefresh {detail} {refresh} reread={rereadRun} sync={syncNow} noun="run" />
     </div>
   </header>
-  {#if detail !== null}<TfDetailBanners {detail} {refresh} reread={rereadRun} held={!drawnHead.shown} />{/if}
+  {#if gone}
+    <div class="tf-banner tf-warn" class:tf-heldbelow={!drawnHead.shown} role="status">knobas no longer holds this run. This is how it was last read.</div>
+  {/if}
+  <!-- The line above says what *Withdrawn upstream* would say again. -->
+  {#if detail !== null}<TfDetailBanners detail={gone ? { ...detail, deleted_at: null } : detail} {refresh} reread={rereadRun} held={!drawnHead.shown} />{/if}
 
   <TfStepsBar
     segments={read}
@@ -677,8 +729,8 @@
 
   <div class="tf-runbody" class:tf-heldbelow={!drawnHead.shown}>
     {#if view !== null && !noTab && (tab === "overview" || tab === "changes" || tab === "params")}<TfHeldNote heldAt={"held_at" in view ? view.held_at : null} source={pipeline.source_name} failed={heldFailed} />{/if}
-    {#if viewFailed !== null && !noTab && (tab === "overview" || tab === "changes" || tab === "params")}
-      <p class="tf-dim">The run could not be read from {pipeline.source_name}: {viewFailed}</p>
+    {#if whyNoView !== null && !noTab && (tab === "overview" || tab === "changes" || tab === "params")}
+      <p class="tf-dim">The run could not be read from {pipeline.source_name}: {whyNoView}</p>
     {/if}
     {#if noTab}
       <TfNothingHere message="A run has no such tab." href={runTabHash(pipelineId, runId, "overview")} action="Overview" />
@@ -754,7 +806,7 @@
         </div>
       </div>
     {:else if tab === "changes"}
-      {#if viewRead && viewFailed === null && changes.length === 0}
+      {#if viewRead && whyNoView === null && changes.length === 0}
         <div class="tf-empty"><p>No changes in this run.</p></div>
       {:else if changes.length > 0}
         <table class="tf-tbl" aria-label="Changes">
@@ -773,7 +825,7 @@
         </table>
       {/if}
     {:else if tab === "params"}
-      {#if viewRead && viewFailed === null}
+      {#if viewRead && whyNoView === null}
         <table class="tf-tbl" aria-label="Parameters">
           <thead><tr><th>Parameter</th><th>Value in this run</th><th>Default</th></tr></thead>
           <tbody>
