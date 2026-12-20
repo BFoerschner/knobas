@@ -2646,9 +2646,10 @@ no_position?: boolean,
  */
 never_handed?: boolean, 
 /**
- * What the run said it left out ([`SyncReport::left_out`](crate::SyncReport::left_out),
- * #3249): what it did not read may be among what it would have removed. Absent
- * where it left nothing out, and in a hold stored before it was kept.
+ * What the adapter said the run left out (`Sink::left_out`, #3249). Some of
+ * what it would have removed may be in that part, and some of that part may be
+ * kept: the engine can't tell. Absent where it left nothing out, and in a hold
+ * stored before it was kept.
  */
 left_out?: string, };
 

@@ -1240,6 +1240,7 @@ async fn a_walk_from_the_top_is_held_for_a_single_item() {
             .map(|(kind, goes, live)| ((*kind).to_owned(), *goes, *live))
             .collect();
         assert_eq!(wiki.waits_for().await, held);
+        assert!(!wiki.health().await.hold.unwrap().never_handed, "{held:?}");
         assert_eq!(wiki.live_kinds().await, (20, 30), "{held:?}");
         assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
     }
@@ -2089,4 +2090,47 @@ async fn a_held_run_that_left_nothing_out_clears_the_line() {
         held(wiki.engine_run().await);
         assert_eq!(wiki.health().await.hold.unwrap().left_out, left_out);
     }
+}
+
+/// **The reason outlives a refused position** (#3145): the walk from the top says it
+/// too, or the page would speak of the credential and no longer of an index that
+/// lags.
+#[tokio::test]
+async fn a_walk_from_the_top_says_that_the_items_were_never_handed() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.hands(Next::default());
+    wiki.engine_run().await.unwrap();
+    wiki.shows_a_guest(19);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    wiki.refuses_and_shows(19, 0);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.walked_anew().len(), 1);
+    let health = wiki.health().await;
+    let hold = health.hold.unwrap();
+    assert_eq!((hold.tombstones, hold.live), (1, 20));
+    assert!(hold.never_handed, "{hold:?}");
+    let says = health.detail.unwrap_or_default();
+    assert!(says.contains("no sync since has found them"), "{says}");
+}
+
+/// By what that walk would take itself, and not by the hold that stands: it finds the
+/// page no run had met, and misses one a run had.
+#[tokio::test]
+async fn a_walk_from_the_top_says_it_only_of_what_it_would_take() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.lists(19);
+    assert_eq!(
+        wiki.scheduled_run_in(RunMode::Backfill).await,
+        SyncOutcome::Ok
+    );
+    wiki.shows_a_guest(19);
+    assert!(held(wiki.engine_run().await).never_handed);
+    wiki.hands(Next {
+        live: keys("P", 20)[1..].to_vec(),
+        refuses: Some(Refusal::said()),
+        ..Next::default()
+    });
+    let hold = held(wiki.engine_run().await);
+    assert_eq!((hold.tombstones, hold.live), (1, 20));
+    assert!(!hold.never_handed, "{hold:?}");
 }

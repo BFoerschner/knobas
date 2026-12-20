@@ -672,7 +672,7 @@ test.each<Partial<Hold>>([{}, { no_position: true }, { never_handed: true }])("a
   const { alert } = await heldPage(() => Promise.resolve(43), { ...HOLD, ...why, left_out: "boards not read: board-21." });
   expect(alert()).toContain("would have removed 16 of 20 builds");
   expect(alert()).toContain(
-    "This sync also did not read everything: boards not read: board-21. What it did not read may be among them. Then sync again later. If you accept, knobas removes them until a sync reads them again.",
+    "This sync also did not read everything: boards not read: board-21. If the items it would have removed may be in the part it did not read, sync again later. If you accept, knobas removes those items until a sync reads them again.",
   );
 });
 

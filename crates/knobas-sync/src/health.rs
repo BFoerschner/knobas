@@ -130,9 +130,10 @@ pub struct TombstoneHold {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub never_handed: bool,
-    /// What the run said it left out ([`SyncReport::left_out`](crate::SyncReport::left_out),
-    /// #3249): what it did not read may be among what it would have removed. Absent
-    /// where it left nothing out, and in a hold stored before it was kept.
+    /// What the adapter said the run left out (`Sink::left_out`, #3249). Some of
+    /// what it would have removed may be in that part, and some of that part may be
+    /// kept: the engine can't tell. Absent where it left nothing out, and in a hold
+    /// stored before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub left_out: Option<String>,
@@ -231,8 +232,8 @@ impl TombstoneHold {
         };
         match &self.left_out {
             Some(line) => format!(
-                "{why}. The run did not read everything ({}), and what it left out may be \
-                 among them: then sync again later",
+                "{why}. The run did not read everything ({}). If the items it would have \
+                 removed may be in the part it did not read, sync again later",
                 line.trim().trim_end_matches('.')
             ),
             None => why,
@@ -402,17 +403,18 @@ mod tests {
              The mirror held some of them before the source was added, and no sync since has \
              found them. If they were removed at the source, accept the removal once; if the \
              source may not list them yet, sync again later; if the credential is wrong, \
-             re-enter it. The run did not read everything (boards not read: board-21), and \
-             what it left out may be among them: then sync again later"
+             re-enter it. The run did not read everything (boards not read: board-21). If the \
+             items it would have removed may be in the part it did not read, sync again later"
         );
-        let line = "The run did not read everything (boards not read: board-21)";
+        let line = ". The run did not read everything (boards not read: board-21). If the items \
+                    it would have removed may be in the part it did not read, sync again later";
         for no_position in [false, true] {
             let other = TombstoneHold {
                 never_handed: false,
                 no_position,
                 ..said.clone()
             };
-            assert!(other.sentence().contains(line), "{}", other.sentence());
+            assert!(other.sentence().ends_with(line), "{}", other.sentence());
         }
     }
 

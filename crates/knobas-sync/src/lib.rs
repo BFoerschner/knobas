@@ -82,8 +82,9 @@
 //! The position that source stores then may say nothing of the items it did not
 //! hand, after a run that met nothing or a backfill. So a later scheduled run
 //! whose sweep would take an item last written before the source's row was made is
-//! held for every item of that kind (#3249). What a run or a refresh has written
-//! since is under the threshold again.
+//! held for every item of that kind (#3249). What a run has written since is under
+//! the threshold again. What a refresh has is spared for a day and asked for by its
+//! id first, as an item it brought in.
 
 pub mod alerts;
 pub mod analyze;
@@ -981,8 +982,10 @@ async fn run_locked(
     let mut hold_at = from.holds_at();
     // Set below where the run finds no position stored, over live items (#3232).
     let mut no_position = false;
-    // Set below for a run from the stored position (#3249).
-    let mut from_the_stored_position = false;
+    // Whether an item the source never handed is told (#3249): by a run from the
+    // stored position, set below, and by the walk that follows it where the
+    // adapter refuses that position, for the reason is still true there.
+    let mut tells_never_handed = matches!(from, CursorSource::Anew { .. });
     let refused_before = match &from {
         CursorSource::Anew { why, .. } => Some(why.clone()),
         _ => None,
@@ -1022,7 +1025,7 @@ async fn run_locked(
                 // against a position, so none of them goes unless the reader
                 // accepts it. Told by what is there and not by the row's age,
                 // so the accept's run and one after a failed run count too.
-                from_the_stored_position = stored.is_some();
+                tells_never_handed = stored.is_some();
                 if stored.is_none() && holds_a_live_item(tx, source_id).await? {
                     no_position = true;
                     hold_at = HoldAt::AnyItem;
@@ -1228,7 +1231,7 @@ async fn run_locked(
     // one item on (#3249). Only the sweep's: an adapter's own tombstone is its word
     // on one item, and the sweep infers from a walk that the position can't vouch
     // for. `swept > 0` is a saved round trip, no safety check.
-    let never_handed = if from_the_stored_position && swept > 0 {
+    let never_handed = if tells_never_handed && swept > 0 {
         never_handed_kinds(tx, source_id).await?
     } else {
         HashSet::new()
