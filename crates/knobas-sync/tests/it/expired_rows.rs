@@ -1177,6 +1177,67 @@ async fn a_pass_with_nothing_to_delete_reads_little_and_locks_nothing() {
     }
 }
 
+/// **Also in the state a big pass leaves**, where fresh tables hide the cost:
+/// live and expired items mixed in the same blocks, twice as many of the second
+/// as of the first, and the pass and its vacuum as the app makes them. What is
+/// kept is kept by observations, and by live items that leave with it: a hundred
+/// for each of two hundred parents, of which one is enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_at_rest_reads_little_after_a_big_one() {
+    let f = Fixture::alone("expired-after-big").await;
+    for sql in [
+        "insert into knobas.entity (id, kind, deleted_at, expired)
+         select 'big:' || g, 'run', case when (g / 15) % 3 <> 0 then now() end, (g / 15) % 3 <> 0
+           from generate_series(1, 60000) g",
+        "insert into sync.item (entity_id, source_id, kind, payload)
+         select id, 'big', 'run', '{}' from knobas.entity where id like 'big:%'",
+        "insert into sync.item_leaves_with
+                (entity_id, source_id, kind, parent_id, read_at, declared)
+         select 'big:' || g, 'big', 'run', 'big:' || 45 * (1 + g % 200) + 15, now(), 0
+           from generate_series(1, 60000) g where (g / 15) % 3 = 0",
+        "insert into knobas.heartbeat (at, entity_id)
+         select timestamptz '2026-12-01T12:00:00Z', id from knobas.entity
+          where expired and id like 'big:%7' and length(id) = 9 limit 300",
+        "insert into knobas.heartbeat (at, entity_id)
+         select timestamptz '2026-12-01T12:00:00Z' + make_interval(secs => g * 30),
+                'big:' || 1 + g % 14 from generate_series(1, 40000) g",
+        "analyze",
+    ] {
+        sqlx::query(sql)
+            .execute(&f.pool)
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+    }
+    let connections: Arc<dyn RunConnections> = Arc::new(Conns(f.connector.clone()));
+    let analyzer = knobas_sync::analyze::Analyzer::new(Arc::clone(&connections));
+    let rows =
+        expired_rows::ExpiredRows::new(connections, analyzer.clone(), CancellationToken::new());
+    rows.request();
+    tokio::time::timeout(PATIENCE * 3, rows.idle())
+        .await
+        .unwrap();
+    analyzer.idle().await;
+    let kept: i64 = sqlx::query_scalar("select count(*) from knobas.entity where expired")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 500, "two hundred parents and three hundred observed");
+
+    let mut tx = f.pool.begin().await.unwrap();
+    let mut walked = 0;
+    // Once for the plans, which read the first page of every index.
+    for _ in 0..2 {
+        let before = blocks(&mut tx).await;
+        let batch = expired_rows::delete_batch(&mut tx, "", expired_rows::BATCH)
+            .await
+            .unwrap();
+        assert_eq!(batch.deleted, 0);
+        walked = blocks(&mut tx).await - before;
+        println!("after a big pass, {kept} kept: {walked} blocks");
+    }
+    assert!(walked <= 3_000, "{walked} blocks to delete nothing");
+}
+
 /// **The pass vacuums what it left dead**, where autovacuum would not come: it
 /// waits for a fifth of a table. A fiftieth is enough here, and a thousand. Fewer
 /// are counted up until they are.

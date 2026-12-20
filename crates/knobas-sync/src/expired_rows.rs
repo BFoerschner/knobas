@@ -122,7 +122,8 @@ const TAKE_MIRRORED: &str = "select i.entity_id from sync.item i
 ///
 /// **Each table is asked once for the whole batch**, by its index, and not once
 /// an item: what is kept only grows, and a pass at rest looks at all of it after
-/// every run. Asked an item at a time, 500 kept ones cost 209,751 buffers.
+/// every run. Asked an item at a time, 500 kept ones cost 209,751 buffers. Only
+/// for what is a parent at all is a live item looked for, up to the first.
 ///
 /// A record with no foreign key is kept from naming a deleted item by its
 /// writer, which holds the item first ([`knobas_core::hold`]). One writer
@@ -161,9 +162,14 @@ const NAMED: &str = "select l.from_id from knobas.link l
  union all
  select h.entity_id from knobas.monitor_hidden h where h.entity_id = any($1)
  union all
- select w.parent_id from sync.item_leaves_with w
-   join knobas.entity child on child.id = w.entity_id and child.deleted_at is null
-  where w.parent_id = any($1)";
+ select parent.id
+   from (select distinct w.parent_id as id from sync.item_leaves_with w
+          where w.parent_id = any($1)) parent
+  cross join lateral (select from sync.item_leaves_with w
+                        join knobas.entity child on child.id = w.entity_id
+                                                and child.deleted_at is null
+                       where w.parent_id = parent.id
+                       limit 1) one";
 
 /// What goes before the entities `$1`: the proposals nobody answered, which
 /// are knobas's own and whose key would refuse the delete, and what the engine
