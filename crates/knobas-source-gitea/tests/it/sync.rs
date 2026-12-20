@@ -320,6 +320,41 @@ async fn every_repository_refusing_us_raises() {
     assert!(sink.0.is_empty());
 }
 
+/// A name added to `repos[]` with a typo, on a source that already synced:
+/// Gitea answers it 404, and no position ever held it. It was never mirrored,
+/// so it is not called gone. Beside a repository that syncs, the run skips it
+/// and hands nothing. Where that one is gone too, nothing is left to sync, and
+/// the run fails on the name instead of going on as if the list were right.
+#[tokio::test]
+async fn a_configured_name_no_position_ever_held_is_never_called_gone() {
+    let typo = "tidewater/payout-servcie";
+    let mut state = State::tidewater();
+    let fake = Fake::start(&state).await;
+    let (_, cursor) = full(&*source(
+        fake.base_url(),
+        serde_json::json!({ "repos": [PAYOUT] }),
+    ))
+    .await;
+    let source = source(
+        fake.base_url(),
+        serde_json::json!({ "repos": [PAYOUT, typo] }),
+    );
+    let (idle, unmoved) = again(&*source, &cursor).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(unmoved, cursor);
+
+    state.missing.insert(PAYOUT.to_owned());
+    fake.remount(&state).await;
+    let mut sink = VecSink(Vec::new());
+    let error = source.sync(Some(cursor), &mut sink).await.unwrap_err();
+    assert_eq!(error.status(), Some(404), "{error:?}");
+    assert!(
+        sink.0.iter().all(|i| !i.entity.key.starts_with(typo)),
+        "{:?}",
+        sink.0
+    );
+}
+
 /// A cursor the adapter cannot read is documented as meaning "sync in full"
 /// (`GiteaCursor::parse`), so the run that follows one holds no position -- and
 /// the ratified fatal-skip rule has to fire for it exactly as it does for
