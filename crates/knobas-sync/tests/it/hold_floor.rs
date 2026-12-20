@@ -243,16 +243,34 @@ impl Fixture {
 
     /// A library in a database of its own, whose first sync handed `items`.
     async fn holding(label: &str, items: Vec<(&'static str, String, bool)>) -> Self {
+        let fixture = Self::empty(label).await;
+        fixture.hands(items);
+        fixture.run().await.expect("the first sync commits");
+        fixture
+    }
+
+    /// A library in a database of its own that has not synced yet.
+    async fn empty(label: &str) -> Self {
         let connector = knobas_db::test_util::scratch_database(label).await;
         let pool = connector.pool(2).await.unwrap();
         let library = Library {
             id: "library".to_owned(),
             next: Arc::default(),
         };
+        let fixture = Self {
+            connector,
+            pool,
+            library,
+        };
+        fixture.configure().await;
+        fixture
+    }
+
+    async fn configure(&self) {
         config::insert(
-            &pool,
+            &self.pool,
             &InsertConfig {
-                id: library.id.clone(),
+                id: self.library.id.clone(),
                 adapter_kind: "library".into(),
                 display_name: "Library".into(),
                 base_url: String::new(),
@@ -265,14 +283,6 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let fixture = Self {
-            connector,
-            pool,
-            library,
-        };
-        fixture.hands(items);
-        fixture.run().await.expect("the first sync commits");
-        fixture
     }
 
     fn hands(&self, items: Vec<(&'static str, String, bool)>) {
@@ -502,6 +512,38 @@ async fn a_count_that_cannot_be_read_fails_the_run_and_nine_tombstones_never_ask
     }
     let report = library.run().await.expect("accepted");
     assert_eq!(report.deleted, 11);
+}
+
+/// **A first sync over no live item asks nothing either** (#3232), though it has
+/// no position: not into an empty mirror, and not where all that a removed source
+/// left is gone already. With the pool closed, a tombstone in it would fail a run
+/// that is held for a single item.
+#[tokio::test]
+async fn a_first_sync_over_nothing_live_never_asks() {
+    let mut three_and_one_gone = some("book", "b", 3, false);
+    three_and_one_gone.extend(some("book", "old", 1, true));
+
+    let library = Fixture::empty("hold_floor_first").await;
+    let closed = library.connector.pool(1).await.unwrap();
+    closed.close().await;
+    library.hands(three_and_one_gone.clone());
+    library.run_beside(&closed).await.expect("a first sync");
+    assert_eq!(library.live("book").await, 3);
+
+    library.hands(some("book", "b", 3, true));
+    library.run().await.expect("three commit");
+    assert_eq!(library.live("book").await, 0);
+    assert!(
+        config::delete(&library.pool, "library", false)
+            .await
+            .unwrap()
+    );
+    library.configure().await;
+    library.hands(some("book", "b", 3, true));
+    library
+        .run_beside(&closed)
+        .await
+        .expect("nothing live is left to ask about");
 }
 
 /// **Nobody else moves the source's items while a run holds its lock**, so

@@ -488,6 +488,10 @@ export function credentialAlert(
   if (hold?.accepted) {
     return `Removal accepted. The next sync of ${name} removes the ${heldItems(hold)} it no longer finds.`;
   }
+  // The first sync of a source added again over the items it left (#3232): the source may still have what it didn't find.
+  if (hold?.no_position) {
+    return `knobas already holds items of ${name}, and this sync had no earlier one to go on from. It would have removed ${heldItems(hold)} that it did not find, so nothing changed. If they were removed in ${name}, accept the removal. If ${name} may not list them yet, sync again later. If the ${word.toLowerCase()} is wrong, re-enter it.`;
+  }
   if (hold) {
     return `A sync of ${name} would have removed ${heldItems(hold)}, so nothing changed. If the ${word.toLowerCase()} changed or stopped working, re-enter it; if they were removed in ${name}, accept the removal.`;
   }

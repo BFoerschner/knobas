@@ -926,9 +926,14 @@ export function seed(params: URLSearchParams): void {
   // `?fake-held-run`: Confluence's last run was held back for removing most
   // of its pages (#2702), the guest's answer to a credential that stopped
   // working, so Settings' source page shows the hold and *Accept removal*.
+  // `?fake-held-run=added-again`: it was its first sync since the source was
+  // added again over the pages it left (#3232).
   if (params.has("fake-held-run")) {
     const wiki = FIXTURE_SOURCES.find((source) => source.id === "confluence")!;
-    const hold = { kind: "page", plural: "pages", tombstones: 58, live: 64, accepted: false };
+    const hold =
+      params.get("fake-held-run") === "added-again"
+        ? { kind: "page", plural: "pages", tombstones: 3, live: 64, accepted: false, no_position: true }
+        : { kind: "page", plural: "pages", tombstones: 58, live: 64, accepted: false };
     wiki.health = {
       ...wiki.health,
       state: "unauthorized",

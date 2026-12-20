@@ -153,6 +153,26 @@ async fn keep(pool: &PgPool, id: &str, hold: Option<(u64, bool)>) {
         .unwrap();
 }
 
+/// Add the wiki source `id`.
+async fn configure(pool: &PgPool, id: &str) {
+    config::insert(
+        pool,
+        &InsertConfig {
+            id: id.to_owned(),
+            adapter_kind: "wiki".into(),
+            display_name: "Wiki".into(),
+            base_url: String::new(),
+            auth_kind: AuthKind::Method(AuthMethod::Pat),
+            config: json!({}),
+            sync_interval_secs: 300,
+            enabled: true,
+            sync_by_hand: false,
+        },
+    )
+    .await
+    .unwrap();
+}
+
 struct Fixture {
     pool: PgPool,
     wiki: Wiki,
@@ -165,22 +185,7 @@ impl Fixture {
         let pool = knobas_db::test_util::test_pool().await;
         knobas_db::migrate::run(&pool).await.unwrap();
         let id = format!("wiki-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-        config::insert(
-            &pool,
-            &InsertConfig {
-                id: id.clone(),
-                adapter_kind: "wiki".into(),
-                display_name: "Wiki".into(),
-                base_url: String::new(),
-                auth_kind: AuthKind::Method(AuthMethod::Pat),
-                config: json!({}),
-                sync_interval_secs: 300,
-                enabled: true,
-                sync_by_hand: false,
-            },
-        )
-        .await
-        .unwrap();
+        configure(&pool, &id).await;
         let f = Self {
             pool,
             wiki: Wiki {
@@ -853,5 +858,34 @@ async fn a_walk_from_the_top_that_hands_a_brought_in_item_forgets_it() {
     f.lists(&["1"]);
     f.walks_whole().await;
     assert!(f.asked().is_empty());
+    assert_eq!(f.live().await, ["1"]);
+}
+
+// -- #3232: nor does the first sync of a source added again ------------------
+
+/// **The first sync of a source added again over its items asks for none**: it is
+/// held for any item, and this question comes after the hold. The next run, which
+/// has a position, asks.
+#[tokio::test]
+async fn a_source_added_again_asks_for_no_brought_in_item_and_the_next_run_does() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.has(&["1"]);
+    assert!(config::delete(&f.pool, &f.wiki.id, false).await.unwrap());
+    configure(&f.pool, &f.wiki.id).await;
+
+    let mut conn = f.connection().await;
+    let report = knobas_sync::run_from_stored_cursor(&mut conn, &f.pool, &f.wiki)
+        .await
+        .unwrap();
+    assert!(f.asked().is_empty());
+    assert_eq!(report.swept, 0);
+    assert_eq!(f.live().await, ["1", "2"]);
+
+    let report = knobas_sync::run_from_stored_cursor(&mut conn, &f.pool, &f.wiki)
+        .await
+        .unwrap();
+    assert_eq!(f.asked(), ["2"]);
+    assert_eq!(report.swept, 1);
     assert_eq!(f.live().await, ["1"]);
 }
