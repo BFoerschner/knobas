@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -uo pipefail
+export CARGO_TERM_COLOR=never
+mkdir -p .scratch/out
+cat > .scratch/mutate.py <<'PYEOF'
+import subprocess,sys,json
+# argv: json file [[name, file, old, new, test command...]]
+red=0
+for m in json.load(open(sys.argv[1])):
+    p=m["file"]; s=open(p).read()
+    if s.count(m["old"])!=1: print("== NOT APPLIED",m["name"],s.count(m["old"])); red=1; continue
+    open(p,"w").write(s.replace(m["old"],m["new"]))
+    print("== mutant",m["name"]); sys.stdout.flush()
+    d=subprocess.run(["git","diff","-U0","--",p],capture_output=True,text=True).stdout
+    print("\n".join(l for l in d.splitlines() if l[:1] in "+-" and l[:3] not in("+++","---")))
+    b=subprocess.run(m["cmd"]+["--no-run"],capture_output=True,text=True)
+    if b.returncode: print("DID NOT COMPILE\n"+b.stderr[-3000:]); red=1
+    else:
+        r=subprocess.run(m["cmd"],capture_output=True,text=True); o=r.stdout
+        dead=sorted({l.split()[1] for l in o.splitlines() if l.startswith("test ") and l.endswith("FAILED") and "result" not in l})
+        print(("KILLED by "+", ".join(dead)) if r.returncode and dead else "SURVIVED\n"+o[-600:]+r.stderr[-600:])
+        if not (r.returncode and dead): red=1
+    open(p,"w").write(s); sys.stdout.flush()
+print("== done, red=%d"%red); sys.exit(red)
+PYEOF
+cat > .scratch/m.json <<'JSEOF'
+[{"name": "jira: only a position past the present counts", "file": "crates/knobas-source-jira/src/sync.rs", "old": "let nameless = (ahead || unread) && stood.is_some_and(|c| c.tickets.is_empty());", "new": "let nameless = ((ahead && stands_ahead) || unread) && stood.is_some_and(|c| c.tickets.is_empty());", "cmd": ["cargo", "test", "-p", "knobas-source-jira", "--lib"]}, {"name": "jira: every walk for this reason is without names", "file": "crates/knobas-source-jira/src/sync.rs", "old": "let nameless = (ahead || unread) && stood.is_some_and(|c| c.tickets.is_empty());", "new": "let nameless = (ahead || unread) && stood.is_some();", "cmd": ["cargo", "test", "-p", "knobas-source-jira", "--lib"]}, {"name": "jira: every whole walk without names retires nothing", "file": "crates/knobas-source-jira/src/sync.rs", "old": "let nameless = (ahead || unread) && stood.is_some_and(|c| c.tickets.is_empty());", "new": "let nameless = since.is_none() && stood.is_some_and(|c| c.tickets.is_empty());", "cmd": ["cargo", "test", "-p", "knobas-source-jira", "--lib"]}, {"name": "jira: a backfill is never without names", "file": "crates/knobas-source-jira/src/sync.rs", "old": "let nameless = (ahead || unread) && stood.is_some_and(|c| c.tickets.is_empty());", "new": "let nameless = ahead && stood.is_some_and(|c| c.tickets.is_empty());", "cmd": ["cargo", "test", "-p", "knobas-source-jira", "--lib"]}, {"name": "jira: a second backfill pays the walk", "file": "crates/knobas-source-jira/src/sync.rs", "old": "let unread = unread_ahead || (backfill && owed_before);", "new": "let unread = unread_ahead;", "cmd": ["cargo", "test", "-p", "knobas-source-jira", "--lib"]}, {"name": "jira: a backfill without names starts no day", "file": "crates/knobas-source-jira/src/sync.rs", "old": "if (ahead || nameless) && walked_whole {", "new": "if ahead && walked_whole {", "cmd": ["cargo", "test", "-p", "knobas-source-jira", "--lib"]}, {"name": "jira: the day of the walk is not written", "file": "crates/knobas-source-jira/src/sync.rs", "old": "if (ahead || nameless) && walked_whole {", "new": "if (ahead || nameless) && walked_whole && walked == 0 {", "cmd": ["cargo", "test", "-p", "knobas-source-jira", "--lib"]}, {"name": "jira: a walk that met nothing starts the day", "file": "crates/knobas-source-jira/src/sync.rs", "old": "if (ahead || nameless) && walked_whole {", "new": "if ahead || nameless {", "cmd": ["cargo", "test", "-p", "knobas-source-jira", "--lib"]}, {"name": "jira: the walk after a backfill without names is made at once", "file": "crates/knobas-source-jira/src/sync.rs", "old": "(!still_owed || (nameless && walked_whole)).then_some(scope)", "new": "(!still_owed).then_some(scope)", "cmd": ["cargo", "test", "-p", "knobas-source-jira", "--lib"]}, {"name": "jira: a backfill that met nothing drops the watermark", "file": "crates/knobas-source-jira/src/sync.rs", "old": "discarded.filter(|_| walked == 0)", "new": "discarded.filter(|_| walked == 0 && emitted > 0)", "cmd": ["cargo", "test", "-p", "knobas-source-jira", "--lib"]}, {"name": "jira: a backfill that met nothing forgets the mark", "file": "crates/knobas-source-jira/src/sync.rs", "old": "            owed_before || left_alone || unread_ahead\n", "new": "            owed_before || left_alone\n", "cmd": ["cargo", "test", "-p", "knobas-source-jira", "--lib"]}, {"name": "confluence: a backfill that met nothing returns a position of its own", "file": "crates/knobas-source-confluence/src/sync.rs", "old": ".or_else(|| discarded.map(str::to_owned))", "new": ".or_else(|| discarded.filter(|_| emitted > 0).map(str::to_owned))", "cmd": ["cargo", "test", "-p", "knobas-source-confluence", "--lib"]}, {"name": "confluence: it returns only a position that names nothing", "file": "crates/knobas-source-confluence/src/sync.rs", "old": ".or_else(|| discarded.map(str::to_owned))", "new": ".or_else(|| discarded.filter(|_| names_nothing).map(str::to_owned))", "cmd": ["cargo", "test", "-p", "knobas-source-confluence", "--lib"]}, {"name": "confluence: the walk after a backfill without names is made at once", "file": "crates/knobas-source-confluence/src/sync.rs", "old": "            !still_owed || names_nothing\n", "new": "            !still_owed\n", "cmd": ["cargo", "test", "-p", "knobas-source-confluence", "--lib"]}, {"name": "confluence: a comment's page passes for the names", "file": "crates/knobas-source-confluence/src/sync.rs", "old": "!(still_owed || unresumed || names_nothing)", "new": "!(still_owed || unresumed)", "cmd": ["cargo", "test", "-p", "knobas-source-confluence", "--lib"]}]
+JSEOF
+python3 .scratch/mutate.py .scratch/m.json
