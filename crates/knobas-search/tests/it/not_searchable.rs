@@ -120,6 +120,16 @@ async fn found(pool: &PgPool, raw: &str) -> Vec<Vec<String>> {
     said
 }
 
+/// What a browse of the branches alone counts, and how many it draws.
+async fn branches(pool: &PgPool) -> (u32, usize) {
+    let searcher = Searcher::new(pool.clone());
+    let response = searcher
+        .search(query("gitea", "kind:branch", false))
+        .await
+        .unwrap();
+    (response.total, hits(&response).len())
+}
+
 /// What a picker read now offers for `text`.
 async fn picked(picker: &Picker, pool: &PgPool, text: &str) -> Vec<String> {
     picker.reload(pool).await.unwrap();
@@ -260,6 +270,30 @@ async fn a_browse_counts_no_item_of_a_kind_kept_out_of_search() {
     assert_eq!(hits(&response), ["other:o/r:kept-in"]);
 }
 
+/// **A source removed with its items kept keeps its kinds out of a browse too**
+/// (#3150). Its declarations are no longer its own, so they say nothing of the
+/// items that stay, which have no search copy still.
+#[tokio::test]
+async fn a_browse_counts_no_kept_out_item_of_a_removed_source() {
+    let pool = pool("not_searchable_removed").await;
+    Searcher::declaring(pool.clone(), [gitea(false)])
+        .await
+        .unwrap();
+    items(&pool).await;
+    // `knobas_sync::config::delete`, the items not purged.
+    sqlx::query("delete from knobas.source_config where id = 'gitea'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(branches(&pool).await, (0, 0));
+    let response = Searcher::new(pool.clone())
+        .search(query("gitea", "name:Settle*", false))
+        .await
+        .unwrap();
+    assert_eq!((response.total, hits(&response)), (1, vec![PR.to_owned()]));
+}
+
 /// **Flipping the declaration's flag takes the kind's existing rows out of
 /// the index, and flipping it back writes them in again**, as an insert
 /// writes them, on the next declaring. The picker reads the change, and the
@@ -279,6 +313,7 @@ async fn flipping_the_flag_takes_the_rows_out_and_writes_them_back() {
         [vec![BRANCH.to_owned()], vec![BRANCH.to_owned()]]
     );
     assert_eq!(picked(&picker, &pool, "quokka").await, [BRANCH]);
+    assert_eq!(branches(&pool).await, (1, 1));
     for raw in ["src:gitea", "name:Settle*", "quokka name:*"] {
         for hits in found(&pool, raw).await {
             assert!(hits.contains(&BRANCH.to_owned()), "{raw:?}: {hits:?}");
@@ -303,6 +338,7 @@ async fn flipping_the_flag_takes_the_rows_out_and_writes_them_back() {
         }
     }
     assert!(picked(&picker, &pool, "quokka").await.is_empty());
+    assert_eq!(branches(&pool).await, (0, 0));
     assert_eq!(picked(&picker, &pool, "zephyr").await, [PR]);
     // The word list goes, and is read again behind the app without it.
     assert!(!knobas_core::word_list::whole(&pool).await.unwrap());
@@ -322,6 +358,7 @@ async fn flipping_the_flag_takes_the_rows_out_and_writes_them_back() {
     );
     assert_eq!(found(&pool, "quo").await[1], [BRANCH]);
     assert_eq!(picked(&picker, &pool, "quokka").await, [BRANCH]);
+    assert_eq!(branches(&pool).await, (1, 1));
     assert!(a_word(&pool, "quokka").await);
 }
 
