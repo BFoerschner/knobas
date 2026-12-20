@@ -104,6 +104,18 @@ async fn written(
 /// minute on a slow machine.
 const OTHERS_AT_MOST: Wait = Wait::from_secs(600);
 
+/// From how long on a wait is said in the output, so that it shows how near to
+/// [`OTHERS_AT_MOST`] a gate came.
+const SAID_FROM: Wait = Wait::from_secs(10);
+
+/// A line in the test binary's output though the test is green: `println!` would be
+/// kept back.
+fn says(what: &str) {
+    use std::io::Write as _;
+    let test = std::thread::current().name().unwrap_or("-").to_owned();
+    let _ = std::io::stderr().write_all(format!("SAID {test}: {what}\n").as_bytes());
+}
+
 /// Who in another database has an id older than `$1`, but for the session `$2`.
 const OLDER_ELSEWHERE: &str =
     "select format('%s, pid %s, %s, id %s: %s', a.datname, a.pid, a.state, a.backend_xid,
@@ -120,15 +132,25 @@ async fn undisturbed(f: &Fixture) {
 
 async fn undisturbed_since(f: &Fixture, begun: std::time::Instant) {
     let next = next_id(f).await;
+    let waits = std::time::Instant::now();
+    let mut last = Vec::new();
     loop {
         let open = older_elsewhere(f, next, 0).await;
         if open.is_empty() {
+            let waited = waits.elapsed();
+            if waited >= SAID_FROM {
+                says(&format!(
+                    "waited {} ms, at last for {last:?}",
+                    waited.as_millis()
+                ));
+            }
             return;
         }
         assert!(
             begun.elapsed() < OTHERS_AT_MOST,
             "another database's transaction stays open, and this test's marks would depend on it: {open:#?}"
         );
+        last = open;
         tokio::time::sleep(Wait::from_millis(10)).await;
     }
 }
@@ -177,10 +199,15 @@ impl<A: Writer, B: Writer> Writer for (A, B) {
 
 /// `opens` a writer and then `writes` the test's rows, so that this writer is older than
 /// them and nobody in another database is. Where somebody came in between, it ends its
-/// own, waits with nothing open and does both over: nothing has been asserted yet.
+/// own, waits with nothing open and does both over.
+///
+/// That alone decides it, and no pass may run meanwhile: it is for the time before a
+/// test asks for one or starts a scheduler, or between two passes it has waited for.
 async fn beside<W: Writer>(f: &Fixture, opens: impl AsyncFn() -> W, writes: impl AsyncFn()) -> W {
     let begun = std::time::Instant::now();
+    let mut round = 0;
     loop {
+        round += 1;
         undisturbed_since(f, begun).await;
         let writer = opens().await;
         writes().await;
@@ -195,6 +222,9 @@ async fn beside<W: Writer>(f: &Fixture, opens: impl AsyncFn() -> W, writes: impl
             .await
             .is_empty()
         {
+            if round > 1 {
+                says(&format!("set up in {round} rounds"));
+            }
             return writer;
         }
         writer.ends().await;
