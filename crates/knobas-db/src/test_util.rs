@@ -329,7 +329,8 @@ rm -rf "$2" "$3" >/dev/null 2>&1
 /// `pg_ctl` goes on without it. Nothing is removed before they are through and what
 /// they started is stopped, or the files would come back and a server run without
 /// its own. Whatever works in the data directory has its path in its command line.
-/// It looks every tenth of a second, for a minute at most.
+/// It looks every tenth of a second, 600 times at most. A look that finds a server
+/// also waits for its stop, up to half a minute.
 #[cfg(unix)]
 const OWN_SUPERVISOR_SCRIPT: &str = r#"trap '' HUP INT TERM
 cat >/dev/null 2>&1
@@ -439,7 +440,8 @@ fn supervise(_root: &Path, _lock: &File) -> Option<ChildStdin> {
 ///
 /// Each is a postmaster with its own memory, and on macOS a SysV segment, of
 /// which there are 32 in all. So a process has [`OWN_AT_ONCE`] at a time, and who
-/// asks for one more waits.
+/// asks for one more waits. A test takes one: several that each held one and asked
+/// for a second could wait for each other for good.
 pub struct OwnServer {
     /// Taken by the drop, after the server has been stopped: its own drop would
     /// otherwise stop it the slow way, with a checkpoint.
@@ -506,7 +508,12 @@ impl OwnServer {
                     break;
                 }
                 Err(error) => {
-                    eprintln!("test_util: attempt {attempt} at a server of its own: {error}");
+                    // Past the harness, which keeps back what a green test prints: a
+                    // second try must not hide a fault of the start.
+                    let said = format!(
+                        "test_util: attempt {attempt} at a server of its own failed: {error}\n"
+                    );
+                    let _ = std::io::stderr().write_all(said.as_bytes());
                     assert!(
                         attempt < OWN_START_TRIES,
                         "no server of the test's own after {attempt} attempts: {error}"
