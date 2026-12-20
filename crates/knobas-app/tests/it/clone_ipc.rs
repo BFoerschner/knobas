@@ -579,6 +579,18 @@ async fn the_quit_waits_for_a_stop_that_is_not_through() {
     );
 }
 
+/// The quit gives up on a clone once, and a second call is none.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_quit_waits_for_nobody() {
+    let git = StandIn::running(HOLDER, LONG).await;
+    stop_all(&git.clones).await;
+    assert!(git.folder.is_dir(), "the first one ran out of time");
+    tokio::time::timeout(Duration::from_secs(5), stop_all(&git.clones))
+        .await
+        .expect("the second one waits as long again");
+}
+
 /// The pipe is closed by then, which ends a helper still at work.
 #[cfg(unix)]
 #[tokio::test]

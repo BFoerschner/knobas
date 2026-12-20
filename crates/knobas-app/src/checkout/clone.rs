@@ -348,6 +348,9 @@ pub async fn stop_all(clones: &Clones) {
         .is_err()
     {
         tracing::warn!("a clone's folder was not removed before the quit gave up on it");
+        // So a second call finds nobody to wait for. No clone starts any more, and a
+        // runner whose entry is gone has none to release.
+        clones.lock().clear();
     }
 }
 
@@ -824,7 +827,7 @@ const HELPERS_PATIENCE: Duration = Duration::from_secs(3);
 /// **None of them is sent a signal**, nor is git's process group: a credential helper
 /// that signs in on a web page may have started the reader's browser. Such a helper holds
 /// the pipe as well and writes nothing into the folder, so the stop goes on without its
-/// end. The closed pipe can still end whoever writes to it, as after every clone.
+/// end. The closed pipe can still end whoever writes to it, as a stop did before.
 ///
 /// A helper at work when the time is out can make the folder again: until its next line,
 /// about a second later, or for as long as it is silent.
