@@ -2095,6 +2095,25 @@ async fn a_held_run_keeps_what_the_adapter_said_it_left_out() {
     }
 }
 
+/// What the mirror could not take is not in that line (#3231): its copy stays, so it
+/// is none of what would go. The next run that commits says it on the source's row.
+#[tokio::test]
+async fn a_held_run_does_not_name_what_the_mirror_could_not_take() {
+    let wiki = Fixture::seeded(20).await;
+    for left_out in [Some("boards not read: board-21".to_owned()), None] {
+        wiki.hands(Next {
+            live: keys("P", 5),
+            whole: true,
+            too_large: vec!["P-5".to_owned()],
+            left_out: left_out.clone(),
+            ..Next::default()
+        });
+        let hold = held(wiki.engine_run().await);
+        assert_eq!(hold.tombstones, 15, "P-5 is still there");
+        assert_eq!(hold.left_out, left_out);
+    }
+}
+
 /// A NUL in the line costs neither the hold nor the line: no column can hold one, and
 /// a hold that isn't stored can't be accepted.
 #[tokio::test]
