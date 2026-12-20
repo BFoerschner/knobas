@@ -142,7 +142,7 @@ pub(crate) struct JiraCursor {
     /// every source at once.
     #[serde(default, skip_serializing_if = "Tickets::is_empty")]
     pub tickets: Tickets,
-    /// When a whole walk was first not swept after, because Jira still had a
+    /// When a whole walk under `scope` was first not swept after, because Jira still had a
     /// ticket that its search index lacked (#3186), because the walk missed
     /// more than a run asks for (#3206), or because Jira didn't say what became of
     /// a ticket or a project (#3211, #3220), by knobas' clock. A day
@@ -326,9 +326,13 @@ impl JiraCursor {
     /// dropped so the run walks the scope in full. The views and the board
     /// stamp stay -- they carry their own setting -- and so do the names of
     /// the tickets, which that walk is compared with (#3186).
+    ///
+    /// The day a walk waits to be made again goes too (#3221): it was a walk of
+    /// the other scope. The first one of this scope is swept unread otherwise.
     pub(crate) fn under(mut self, scope: &str) -> Self {
         if self.scope.as_deref() != Some(scope) {
             self = self.rewound();
+            self.unswept_since = None;
             self.scope = Some(scope.to_owned());
         }
         self

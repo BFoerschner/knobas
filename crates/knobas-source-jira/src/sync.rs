@@ -22,7 +22,8 @@
 //!    retired. Nor where Jira fails to answer, or where the tickets or the
 //!    projects are more than a run asks for, and then none is asked for (#3206).
 //!    A day later
-//!    the walk is made again and swept, whatever it misses. Where the run was
+//!    the walk is made again and swept, whatever it misses, unless the scope
+//!    changed: then it is the first of that scope, and asks (#3221). Where the run was
 //!    started by the reader accepting a held removal, the accept is spent on it
 //!    all the same, and the walk a day later is judged anew. A failed read fails
 //!    the run only where Jira doesn't say who the account is either (#3220). Before the run
@@ -197,7 +198,7 @@ const WORKLOG_READS_IN_FLIGHT: usize = 8;
 /// The unit of the walk reading: the UI prints "120 of 300 issues".
 const ISSUES: &str = "issues";
 
-/// How long a whole walk is not swept after because the search index lacks a
+/// How long a whole walk of one scope is not swept after because the search index lacks a
 /// ticket Jira still has (#3186), or because the walk missed more than a run
 /// asks for (#3206). Then it is made again and swept, so a ticket
 /// the index never lists can't keep what left the scope in the mirror for good.
@@ -293,8 +294,9 @@ impl SyncRun<'_> {
             .as_ref()
             .is_some_and(|c| c.scope.as_deref() != Some(scope.as_str()));
         let previous = parsed.map(|c| c.under(&scope));
-        // A whole walk that was not swept after, a day ago (#3186): this run
-        // makes it again.
+        // A whole walk of this scope that was not swept after, a day ago
+        // (#3186): this run makes it again. Never right after the scope changed,
+        // since `under` dropped the day (#3221).
         let overdue = previous.as_ref().is_some_and(|c| self.sweep_is_due(c));
         let previous = match previous {
             Some(position) if overdue => Some(position.rewound()),
@@ -1854,15 +1856,76 @@ mod tests {
         assert!(whole);
     }
 
-    /// Another scope change within the day doesn't start the day anew.
+    /// The day belongs to the scope whose walk missed something. Kept, the
+    /// walk of another would be swept unread when the first one's day ends.
     #[tokio::test]
-    async fn a_second_walk_that_misses_a_ticket_keeps_the_first_one_s_time() {
+    async fn a_changed_scope_starts_the_day_anew() {
         let (mut api, cursor) = synced().await;
         api.indexed_as.insert("PAY-228", None);
         let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
-        let (_, whole, after) = run_at(&api, &cfg(json!({})), 5, &after).await;
+        let every = cfg(json!({}));
+        let (_, whole, after) = run_at(&api, &every, 5, &after).await;
         assert!(!whole);
-        assert_eq!(unswept_since(&after), Some(noon()));
+        let at_five = noon() + chrono::Duration::hours(5);
+        assert_eq!(unswept_since(&after), Some(at_five));
+        let (idle, whole, again) = run_at(&api, &every, 24, &after).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert_eq!(again, after);
+        let (_, whole, _) = run_at(&api, &every, 29, &after).await;
+        assert!(whole);
+    }
+
+    /// #3221: the app was closed for three days, and the reader changed the
+    /// scope before the first sync. Nothing has been asked about under it yet.
+    #[tokio::test]
+    async fn a_scope_changed_after_the_day_is_asked_about_before_it_is_swept() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
+        api.asked_by_key();
+        let both = listing(&["PAY", "OPS"]);
+        let (_, whole, after) = run_at(&api, &both, 72, &after).await;
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+        assert_eq!(names(&after), every_name());
+        let at_72 = noon() + chrono::Duration::hours(72);
+        assert_eq!(unswept_since(&after), Some(at_72));
+
+        let (idle, whole, again) = run_at(&api, &both, 73, &after).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert_eq!(again, after);
+        let (_, whole, _) = run_at(&api, &both, 96, &after).await;
+        assert!(whole);
+        assert!(api.asked_by_key().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_changed_scope_whose_walk_misses_nothing_is_swept_at_once() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
+        api.asked_by_key();
+        api.indexed_as.clear();
+        let (_, whole, after) = run_at(&api, &listing(&["PAY", "OPS"]), 72, &after).await;
+        assert!(whole);
+        assert!(api.asked_by_key().is_empty());
+        assert_eq!(unswept_since(&after), None);
+    }
+
+    /// Nor does a backfill carry the day into another scope. The run after it
+    /// still owes that scope's first walk, and asks.
+    #[tokio::test]
+    async fn a_backfill_under_another_scope_leaves_no_day() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
+        let both = listing(&["PAY", "OPS"]);
+        let (_, position) = backfill(&api, &both, &after).await;
+        assert_eq!(unswept_since(&position), None);
+        api.asked_by_key();
+        let (_, whole, _) = run_at(&api, &both, 72, &position).await;
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
     }
 
     /// A clock set back holds nothing.
