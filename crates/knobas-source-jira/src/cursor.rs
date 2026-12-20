@@ -139,8 +139,11 @@ pub(crate) struct JiraCursor {
     ///
     /// Left out of the JSON when empty, and `CURSOR_VERSION` stayed 7: a
     /// position written before the field names nothing, so its first whole walk
-    /// compares only what ordinary runs have met since, and writes the names. A bump would force that walk on
-    /// every source at once.
+    /// compares only what ordinary runs have met since, and writes the names.
+    /// Until then a whole walk asks only for those names. A backfill names every
+    /// ticket it meets and sweeps nothing, so one backfill closes this for a
+    /// source. An older build drops the names, and a source that ran on one is in
+    /// this state again. A bump would force that walk on every source at once.
     #[serde(default, skip_serializing_if = "Tickets::is_empty")]
     pub tickets: Tickets,
     /// When a whole walk under `scope` was first not swept after, because Jira still had a

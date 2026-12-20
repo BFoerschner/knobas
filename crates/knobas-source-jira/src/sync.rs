@@ -598,6 +598,11 @@ impl SyncRun<'_> {
     /// Whether the whole walk `position` was not swept after is to be made
     /// again. A time later than now is a clock that was set back, and holds
     /// nothing.
+    ///
+    /// The day is counted by this machine's clock. A clock that was wrong when the
+    /// time was stored and is right at a later run ends the day early, in either
+    /// direction, and that walk is swept unread. Jira's clock can be wrong the
+    /// same way, so taking it would close nothing.
     fn sweep_is_due(&self, position: &JiraCursor) -> bool {
         position.unswept_since.is_some_and(|at| {
             at > self.now || self.now - at >= chrono::Duration::hours(SWEPT_AFTER_HOURS)
@@ -690,6 +695,11 @@ impl SyncRun<'_> {
     /// scope whatever the list calls it. And where the walk met fewer projects
     /// than the list names, one of those showed no ticket, and it may be this
     /// one (#3206).
+    ///
+    /// The count is no proof. A walk that met one listed project under two keys
+    /// counts two, and a listed project that showed no ticket is then out of
+    /// scope. No run has seen an index answer one project under two keys. A read
+    /// of the project would say (#3209).
     fn may_be_in_scope(&self, project: &str, met: &Tickets) -> bool {
         let listed: std::collections::BTreeSet<&str> =
             self.cfg.projects.iter().map(String::as_str).collect();
@@ -723,6 +733,9 @@ impl SyncRun<'_> {
     /// ticket moved by itself to a listed project is noticed only if it is asked
     /// for before the first answer that settles the project. Another one leaves
     /// with it, though the index may lack it under its new key. That is accepted.
+    /// The position names the old key alone only while no run has met the new one,
+    /// so the move is recent, and the next ordinary run hands the ticket under its
+    /// new key once the index has it.
     async fn was_renamed_into_scope(
         &self,
         project: &str,
@@ -770,6 +783,11 @@ impl SyncRun<'_> {
     /// Which tickets a filter matches only the index can say, and only of a
     /// ticket it holds as new as the database does. The scope is asked last,
     /// since the index may have caught up since the walk.
+    ///
+    /// As new is to the second, which is all the search reports. A ticket that
+    /// left the filter and came back within one second is left to the sweep while
+    /// the index holds only the first change. The next ordinary run hands it
+    /// again, since that change is inside its window.
     ///
     /// **A read that neither answers nor says the ticket is gone keeps it**
     /// ([`Self::answered`]): failed, the run would leave its position where it was and
@@ -1962,6 +1980,23 @@ mod tests {
         let (_, whole, _) = run_at(&api, &both, 72, &position).await;
         assert!(!whole);
         assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+    }
+
+    /// What a reader can do for a source whose position names nothing: one
+    /// backfill, and the next change of the scope is asked about.
+    #[tokio::test]
+    async fn a_backfill_over_a_position_without_names_names_every_ticket_it_met() {
+        let (mut api, cursor) = synced().await;
+        let mut nameless: serde_json::Value = serde_json::from_str(&cursor).unwrap();
+        nameless.as_object_mut().unwrap().remove("tickets");
+        let (_, position) = backfill(&api, &cfg(json!({})), &nameless.to_string()).await;
+        assert_eq!(names(&position), every_name());
+        assert!(api.asked_by_key().is_empty());
+
+        api.indexed_as.insert("PAY-228", None);
+        let (_, whole, _) = run_at(&api, &pay(), 0, &position).await;
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:OPS-77", "issue:PAY-228"]);
     }
 
     /// A clock set back holds nothing.
