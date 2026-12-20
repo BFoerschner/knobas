@@ -29,7 +29,10 @@
 //!    the run only where Jira doesn't say who the account is either (#3220). Before the run
 //!    says the tickets whole, Jira is asked once more who the account is. A
 //!    backfill sweeps nothing, so the position it returns still owes that walk where
-//!    the one it discards did ([`SyncRun::run_anew`], #3142).
+//!    the one it discards did ([`SyncRun::run_anew`], #3142). A run handed no
+//!    position has no names to compare, and the engine sweeps after it whatever
+//!    it says. Then the mirror is empty, but for a source added again over the
+//!    items it left (#3232).
 //! 4. Query `updated >= watermark − 2 minutes ORDER BY created ASC, id ASC`,
 //!    paging with `startAt` until `total` is reached -- ordered by keys an
 //!    edit cannot move (`id` breaks ties on `created`, #1720), each page

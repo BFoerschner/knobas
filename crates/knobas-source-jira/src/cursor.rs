@@ -83,7 +83,8 @@ use knobas_source::watermark::{self, Advanced, Bounds, Entry, Jql};
 /// names its whole walk is compared with (`crate::sync`, #3186). A position of
 /// another version is not read, because a bump says a field may mean something
 /// else. Without the names, that one walk retires a live ticket the search
-/// index lacks at the moment.
+/// index lacks at the moment. It reads them for the position a backfill
+/// discards too, or the walk after it has none (#3220's ruling).
 pub(crate) const CURSOR_VERSION: u8 = 7;
 
 // The overlap, the daylight-saving widening and the seen cap are
