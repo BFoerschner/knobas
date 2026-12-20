@@ -909,6 +909,50 @@ async fn a_pass_goes_past_what_somebody_holds() {
     assert_eq!(clear(&f).await, 2);
 }
 
+/// **What is written while a batch looks is seen.** The batch has found nothing
+/// that names the item, and then a reader's block on it commits, before the
+/// batch has the item's row: here the reader holds the table, which lets the
+/// batch read and stops it at its lock. It asks again, and the item stays.
+#[tokio::test]
+async fn what_is_written_between_the_look_and_the_lock_keeps_its_item() {
+    let f = Fixture::alone("expired-between").await;
+    mirrored(&f, &["a"]).await;
+    two_days_on(&f).await;
+
+    let mut reader = f.pool.begin().await.unwrap();
+    sqlx::query("lock table knobas.entity in exclusive mode")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into knobas.block (started_at, ended_at, entity_id, kind)
+         values ('2026-12-01T12:00:00Z', '2026-12-01T13:00:00Z', $1, 'manual')",
+    )
+    .bind(f.id("a"))
+    .execute(&mut *reader)
+    .await
+    .unwrap();
+    let commit = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "select exists (select 1 from pg_locks l
+               join pg_stat_activity a on a.pid = l.pid
+              where not l.granted and a.datname = current_database())",
+        )
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Wait::from_millis(5)).await;
+        }
+        reader.commit().await.unwrap();
+    };
+    let (deleted, ()) = tokio::time::timeout(PATIENCE, async { tokio::join!(clear(&f), commit) })
+        .await
+        .expect("the batch reaches its lock");
+    assert_eq!(deleted, 0);
+    assert_eq!(f.written().await, ["a"]);
+}
+
 /// **A mirror as the migration before this one leaves it**, with one expired
 /// item for each thing the ruling names, two hundred plain ones, and beside
 /// them what never expired. The migration deletes nothing. The first pass after
