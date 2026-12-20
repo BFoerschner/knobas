@@ -600,7 +600,7 @@ const ROUTES_PER: i64 = 2;
 /// A latest run log (#2431, [`crate::corpus::PIPELINE_LOG`]) for each of the
 /// first `rows` mirror items by id, 200 lines each with `ledger` on every
 /// tenth: the logs' branch of the launcher. The items need not be pipelines;
-/// the branch joins any live row.
+/// the branch joins any live row that has a search copy.
 ///
 /// Idempotent: a row that has a log keeps it.
 ///

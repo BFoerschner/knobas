@@ -268,8 +268,8 @@ async fn a_browse_counts_no_item_of_a_kind_kept_out_of_search() {
     assert_eq!(hits(&response), ["other:o/r:kept-in"]);
 }
 
-/// **A word only in a run log does not find a pipeline of a kind kept out of
-/// search** (#3166), and counts none: its log is stored as any pipeline's is.
+/// **A word only in a run log neither finds nor counts an item of a kind kept out
+/// of search** (#3166). Its log is stored as any other's, here the pull request's.
 #[tokio::test]
 async fn a_run_log_finds_no_item_of_a_kind_kept_out_of_search() {
     let pool = pool("not_searchable_log").await;

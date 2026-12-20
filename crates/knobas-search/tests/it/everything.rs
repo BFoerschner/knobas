@@ -237,8 +237,7 @@ async fn a_word_only_in_a_run_log_answers_the_pipeline_coloured_by_its_last_run(
 }
 
 /// A browse, a filter and no word, draws and counts a pipeline with a stored run
-/// log once (#3166): its own row is the hit, and there is no word its log could
-/// hold.
+/// log once (#3166): its own row is the hit.
 #[tokio::test]
 async fn a_browse_counts_a_pipeline_with_a_run_log_once() {
     let pool = pool().await;

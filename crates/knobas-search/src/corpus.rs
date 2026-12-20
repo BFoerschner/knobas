@@ -1937,15 +1937,6 @@ pub const SAVED_LIST: Corpus = Corpus {
     matched: None,
 };
 
-/// Every corpus the launcher searches.
-///
-/// One list, so a corpus cannot be added to the crate and forgotten by the
-/// query. Which rows each one contributes is decided by the *filters*, not by
-/// membership here: `note:` sets `kinds = ["note"]`, which the mirror's branch
-/// cannot match; a `source:` chip names configured sources, which
-/// [`NOTE`]'s constant `'note'` is not; and an author filter excludes a corpus
-/// with no author column outright. So the union is always both branches and the
-/// answer is always the right one.
 /// A pipeline found by its latest run log (#2431, spec #2419): the words a
 /// build printed answer the pipeline, never the run (#2422 keeps runs out of
 /// the launcher). One row per pipeline in `sync.pipeline_log` (migration
@@ -1990,6 +1981,16 @@ pub const PIPELINE_LOG: Corpus = Corpus {
     matched: None,
 };
 
+/// Every corpus the launcher searches.
+///
+/// One list, so a corpus cannot be added to the crate and forgotten by the
+/// query. Which rows each one contributes is decided by the *filters*, not by
+/// membership here: `note:` sets `kinds = ["note"]`, which the mirror's branch
+/// cannot match; a `source:` chip names configured sources, which
+/// [`NOTE`]'s constant `'note'` is not; and an author filter excludes a corpus
+/// with no author column outright. Two things leave [`PIPELINE_LOG`] out: a
+/// setting or a scope ([`searched`]), and a search with no word
+/// ([`Corpus::drawn_as_mirror`]).
 pub const ALL: &[&Corpus] = &[
     &LIVE_ITEM,
     &NOTE,

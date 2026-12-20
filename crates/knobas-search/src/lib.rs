@@ -812,8 +812,8 @@ impl Searcher {
 
         // An `under:` scoped to names with nothing admitted beneath any of
         // them answers with nothing, and the statement is not asked: to say
-        // nothing, it reads the whole mirror twice, for the live items and
-        // for the run logs (#2495).
+        // nothing, it reads the whole mirror, and with a word the run logs
+        // beside it (#2495).
         let ask = async |text: Option<&str>, prefix_last: bool| {
             if admits_nothing {
                 return Ok::<(Vec<RawHit>, AnswerOrder), SearchError>((

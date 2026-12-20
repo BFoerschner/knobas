@@ -150,7 +150,8 @@ impl SearchSql {
 /// Assemble the launcher's query.
 ///
 /// * `corpora` -- the relations to search. M1 passes `&[&LIVE_ITEM]`; more than
-///   one becomes a `union all` inside the match CTE.
+///   one becomes a `union all` inside the match CTE, which a browse leaves a
+///   corpus out of where its rows are the mirror's (`Corpus::drawn_as_mirror`).
 /// * `text` -- the search terms, or `None` for **browse mode**: no ranking, no
 ///   excerpts, ordered by recency. A browse with no filters at all is refused
 ///   upstream rather than counting the whole corpus.
@@ -3529,9 +3530,7 @@ mod tests {
     fn a_browse_reads_the_run_logs_only_without_the_mirror() {
         let browse = |corpora: &[&Corpus]| {
             let built = search_sql(corpora, None, false, &filters(&[], &[], None, &[]), 10, 40);
-            // The match stage alone: a drawn row reads its pipeline's log.
-            let (matched, _) = built.sql().split_once("totals as").expect("a match stage");
-            matched.contains("sync.pipeline_log")
+            built.sql().contains("sync.pipeline_log")
         };
         assert!(!browse(crate::corpus::ALL));
         assert!(browse(&[&crate::corpus::PIPELINE_LOG]));
