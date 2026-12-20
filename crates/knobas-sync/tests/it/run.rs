@@ -836,6 +836,15 @@ fn too_large(item: SyncItem) -> SyncItem {
     }
 }
 
+/// What `source`'s activity lines say was not stored.
+async fn logged(pool: &PgPool, source: &str) -> Vec<serde_json::Value> {
+    sqlx::query_scalar("select detail -> 'not_stored' from knobas.activity where actor = $1")
+        .bind(format!("sync:{source}"))
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
 /// The titles of `source`'s live items, by key, as both tables hold them.
 async fn titles(pool: &PgPool, source: &str) -> Vec<(String, String, String)> {
     sqlx::query_as(
@@ -883,16 +892,39 @@ async fn an_item_too_large_to_index_is_not_stored_and_its_batch_is_written() {
     assert!(stored.iter().all(|(key, ..)| key != "BULK-250"));
     assert_eq!(cursor_of(&pool, &id).await, Some(format!("at-{n}")));
 
-    let (detail,): (serde_json::Value,) =
-        sqlx::query_as("select detail from knobas.activity where actor = $1")
-            .bind(format!("sync:{id}"))
-            .fetch_one(&pool)
-            .await
-            .unwrap();
     assert_eq!(
-        detail["not_stored"],
-        serde_json::json!({ "count": 1, "ids": [format!("{id}:BULK-250")] })
+        logged(&pool, &id).await,
+        [serde_json::json!({ "count": 1, "ids": [format!("{id}:BULK-250")] })]
     );
+}
+
+/// Also where that item was all the source had to say, and its position is the
+/// same: the activity line is the only word of it that stays.
+#[tokio::test]
+async fn a_run_whose_only_item_was_not_stored_is_in_the_activity() {
+    let (pool, id) = fixture().await;
+    let source = FakeSource::new(&id, vec![too_large(item(&id, "A", "a", false))]);
+    knobas_sync::run_once(&pool, &source, Some("at-1".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        logged(&pool, &id).await,
+        [serde_json::json!({ "count": 1, "ids": [format!("{id}:A")] })]
+    );
+}
+
+/// An item left out and then, in a later batch, handed as gone is nothing that is
+/// missing.
+#[tokio::test]
+async fn an_item_not_stored_that_is_gone_by_the_end_is_not_named() {
+    let (pool, id) = fixture().await;
+    let mut items = vec![too_large(item(&id, "A", "a", false))];
+    items.extend(many(&id, knobas_sync::BATCH));
+    items.push(too_large(item(&id, "A", "a", true)));
+    let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, items), None)
+        .await
+        .unwrap();
+    assert_eq!(report.left_out, None);
 }
 
 /// Each reason the database was seen to give: too many words for the search
@@ -933,14 +965,14 @@ async fn each_thing_too_large_to_index_leaves_only_its_item_out() {
     );
 }
 
-/// Two in one batch are both found, whichever half each is in.
+/// Two in one batch are both found, in one half or in two.
 #[tokio::test]
 async fn two_such_items_in_one_batch_are_both_found() {
     let (pool, id) = fixture().await;
     for (first, second) in [(1, 5), (0, 1), (6, 7)] {
         let mut items = many(&id, 8);
         for at in [first, second] {
-            items[at] = too_large(item(&id, &format!("X-{first}-{at}"), "x", false));
+            items[at] = too_large(items[at].clone());
         }
         let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, items), None)
             .await
@@ -949,8 +981,8 @@ async fn two_such_items_in_one_batch_are_both_found() {
         assert_eq!(
             report.left_out,
             Some(format!(
-                "2 items too large to index were not stored: {id}:X-{first}-{first}, \
-                 {id}:X-{first}-{second}"
+                "2 items too large to index were not stored: {id}:BULK-{first}, \
+                 {id}:BULK-{second}"
             ))
         );
     }
@@ -1054,6 +1086,11 @@ async fn an_id_with_a_nul_is_not_stored_and_fails_no_run() {
     assert_eq!(
         report.left_out.as_deref(),
         Some("1 item whose id holds a NUL was not stored")
+    );
+    assert_eq!(
+        logged(&pool, &id).await,
+        [serde_json::json!({ "count": 1, "ids": [format!("{id}:TIDE\\0-1")] })],
+        "by its own id, and not by the plain one's"
     );
     assert_eq!(
         titles(&pool, &id).await,

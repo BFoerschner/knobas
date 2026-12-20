@@ -230,7 +230,7 @@ _Avoid_: delete, remove
 
 <a id="not-stored"></a>
 **Not stored**:
-An item a run was handed and the [mirror](#mirror) could not take, because PostgreSQL can't index something in it, such as a text of more than 1 MiB of words (#3231, [ADR-0075](docs/adr/0075-an-item-postgresql-cannot-take-is-left-out-with-a-word.md)). The run goes on, the copy the mirror held stays, and the source's health line names the item until the next run.
+An item a run was handed and the [mirror](#mirror) could not take, because PostgreSQL can't index something in it, such as about 0.9 MB of different words in a text, or because its id holds a NUL (#3231, [ADR-0075](docs/adr/0075-an-item-postgresql-cannot-take-is-left-out-with-a-word.md)). The run goes on, the copy the mirror held stays, and the source's health line names the item until the next run.
 _Avoid_: left out (what an adapter says its source refused), skipped, dropped
 
 <a id="tombstone-hold"></a>
