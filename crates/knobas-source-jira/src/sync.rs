@@ -629,11 +629,7 @@ impl SyncRun<'_> {
         };
         // Also after a backfill that met nothing over a position past the present: the
         // clock may pass it before the next run looks.
-        let ahead_owed = if walked_whole {
-            nameless
-        } else {
-            owed_before || left_alone || unread_ahead
-        };
+        let ahead_owed = !walked_whole && (owed_before || left_alone || unread_ahead);
         let mut tickets = stood.map(|c| c.tickets.clone()).unwrap_or_default();
         let mut unswept_since = stood.and_then(|c| c.unswept_since);
         let mut swept = walked_whole && !nameless;
@@ -714,8 +710,9 @@ impl SyncRun<'_> {
         next.tickets = tickets;
         next.unswept_since = unswept_since;
         next.ahead_walked_at = ahead_walked_at;
-        // A position that a walk without a ticket leaves names nothing either and is
-        // past the present no more, so the next walk has to be told.
+        // After a walk from a position that named nothing another is owed, which has the
+        // names this one met. Where it met none, the position left names nothing either
+        // and is past the present no more, so the next walk has to be told.
         next.ahead_owed = ahead_owed || nameless;
         Ok(next.encode())
     }
