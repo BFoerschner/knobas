@@ -604,8 +604,10 @@ pub async fn write_direct(
 /// time is not written, and expired where the mirror holds it live, and so is
 /// one that leaves with a parent the same walk was refused (#3082). One that
 /// the mirror doesn't hold live, under a parent it doesn't hold live and the
-/// walk doesn't hand, isn't written either (#3138). Answers how many rows the write rewrote: 0 when every item arrived as the mirror
-/// holds it and was only stamped, or was not written.
+/// walk doesn't hand, isn't written either (#3138). An item the mirror can't take
+/// (#3231) fails the write, and the caller rolls all of it back. Answers how many
+/// rows the write rewrote: 0 when every item arrived as the mirror holds it and was
+/// only stamped, or was not written.
 async fn write_items(
     tx: &mut Transaction<'_, Postgres>,
     source_id: &str,
@@ -633,6 +635,10 @@ async fn write_items(
             sink.item(item).await?;
         }
         sink.flush().await?;
+        // No run, so no source's row to say it on (#3231).
+        if let Some(refusal) = sink.not_stored.refusal() {
+            return Err(SyncError::Source(SourceError::Sink(refusal)));
+        }
         (sink.roles, sink.rewritten, sink.expiry)
     };
     enforce.read_their_parents(tx, source_id, &handed).await?;
