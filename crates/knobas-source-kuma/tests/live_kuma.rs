@@ -1199,10 +1199,11 @@ async fn a_refresh_waits_for_a_created_monitors_first_heartbeat() {
     kuma_monitor(&["delete", STALLED]);
 
     // Accepts every connection and holds it unanswered for the test's life.
-    // Kuma reaches it at `host.docker.internal`, which is this machine only
-    // when Kuma runs here: a remote target's Kuma resolves that name to its
-    // own machine, so `just kuma-live` binds such a socket there
-    // (`testenv/stall.sh`) and names it in `KNOBAS_KUMA_STALLED_URL`.
+    // Kuma reaches it at `host.docker.internal`, which is this loopback only
+    // when Kuma runs on a Mac: on a Linux engine, a remote target's or this
+    // machine's, that name is the Docker bridge, so `just kuma-live` binds
+    // such a socket there (`testenv/stall.sh`) and names it in
+    // `KNOBAS_KUMA_STALLED_URL`.
     let stalled_url = match std::env::var("KNOBAS_KUMA_STALLED_URL") {
         Ok(url) if !url.is_empty() => url,
         _ => {

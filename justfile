@@ -2152,7 +2152,7 @@ kuma_live_env := "testenv/, which is what the lines above this one do:
 # name. **No shared container is stopped by anything here** (M4 spec, issue
 # #427).
 #
-# AND WHAT IT KNOCKS DOWN: `127.0.0.1:8299`, the canary's port, and nothing
+# AND WHAT IT KNOCKS DOWN: port 8299, the canary's, and nothing
 # else. The exit suite releases it to make the estate's one red on purpose and
 # rebinds it on the way out; this recipe binds it before either suite runs and
 # rebinds it from a `trap` however the run ends, including a killed one -- so a
@@ -2222,17 +2222,19 @@ kuma-live:
     # interrupt during `up` restores a port that is either bound or free, and
     # `up` is what restores it either way.
     restore_canary() { cd "$root/testenv" && ./canary.sh up || true; }
-    # On a remote target the suite's never-answering socket lives on that
-    # machine too (testenv/stall.sh), released however this ends.
-    release_stall() { [ -z "$LIVE_REMOTE" ] || { cd "$root/testenv" && ./stall.sh down >/dev/null || true; }; }
+    # On a Linux engine, a remote target's or this machine's, the suite's
+    # never-answering socket is on its Docker bridge (testenv/stall.sh),
+    # released however this ends. On a Mac the script refuses, and the suite
+    # holds its own.
+    stall_url=$(./stall.sh url 2>/dev/null) || stall_url=""
+    release_stall() { [ -z "$stall_url" ] || { cd "$root/testenv" && ./stall.sh down >/dev/null || true; }; }
     trap 'restore_canary; release_stall' EXIT
     trap 'restore_canary; release_stall; trap - INT; kill -INT $$' INT
     trap 'restore_canary; release_stall; trap - TERM; kill -TERM $$' TERM
     ./canary.sh up
-    if [ -n "$LIVE_REMOTE" ]; then
+    if [ -n "$stall_url" ]; then
       ./stall.sh up
-      KNOBAS_KUMA_STALLED_URL=$(./stall.sh url)
-      export KNOBAS_KUMA_STALLED_URL
+      export KNOBAS_KUMA_STALLED_URL=$stall_url
     fi
     cd ..
     env -u RUSTUP_TOOLCHAIN cargo test -p knobas-source-kuma --test live_kuma \

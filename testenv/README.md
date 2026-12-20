@@ -473,6 +473,10 @@ lives on the remote machine:
     holds its own; on a remote target `kuma-live` binds this one and names it
     in `KNOBAS_KUMA_STALLED_URL`.
 
+  A plain Linux engine on this machine, a CI runner's for one, has the same
+  bridge and no loopback a container can reach. There both scripts bind the
+  bridge too, without the ssh (#3160).
+
   With a remote target this machine runs **no container at all**. The gates
   need none either: `check-ports.sh` only resolves the compose file, and the
   shellcheck recipe uses the local binary when its version is the pin. Both
