@@ -64,10 +64,10 @@
 //!
 //! An adapter may refuse that position by then, because the server no longer
 //! has it ([`Sink::position_refused`]). The same run then reads the source
-//! from the top instead (`CursorSource::Anew`, #3145): it sweeps, and it is
-//! judged as every run is, so an accept covers what it covered before. What
-//! such a walk does not find gone stays in the mirror, and the source's row
-//! says how much.
+//! from the top instead (`CursorSource::Anew`, #3145) and sweeps. That walk is
+//! held for any item it would tombstone that an accept does not cover: the
+//! threshold above is not applied to it. Where it removes fewer of a kind than
+//! were held back, the source's row gives both numbers.
 
 pub mod alerts;
 pub mod analyze;
@@ -128,6 +128,9 @@ pub const BATCH: usize = 500;
 /// that removing most of it is ordinary (two of three branches merged), and
 /// a wrong removal of so few heals on the next whole walk. Ten keeps the
 /// 17-page case held.
+///
+/// Not asked of a run that read from the top because the adapter refused its
+/// position: that one is held for a single item ([`HoldAt::AnyItem`], #3145).
 pub const HOLD_AT_LEAST: u64 = 10;
 
 /// What one run wrote.
@@ -228,7 +231,9 @@ pub enum SyncError {
     Db(#[from] sqlx::Error),
     /// The run would have tombstoned more than half of a kind's live items,
     /// at least [`HOLD_AT_LEAST`] of them, and the reader had not accepted
-    /// it (#2702); or a backfill met such a hold, and read nothing (#3137).
+    /// it (#2702); or a walk from the top under a hold would have tombstoned
+    /// one that no accept covers (#3145); or a backfill met such a hold, and
+    /// read nothing (#3137).
     /// Rolled back like any failure: nothing is tombstoned and
     /// the cursor does not move. The hold is stored for the source's health
     /// line (`0108`).
@@ -597,6 +602,18 @@ impl CursorSource {
     fn settles_a_hold(&self) -> bool {
         !matches!(self, CursorSource::Backfill)
     }
+
+    /// From how much on this run's removal is held back. The engine starts
+    /// [`Self::Anew`] itself, it sweeps every exhaustive kind, and it does so
+    /// while a removal is held back already, so nothing goes there that the
+    /// reader did not accept. By the walk and not by the hold that stands when
+    /// it is judged: that one may be gone by then (#3145).
+    fn holds_at(&self) -> HoldAt {
+        match self {
+            CursorSource::Anew { .. } => HoldAt::AnyItem,
+            _ => HoldAt::MostOfAKind,
+        }
+    }
 }
 
 async fn run_inner(
@@ -914,6 +931,7 @@ async fn run_locked(
     let may_sweep = from.may_sweep();
     let discards_the_stored_position = from.discards_the_stored_position();
     let settles_a_hold = from.settles_a_hold();
+    let hold_at = from.holds_at();
     let refused_before = match &from {
         CursorSource::Anew { why, .. } => Some(why.clone()),
         _ => None,
@@ -1122,8 +1140,8 @@ async fn run_locked(
 
     // The tombstone hold (#2702): after the sweep and the adapter's own
     // tombstones are in, before anything is built on them. A run with fewer
-    // than `HOLD_AT_LEAST` of both together asks nothing (#3112): no kind can
-    // reach the floor, whatever is live. `deleted` counts every entity the
+    // than the floor of both together asks nothing (#3112): no kind can
+    // reach it, whatever is live. `deleted` counts every entity the
     // adapter handed as deleted, new or not, and `swept` every row the sweep
     // took, so together they are never below what the run tombstoned.
     //
@@ -1135,8 +1153,9 @@ async fn run_locked(
     //
     // An accepted run is judged like any other, since the source may have lost
     // more by now than the reader was shown (#3137).
-    if swept + deleted >= HOLD_AT_LEAST
-        && let Some(hold) = would_hold(tx, source_id, Before::Committed(pool), &plurals).await?
+    if swept + deleted >= hold_at.floor()
+        && let Some(hold) =
+            would_hold(tx, source_id, Before::Committed(pool), &plurals, hold_at).await?
         && !standing
             .as_ref()
             .is_some_and(|accepted| accepted.covers(&hold))
@@ -1144,16 +1163,16 @@ async fn run_locked(
         return Err(SyncError::Held(hold));
     }
     // The run read from the top because its position was refused (#3145): its
-    // row says so, and what of the held removal it did not find. Before
-    // anything expires, which the hold never named.
+    // row says so, and where fewer went than were held back. Before anything
+    // expires, which the hold never named.
     let left_out = match refused_before {
         None => left_out,
         Some(why) => {
-            let missing = match &standing {
-                Some(hold) => hold.not_found_again(&tombstoned_now(tx, source_id).await?),
+            let fewer = match &standing {
+                Some(hold) => hold.fewer_went(&tombstoned_now(tx, source_id).await?),
                 None => None,
             };
-            Some(read_anew(&why, missing, left_out))
+            Some(read_anew(&why, fewer, left_out))
         }
     };
 
@@ -1241,18 +1260,19 @@ async fn run_locked(
 }
 
 /// What the source's row says of a run that read from the top because the
-/// adapter refused its position (#3145): `why` is the adapter's line, `missing`
-/// what of the held removal was not found again, `left_out` what the adapter
-/// said of the walk itself.
-fn read_anew(why: &str, missing: Option<String>, left_out: Option<String>) -> String {
+/// adapter refused its position (#3145): `why` is the adapter's line, `fewer`
+/// the kinds of which fewer went than were held back
+/// ([`TombstoneHold::fewer_went`]), `left_out` what the adapter said of the walk
+/// itself.
+fn read_anew(why: &str, fewer: Option<String>, left_out: Option<String>) -> String {
     let why = why.trim().trim_end_matches('.');
     let mut line =
         "read from the top, the adapter could not go on from the stored position".to_owned();
     if !why.is_empty() {
         line = format!("{line}: {why}");
     }
-    if let Some(missing) = missing {
-        line = format!("{line}. {missing}");
+    if let Some(fewer) = fewer {
+        line = format!("{line}. This sync removed fewer than were held back: {fewer}");
     }
     match left_out {
         Some(left_out) => format!("{line}; {left_out}"),
@@ -1300,6 +1320,34 @@ pub(crate) async fn live_per_kind<'c>(
         .collect())
 }
 
+/// From how much on a kind's removal is held back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HoldAt {
+    /// At least [`HOLD_AT_LEAST`] items and more than half of the kind's live
+    /// ones: a run from a position, and a refresh's walk.
+    MostOfAKind,
+    /// One item: a run's walk from the top under a hold (#3145).
+    AnyItem,
+}
+
+impl HoldAt {
+    /// The fewest tombstones that can be held.
+    fn floor(self) -> u64 {
+        match self {
+            HoldAt::MostOfAKind => HOLD_AT_LEAST,
+            HoldAt::AnyItem => 1,
+        }
+    }
+
+    /// Whether `tombstones` of a kind with `live` items before them are held.
+    /// A kind with nothing live (a first sync, an empty kind) never is.
+    fn holds(self, tombstones: u64, live: u64) -> bool {
+        live > 0
+            && tombstones >= self.floor()
+            && (self == HoldAt::AnyItem || tombstones.saturating_mul(2) > live)
+    }
+}
+
 /// Where [`would_hold`] finds what was live before anything was written.
 pub(crate) enum Before<'a> {
     /// In the mirror as committed, read on a connection that is not the
@@ -1332,8 +1380,7 @@ async fn tombstoned_now(
 }
 
 /// The hold this run earns, if any (#2702): every kind where it would
-/// tombstone at least [`HOLD_AT_LEAST`] items and more than half of those
-/// live before it. All of them, because the reader accepts what they are shown
+/// tombstone as much as `at` says. All of them, because the reader accepts what they are shown
 /// (#3137).
 ///
 /// "Would tombstone" is every row of the source whose tombstone is stamped
@@ -1344,8 +1391,7 @@ async fn tombstoned_now(
 /// counts too; it is measured against the kind's live items, which it was
 /// not among, so it can only make the hold more careful.
 ///
-/// Asked only where [`HOLD_AT_LEAST`] tombstones were handed or swept
-/// (#3112). A run counts the live items of the kinds that reached it and of
+/// Asked only where the floor of `at` was handed or swept (#3112). A run counts the live items of the kinds that reached it and of
 /// no other, and a count that cannot be read fails the run: nothing goes
 /// through unjudged.
 pub(crate) async fn would_hold(
@@ -1353,11 +1399,12 @@ pub(crate) async fn would_hold(
     source_id: &str,
     before: Before<'_>,
     plurals: &HashMap<String, String>,
+    at: HoldAt,
 ) -> Result<Option<TombstoneHold>, SyncError> {
     let reached: Vec<(String, u64)> = tombstoned_now(tx, source_id)
         .await?
         .into_iter()
-        .filter(|(_, tombstones)| *tombstones >= HOLD_AT_LEAST)
+        .filter(|(_, tombstones)| *tombstones >= at.floor())
         .collect();
     if reached.is_empty() {
         return Ok(None);
@@ -1373,7 +1420,7 @@ pub(crate) async fn would_hold(
     };
     let held = reached.into_iter().filter_map(|(kind, tombstones)| {
         let live = live_before.get(&kind).copied().unwrap_or(0);
-        past_threshold(tombstones, live).then(|| HeldKind {
+        at.holds(tombstones, live).then(|| HeldKind {
             plural: plurals.get(&kind).cloned().unwrap_or_else(|| kind.clone()),
             kind,
             tombstones,
@@ -1381,13 +1428,6 @@ pub(crate) async fn would_hold(
         })
     });
     Ok(TombstoneHold::of(held.collect()))
-}
-
-/// The threshold itself, ruled on #2702: at least [`HOLD_AT_LEAST`], and
-/// more than half of the kind's items that were live. A kind with nothing
-/// live (a first sync, an empty kind) is never past it.
-fn past_threshold(tombstones: u64, live: u64) -> bool {
-    live > 0 && tombstones >= HOLD_AT_LEAST && tombstones.saturating_mul(2) > live
 }
 
 /// What was held back, for [`keep_hold`].

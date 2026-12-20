@@ -188,25 +188,22 @@ impl TombstoneHold {
         )
     }
 
-    /// What of this hold a run that read the source from the top did not find
-    /// gone (#3145), for the source's row: `removed` is how many items of each
-    /// kind that run tombstoned. `None` where it found all of it.
+    /// The kinds of which a run that read the source from the top (#3145)
+    /// removed fewer than this hold names, with both numbers, in the hold's
+    /// order; `None` where none did. `removed` is how many items of each kind
+    /// that run tombstoned. Counts and no items: the hold keeps no ids, and a
+    /// refresh may have tombstoned some of them since.
     #[must_use]
-    pub fn not_found_again(&self, removed: &HashMap<String, u64>) -> Option<String> {
-        let missing: Vec<String> = self
+    pub fn fewer_went(&self, removed: &HashMap<String, u64>) -> Option<String> {
+        let fewer: Vec<String> = self
             .kinds()
             .filter_map(|held| {
-                let found = removed.get(&held.kind).copied().unwrap_or(0);
-                let missing = held.tombstones.saturating_sub(found);
-                (missing > 0).then(|| format!("{missing} of {} {}", held.tombstones, held.plural))
+                let removed = removed.get(&held.kind).copied().unwrap_or(0);
+                (removed < held.tombstones)
+                    .then(|| format!("{removed} of {} {}", held.tombstones, held.plural))
             })
             .collect();
-        (!missing.is_empty()).then(|| {
-            format!(
-                "{} the held sync would have removed were not found gone and stay in the mirror",
-                in_a_sentence(&missing)
-            )
-        })
+        (!fewer.is_empty()).then(|| in_a_sentence(&fewer))
     }
 }
 
@@ -258,25 +255,24 @@ mod tests {
         }
     }
 
-    /// What a walk from the top did not find gone (#3145), each kind for
-    /// itself: one that found more than was held makes up for no other.
+    /// Each kind for itself (#3145): one of which more went than was held makes
+    /// up for no other, and one the hold doesn't name is no matter.
     #[test]
-    fn what_was_not_found_again_is_named_by_kind() {
+    fn the_kinds_of_which_fewer_went_are_named_with_both_numbers() {
         let held = hold(&[("page", 12), ("space", 15)]);
-        let removed = |kinds: &[(&str, u64)]| {
-            let kinds = kinds.iter().map(|(kind, n)| ((*kind).to_owned(), *n));
-            held.not_found_again(&kinds.collect())
-        };
-        let tail = "the held sync would have removed were not found gone and stay in the mirror";
-        assert_eq!(removed(&[("page", 12), ("space", 15)]), None);
-        assert_eq!(
-            removed(&[("page", 40), ("space", 11)]),
-            Some(format!("4 of 15 spaces {tail}"))
-        );
-        assert_eq!(
-            removed(&[("ticket", 30)]),
-            Some(format!("15 of 15 spaces and 12 of 12 pages {tail}"))
-        );
+        for (removed, says) in [
+            (&[("page", 12), ("space", 15)][..], None),
+            (&[("page", 40), ("space", 15), ("ticket", 3)], None),
+            (&[("page", 40), ("space", 11)], Some("11 of 15 spaces")),
+            (
+                &[("ticket", 30), ("page", 3)],
+                Some("0 of 15 spaces and 3 of 12 pages"),
+            ),
+        ] {
+            let went = removed.iter().map(|(kind, n)| ((*kind).to_owned(), *n));
+            let fewer = held.fewer_went(&went.collect());
+            assert_eq!(fewer.as_deref(), says, "{removed:?}");
+        }
     }
 
     /// Both lists are sorted by how much goes, so the same kinds can stand in

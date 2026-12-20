@@ -60,6 +60,9 @@ struct Refusal {
     ends: Ends,
     /// It refuses the walk from the top too, in the same words.
     anew: bool,
+    /// Drops the source's hold through this pool while the refused walk is in
+    /// flight.
+    drops_the_hold: Option<PgPool>,
 }
 
 /// How a run that met a [`Refusal`] ends.
@@ -84,11 +87,13 @@ impl Refusal {
             ],
             ends: Ends::Fails,
             anew: false,
+            drops_the_hold: None,
         }
     }
 }
 
-/// A wiki of one exhaustive kind, `page`, handing what [`Next`] says.
+/// A wiki of two exhaustive kinds, `page` and `ticket`, handing what [`Next`]
+/// says.
 #[derive(Clone)]
 struct Wiki {
     id: String,
@@ -114,10 +119,16 @@ async fn keep(pool: &PgPool, id: &str, kind: &str, tombstones: u64, accepted: bo
         .unwrap();
 }
 
-fn page(id: &str, key: &str, deleted: bool) -> SyncItem {
+/// The item `key` names: `T-1` is a ticket, and every other a page.
+fn item(id: &str, key: &str, deleted: bool) -> SyncItem {
+    let kind = if key.starts_with("T-") {
+        "ticket"
+    } else {
+        "page"
+    };
     SyncItem {
         entity: knobas_core::entity::EntityRef::new(id, key),
-        kind: "page".to_owned(),
+        kind: kind.to_owned(),
         title: format!("{key} title"),
         body_text: String::new(),
         author: None,
@@ -168,16 +179,18 @@ impl Source for Wiki {
             held_shape: None,
             direct_actions: Vec::new(),
             compares_read: Vec::new(),
-            entity_kinds: vec![KindInfo {
-                id: "page".into(),
-                label: "page".into(),
-                plural: "pages".into(),
-                monogram: "PG".into(),
-                full_sync_exhaustive: true,
-                refreshes: true,
-                title_stays_in_mirror: false,
-                searchable: true,
-            }],
+            entity_kinds: [("page", "PG"), ("ticket", "TI")]
+                .map(|(kind, monogram)| KindInfo {
+                    id: kind.into(),
+                    label: kind.into(),
+                    plural: format!("{kind}s"),
+                    monogram: monogram.into(),
+                    full_sync_exhaustive: true,
+                    refreshes: true,
+                    title_stays_in_mirror: false,
+                    searchable: true,
+                })
+                .into(),
             config_schema: serde_json::json!({ "type": "object", "properties": {} }),
             payload_paths: Vec::new(),
         }
@@ -199,16 +212,23 @@ impl Source for Wiki {
         }
         if let (Some(position), Some(refusal)) = (&cursor, &next.refuses) {
             for key in &refusal.handed {
-                sink.item(page(&self.id, key, false)).await?;
+                sink.item(item(&self.id, key, false)).await?;
             }
             for why in &refusal.says {
                 sink.position_refused(why).await;
+            }
+            if let Some(pool) = &refusal.drops_the_hold {
+                sqlx::query("update knobas.source_config set tombstone_hold = null where id = $1")
+                    .bind(&self.id)
+                    .execute(pool)
+                    .await
+                    .unwrap();
             }
             return match refusal.ends {
                 Ends::Fails => Err(SourceError::protocol("journal 4711: 404")),
                 Ends::GoesOn => Ok(position.clone()),
                 Ends::AtTheSink => {
-                    let mut unknown = page(&self.id, "P-1", false);
+                    let mut unknown = item(&self.id, "P-1", false);
                     unknown.kind = "undeclared".to_owned();
                     sink.item(unknown).await?;
                     Ok(position.clone())
@@ -216,10 +236,10 @@ impl Source for Wiki {
             };
         }
         for key in &next.live {
-            sink.item(page(&self.id, key, false)).await?;
+            sink.item(item(&self.id, key, false)).await?;
         }
         for key in &next.gone {
-            sink.item(page(&self.id, key, true)).await?;
+            sink.item(item(&self.id, key, true)).await?;
         }
         if next.whole {
             sink.walked_whole("page").await;
@@ -265,7 +285,7 @@ impl Source for Wiki {
             items: next
                 .walk_gone
                 .iter()
-                .map(|key| page(&self.id, key, true))
+                .map(|key| item(&self.id, key, true))
                 .collect(),
             cursor: Some("walked".to_owned()),
         })
@@ -489,6 +509,38 @@ impl Fixture {
     /// The positions the wiki was asked to walk from the top without.
     fn walked_anew(&self) -> Vec<Cursor> {
         self.anew.lock().unwrap().clone()
+    }
+
+    /// What a walk from the top finds: `pages` pages and `tickets` tickets,
+    /// where the wiki refuses the position.
+    fn refuses_and_shows(&self, pages: usize, tickets: usize) {
+        self.hands(Next {
+            live: [keys("P", pages), keys("T", tickets)].concat(),
+            refuses: Some(Refusal::said()),
+            ..Next::default()
+        });
+    }
+
+    /// The hold that stands, kind by kind: its name, what would go and what
+    /// was live. Nobody has accepted it.
+    async fn waits_for(&self) -> Vec<(String, u64, u64)> {
+        let hold = self.health().await.hold.expect("a hold");
+        assert!(!hold.accepted, "{hold:?}");
+        hold.kinds()
+            .map(|held| (held.kind, held.tombstones, held.live))
+            .collect()
+    }
+
+    /// How many pages and how many tickets are live.
+    async fn live_kinds(&self) -> (i64, i64) {
+        sqlx::query_as(
+            "select count(*) filter (where kind = 'page'), count(*) filter (where kind = 'ticket')
+               from sync.live_item where source_id = $1",
+        )
+        .bind(&self.id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
     }
 
     /// Accept the hold that stands, as a reader who sees it does.
@@ -1105,8 +1157,142 @@ async fn what_a_refused_walk_handed_is_dropped() {
     assert_eq!(stayed, 0, "live or tombstoned");
 }
 
-/// **Nothing goes that no accept covers**: the walk from the top is judged as
-/// any run is. With no accept it is held, with its own numbers.
+/// Twenty pages and thirty tickets, and a held run that would have removed
+/// fifteen of the pages.
+async fn held_beside_tickets() -> Fixture {
+    let wiki = Fixture::new().await;
+    wiki.hands(Next {
+        live: [keys("P", 20), keys("T", 30)].concat(),
+        ..Next::default()
+    });
+    wiki.engine_run().await.expect("the first sync commits");
+    wiki.shows_a_guest(5);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.waits_for().await, [("page".to_owned(), 15, 20)]);
+    wiki
+}
+
+/// **Not one item goes from the top that no accept covers**, however small its
+/// share: not with no accept, not of a kind the reader wasn't shown, and not one
+/// more than they were. The run is held with its own numbers.
+#[tokio::test]
+async fn a_walk_from_the_top_is_held_for_a_single_item() {
+    type Held = &'static [(&'static str, u64, u64)];
+    let cases: [(bool, usize, usize, Held); 4] = [
+        (false, 20, 18, &[("ticket", 12, 30)]),
+        (false, 19, 30, &[("page", 1, 20)]),
+        (true, 5, 29, &[("page", 15, 20), ("ticket", 1, 30)]),
+        (true, 4, 30, &[("page", 16, 20)]),
+    ];
+    for (accepted, pages, tickets, held) in cases {
+        let wiki = held_beside_tickets().await;
+        if accepted {
+            wiki.accept().await;
+        }
+        wiki.refuses_and_shows(pages, tickets);
+        assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+        let held: Vec<_> = held
+            .iter()
+            .map(|(kind, goes, live)| ((*kind).to_owned(), *goes, *live))
+            .collect();
+        assert_eq!(wiki.waits_for().await, held);
+        assert_eq!(wiki.live_kinds().await, (20, 30), "{held:?}");
+        assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+    }
+}
+
+/// The reader gets out: what the walk from the top was held for is what they
+/// are shown, and the accept of that covers the next one.
+#[tokio::test]
+async fn a_second_accept_covers_what_the_walk_from_the_top_was_held_for() {
+    let wiki = held_beside_tickets().await;
+    wiki.accept().await;
+    wiki.refuses_and_shows(5, 18);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(
+        wiki.waits_for().await,
+        [("page".to_owned(), 15, 20), ("ticket".to_owned(), 12, 30)]
+    );
+    assert_eq!(wiki.live_kinds().await, (20, 30));
+    wiki.accept().await;
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live_kinds().await, (5, 18));
+    assert_eq!(wiki.standing().await, None);
+    assert_eq!(wiki.cursor().await.as_deref(), Some("anew from run-1"));
+    assert_eq!(
+        wiki.health().await.detail.as_deref(),
+        Some(READ_FROM_THE_TOP)
+    );
+}
+
+/// A run that goes on from its position is judged by the threshold, also under
+/// a hold: nine of twenty pages go, as before.
+#[tokio::test]
+async fn a_run_from_the_position_under_a_hold_keeps_the_threshold() {
+    let wiki = held_at_fifteen().await;
+    wiki.hands(Next {
+        gone: keys("P", 9),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live().await, 11);
+    assert_eq!(wiki.standing().await, None);
+}
+
+/// The walk from the top is as careful where the hold it was started under is
+/// gone by the time it is judged.
+#[tokio::test]
+async fn a_walk_from_the_top_is_held_for_one_item_with_the_hold_gone() {
+    let wiki = held_at_fifteen().await;
+    let refusal = Refusal {
+        drops_the_hold: Some(wiki.pool.clone()),
+        ..Refusal::said()
+    };
+    wiki.shows_a_guest_and_refuses(19, refusal);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.waits_for().await, [("page".to_owned(), 1, 20)]);
+    assert_eq!(wiki.live().await, 20);
+}
+
+/// Nothing can leave a kind that has nothing live: a ticket handed as deleted
+/// that the mirror never held doesn't hold the walk.
+#[tokio::test]
+async fn a_walk_from_the_top_is_not_held_for_a_kind_with_nothing_live() {
+    let wiki = held_at_fifteen().await;
+    wiki.hands(Next {
+        live: keys("P", 20),
+        gone: keys("T", 1),
+        refuses: Some(Refusal::said()),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live_kinds().await, (20, 0));
+    assert_eq!(wiki.standing().await, None);
+}
+
+/// Three of the held pages go with a refresh before the accept. The walk then
+/// removes the other twelve, and the row says twelve of fifteen, and not that
+/// three stay.
+#[tokio::test]
+async fn the_row_is_true_where_a_refresh_took_some_of_the_held() {
+    let wiki = held_at_fifteen().await;
+    wiki.hands(Next {
+        walk_gone: keys("P", 20)[17..].to_vec(),
+        ..Next::default()
+    });
+    wiki.refresh("P-1").await.expect("three pages are no hold");
+    assert_eq!(wiki.live().await, 17);
+    wiki.accept().await;
+    wiki.shows_a_guest_and_refuses(5, Refusal::said());
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live().await, 5);
+    let says =
+        format!("{READ_FROM_THE_TOP}. This sync removed fewer than were held back: 12 of 15 pages");
+    assert_eq!(wiki.health().await.detail, Some(says));
+}
+
+/// **Nothing goes that no accept covers** where most of a kind would, either:
+/// with no accept the walk from the top is held, with its own numbers.
 #[tokio::test]
 async fn a_walk_from_the_top_that_nobody_accepted_is_held() {
     let wiki = held_at_fifteen().await;
@@ -1142,21 +1328,19 @@ async fn a_walk_from_the_top_that_finds_the_items_ends_the_hold() {
     assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
     assert_eq!(wiki.live().await, 20);
     assert_eq!(wiki.standing().await, None);
-    let says = format!(
-        "{READ_FROM_THE_TOP}. 15 of 15 pages the held sync would have removed were not found gone \
-         and stay in the mirror"
-    );
+    let says =
+        format!("{READ_FROM_THE_TOP}. This sync removed fewer than were held back: 0 of 15 pages");
     assert_eq!(wiki.health().await.detail, Some(says));
     wiki.shows_a_guest(5);
     assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
     assert_eq!(wiki.live().await, 20, "held again");
 }
 
-/// Where the walk finds less gone than the reader accepted, the row says how
-/// much stays, and then what the adapter left out.
+/// Where fewer go than the reader accepted, the row gives both numbers, and then
+/// what the adapter left out.
 #[tokio::test]
-async fn the_row_says_what_a_walk_from_the_top_did_not_find_gone() {
-    for (sees, stays, missing) in [(8, 8, 3), (0, 20, 15)] {
+async fn the_row_says_where_fewer_went_than_were_held_back() {
+    for (sees, stays, went) in [(8, 8, 12), (0, 20, 0)] {
         let wiki = held_at_fifteen().await;
         wiki.accept().await;
         wiki.hands(Next {
@@ -1169,8 +1353,8 @@ async fn the_row_says_what_a_walk_from_the_top_did_not_find_gone() {
         assert_eq!(wiki.live().await, stays, "a kind it handed none of stays");
         assert_eq!(wiki.standing().await, None);
         let says = format!(
-            "{READ_FROM_THE_TOP}. {missing} of 15 pages the held sync would have removed were not \
-             found gone and stay in the mirror; boards unavailable (403)"
+            "{READ_FROM_THE_TOP}. This sync removed fewer than were held back: {went} of 15 pages; \
+             boards unavailable (403)"
         );
         assert_eq!(wiki.health().await.detail, Some(says));
     }
@@ -1247,10 +1431,11 @@ async fn a_position_refused_without_a_reason_leaves_none_on_the_row() {
         says: vec![" ".to_owned()],
         ..Refusal::said()
     };
-    wiki.shows_a_guest_and_refuses(5, refusal);
+    wiki.shows_a_guest_and_refuses(8, refusal);
     assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
     let (says, _) = READ_FROM_THE_TOP.split_once(':').unwrap();
-    assert_eq!(wiki.health().await.detail.as_deref(), Some(says));
+    let says = format!("{says}. This sync removed fewer than were held back: 12 of 15 pages");
+    assert_eq!(wiki.health().await.detail, Some(says));
 }
 
 /// An adapter that says it and goes on all the same is believed: its run is

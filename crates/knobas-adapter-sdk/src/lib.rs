@@ -534,7 +534,8 @@ pub trait Adapter: Sized + 'static {
     /// removal is held back and your `sync` said
     /// [`position_refused`](Sink::position_refused) (#3145). That run
     /// **sweeps**: an item of a `full_sync_exhaustive` kind that this did not
-    /// hand is retired, also one the cursor you return still names.
+    /// hand is taken for gone, also one the cursor you return still names, and
+    /// goes once the reader accepts it.
     ///
     /// The default asks `sync(None, sink)`. Built against 1.11.0 or
     /// earlier, it does not exist: knobas asks `sync` with no cursor.

@@ -131,9 +131,9 @@ let Some(changes) = self.changes_since(&cursor)? else {
 
 The run fails with your error, and the reader's way on is *Backfill*, which asks `sync_anew`.
 
-While knobas holds a removal back, *Backfill* is refused, because it sweeps nothing and could lose the removal. The note is what gets the reader out. knobas drops what your walk handed and asks `sync_anew` in the same run, sweeps, and holds the result to what the reader accepted, as it does any run's. With no accept, or with more going than they were shown, the run is held again. What that walk doesn't find gone stays in the mirror, and the source's row says how many of which kind. So hand from `sync_anew` what you still can of the cursor it is given.
+While knobas holds a removal back, *Backfill* is refused, because it sweeps nothing and could lose the removal. The note is what gets the reader out. knobas drops what your walk handed and asks `sync_anew` in the same run, and sweeps. That walk removes nothing the reader has not accepted: with no accept, or with one item more or another kind going than they were shown, it is held again and shows its own numbers. Where fewer go than they accepted, the source's row gives both numbers. So hand from `sync_anew` what you still can of the cursor it is given.
 
-This walk is swept, and a backfill's is not. A record that your listing missed and that you only kept in the cursor you return is safe in a backfill and retired here, if its kind is `full_sync_exhaustive`. Where your listing lags behind the source, as a search index does, read each missing record by its id before you leave it out.
+This walk is swept, and a backfill's is not. A record that your listing missed and that you only kept in the cursor you return is safe in a backfill. Here, if its kind is `full_sync_exhaustive`, the sweep takes it: the reader is asked to accept its removal, and it is retired if they do. Where your listing lags behind the source, as a search index does, read each missing record by its id before you leave it out.
 
 Say it only for the cursor. A server that doesn't answer, or an answer you can't use, is a failure like any other, and under a hold the note would have the source read whole for it. Clause 60 hands your `sync` a cursor you didn't write and asks that it succeeds or says this first.
 

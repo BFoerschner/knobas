@@ -2670,8 +2670,9 @@ pub trait Source: Send + Sync {
     /// It asks it of one run that is no backfill: where a tombstone hold stands
     /// and [`sync`](Source::sync) said that it cannot go on from the stored
     /// position ([`Sink::position_refused`], #3145). **That run sweeps**: an
-    /// item of a `full_sync_exhaustive` kind that this did not hand is retired,
-    /// also one that the position it returns still names.
+    /// item of a `full_sync_exhaustive` kind that this did not hand is taken for
+    /// gone, also one that the position it returns still names, and goes once
+    /// the reader accepts it.
     ///
     /// The default asks
     /// `sync(None, sink)` and ignores `discarded`, so an adapter whose
@@ -3933,8 +3934,7 @@ pub trait Sink {
     /// While a hold stands a backfill is refused, so the engine reads the
     /// source from the top in the same run: it drops what this walk handed,
     /// asks [`sync_anew`](Source::sync_anew) with the refused position, sweeps,
-    /// and judges the removal as any run's, so nothing goes that an accept
-    /// does not cover.
+    /// and removes nothing that an accept does not cover, not one item.
     ///
     /// It counts only on a run that was handed a position and returns an
     /// error. The engine ignores it on one that returns `Ok`, in

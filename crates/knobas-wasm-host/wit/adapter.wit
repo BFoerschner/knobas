@@ -219,7 +219,7 @@ interface sink {
     /// one is held back, knobas drops what this walk handed and asks
     /// `backfill.sync-anew` in the same run, handed the refused cursor (or
     /// `sync` with none, where the component does not export it), sweeps,
-    /// and holds the removal to what the reader accepted. It counts only on a
+    /// and removes nothing that the reader did not accept. It counts only on a
     /// `sync` that was handed a cursor and fails; the last line said wins.
     /// The host takes any spelling of the source's secret out of the line.
     /// It returns nothing and cannot fail the sync. A component built

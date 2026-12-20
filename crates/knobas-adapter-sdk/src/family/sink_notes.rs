@@ -41,8 +41,8 @@ impl crate::Sink {
     ///
     /// While knobas holds a removal back on the source, the reader can't
     /// start a backfill, so knobas asks [`sync_anew`](crate::Adapter::sync_anew)
-    /// in the same run instead, sweeps, and holds the removal to what the
-    /// reader accepted. Otherwise the run fails with your error. It cannot
+    /// in the same run instead, sweeps, and removes nothing that the reader
+    /// did not accept. Otherwise the run fails with your error. It cannot
     /// fail the sync, and it means nothing on one that succeeds.
     #[cfg(since_1_22)]
     pub fn position_refused(&mut self, why: &str) {
