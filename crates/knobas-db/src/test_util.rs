@@ -321,6 +321,32 @@ cat >/dev/null 2>&1
 rm -rf "$2" "$3" >/dev/null 2>&1
 "#;
 
+/// The same for a server of one test's own ([`OwnServer`]), with `$1` the
+/// installation's directory. It is there before the server, so that no moment is
+/// left in which a kill leaves one behind.
+///
+/// So the process may have ended in the middle of a start, whose `initdb` or
+/// `pg_ctl` goes on without it. Nothing is removed before they are through and what
+/// they started is stopped, or the files would come back and a server run without
+/// its own. Whatever works in the data directory has its path in its command line.
+/// It looks every tenth of a second, for a minute at most.
+#[cfg(unix)]
+const OWN_SUPERVISOR_SCRIPT: &str = r#"trap '' HUP INT TERM
+cat >/dev/null 2>&1
+n=0
+while [ "$n" -lt 600 ]; do
+  if [ -e "$2/data/postmaster.pid" ]; then
+    for pg_ctl in "$1"/bin/pg_ctl "$1"/*/bin/pg_ctl; do
+      [ -x "$pg_ctl" ] && "$pg_ctl" stop -D "$2/data" -m immediate -w -t 30 >/dev/null 2>&1 && break
+    done
+  fi
+  ps ax -ww -o command= 2>/dev/null | grep -v grep | grep -qF -- "$2/data" || break
+  sleep 0.1
+  n=$((n + 1))
+done
+rm -rf "$2" "$3" >/dev/null 2>&1
+"#;
+
 /// Start the process that stops this binary's server, and removes its
 /// scratch root, once this process is gone -- however it goes. Returns the
 /// write end of its stdin, for the caller to keep open for the life of the
@@ -349,15 +375,6 @@ rm -rf "$2" "$3" >/dev/null 2>&1
 /// foreground group (and a hang-up) never reaches it.
 #[cfg(unix)]
 fn supervise(root: &Path, lock: &File) -> Option<ChildStdin> {
-    // Not waited for: it ends after this process, and is then init's.
-    spawn_supervisor(root, lock)?.stdin.take()
-}
-
-/// [`supervise`]'s process, with the write end of its stdin.
-#[cfg(unix)]
-fn spawn_supervisor(root: &Path, lock: &File) -> Option<Child> {
-    use std::os::unix::process::CommandExt;
-
     let Some(pg_ctl) = crate::embedded::find_tool(
         &crate::embedded::installation_dir(),
         crate::embedded::PG_CTL,
@@ -365,6 +382,18 @@ fn spawn_supervisor(root: &Path, lock: &File) -> Option<Child> {
         eprintln!("test_util: no pg_ctl under the installation; the server has no supervisor");
         return None;
     };
+    // Not waited for: it ends after this process, and is then init's.
+    spawn_supervisor(SUPERVISOR_SCRIPT, &pg_ctl, root, lock)?
+        .stdin
+        .take()
+}
+
+/// A supervisor's process running `script`, whose `$1` is `tools`, with the write
+/// end of its stdin. See [`supervise`].
+#[cfg(unix)]
+fn spawn_supervisor(script: &str, tools: &Path, root: &Path, lock: &File) -> Option<Child> {
+    use std::os::unix::process::CommandExt;
+
     let held = match lock.try_clone() {
         Ok(held) => held,
         Err(error) => {
@@ -374,9 +403,9 @@ fn spawn_supervisor(root: &Path, lock: &File) -> Option<Child> {
     };
     let mut sh = Command::new("/bin/sh");
     sh.arg("-c")
-        .arg(SUPERVISOR_SCRIPT)
+        .arg(script)
         .arg("knobas-test-supervisor")
-        .arg(pg_ctl)
+        .arg(tools)
         .arg(root)
         .arg(lock_path(root))
         .stdin(Stdio::piped())
@@ -400,15 +429,17 @@ fn supervise(_root: &Path, _lock: &File) -> Option<ChildStdin> {
 /// may clean up depends on the transactions of every database of a server, so on
 /// the shared one it depends on whatever other tests have open.
 ///
-/// Its `knobas` database is empty, autovacuum is off, and nobody but the test
-/// connects to it. It ends with this handle. If the process ends first, however
-/// it does, its [supervisor](supervise) stops it and removes its files, as it
-/// does for a binary's shared server. In the moment between the server's start
-/// and the supervisor's that is left to the [reaper](reap_abandoned) of a later run.
+/// Its `knobas` database is empty, and nobody but the test connects to it.
+/// Autovacuum is off: a worker would be somebody with a snapshot and an id, at a
+/// moment no test chooses.
+///
+/// It ends with this handle. If the process ends first, however it does and
+/// wherever the server is in its start, a [supervisor](OWN_SUPERVISOR_SCRIPT) stops
+/// it and removes its files.
 ///
 /// Each is a postmaster with its own memory, and on macOS a SysV segment, of
-/// which there are 32 in all. A file that uses it has as many at a time as it has
-/// test threads.
+/// which there are 32 in all. So a process has [`OWN_AT_ONCE`] at a time, and who
+/// asks for one more waits.
 pub struct OwnServer {
     /// Taken by the drop, after the server has been stopped: its own drop would
     /// otherwise stop it the slow way, with a checkpoint.
@@ -419,7 +450,16 @@ pub struct OwnServer {
     /// Waits for this process's end. Ended by the drop.
     #[cfg(unix)]
     supervisor: Option<Child>,
+    /// The last field, so given back once the server is gone.
+    _turn: tokio::sync::SemaphorePermit<'static>,
 }
+
+/// How many servers of their own the tests of one process have at a time.
+const OWN_AT_ONCE: usize = 4;
+
+/// How often [`OwnServer::start`] tries: a port is free when it is picked and not
+/// reserved, so another process may have it by the time the server binds it.
+const OWN_START_TRIES: u32 = 3;
 
 impl OwnServer {
     /// Start one, in a scratch root beside the binary's.
@@ -429,6 +469,9 @@ impl OwnServer {
     /// Panics if the server cannot be started or asked: no test can go on without it.
     pub async fn start() -> Self {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(OWN_AT_ONCE);
+
+        let turn = TURNS.acquire().await.expect("never closed");
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("{DIR_PREFIX}{}-own-{n}", std::process::id()));
         let claimed = root.clone();
@@ -439,18 +482,41 @@ impl OwnServer {
         })
         .await
         .expect("claim the scratch root");
-        let db = EmbeddedDb::start_with_max_connections(root.clone(), OWN_MAX_CONNECTIONS)
-            .await
-            .expect("start a server of the test's own");
-        #[cfg(unix)]
-        let supervisor = spawn_supervisor(&root, &lock);
-        let server = Self {
-            db: Some(db),
+        // Before the server, and the handle before it too: a start that panics is
+        // cleaned up by the drop.
+        let mut server = Self {
+            db: None,
+            #[cfg(unix)]
+            supervisor: spawn_supervisor(
+                OWN_SUPERVISOR_SCRIPT,
+                &crate::embedded::installation_dir(),
+                &root,
+                &lock,
+            ),
             root,
             lock,
-            #[cfg(unix)]
-            supervisor,
+            _turn: turn,
         };
+        for attempt in 1..=OWN_START_TRIES {
+            match EmbeddedDb::start_with_max_connections(server.root.clone(), OWN_MAX_CONNECTIONS)
+                .await
+            {
+                Ok(db) => {
+                    server.db = Some(db);
+                    break;
+                }
+                Err(error) => {
+                    eprintln!("test_util: attempt {attempt} at a server of its own: {error}");
+                    assert!(
+                        attempt < OWN_START_TRIES,
+                        "no server of the test's own after {attempt} attempts: {error}"
+                    );
+                    // The next one begins from nothing.
+                    stop_server(&server.root);
+                    let _ = std::fs::remove_dir_all(server.root.join("data"));
+                }
+            }
+        }
         server.without_autovacuum().await;
         server
     }
@@ -506,7 +572,7 @@ impl Drop for OwnServer {
         stop_server(&self.root);
         drop(self.db.take());
         let _ = std::fs::remove_dir_all(&self.root);
-        // Last, so that there is one for as long as there is something to stop.
+        // After them, so that there is one for as long as there is something to stop.
         #[cfg(unix)]
         if let Some(mut supervisor) = self.supervisor.take() {
             let _ = supervisor.kill();

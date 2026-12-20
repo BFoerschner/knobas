@@ -19,9 +19,8 @@
 # went red with `shmget: No space left on device`.
 #
 # SINCE #3172 ONE GATE CAN HOLD 17, and two gates 34 of the 32: `knobas-sync`'s
-# `marked_pages` tests start a server each (`test_util::OwnServer`), as many at
-# once as there are test threads, four. Two gates fit only when their peaks
-# miss each other. Raising `KNOBAS_TEST_THREADS` raises it with it.
+# `marked_pages` tests start a server each (`test_util::OwnServer`), at most four
+# at once. Two gates fit only when their peaks miss each other.
 #
 # ONE SLOT BY DEFAULT since #1892 (2026-10-23): the memory ceiling allows
 # two, the cores do not. A gate's test run was most of the machine's load

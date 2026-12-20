@@ -5,8 +5,9 @@
 //! a reader or the next run prevents by clearing dead rows away. Each test asks the
 //! catalog and the visibility map, never a clock.
 //!
-//! **Each has a server of its own** ([`OwnServer`]), with autovacuum off. What a vacuum
-//! may mark depends on the transactions of the whole server: a snapshot is as old as
+//! **Each has a server of its own** ([`OwnServer`]), with autovacuum off: its worker
+//! would be one more holder, or bring the marks itself. What a vacuum may mark depends
+//! on the transactions of the whole server: a snapshot is as old as
 //! the oldest id running in any of its databases. On a server that other tests write on,
 //! a query here that is open when the vacuum begins would keep the marks away with them.
 //! What the pass does beside such a writer has tests of its own, which open one in a
@@ -17,7 +18,8 @@
 //! A second stamp needs the room of the old versions, and an update clears a page only
 //! if it gets that page for itself at once. Where somebody holds it just then, its rows
 //! go to a new page, and the next vacuum leaves the old one unmarked, for one page is
-//! under its limit and the pass's. Rare, and not only beside other tests.
+//! under its limit and the pass's. Rare, and not only beside other tests. A vacuum
+//! passes over a page that somebody holds as well, but here nobody does.
 //!
 //! A test that fails prints who was open on the server meanwhile, and whose
 //! transactions wrote the rows ([`Filled`]).
@@ -737,15 +739,10 @@ async fn a_query_beside_the_holder_is_not_taken_for_it() {
     let mut early = f.connector.connect().await.unwrap();
     let mut holder = f.connector.connect().await.unwrap();
     let mut late = f.connector.connect().await.unwrap();
-    // With a snapshot of its own, taken first: one counts what is open in every
-    // database of the server, and a query's could otherwise be older than it.
-    sqlx::raw_sql(
-        "begin isolation level repeatable read; select id from knobas.entity limit 1;
-         insert into knobas.entity (id, kind) values ('open:holder', 'run')",
-    )
-    .execute(&mut holder)
-    .await
-    .unwrap();
+    sqlx::raw_sql("begin; insert into knobas.entity (id, kind) values ('open:holder', 'run')")
+        .execute(&mut holder)
+        .await
+        .unwrap();
     const READS: &str =
         "begin isolation level repeatable read; select id from knobas.entity limit 1";
     for query in [&mut early, &mut late] {
