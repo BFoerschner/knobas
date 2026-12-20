@@ -1834,3 +1834,35 @@ async fn a_backfill_of_a_source_added_again_sweeps_nothing_and_is_not_held() {
     assert_eq!(wiki.live().await, 19);
     assert!(wiki.cursor().await.is_some());
 }
+
+// -- #3249: and at the runs after its first ----------------------------------
+
+/// **A first position that says nothing of the items a removed source left is no
+/// word on them.** The wiki's index answers nothing at the first run, so nothing is
+/// handed, nothing is held, and a position is stored. From it the wiki walks whole,
+/// and its index still lacks one page.
+#[tokio::test]
+async fn a_source_added_again_whose_first_run_met_nothing_is_held_at_the_second() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.hands(Next::default());
+    wiki.engine_run().await.unwrap();
+    assert!(wiki.cursor().await.is_some());
+    wiki.shows_a_guest(19);
+    assert_eq!(held(wiki.engine_run().await).tombstones, 1);
+    assert_eq!(wiki.live().await, 20);
+}
+
+/// Nor is the position of a *Backfill* pressed before the first run, which names
+/// what it met.
+#[tokio::test]
+async fn a_source_added_again_whose_first_run_was_a_backfill_is_held_at_the_second() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.lists(19);
+    assert_eq!(
+        wiki.scheduled_run_in(RunMode::Backfill).await,
+        SyncOutcome::Ok
+    );
+    wiki.shows_a_guest(19);
+    assert_eq!(held(wiki.engine_run().await).tombstones, 1);
+    assert_eq!(wiki.live().await, 20);
+}
