@@ -469,7 +469,8 @@ async fn a_count_that_cannot_be_read_fails_the_run_and_nine_tombstones_never_ask
     }
     assert_eq!(library.live("book").await, 21, "nothing is tombstoned");
 
-    // Eleven of 21 is held, accepted, and then never asked about.
+    // Eleven of 21 is held, and goes through once accepted. That run is
+    // judged too (#3137), so it needs the count as any other does.
     let eleven: Vec<_> = some("book", "b", 20, true).split_off(9);
     library.hands(eleven);
     assert_eq!(held(library.run().await), ("book".to_owned(), 11, 21));
@@ -477,7 +478,11 @@ async fn a_count_that_cannot_be_read_fails_the_run_and_nine_tombstones_never_ask
         .await
         .unwrap()
         .expect("a hold to accept");
-    let report = library.run_beside(&closed).await.expect("accepted");
+    match library.run_beside(&closed).await {
+        Err(SyncError::Db(sqlx::Error::PoolClosed)) => {}
+        other => panic!("an accepted run went through unjudged: {other:?}"),
+    }
+    let report = library.run().await.expect("accepted");
     assert_eq!(report.deleted, 11);
 }
 
@@ -658,7 +663,8 @@ fn ask_every_subscriber() {
 
 /// **Below the floor the hold asks nothing at all** (#3112), neither what was
 /// live nor what was tombstoned: told by the statements sent, whatever plan
-/// Postgres has for them. At ten it asks both, and an accepted run neither.
+/// Postgres has for them. At ten it asks both, and so does an accepted run,
+/// which may remove no more than the reader was shown (#3137).
 #[tokio::test]
 async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
     ask_every_subscriber();
@@ -702,7 +708,7 @@ async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
         assert_eq!(sent.counts_of_items(), asked, "{what}");
     }
 
-    // 62 are left: 32 more is past half, held, accepted, and then not judged.
+    // 62 are left: 32 more is past half, held, accepted, and judged again.
     library.hands(some("book", "b", 70, true).split_off(38));
     assert_eq!(held(library.run().await), ("book".to_owned(), 32, 62));
     config::accept_tombstones(&library.pool, "library")
@@ -711,5 +717,5 @@ async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
         .expect("a hold to accept");
     sent.counts_of_items();
     library.run().await.expect("accepted");
-    assert_eq!(sent.counts_of_items(), 0, "an accepted run");
+    assert_eq!(sent.counts_of_items(), 2, "an accepted run");
 }

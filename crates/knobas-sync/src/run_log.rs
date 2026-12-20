@@ -262,7 +262,7 @@ pub struct RunResult {
     /// (`Sink::left_out`, #2374). Not logged: it is the source's `ok` health
     /// detail.
     pub left_out: Option<String>,
-    /// Whether the run dropped a hold the reader accepted in its own commit
+    /// Whether the run dropped the hold that stood in its own commit
     /// (`SyncReport::dropped_hold`): the scheduler tells the health, which the
     /// state alone may not move.
     pub dropped_hold: bool,

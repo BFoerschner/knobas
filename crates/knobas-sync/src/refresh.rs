@@ -28,11 +28,11 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 use crate::scheduler::SchedulerDeps;
 use crate::{
-    Before, Declared, HOLD_AT_LEAST, PerItem, PgSink, SyncError, check_source_id, standing_hold,
+    Before, Declared, HOLD_AT_LEAST, PerItem, PgSink, SyncError, check_source_id,
     item_read::{self, Compare},
     keep_hold,
     kind_count::Shares,
-    live_per_kind, per_item_work, role_check, would_hold,
+    live_per_kind, per_item_work, role_check, standing_hold, would_hold,
 };
 
 /// What a refresh did.

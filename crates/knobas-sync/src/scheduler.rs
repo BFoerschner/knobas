@@ -983,7 +983,7 @@ async fn run_keeping_the_adapter(
                 counts: run_log::RunCounts::of(&report),
                 error: None,
                 left_out: report.left_out,
-                spent_hold: report.spent_hold,
+                dropped_hold: report.dropped_hold,
             },
             Some(adapter),
         ),
@@ -995,7 +995,7 @@ async fn run_keeping_the_adapter(
                     counts: run_log::RunCounts::default(),
                     error: Some(failure.message()),
                     left_out: None,
-                    spent_hold: false,
+                    dropped_hold: false,
                 },
                 None,
             )
@@ -1308,7 +1308,13 @@ async fn attempt(
     let mut source = build_off_runtime(&deps.registry, instance.clone())
         .await
         .map_err(RunFailure::Source)?;
-    let discovered = discover(deps, &cfg, source.as_ref()).await;
+    // Not while a hold stands (#3137): what is found makes the run a backfill,
+    // which reads nothing then, the accept's own run among them. The first run
+    // after the hold is settled asks.
+    let discovered = match cfg.health.hold {
+        Some(_) => None,
+        None => discover(deps, &cfg, source.as_ref()).await,
+    };
     if let Some(found) = &discovered {
         let widened = SourceInstance {
             config: with_discovered(&instance.config, found),
@@ -1473,6 +1479,18 @@ pub async fn settle(deps: &SchedulerDeps, source_id: &str, run_id: i64, result: 
         tracing::warn!(source_id, %error, "pruning the sync log failed");
     }
 
+    // **An accept ends with the run it was given to** (#3137), a quit's and a
+    // panic's too: left standing, it would let a later run's removal through
+    // that the reader was never shown. A run that committed or was held has
+    // settled it already.
+    if result.outcome != SyncOutcome::Ok {
+        match config::withdraw_accept(&deps.pool, source_id).await {
+            Ok(Some(health)) => deps.events.source_health(health),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(source_id, %error, "withdrawing the accept failed"),
+        }
+    }
+
     apply_health_and_backoff(deps, source_id, result).await;
 
     if result.outcome == SyncOutcome::Ok && result.counts.touched() > 0 {
@@ -1606,24 +1624,15 @@ async fn apply_health_and_backoff(deps: &SchedulerDeps, source_id: &str, result:
         Ok(_) => {}
         Err(error) => tracing::warn!(source_id, %error, "recording credential health failed"),
     }
-    // A run that committed settles a held one (#2702): the reader accepted
-    // it, or the run no longer tombstones most of a kind. An accepted hold
-    // was spent and dropped in the run's own transaction, and the health is
-    // told without it where the verdict above did not tell it (a hold a
-    // refresh kept moves no state); any other hold is dropped here, and the
-    // health told when there was something to drop.
-    if result.outcome == SyncOutcome::Ok {
-        match config::release_hold(&deps.pool, source_id).await {
+    // A run that committed settled the hold it found, in its own transaction
+    // (#2702): the health is told without it where the verdict above did not
+    // tell it (a hold a refresh kept moves no state). Nothing is dropped here:
+    // a hold that stands by now was kept after that commit (#3137).
+    if result.dropped_hold && !told {
+        match config::health_of(&deps.pool, source_id).await {
             Ok(Some(health)) => deps.events.source_health(health),
-            Ok(None) if result.spent_hold && !told => {
-                match config::health_of(&deps.pool, source_id).await {
-                    Ok(Some(health)) => deps.events.source_health(health),
-                    Ok(None) => {}
-                    Err(error) => tracing::warn!(source_id, %error, "reading the health failed"),
-                }
-            }
             Ok(None) => {}
-            Err(error) => tracing::warn!(source_id, %error, "dropping the held run's hold failed"),
+            Err(error) => tracing::warn!(source_id, %error, "reading the health failed"),
         }
     }
 
@@ -1966,10 +1975,16 @@ pub enum TriggerError {
     Db(#[from] sqlx::Error),
     #[error("the scheduler is shutting down")]
     ShuttingDown,
-    /// Only a backfill is answered this: an ordinary run of the source is
-    /// still reading, and its id would pass for the backfill's (#3135).
+    /// An ordinary run of the source is still reading, and its id would pass
+    /// for the backfill's (#3135), or any run that began before the removal was
+    /// accepted is (#3137). A backfill and an accept are answered this.
     #[error("a run of the source is in flight")]
     RunInFlight,
+    /// Only a backfill is answered this: a removal was held back and waits for
+    /// the reader (#2702). The backfill could not carry it out, and the
+    /// position it would store may be one it is never found from (#3137).
+    #[error("a removal on the source waits for an answer")]
+    HoldStands,
 }
 
 /// The running scheduler.
@@ -2036,6 +2051,9 @@ struct RunEntry {
     /// ([`Scheduler::stand_aside`]); `None` for a run a person pressed or
     /// joined, a first sync or a backfill, which never stand aside.
     aside: Option<StandAside>,
+    /// The run was started by the reader's accept of a held removal, which is
+    /// this run's alone ([`Scheduler::accept_tombstones`]).
+    carries_accept: bool,
 }
 
 /// A run's stop for a landed write (ADR-0031 as amended 2026-11-24, the
@@ -2266,6 +2284,14 @@ impl Scheduler {
         let closed = run_log::reconcile_abandoned(&deps.pool).await?;
         if closed > 0 {
             tracing::warn!(closed, "closed sync runs left open by a previous process");
+        }
+        // Their accepts go with them: no run is in flight, so none has one.
+        let accepts = config::withdraw_every_accept(&deps.pool).await?;
+        if accepts > 0 {
+            tracing::warn!(
+                accepts,
+                "withdrew accepts whose run a previous process left"
+            );
         }
 
         let analyzer = crate::analyze::Analyzer::new(Arc::clone(&deps.connections));
@@ -2628,12 +2654,35 @@ impl Scheduler {
     ///
     /// # Errors
     /// [`TriggerError`]: [`RunInFlight`](TriggerError::RunInFlight) while an
-    /// ordinary run of the source is reading.
+    /// ordinary run of the source is reading, and
+    /// [`HoldStands`](TriggerError::HoldStands) while a held removal waits for
+    /// the reader (#3137).
     pub async fn backfill(&self, source_id: &str) -> Result<i64, TriggerError> {
         self.inner
             .trigger(source_id, SyncTrigger::Backfill, None)
             .await
             .map(Triggered::run_id)
+    }
+
+    /// **Accept the removal a run of the source was held back for** (#2702),
+    /// and start the one run that may carry it out, from the position the held
+    /// run read. Answers that run's id at once (P3); `None` when nothing is
+    /// held, and then nothing happened.
+    ///
+    /// The accept and the run are one step under the claims (#3137). An accept
+    /// stored beside a run that is already reading is that run's to ignore, and
+    /// then belongs to whatever run comes next, hours later perhaps. So it is
+    /// refused while one reads. It ends with its run: spent by the commit,
+    /// replaced when the run is held again for more than the reader was shown
+    /// ([`TombstoneHold::covers`](crate::health::TombstoneHold::covers)), and
+    /// withdrawn at any other ending. A second press while its run reads is
+    /// answered with that run.
+    ///
+    /// # Errors
+    /// [`TriggerError`]: [`RunInFlight`](TriggerError::RunInFlight) while a run
+    /// the accept did not start is reading.
+    pub async fn accept_tombstones(&self, source_id: &str) -> Result<Option<i64>, TriggerError> {
+        self.inner.accept_tombstones(source_id).await
     }
 
     /// Enrol `progress` in the source's run in flight, and answer that run's
@@ -3053,6 +3102,14 @@ impl ProgressSink for RunEnded {
     }
 }
 
+/// What a caller that may start a run holds, until the run is in `tasks`
+/// ([`Inner::door`]). And the whole check-and-claim is under one lock: two
+/// `sync_now` calls arriving together must not both decide the source is idle.
+struct AtTheDoor<'a> {
+    _door: tokio::sync::RwLockReadGuard<'a, ()>,
+    claims: tokio::sync::MutexGuard<'a, Claims>,
+}
+
 impl Inner {
     /// [`trigger_as`](Self::trigger_as), standing aside for a landed write
     /// only where the ticker started it: a run a person asked for keeps going.
@@ -3104,35 +3161,17 @@ impl Inner {
         Some((entry.watchers.run_id(), backend))
     }
 
-    /// Start or join a run of `source_id`. `may_stand_aside`: the run may be
-    /// stopped for a landed write's item (the ticker's, and the run after a
-    /// write); a caller that may not, joining a run that may, takes
-    /// that leave away. A first sync and a backfill never stand aside.
-    /// `only_if_due` is the ticker's, which saw the source due a moment ago:
-    /// it gets no run right behind one that ended since, unless the source is
-    /// due after that one too.
-    async fn trigger_as(
-        self: &Arc<Self>,
+    /// Wait until no run that is over or stopped is in the way of a caller with
+    /// this trigger, and come back with the door held open and the claims.
+    /// Answers also whether it waited.
+    async fn at_the_door(
+        &self,
         source_id: &str,
         trigger: SyncTrigger,
-        progress: Option<Arc<dyn ProgressSink>>,
-        may_stand_aside: bool,
-        only_if_due: bool,
-    ) -> Result<Triggered, TriggerError> {
-        // Derived, never passed alongside: see `impl From<SyncTrigger> for
-        // RunMode`. This is what makes "the log says `backfill`" and "the run
-        // was forbidden to sweep" the same statement.
-        let mode = RunMode::from(trigger);
-        // *This* caller is asking about the source's first sync rather than for
-        // a sync: the spelling says which, and the channel says there is
-        // somebody to answer. See [`RunEntry`] for why it is spent on the live
-        // join as well as on the served-from-record one.
-        let asks_for_the_first_sync = trigger == SyncTrigger::FirstRun && progress.is_some();
-        // Held until the run is in `tasks`: see `door`. And the whole
-        // check-and-claim under one lock: two `sync_now` calls arriving
-        // together must not both decide the source is idle.
+        asks_for_the_first_sync: bool,
+    ) -> Result<(AtTheDoor<'_>, bool), TriggerError> {
         let mut waited = false;
-        let (_door, mut claims) = loop {
+        loop {
             let door = self.door.read().await;
             if self.cancel.is_cancelled() {
                 return Err(TriggerError::ShuttingDown);
@@ -3157,7 +3196,13 @@ impl Inner {
                     (entry.watchers.attach(Some(sink)) == Attach::Joined).then_some(ended)
                 });
             let Some(ended) = ended else {
-                break (door, claims);
+                return Ok((
+                    AtTheDoor {
+                        _door: door,
+                        claims,
+                    },
+                    waited,
+                ));
             };
             drop(claims);
             drop(door);
@@ -3166,7 +3211,37 @@ impl Inner {
                 () = self.cancel.cancelled() => return Err(TriggerError::ShuttingDown),
                 _ = ended => waited = true,
             }
-        };
+        }
+    }
+
+    /// Start or join a run of `source_id`. `may_stand_aside`: the run may be
+    /// stopped for a landed write's item (the ticker's, and the run after a
+    /// write); a caller that may not, joining a run that may, takes
+    /// that leave away. A first sync and a backfill never stand aside.
+    /// `only_if_due` is the ticker's, which saw the source due a moment ago:
+    /// it gets no run right behind one that ended since, unless the source is
+    /// due after that one too.
+    async fn trigger_as(
+        self: &Arc<Self>,
+        source_id: &str,
+        trigger: SyncTrigger,
+        progress: Option<Arc<dyn ProgressSink>>,
+        may_stand_aside: bool,
+        only_if_due: bool,
+    ) -> Result<Triggered, TriggerError> {
+        // Derived, never passed alongside: see `impl From<SyncTrigger> for
+        // RunMode`. This is what makes "the log says `backfill`" and "the run
+        // was forbidden to sweep" the same statement.
+        let mode = RunMode::from(trigger);
+        // *This* caller is asking about the source's first sync rather than for
+        // a sync: the spelling says which, and the channel says there is
+        // somebody to answer. See [`RunEntry`] for why it is spent on the live
+        // join as well as on the served-from-record one.
+        let asks_for_the_first_sync = trigger == SyncTrigger::FirstRun && progress.is_some();
+        let (mut at, waited) = self
+            .at_the_door(source_id, trigger, asks_for_the_first_sync)
+            .await?;
+        let claims = &mut at.claims;
         if let Some(entry) = claims.runs.get_mut(source_id) {
             let run_id = entry.watchers.run_id();
             // **A backfill is joined only to a backfill** (#3135): an ordinary
@@ -3236,10 +3311,80 @@ impl Inner {
                 return Ok(Triggered::Existing(run_id));
             }
         }
-        if config::get(&self.deps.pool, source_id).await?.is_none() {
+        let Some(cfg) = config::get(&self.deps.pool, source_id).await? else {
             return Err(TriggerError::UnknownSource(source_id.to_owned()));
+        };
+        // **No backfill while a hold stands** (#3137), accepted or not. It
+        // reads, writes and moves nothing, so the position the held run read
+        // is still there for the run that carries the removal out.
+        if mode == RunMode::Backfill && cfg.health.hold.is_some() {
+            return Err(TriggerError::HoldStands);
         }
-        let run_id = run_log::start(&self.deps.pool, source_id, trigger).await?;
+        self.start_run(at, source_id, trigger, progress, may_stand_aside, None)
+            .await
+    }
+
+    /// **Accept the source's held removal, and start the run that may carry it
+    /// out**: [`Scheduler::accept_tombstones`].
+    async fn accept_tombstones(
+        self: &Arc<Self>,
+        source_id: &str,
+    ) -> Result<Option<i64>, TriggerError> {
+        let (at, _) = self
+            .at_the_door(source_id, SyncTrigger::Manual, false)
+            .await?;
+        if let Some(entry) = at.claims.runs.get(source_id)
+            && entry.watchers.attach(None) == Attach::Joined
+        {
+            return if entry.carries_accept {
+                Ok(Some(entry.watchers.run_id()))
+            } else {
+                Err(TriggerError::RunInFlight)
+            };
+        }
+        let Some(health) = config::accept_tombstones(&self.deps.pool, source_id).await? else {
+            return Ok(None);
+        };
+        self.start_run(
+            at,
+            source_id,
+            SyncTrigger::Manual,
+            None,
+            false,
+            Some(health),
+        )
+        .await
+        .map(|started| Some(started.run_id()))
+    }
+
+    /// Start a run of `source_id`, which has none in flight: its row, its claim
+    /// on the source, its task. `accepted` is the health with the hold the
+    /// reader accepted for this run; it is told before the run starts, so that
+    /// whatever the run makes of it is told after.
+    async fn start_run(
+        self: &Arc<Self>,
+        at: AtTheDoor<'_>,
+        source_id: &str,
+        trigger: SyncTrigger,
+        progress: Option<Arc<dyn ProgressSink>>,
+        may_stand_aside: bool,
+        accepted: Option<CredentialHealth>,
+    ) -> Result<Triggered, TriggerError> {
+        let AtTheDoor { _door, mut claims } = at;
+        let mode = RunMode::from(trigger);
+        let asks_for_the_first_sync = trigger == SyncTrigger::FirstRun && progress.is_some();
+        let run_id = match run_log::start(&self.deps.pool, source_id, trigger).await {
+            Ok(run_id) => run_id,
+            Err(error) => {
+                // Under the claims still, so no other run starts with it.
+                if accepted.is_some()
+                    && let Err(error) = config::withdraw_accept(&self.deps.pool, source_id).await
+                {
+                    tracing::warn!(source_id, %error, "withdrawing the accept failed");
+                }
+                return Err(error.into());
+            }
+        };
         let watchers = Watchers::for_run(run_id);
         // The caller that started the run is a watcher like any other; nothing
         // below this line knows which of them it was.
@@ -3258,9 +3403,13 @@ impl Inner {
                 aside: (may_stand_aside
                     && matches!(trigger, SyncTrigger::Schedule | SyncTrigger::Manual))
                 .then(|| aside.clone()),
+                carries_accept: accepted.is_some(),
             },
         );
         drop(claims);
+        if let Some(health) = accepted {
+            self.deps.events.source_health(health);
+        }
 
         // **Before the spawn, and therefore before this returns.** `sync_now`
         // hands the caller a run id (P3) and the docs promise `sync:state` says
@@ -3555,7 +3704,7 @@ fn stopped() -> RunResult {
         counts: run_log::RunCounts::default(),
         error: Some(RUN_STOPPED_MESSAGE.to_owned()),
         left_out: None,
-        spent_hold: false,
+        dropped_hold: false,
     }
 }
 

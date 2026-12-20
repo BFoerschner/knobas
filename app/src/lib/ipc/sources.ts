@@ -635,6 +635,8 @@ export function watchSync(sourceId: string, progress: Channel<SyncProgress>): Pr
  *
  * Rejects with `conflict` while an ordinary sync of the source is reading
  * (#3135): nothing is started, and the id is always a backfill's.
+ * Rejects with `unauthorized` while a held removal waits for the reader's
+ * answer (#3137), and starts nothing then either.
  */
 export function backfillSource(sourceId: string): Promise<number> {
   return invoke<number>("backfill_source", { sourceId });
