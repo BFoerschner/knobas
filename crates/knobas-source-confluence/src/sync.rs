@@ -111,7 +111,9 @@
 //! probe's answer says which dates are not believed, and the newest page before
 //! it is asked for ([`SyncRun::run_start`]). A stored position that stands past
 //! that clock already, as an earlier build left it, is not resumed from: the run
-//! walks every page, at most once a day.
+//! walks every page. That walk counts once it met a page, and then no other is
+//! made for this for a day. One follows a day later where more pages were left
+//! unread than a run asks for.
 //!
 //! # Why the walk is ordered by `created`
 //!
@@ -435,7 +437,8 @@ impl SyncRun<'_> {
         let still_owed = discarded.is_some() && !discards.as_ref().is_some_and(resumes);
         // A position some page dated in the future took past Confluence's present
         // (#3227). A run from it finds nothing, and what changed since is unread
-        // with no bound known. So this one walks whole, at most once a day.
+        // with no bound known. So this one walks whole, where none was made for a
+        // day.
         let mut due = previous.as_ref().is_some_and(|held| {
             held.is_ahead(offset, witnessed.present) && self.walk_is_due(held.walked_at)
         });
@@ -478,8 +481,12 @@ impl SyncRun<'_> {
         };
         // The whole walk keeps that position's names and not its watermark: the
         // next one starts at what this run may believe, and so do its comments.
+        let was_ahead = dropped
+            .as_ref()
+            .is_some_and(|position| position.is_ahead(offset, witnessed.present));
+        let stored_mark = dropped.as_ref().and_then(|position| position.modified_to);
         let dropped = dropped.map(|position| {
-            if position.is_ahead(offset, witnessed.present) {
+            if was_ahead {
                 position.held_at(witnessed.ceiling.unwrap_or(witnessed.present))
             } else {
                 position
@@ -754,10 +761,19 @@ impl SyncRun<'_> {
         // the next run's window would open years back. Any walk that met no
         // page keeps it too, so that the comment walk stays bounded. Under
         // another list the old watermark says nothing of the pages met.
-        let floor = dropped
-            .as_ref()
-            .filter(|_| due || met_nothing)
-            .and_then(|position| position.modified_to);
+        //
+        // A walk that met no page was not made, so it keeps the watermark as it
+        // was stored, one past Confluence's present included (#3227): it is what
+        // tells the next run that the walk is still owed. A comment may have led
+        // this one to a page all the same.
+        let floor = if met_nothing {
+            stored_mark
+        } else {
+            dropped
+                .as_ref()
+                .filter(|_| due)
+                .and_then(|position| position.modified_to)
+        };
         let watermark = watermark.max(floor);
 
         // A full sync has just delivered every page with its whole
@@ -867,7 +883,14 @@ impl SyncRun<'_> {
                 // may lack the name of a row (#3142): none is asked for, so the
                 // next walk has to be swept after.
                 let may_lack_names = position.scope.is_none() || position.pages.is_none();
-                position.unswept || !not_there.is_empty() || (unsettled && may_lack_names)
+                // Nor may the silence of a position past the present end with
+                // pages this walk did not ask for (#3227): what changed on them
+                // meanwhile is older than the new window.
+                let left_unread = was_ahead && unmet.len() > ASKS_BY_ID;
+                position.unswept
+                    || !not_there.is_empty()
+                    || (unsettled && may_lack_names)
+                    || left_unread
             }
             _ => false,
         };
@@ -1520,7 +1543,11 @@ impl SyncRun<'_> {
     /// which moves every bound an hour forward and skips edits. So the newest page
     /// before the present is asked for, and gives both. The bound is rendered in
     /// the zone of the last answer, so a second answer in another zone is asked
-    /// for once more in its own. With no such page the ceiling is the present.
+    /// for once more in its own. With no such page the ceiling is the present,
+    /// and the zone the fallback. A wiki whose pages are all dated ahead then
+    /// reads its comments some 12 hours further back than the position remembers
+    /// them, and hands their pages on every run. Nothing is lost, and it ends with
+    /// the first page dated before the present.
     async fn run_start(&self) -> Result<RunStart, SourceError> {
         let newest = build_cql(self.cfg, None, 0, Order::Descending);
         let (page, answered_at) = self.api.probe(&newest).await?;
@@ -1554,6 +1581,12 @@ impl SyncRun<'_> {
                 break;
             }
             rendered_in = zone;
+        }
+        if believed.is_none() {
+            tracing::warn!(
+                "confluence: every page in scope is dated after Confluence's own clock, so pages \
+                 with comments of the last day are read again on every run"
+            );
         }
         Ok(RunStart {
             ceiling: Some(believed.map_or(present, |(at, _)| at)),
@@ -6229,12 +6262,108 @@ mod tests {
         let (_, after) = run_at(&fake, &all, &taken_to_2099(&first), a_day_on).await;
         assert_eq!(watermark(&after), NEWEST_REAL);
         let calls = fake.calls().into_iter();
-        let comments: Vec<String> = calls.filter(|c| is_comment_query(c)).collect();
+        let comments: Vec<String> = calls.filter(|c| c.contains("type = comment")).collect();
         assert_eq!(comments.len(), 1, "{comments:?}");
         assert!(
             comments[0].contains(r#"lastmodified >= "2026-08-22 10:38""#),
             "{comments:?}"
         );
+    }
+
+    /// The index is empty, and a comment leads to a page all the same. Held at the
+    /// present, that run's position would hide what changed in the silence.
+    #[tokio::test]
+    async fn a_walk_from_a_position_past_the_present_that_met_no_page_is_still_owed() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = EVERY.to_vec();
+        // Within the two minutes before the answer's `Date`, read in UTC-12.
+        only_a_comment_leads_to(&fake, "200", "2026-09-04T12:30:00.000Z");
+        edit(&fake, "101", "2026-08-21T00:00:00.000Z");
+        let due = noon() + hours(48);
+        let ahead = taken_to_2099(&first);
+        let (handed, after) = run_at(&fake, &all, &ahead, due).await;
+        assert_eq!(ids(&handed.items), ["200"]);
+        assert!(handed.whole.is_empty(), "{:?}", handed.whole);
+        assert_eq!(watermark(&after), "2099-01-01T00:00:00Z");
+        assert_eq!(field(&after, "walked_at"), field(&first, "walked_at"));
+
+        let (idle, again) = run_at(&fake, &all, &after, due + hours(1)).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+        *fake.unlisted.lock().unwrap() = Vec::new();
+        let (walked, after) = run_at(&fake, &all, &after, due + hours(2)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert!(ids(&walked.items).contains(&"101".to_owned()));
+        assert_eq!(watermark(&after), NEWEST_REAL);
+    }
+
+    #[tokio::test]
+    async fn a_walk_from_a_position_past_the_present_that_hands_nothing_returns_its_cursor() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = EVERY.to_vec();
+        let ahead = taken_to_2099(&first);
+        for hour in [48, 49] {
+            forget_calls(&fake);
+            let (idle, again) = run_at(&fake, &all, &ahead, noon() + hours(hour)).await;
+            assert!(idle.items.is_empty() && idle.whole.is_empty());
+            assert_eq!(again, ahead);
+            let calls = fake.calls();
+            assert!(calls.iter().any(|c| c.contains("id asc")), "{calls:?}");
+        }
+    }
+
+    /// 1,100 pages are unlisted and 500 are read. 800 and 900 are among the rest,
+    /// and changed in the silence. The index is back within the day, and both
+    /// changes are older than any window.
+    #[tokio::test]
+    async fn pages_a_walk_from_a_position_past_the_present_did_not_ask_for_are_read_a_day_later() {
+        let (fake, first) = a_large_wiki(1200).await;
+        let all = cfg(json!({}));
+        *fake.unlisted.lock().unwrap() = first_of(1100);
+        edit(&fake, "900", "2026-08-01T15:00:00.000Z");
+        let note = plain_comment("9000", "2026-08-01T15:10:00.000Z", 1, "mara", "Meanwhile.");
+        a_comment_lands_on(&fake, "800", note);
+        let due = noon() + hours(24);
+        let (walked, after) = run_at(&fake, &all, &taken_to_2099(&first), due).await;
+        assert_eq!(walked.items.len(), 100 + 500);
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(field(&after, "unswept"), json!(true));
+        assert!(owed_by(&after).is_null(), "no debt stands for them");
+
+        fake.unlisted.lock().unwrap().clear();
+        let (idle, again) = run_at(&fake, &all, &after, due + hours(1)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
+        let (walked, after) = run_at(&fake, &all, &after, due + hours(24)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        let of = |id: &str| walked.items.iter().find(|i| i.entity.key == id).unwrap();
+        assert_eq!(of("900").payload["version"]["number"], 7);
+        assert!(comments_in(of("800")).contains("Meanwhile."));
+        assert!(field(&after, "unswept").is_null(), "{after}");
+    }
+
+    /// Its debt brings it, so no second walk is owed.
+    #[tokio::test]
+    async fn a_failed_read_after_a_walk_from_a_position_past_the_present_owes_the_page_and_no_walk()
+    {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101", "102", "103"];
+        fake.content_fails_for = vec![("102", 500)];
+        let due = noon() + hours(24);
+        let (walked, after) = run_at(&fake, &all, &taken_to_2099(&first), due).await;
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(owed_by(&after), json!(["102", "103"]));
+        assert!(field(&after, "unswept").is_null(), "{after}");
+        fake.content_fails_for.clear();
+        let (handed, _) = run_at(&fake, &all, &after, due + hours(24)).await;
+        assert_eq!(ids(&handed.items), ["102", "103"]);
+        assert!(handed.whole.is_empty(), "an ordinary run");
     }
 
     /// Confluence renders a date in the zone of that date. The summer's in winter

@@ -160,7 +160,9 @@ pub(crate) struct ConfluenceCursor {
     ///
     /// Also whether such a walk was owed and not swept after, from a position
     /// without a list or without `pages`: rows may wait that it never named
-    /// (#3142).
+    /// (#3142). And whether a walk from a position past Confluence's present left
+    /// more pages unread than a run asks for (#3227): what changed on them since
+    /// is in no window, and the walk that is swept after reads them all.
     ///
     /// Left out of the JSON when false, so it came without a version bump. An
     /// older build drops it, and the rows wait for its next whole walk.
@@ -251,7 +253,8 @@ impl ConfluenceCursor {
     }
 
     /// This position with its watermark at `at`, the newest page a run may
-    /// believe, for a whole walk that must not carry the old one on (#3227).
+    /// believe, for a whole walk that met a page and must not carry the old one on
+    /// (#3227). One that met none keeps the stored one.
     pub(crate) fn held_at(mut self, at: DateTime<Utc>) -> Self {
         self.modified_to = Some(at);
         self

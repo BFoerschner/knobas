@@ -163,8 +163,9 @@ pub(crate) struct JiraCursor {
     pub unswept_since: Option<DateTime<Utc>>,
     /// When a run last walked whole because this position stood past Jira's
     /// present (#3227), by knobas' clock: no other does for a day, or a clock
-    /// that goes back and forth would cost a walk each time. Written by that
-    /// walk alone, so the version stayed 7.
+    /// that goes back and forth would cost a walk each time. Counted apart from
+    /// [`Self::unswept_since`]. Written by that walk alone, so the version stayed
+    /// 7.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead_walked_at: Option<DateTime<Utc>>,
 }

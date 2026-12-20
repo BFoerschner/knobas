@@ -50,9 +50,11 @@
 //!    none: a clock reading is witnessed by no record, and one that runs fast
 //!    loses what changes until the source gets there. A stored position that
 //!    [`starts_past`] the present is not resumed from. What changed since it
-//!    jumped is unread and no bound is known, so the run walks the scope whole,
-//!    at most once a day, or a clock that goes back and forth costs a walk each
-//!    time.
+//!    jumped is unread and no bound is known, so the run walks the scope whole.
+//!    Once such a walk has stored a position, no other follows for a day, or a
+//!    clock that goes back and forth costs a walk each time. A walk that met no
+//!    record read nothing, and keeps the watermark past the present: that is
+//!    what tells the next run the walk is still owed.
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, Offset, TimeZone, Utc};
 
@@ -238,7 +240,7 @@ pub struct Advanced<E> {
 /// **`present`** is the source's own clock at the run's start (#3227). A
 /// watermark never passes it, whatever the ceiling says, unless the previous one
 /// stood past it already. That is a position the run should not have resumed
-/// from ([`starts_past`]).
+/// from ([`starts_past`]), or one that a whole walk which met nothing keeps.
 ///
 /// **`seen`** is every record of `seen_in_window` at or after the next
 /// query's real floor: `watermark - OVERLAP_MINUTES` *as the literal reads

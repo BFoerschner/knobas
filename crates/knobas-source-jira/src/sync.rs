@@ -63,7 +63,9 @@
 //! from `serverInfo`, says which dates are not believed, and a second probe asks
 //! for the newest ticket before it. A stored position that stands past that
 //! clock already, as an earlier build left it, is not resumed from: the run walks
-//! the scope whole, at most once a day.
+//! the scope whole. Once such a walk met a ticket, no other follows for this for a
+//! day, which is counted apart from the one of a walk not swept after (step 3).
+//! Where both are due, one walk serves both, and it is swept unread as that one is.
 //!
 //! # The two things the cursor layer is owed
 //!
@@ -908,8 +910,9 @@ impl SyncRun<'_> {
     ///
     /// A ticket dated after Jira's `present` is no ceiling (#3227): taken for
     /// one, every later query would start there. So the newest one at or before
-    /// the present is asked for. The present itself is the answer only where
-    /// there is none: no ticket witnessed it.
+    /// the present is asked for. Where there is none, nothing is witnessed, and
+    /// the watermark is held at the present itself
+    /// ([`knobas_source::watermark::advanced`]).
     async fn ceiling(
         &self,
         present: DateTime<Utc>,
@@ -920,7 +923,7 @@ impl SyncRun<'_> {
             return Ok(newest);
         }
         let before = self.newest(Some(present), offset_secs).await?;
-        Ok(Some(before.filter(|at| *at <= present).unwrap_or(present)))
+        Ok(before.filter(|at| *at <= present))
     }
 
     /// The newest `updated` in scope, `before` a present or of all.
@@ -3691,6 +3694,24 @@ mod tests {
         let (idle, whole, again) = run_at(&api, &all, 1, &after).await;
         assert!(idle.is_empty() && !whole, "{idle:?}");
         assert_eq!(again, after);
+    }
+
+    /// Nothing was read, so the position stays, and the walk is made again.
+    #[tokio::test]
+    async fn a_walk_from_a_position_past_the_present_that_met_no_ticket_is_made_again() {
+        let (mut api, cursor) = synced().await;
+        let all = cfg(json!({}));
+        for key in ["OPS-77", "PAY-219", "PAY-228", "PAY-231", "PAY-236"] {
+            api.indexed_as.insert(key, None);
+        }
+        let ahead = taken_to_2099(&cursor);
+        let (idle, whole, same) = run_at(&api, &all, 0, &ahead).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert_eq!(same, ahead);
+        api.indexed_as.clear();
+        let (handed, whole, _) = run_at(&api, &all, 1, &same).await;
+        assert_eq!(handed.len(), 5, "{handed:?}");
+        assert!(whole);
     }
 
     /// A server clock that goes back and forth costs one walk a day. The next
