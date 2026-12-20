@@ -85,7 +85,7 @@
 //! (#541, #3062), so it now counts what the app's own searches touch.
 //!
 //! **One database, so what a test seeds the later ones inherit.**
-//! `knobas_db::test_util` gives this *binary* one database (four tests take one
+//! `knobas_db::test_util` gives this *binary* one database (five tests take one
 //! of their own) and libtest runs the
 //! tests in name order, which puts the two budget gates and the estate test
 //! before the plan pin and

@@ -212,6 +212,54 @@ async fn an_item_of_a_kind_that_is_not_searchable_enters_no_index() {
     assert_eq!(mirrored, 1);
 }
 
+/// **A browse neither counts an item of a kind that is not searchable nor gives it
+/// a place** (#3150). Such a kind's group would be a header with no row under it,
+/// and its items are the newest here, so they would take the places of those that
+/// are found.
+#[tokio::test]
+async fn a_browse_counts_no_item_of_a_kind_kept_out_of_search() {
+    let pool = pool("not_searchable_browse").await;
+    Searcher::declaring(pool.clone(), [gitea(false)])
+        .await
+        .unwrap();
+    items(&pool).await;
+    for n in 0..12 {
+        mirrored(&pool, "gitea", &format!("gitea:o/r:b{n}"), "branch", 10 + n).await;
+    }
+    let searcher = Searcher::new(pool.clone());
+    for (raw, found) in [
+        ("src:gitea", vec![("pr", 1, 1)]),
+        ("name:Settle*", vec![("pr", 1, 1)]),
+        ("kind:branch", Vec::new()),
+    ] {
+        for titles in [false, true] {
+            let response = searcher.search(query("gitea", raw, titles)).await.unwrap();
+            let groups: Vec<(&str, u32, usize)> = response
+                .groups
+                .iter()
+                .map(|group| (group.kind.as_str(), group.total, group.hits.len()))
+                .collect();
+            assert_eq!(groups, found, "{raw:?}, titles {titles}");
+        }
+    }
+
+    // A source whose adapter declares nothing keeps the same kind in.
+    sqlx::query(
+        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
+         values ('other', 'other-adapter', 'Other', 'http://y', 'Pat')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    mirrored(&pool, "other", "other:o/r:kept-in", "branch", 5).await;
+    let response = searcher
+        .search(query("other", "kind:branch", false))
+        .await
+        .unwrap();
+    assert_eq!(response.total, 1);
+    assert_eq!(hits(&response), ["other:o/r:kept-in"]);
+}
+
 /// **Flipping the declaration's flag takes the kind's existing rows out of
 /// the index, and flipping it back writes them in again**, as an insert
 /// writes them, on the next declaring. The picker reads the change, and the
