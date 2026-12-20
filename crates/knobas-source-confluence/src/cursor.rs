@@ -138,9 +138,29 @@ impl ConfluenceCursor {
     }
 
     /// This cursor, recording `scope` as the space list it was taken under.
-    pub(crate) fn with_scope(mut self, scope: String) -> Self {
-        self.scope = Some(scope);
+    /// `None` matches no list: the next run syncs in full, which is what a
+    /// backfill leaves owed (#3142).
+    pub(crate) fn with_scope(mut self, scope: Option<String>) -> Self {
+        self.scope = scope;
         self
+    }
+
+    /// The stored position as a run under the space list `scope` starts from
+    /// it. `None`, a full sync, for one it cannot read and for one taken
+    /// under another list (#2181).
+    pub(crate) fn taken_under(scope: &str, raw: &str) -> Option<Self> {
+        Self::parse(raw).filter(|c| c.scope.as_deref() == Some(scope))
+    }
+
+    /// The lower bound of a run from `position`. `None` is a walk of every
+    /// page in scope: no position, or one that never delivered a page. A run
+    /// says it walked the pages whole on it, and a backfill reads off it
+    /// whether the position it discards owed that walk (#3142).
+    pub(crate) fn lower_bound(
+        position: Option<&Self>,
+        current_offset_secs: i32,
+    ) -> Option<DateTime<Utc>> {
+        position.and_then(|c| c.since(current_offset_secs))
     }
 
     /// This cursor, recording `positions` as the places the mirror now holds.

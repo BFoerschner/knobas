@@ -13,7 +13,9 @@
 //!    Taken under another ticket scope (`projects` / `jql_filter`) ⇒ a full
 //!    walk of this one, the views kept (#2181). A walk from no watermark
 //!    tells the sink it walked the tickets whole, so the engine retires what
-//!    it did not return: a project taken out of the scope (#2186).
+//!    it did not return: a project taken out of the scope (#2186). A backfill
+//!    sweeps nothing, so the position it returns still owes that walk where
+//!    the one it discards did ([`SyncRun::run_anew`], #3142).
 //! 4. Query `updated >= watermark − 2 minutes ORDER BY created ASC, id ASC`,
 //!    paging with `startAt` until `total` is reached -- ordered by keys an
 //!    edit cannot move (`id` breaks ties on `created`, #1720), each page
@@ -202,6 +204,35 @@ impl SyncRun<'_> {
         cursor: Option<String>,
         sink: &mut (dyn Sink + Send),
     ) -> Result<String, SourceError> {
+        self.walk(cursor, None, sink).await
+    }
+
+    /// A **backfill**'s walk from the top, handed the position it discards
+    /// (`Source::sync_anew`). It hands what `run(None)` does, and keeps what
+    /// the discarded position knew and a backfill can't act on (#3142):
+    ///
+    /// * **The whole walk.** Where a run from `discarded` would have walked
+    ///   the tickets whole, the engine would have retired what it did not
+    ///   return. A backfill sweeps nothing, so the position returned records
+    ///   no scope. That matches none, and the next run walks whole.
+    /// * **The views.** They are never said to be walked whole, so one Jira no
+    ///   longer lists is found only against the position, and handed gone here.
+    pub(crate) async fn run_anew(
+        &self,
+        discarded: &str,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<String, SourceError> {
+        self.walk(None, Some(discarded), sink).await
+    }
+
+    /// The walk both share. `discarded` is a backfill's, whose `cursor` is
+    /// `None`.
+    async fn walk(
+        &self,
+        cursor: Option<String>,
+        discarded: Option<&str>,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<String, SourceError> {
         // Who answers, before anything is read (#2704, `crate::identity`).
         crate::identity::confirm(self.api, self.cfg).await?;
         let server: ServerInfo = self.api.server_info().await?;
@@ -215,7 +246,14 @@ impl SyncRun<'_> {
             .as_ref()
             .is_some_and(|c| c.scope.as_deref() != Some(scope.as_str()));
         let previous = parsed.map(|c| c.under(&scope));
-        let since = previous.as_ref().and_then(|c| c.since(offset));
+        let since = JiraCursor::lower_bound(previous.as_ref(), offset);
+        // What a run from the position a backfill discards would have started
+        // from, and whether it would have walked whole.
+        let backfill = discarded.is_some();
+        let discarded = discarded
+            .and_then(JiraCursor::parse)
+            .map(|c| c.under(&scope));
+        let still_owed = backfill && JiraCursor::lower_bound(discarded.as_ref(), offset).is_none();
         let jql = build_jql(self.cfg, since, offset);
         let fields = self.fields();
 
@@ -338,8 +376,12 @@ impl SyncRun<'_> {
                 server_now,
                 self.cfg,
             );
+        // What the mirror was last handed, as the stored position says: a
+        // backfill sends every view again, and reads off the one it discards
+        // which are gone.
         let delivered = previous
             .as_ref()
+            .or(discarded.as_ref())
             .map(|c| c.views.as_slice())
             .unwrap_or_default();
         let mut views_emitted = 0_usize;
@@ -356,7 +398,7 @@ impl SyncRun<'_> {
                 })
                 .collect();
             for (view, seen) in views.iter().zip(&now) {
-                if delivered.contains(seen) {
+                if !backfill && delivered.contains(seen) {
                     continue;
                 }
                 sink.item(crate::views::item(self.source_id, view)).await?;
@@ -444,18 +486,8 @@ impl SyncRun<'_> {
         };
         next.views = now;
         next.board_read = board_read;
-        next.scope = Some(scope);
+        next.scope = (!still_owed).then_some(scope);
         Ok(next.encode())
-    }
-
-    /// A **backfill**'s walk from the top, handed the position it discards
-    /// (`Source::sync_anew`).
-    pub(crate) async fn run_anew(
-        &self,
-        _discarded: &str,
-        sink: &mut (dyn Sink + Send),
-    ) -> Result<String, SourceError> {
-        self.run(None, sink).await
     }
 
     /// The run-start probe (#1622): the newest `updated` in this source's

@@ -1811,3 +1811,20 @@ async fn a_backfill_over_a_position_naming_no_repository_owes_the_whole_walk() {
         owes_the_full_sync(&*source, position, &every).await;
     }
 }
+
+/// Under an unchanged scope the position is the one the backfill's own walk
+/// ended on, not the one it discards: what moved in between was handed, and
+/// the next run does not hand it again (#3142).
+#[tokio::test]
+async fn a_backfill_under_the_same_scope_keeps_the_position_of_its_own_walk() {
+    let mut state = State::tidewater();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    state.touch_pull("tidewater/payout-service", 142, "2026-08-22T14:30:00Z");
+    fake.remount(&state).await;
+    let (_, position) = backfill(&*source, &cursor).await;
+    let (idle, unmoved) = again(&*source, &position).await;
+    assert!(idle.is_empty(), "handed twice: {idle:?}");
+    assert_eq!(unmoved, position);
+}

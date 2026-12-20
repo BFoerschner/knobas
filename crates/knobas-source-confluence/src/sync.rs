@@ -16,6 +16,8 @@
 //!    Taken under another space list ⇒ the same (#2181), and a walk from no
 //!    watermark tells the sink it walked the pages whole, so the engine
 //!    retires what it did not return: a space taken out of the list (#2186).
+//!    A backfill sweeps nothing, so the position it returns still owes that
+//!    walk where the one it discards did ([`SyncRun::run_anew`], #3142).
 //! 4. **The positions sweep** ([`SyncRun::positions_sweep`], incremental runs
 //!    only): every page's place among its siblings (#1138). A reorder makes
 //!    no new version, so step 5 never sees it. Sent before the walk, so the
@@ -287,6 +289,32 @@ impl SyncRun<'_> {
         cursor: Option<String>,
         sink: &mut (dyn Sink + Send),
     ) -> Result<String, SourceError> {
+        self.walk(cursor, None, sink).await
+    }
+
+    /// A **backfill**'s walk from the top, handed the position it discards
+    /// (`Source::sync_anew`): what `run(None)` does, but for the position it
+    /// returns (#3142). Where a run from `discarded` would have walked the
+    /// pages whole, the engine would have retired what it did not return. A
+    /// backfill sweeps nothing, so that walk is still owed: the position
+    /// records no space list, which matches none, and the next run walks
+    /// whole.
+    pub(crate) async fn run_anew(
+        &self,
+        discarded: &str,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<String, SourceError> {
+        self.walk(None, Some(discarded), sink).await
+    }
+
+    /// The walk both share. `discarded` is a backfill's, whose `cursor` is
+    /// `None`.
+    async fn walk(
+        &self,
+        cursor: Option<String>,
+        discarded: Option<&str>,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<String, SourceError> {
         // First, and not only for the identity: a content search can be
         // answered anonymously with an empty page, and this call cannot. The
         // identity is now read off it too -- a Confluence mention carries a
@@ -309,10 +337,16 @@ impl SyncRun<'_> {
         let scope = crate::cql::scope_key(self.cfg);
         let previous = cursor
             .as_deref()
-            .and_then(ConfluenceCursor::parse)
-            .filter(|c| c.scope.as_deref() == Some(scope.as_str()));
+            .and_then(|raw| ConfluenceCursor::taken_under(&scope, raw));
         let cursor = cursor.filter(|_| previous.is_some());
-        let since = previous.as_ref().and_then(|c| c.since(offset));
+        let since = ConfluenceCursor::lower_bound(previous.as_ref(), offset);
+        // The list the returned position records: none where a backfill
+        // discards a position a run would have walked whole from.
+        let still_owed = discarded.is_some_and(|raw| {
+            let held = ConfluenceCursor::taken_under(&scope, raw);
+            ConfluenceCursor::lower_bound(held.as_ref(), offset).is_none()
+        });
+        let recorded = (!still_owed).then_some(scope);
         let cql = build_cql(self.cfg, since, offset, Order::Ascending);
         // The positions sweep goes **before** the walk, so the places the
         // cursor records are never newer than the ones the mirror received.
@@ -478,7 +512,7 @@ impl SyncRun<'_> {
             (0, _) => Ok(cursor.unwrap_or_else(|| {
                 ConfluenceCursor::empty(offset)
                     .with_positions(positions)
-                    .with_scope(scope)
+                    .with_scope(recorded)
                     .encode()
             })),
             // Items arrived, but neither they nor the previous cursor carry a
@@ -488,7 +522,7 @@ impl SyncRun<'_> {
             (_, None) => Ok(previous
                 .unwrap_or_else(|| ConfluenceCursor::empty(offset))
                 .with_positions(positions)
-                .with_scope(scope)
+                .with_scope(recorded)
                 .encode()),
             // The ceiling clamp and the never-backwards floor are the shared
             // watermark's (#1622): an edit made *during* the walk does not
@@ -503,21 +537,11 @@ impl SyncRun<'_> {
                 Ok(
                     ConfluenceCursor::advanced(bounds, w, offset, &seen_in_window, &comments_seen)
                         .with_positions(positions)
-                        .with_scope(scope)
+                        .with_scope(recorded)
                         .encode(),
                 )
             }
         }
-    }
-
-    /// A **backfill**'s walk from the top, handed the position it discards
-    /// (`Source::sync_anew`).
-    pub(crate) async fn run_anew(
-        &self,
-        _discarded: &str,
-        sink: &mut (dyn Sink + Send),
-    ) -> Result<String, SourceError> {
-        self.run(None, sink).await
     }
 
     /// The positions sweep (#1138): every page in scope, with its place among

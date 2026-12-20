@@ -184,6 +184,19 @@ impl JiraCursor {
         self
     }
 
+    /// The lower bound of a run from `position`, which is what
+    /// [`parse`](Self::parse) and [`under`](Self::under) left of the stored
+    /// one. `None` is a walk of the whole scope: no position, one taken
+    /// under another scope, one that never delivered a ticket. A run says it
+    /// walked the tickets whole on it, and a backfill reads off it whether
+    /// the position it discards owed that walk (#3142).
+    pub(crate) fn lower_bound(
+        position: Option<&Self>,
+        current_offset_secs: i32,
+    ) -> Option<DateTime<Utc>> {
+        position.and_then(|c| c.since(current_offset_secs))
+    }
+
     /// `None` for anything this version does not recognise -- which the caller
     /// reads as "full sync".
     pub(crate) fn parse(raw: &str) -> Option<Self> {
