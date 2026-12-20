@@ -39,7 +39,7 @@
 //! itself ([`MARK_LIMIT`]) and vacuums where too much of it is missing.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -235,6 +235,15 @@ pub const MARK_LIMIT: MarkLimit = MarkLimit {
     share: 0.02,
 };
 
+/// How many vacuums behind one run may leave marks missing: the first, one for each
+/// of three transactions that held them back, and the one more.
+///
+/// After them the pass **forgets what it waited for, and that is meant**: the marks
+/// may stay missing until a run ends and the count starts again. Where the one that
+/// holds them back is not among those the pass can see ([`OLDEST_OPEN`]), it would
+/// otherwise vacuum at every tick, for as long as that one is open.
+const FRUITLESS_AT_MOST: u32 = 5;
+
 /// Whether `$1` pages and a share of `$2` of `sync.item` have no mark in its
 /// visibility map, which is what a scan asks, or are missing from the count the
 /// planner prices by (`relallvisible`, as of the last vacuum or analyze).
@@ -278,6 +287,15 @@ const MARK: &str = "vacuum (analyze) sync.item";
 ///
 /// Of those as old as each other, the one whose own id it is: every query that
 /// starts while a run is open is as old as the run, and is over long before it.
+///
+/// **A writer in another database of the server is not listed.** It holds nothing
+/// back by itself. But a snapshot is as old as the oldest id running anywhere on the
+/// server, so a query here that is open when the vacuum begins carries that writer's
+/// id, and the vacuum spares what it may see. The pass then remembers the query, or
+/// nobody where it began just after this was asked, and the marks may wait for the
+/// next run's end. Waiting for the writer would be worse: mostly no query is open and
+/// the marks come beside it. [`FRUITLESS_AT_MOST`] bounds what it costs. The app's own
+/// server has no writer outside `knobas`, one that somebody else runs may.
 ///
 /// Nothing else holds one back on the app's own server. A prepared transaction
 /// has no backend to list, but `max_prepared_transactions` is 0 unless somebody
@@ -476,6 +494,9 @@ struct Inner {
     /// scheduler's tick asks for passes: whoever holds the marks back need not be a
     /// run, whose end asks.
     waiting: Mutex<Option<Waiting>>,
+    /// How many vacuums left marks missing since a run last asked for a pass
+    /// ([`FRUITLESS_AT_MOST`]).
+    fruitless: AtomicU32,
 }
 
 impl ExpiredRows {
@@ -508,6 +529,7 @@ impl ExpiredRows {
                 limit,
                 in_full: AtomicBool::new(false),
                 waiting: Mutex::new(None),
+                fruitless: AtomicU32::new(0),
             }),
             passes: Passes::new(),
         }
@@ -580,6 +602,7 @@ impl Inner {
             }
         };
         let (deleted, ended) = if in_full {
+            self.fruitless.store(0, Ordering::Relaxed);
             pass(&mut conn, &self.quit, BATCH, LEAST_PAUSE).await
         } else {
             (0, Ok(()))
@@ -612,7 +635,7 @@ impl Inner {
             && match self.vacuum_where_due(conn).await {
                 Ok(vacuumed) => vacuumed,
                 Err(error) => {
-                    tracing::warn!(%error, "vacuuming what the expired items left failed");
+                    tracing::warn!(%error, "looking whether the expired items want a vacuum failed");
                     false
                 }
             };
@@ -648,7 +671,7 @@ impl Inner {
 
     /// Vacuum what a search reads, once enough was deleted that it shows. Beside
     /// readers and writers alike: a vacuum locks out neither. Answers whether one
-    /// was due.
+    /// was due, which is this pass's vacuum even if it failed.
     ///
     /// What another open transaction may still see, it can't free, and a run is
     /// one across its network work. That stays counted, so the next pass
@@ -678,8 +701,13 @@ impl Inner {
         tokio::select! {
             biased;
             () = self.quit.cancelled() => return Ok(true),
-            vacuumed = sqlx::query(VACUUM).execute(&mut *conn) => vacuumed?,
-        };
+            vacuumed = sqlx::query(VACUUM).execute(&mut *conn) => {
+                if let Err(error) = vacuumed {
+                    tracing::warn!(%error, "vacuuming what the expired items left failed");
+                    return Ok(true);
+                }
+            }
+        }
         let left: i64 = sqlx::query_scalar(
             "select n_dead_tup from pg_stat_user_tables where relid = 'sync.item_search'::regclass",
         )
@@ -721,7 +749,8 @@ impl Inner {
     /// now, `None` where the marks are there or no later pass would bring them.
     ///
     /// So a run's stamps cost one vacuum, one for each transaction that held them
-    /// back, and one more.
+    /// back, and one more, and no more than [`FRUITLESS_AT_MOST`] that leave marks
+    /// missing.
     async fn mark(
         &self,
         conn: &mut PgConnection,
@@ -769,13 +798,24 @@ impl Inner {
             .bind(before)
             .fetch_optional(&mut *conn)
             .await?;
-        // Where marks are still missing after this pass's vacuum.
-        let next = match last {
-            Some(Waiting::OneMore) => None,
-            _ => Some(oldest.map_or(Waiting::OneMore, |by| Waiting::For { by, before })),
+        // Where marks are still missing after this pass's vacuum, which is then one
+        // more that left some.
+        let left_missing = || {
+            let fruitless = self.fruitless.fetch_add(1, Ordering::Relaxed) + 1;
+            if fruitless == FRUITLESS_AT_MOST {
+                tracing::info!(
+                    vacuums = fruitless,
+                    "the mirror's pages are still not marked all visible: left until the next sync ends"
+                );
+            }
+            match last {
+                Some(Waiting::OneMore) => None,
+                _ if fruitless >= FRUITLESS_AT_MOST => None,
+                _ => Some(oldest.map_or(Waiting::OneMore, |by| Waiting::For { by, before })),
+            }
         };
         if vacuumed {
-            return Ok(next);
+            return Ok(left_missing());
         }
         tokio::select! {
             biased;
@@ -784,12 +824,12 @@ impl Inner {
                 // It counts as the try it was, or the tick would repeat it for good.
                 if let Err(error) = vacuumed {
                     tracing::warn!(%error, "marking the mirror's pages all visible failed");
-                    return Ok(next);
+                    return Ok(left_missing());
                 }
             }
         };
         Ok(if self.marks_missing(conn).await? {
-            next
+            left_missing()
         } else {
             None
         })
