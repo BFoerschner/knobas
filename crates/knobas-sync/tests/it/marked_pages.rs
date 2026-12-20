@@ -1,0 +1,408 @@
+//! The pass behind a run marks `sync.item`'s pages all visible again (#3172).
+//!
+//! A run stamps every row it saw, and the stamp takes the mark off the row's
+//! page. Autovacuum gives it back only once a fifth of the table is dead, which
+//! a reader or the next run prevents by clearing dead rows away. Each test has a
+//! database of its own with autovacuum off on `sync.item`, and asks the catalog
+//! and the visibility map, never a clock.
+
+use std::sync::Arc;
+use std::time::Duration as Wait;
+
+use knobas_sync::analyze::Analyzer;
+use knobas_sync::expired_rows::{ExpiredRows, UNMARKED, Unmarked};
+use knobas_sync::run_log::SyncTrigger;
+use tokio_util::sync::CancellationToken;
+
+use super::expired_rows::{Conns, PATIENCE, a_pass_of, scheduler};
+use super::expiry::{Fixture, run};
+
+/// Small enough for the small tables here. The share is the app's.
+const FEW: Unmarked = Unmarked {
+    at_least: 10,
+    ..UNMARKED
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+struct Pages {
+    /// All of the file.
+    all: i64,
+    /// What the visibility map marks, which a scan asks.
+    marked: i64,
+    /// What the planner counts on.
+    known: i64,
+    /// Rows written since the last analyze: past a tenth, autovacuum owes one.
+    unanalyzed: i64,
+    vacuums: i64,
+}
+
+async fn pages(f: &Fixture) -> Pages {
+    execute(f, "create extension if not exists pg_visibility").await;
+    sqlx::query_as(
+        "select pg_relation_size(c.oid) / current_setting('block_size')::bigint as all,
+                m.all_visible as marked, c.relallvisible::bigint as known,
+                s.n_mod_since_analyze as unanalyzed,
+                s.vacuum_count as vacuums
+           from pg_class c
+           join pg_stat_user_tables s on s.relid = c.oid,
+                lateral pg_visibility_map_summary(c.oid::regclass) m
+          where c.oid = 'sync.item'::regclass",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap()
+}
+
+impl Pages {
+    /// Every page marked, the planner knows it, and no analyze is owed.
+    fn whole(self) -> bool {
+        self.marked == self.all && self.known == self.all && self.unanalyzed == 0
+    }
+}
+
+async fn execute(f: &Fixture, sql: &'static str) {
+    sqlx::query(sql)
+        .execute(&f.pool)
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {error}"));
+}
+
+/// `items` mirrored items, about two a page, every page marked.
+async fn filled(label: &str, items: i32) -> Fixture {
+    let f = Fixture::alone(label).await;
+    execute(&f, "alter table sync.item set (autovacuum_enabled = false)").await;
+    for sql in [
+        "insert into knobas.entity (id, kind) select 'm:' || g, 'run' from generate_series(1, $1) g",
+        "insert into sync.item (entity_id, source_id, kind, title, payload)
+         select 'm:' || g, 'm', 'run', 'm:' || g, jsonb_build_object('pad', repeat('x', 1500))
+           from generate_series(1, $1) g",
+    ] {
+        sqlx::query(sql).bind(items).execute(&f.pool).await.unwrap();
+    }
+    execute(&f, "vacuum (analyze, index_cleanup on) sync.item").await;
+    f
+}
+
+/// What a run does to the rows it saw unchanged, on the pages from the `from`th
+/// to the `to`th hundredth of the file.
+async fn stamped(f: &Fixture, from: i64, to: i64) {
+    sqlx::query(
+        "update sync.item set synced_at = clock_timestamp()
+          where (ctid::text::point)[0] * 100 >= $1 * $3
+            and (ctid::text::point)[0] * 100 < $2 * $3",
+    )
+    .bind(from)
+    .bind(to)
+    .bind(all(f).await)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+}
+
+async fn all(f: &Fixture) -> i64 {
+    sqlx::query_scalar(
+        "select pg_relation_size('sync.item') / current_setting('block_size')::bigint",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap()
+}
+
+fn passes(f: &Fixture, due: Unmarked, quit: CancellationToken) -> ExpiredRows {
+    let connections: Arc<dyn knobas_sync::scheduler::RunConnections> =
+        Arc::new(Conns(f.connector.clone()));
+    ExpiredRows::past(
+        Arc::clone(&connections),
+        Analyzer::new(connections),
+        quit,
+        due,
+    )
+}
+
+async fn a_pass(rows: &ExpiredRows) {
+    rows.request();
+    tokio::time::timeout(PATIENCE, rows.idle())
+        .await
+        .expect("a pass ends");
+}
+
+/// **Small runs add up**, though each of them alone is under the limit and
+/// neither leaves enough dead for autovacuum. Only `sync.item` is vacuumed.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_small_runs_unmarked_adds_up_to_a_vacuum() {
+    let f = filled("marks-add-up", 400).await;
+    let copies = async || -> i64 {
+        sqlx::query_scalar(
+            "select vacuum_count from pg_stat_user_tables where relid = 'sync.item_search'::regclass",
+        )
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+    };
+    let before = copies().await;
+    let rows = passes(
+        &f,
+        Unmarked {
+            at_least: all(&f).await / 5,
+            ..UNMARKED
+        },
+        CancellationToken::new(),
+    );
+    stamped(&f, 0, 15).await;
+    a_pass(&rows).await;
+    let one = pages(&f).await;
+    assert!(
+        one.vacuums == 1 && one.marked < one.all,
+        "one run's fifteen hundredths are under the limit: {one:?}"
+    );
+    stamped(&f, 15, 30).await;
+    a_pass(&rows).await;
+    let both = pages(&f).await;
+    assert!(both.whole() && both.vacuums == 2, "{both:?}");
+    assert_eq!(copies().await, before, "the stamp leaves the copies alone");
+}
+
+/// **Reading the table doesn't hide it.** A reader clears the dead rows away, and
+/// the count autovacuum goes by with them, and marks nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_reader_cleared_is_marked_all_the_same() {
+    let f = filled("marks-read", 400).await;
+    stamped(&f, 0, 100).await;
+    let mut reader = f.connector.connect().await.unwrap();
+    for sql in [
+        "set enable_indexscan = off",
+        "set enable_indexonlyscan = off",
+        "set enable_bitmapscan = off",
+        "select sum(length(title)) from sync.item",
+        "select pg_stat_force_next_flush()",
+    ] {
+        sqlx::query(sql).execute(&mut reader).await.unwrap();
+    }
+    sqlx::Connection::close(reader).await.unwrap();
+    let dead: i64 = sqlx::query_scalar(
+        "select n_dead_tup from pg_stat_user_tables where relid = 'sync.item'::regclass",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(dead < 80, "the read cleared them: {dead}");
+    assert_eq!(pages(&f).await.marked, 0);
+
+    a_pass(&passes(&f, FEW, CancellationToken::new())).await;
+    let after = pages(&f).await;
+    assert!(after.whole(), "{after:?}");
+}
+
+/// **A quit between a run and its pass loses nothing**: the next start's pass
+/// reads what is unmarked off the table, and knobas counts nothing itself. The
+/// pass creates the extension it asks with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_start_marks_what_the_last_one_left() {
+    let f = filled("marks-start", 400).await;
+    let last = passes(&f, FEW, CancellationToken::new());
+    a_pass(&last).await;
+    drop(last);
+    stamped(&f, 0, 100).await;
+    // As a start does before its first pass (`knobas_search::warm`).
+    execute(&f, "analyze sync.item").await;
+    a_pass(&passes(&f, FEW, CancellationToken::new())).await;
+    let after = pages(&f).await;
+    assert!(after.whole(), "{after:?}");
+}
+
+/// **The planner's count is put right too**, where it is far from the marks: a
+/// vacuum that was cut left it as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_count_the_planner_has_wrong_is_put_right() {
+    let f = filled("marks-known", 400).await;
+    execute(
+        &f,
+        "update pg_class set relallvisible = 0 where oid = 'sync.item'::regclass",
+    )
+    .await;
+    let cut = pages(&f).await;
+    assert!(cut.marked == cut.all && cut.known == 0, "{cut:?}");
+    a_pass(&passes(&f, FEW, CancellationToken::new())).await;
+    let after = pages(&f).await;
+    assert!(after.whole(), "{after:?}");
+}
+
+/// **A share of the file, and a small one**: in a file two thirds empty a run
+/// that stamps every item unmarks a third of the pages.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_shrank_is_marked_again_too() {
+    let f = filled("marks-shrank", 600).await;
+    sqlx::query("delete from sync.item where (ctid::text::point)[0] * 3 < $1 * 2")
+        .bind(all(&f).await)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    execute(&f, "vacuum (analyze, index_cleanup on) sync.item").await;
+    let shrunk = pages(&f).await;
+    assert!(shrunk.whole(), "{shrunk:?}");
+    stamped(&f, 0, 100).await;
+    let after_run = pages(&f).await;
+    assert!(
+        after_run.marked * 2 > after_run.all && after_run.marked < after_run.all,
+        "only the pages with items lost their mark: {after_run:?}"
+    );
+    a_pass(&passes(&f, FEW, CancellationToken::new())).await;
+    let after = pages(&f).await;
+    assert!(after.whole(), "{after:?}");
+}
+
+/// **Nothing is vacuumed where too little is unmarked**: on a table all marked,
+/// and after a run that stamped fewer pages than the limit, or a smaller share of
+/// the file. Nor after the quit.
+#[tokio::test(flavor = "multi_thread")]
+async fn too_little_and_a_quit_vacuum_nothing() {
+    let f = filled("marks-idle", 400).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    a_pass(&rows).await;
+    stamped(&f, 0, 3).await;
+    a_pass(&rows).await;
+    let share = Unmarked {
+        at_least: 1,
+        share: 0.05,
+    };
+    a_pass(&passes(&f, share, CancellationToken::new())).await;
+    let little = pages(&f).await;
+    assert!(
+        little.marked < little.all && little.vacuums == 1,
+        "{little:?}"
+    );
+
+    stamped(&f, 0, 100).await;
+    let quit = CancellationToken::new();
+    quit.cancel();
+    a_pass(&passes(&f, FEW, quit)).await;
+    assert_eq!(pages(&f).await.vacuums, 1, "the quit came first");
+}
+
+/// **Beside an open transaction it vacuums once.** A vacuum marks no page whose
+/// rows that one may still see in their old version, and a run is one across its
+/// network work. Once it is over, the next pass marks them.
+#[tokio::test(flavor = "multi_thread")]
+async fn beside_an_open_run_it_vacuums_once_and_marks_after_it() {
+    let f = filled("marks-beside", 400).await;
+    let mut other = f.pool.begin().await.unwrap();
+    sqlx::query("select pg_current_xact_id()")
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    stamped(&f, 0, 100).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    for pass in 1..=3 {
+        a_pass(&rows).await;
+        let beside = pages(&f).await;
+        assert_eq!(
+            (beside.marked, beside.known, beside.vacuums),
+            (0, 0, 2),
+            "pass {pass}"
+        );
+    }
+    other.commit().await.unwrap();
+    a_pass(&rows).await;
+    let after = pages(&f).await;
+    assert!(after.whole() && after.vacuums == 3, "{after:?}");
+}
+
+/// **Not a second time behind the deletes' own vacuum** (`VACUUM`), which is of
+/// `sync.item` as well. Here that one could mark nothing, beside an open run.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_does_not_vacuum_again_behind_the_deletes_own() {
+    let f = filled("marks-deleted", 1_500).await;
+    execute(
+        &f,
+        "update knobas.entity set deleted_at = now(), expired = true
+          where id in (select 'm:' || g from generate_series(1, 1100) g)",
+    )
+    .await;
+    let mut other = f.pool.begin().await.unwrap();
+    sqlx::query("select pg_current_xact_id()")
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    stamped(&f, 0, 100).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    a_pass(&rows).await;
+    let beside = pages(&f).await;
+    assert_eq!((beside.marked, beside.vacuums), (0, 2), "{beside:?}");
+    other.commit().await.unwrap();
+    a_pass(&rows).await;
+    let after = pages(&f).await;
+    assert!(after.marked == after.all && after.vacuums == 3, "{after:?}");
+}
+
+/// **No run waits for it.** Somebody holds the table's vacuum off. The run ends
+/// all the same: the next press gets a run of its own, which a press during the
+/// first one's ending waits for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_is_over_before_its_pages_are_marked() {
+    // Past the app's own limit, which the scheduler's passes have.
+    let f = filled("marks-behind", 2_600).await;
+    sqlx::query("update knobas.source_config set auth_kind = 'none' where id = $1")
+        .bind(&f.source.id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    stamped(&f, 0, 100).await;
+    let unmarked = pages(&f).await;
+    assert!(
+        unmarked.all - unmarked.marked >= 1_000,
+        "the fixture moved: {unmarked:?}"
+    );
+    f.hands(vec![run("on", "running", None)]);
+    let mut holder = f.pool.begin().await.unwrap();
+    sqlx::query("lock table sync.item in share update exclusive mode")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let scheduler = scheduler(&f, Wait::from_secs(3_600)).await;
+    let press = async || {
+        tokio::time::timeout(
+            PATIENCE,
+            scheduler.trigger(&f.source.id, SyncTrigger::Manual, None),
+        )
+        .await
+        .expect("a press waits for no vacuum")
+        .unwrap()
+    };
+    let answers = async |id: i64, sql: &'static str| {
+        tokio::time::timeout(PATIENCE, async {
+            while !sqlx::query_scalar::<_, bool>(sql)
+                .bind(id)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap()
+            {
+                tokio::time::sleep(Wait::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never: {sql}"));
+    };
+    const ENDED: &str =
+        "select exists(select from knobas.sync_run where id = $1 and outcome = 'ok')";
+    let first = press().await;
+    answers(first, ENDED).await;
+    answers(
+        first,
+        "select $1 > 0 and exists(select from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'
+            and query like 'vacuum%')",
+    )
+    .await;
+    let second = press().await;
+    assert_ne!(first, second);
+    answers(second, ENDED).await;
+    assert_eq!(scheduler.expired_rows().passes(), 0, "the pass still waits");
+    assert_eq!(pages(&f).await.vacuums, 1);
+
+    holder.rollback().await.unwrap();
+    a_pass_of(&scheduler).await;
+    let after = pages(&f).await;
+    assert!(after.whole(), "{after:?}");
+    scheduler.shutdown().await;
+}

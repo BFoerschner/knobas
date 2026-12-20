@@ -29,12 +29,21 @@
 //!
 //! An item its source hands again after its rows went is written as any new
 //! item is.
+//!
+//! **The same pass marks `sync.item`'s pages all visible again** (#3172). A run
+//! stamps every row it saw, and that takes the mark off the row's page. Without
+//! marks no index answers alone, and a browse reads the table whole. Autovacuum
+//! comes by the count of dead rows, and a reader who meets such a page clears
+//! them away and marks nothing, as does the next run: after a few searches
+//! nothing is due, and the marks stay gone. So the pass asks the visibility map
+//! itself ([`UNMARKED`]) and vacuums where too much of it is missing.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use sqlx::{Connection as _, PgConnection};
 use tokio_util::sync::CancellationToken;
 
@@ -211,6 +220,58 @@ const VACUUM_SHARE: f64 = 0.02;
 const VACUUM: &str = "vacuum (analyze) sync.item_search, sync.item_initial, sync.item,
   sync.item_field, knobas.entity";
 
+/// How much of `sync.item` may stand unmarked before a pass vacuums it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Unmarked {
+    /// So many pages,
+    pub at_least: i64,
+    /// and so large a share of the file, whose pages the vacuum reads.
+    pub share: f64,
+}
+
+/// The app's own limit: 1,000 pages and a fiftieth of the file.
+pub const UNMARKED: Unmarked = Unmarked {
+    at_least: 1_000,
+    share: 0.02,
+};
+
+/// Whether `$1` pages and a share of `$2` of `sync.item` have no mark in its
+/// visibility map, which is what a scan asks, or are missing from the count the
+/// planner prices by (`relallvisible`, as of the last vacuum or analyze).
+///
+/// Every run's stamps add up here, with nothing to count and nothing for a quit
+/// to lose. The share is of the file and not of the items: empty pages keep their
+/// mark, so in a file that shrank a run that stamps every item unmarks few.
+const MARKS_MISSING: &str = "select off >= $1 and off >= $2 * pages
+  from (select greatest(f.pages - m.all_visible, abs(c.relallvisible - m.all_visible)) as off,
+               f.pages
+          from pg_class c,
+               lateral (select pg_relation_size(c.oid)
+                                 / current_setting('block_size')::bigint as pages) f,
+               lateral pg_visibility_map_summary(c.oid::regclass) m
+         where c.oid = 'sync.item'::regclass) t";
+
+/// What marks them. `sync.item` alone: a stamp touches no other table a search
+/// matches in. With an analyze, which autovacuum owes after a stamp anyway, so
+/// the launcher's kept plans are made anew once and not twice.
+const MARK: &str = "vacuum (analyze) sync.item";
+
+/// The oldest open transaction of somebody else's that a vacuum has to spare old
+/// versions of rows for.
+const OLDEST_OPEN: &str = "select a.pid, a.xact_start from pg_stat_activity a
+  where a.datname = current_database() and a.pid <> pg_backend_pid()
+    and a.backend_type = 'client backend' and a.xact_start is not null
+    and (a.backend_xid is not null or a.backend_xmin is not null)
+  order by a.xact_start
+  limit 1";
+
+/// Whether the transaction [`OLDEST_OPEN`] answered is still open.
+const STILL_OPEN: &str = "select exists(select from pg_stat_activity a
+  where a.pid = $1 and a.xact_start = $2)";
+
+/// A transaction by its backend and when it began.
+type Open = (i32, DateTime<Utc>);
+
 /// What one batch did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Batch {
@@ -357,6 +418,12 @@ struct Inner {
     /// counts from none: what a quit forgets is left to autovacuum, or to the
     /// next items that expire.
     unvacuumed: AtomicU64,
+    /// How much of `sync.item` may stand unmarked.
+    due: Unmarked,
+    /// The transaction the last vacuum for marks could mark nothing beside.
+    /// Until it is over another would do no better, and the end of a run asks
+    /// for a pass.
+    beside: Mutex<Option<Open>>,
 }
 
 impl ExpiredRows {
@@ -368,12 +435,26 @@ impl ExpiredRows {
         analyzer: Analyzer,
         quit: CancellationToken,
     ) -> Self {
+        Self::past(connections, analyzer, quit, UNMARKED)
+    }
+
+    /// [`new`](Self::new), vacuuming `sync.item` past `due` rather than past the
+    /// app's own limit.
+    #[must_use]
+    pub fn past(
+        connections: Arc<dyn RunConnections>,
+        analyzer: Analyzer,
+        quit: CancellationToken,
+        due: Unmarked,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 connections,
                 analyzer,
                 quit,
                 unvacuumed: AtomicU64::new(0),
+                due,
+                beside: Mutex::new(None),
             }),
             passes: Passes::new(),
         }
@@ -417,8 +498,15 @@ impl Inner {
             tracing::warn!(deleted, %error, "deleting expired items stopped early");
         }
         self.unvacuumed.fetch_add(deleted, Ordering::Relaxed);
-        if let Err(error) = self.vacuum_where_due(&mut conn).await {
-            tracing::warn!(%error, "vacuuming what the expired items left failed");
+        let vacuumed = match self.vacuum_where_due(&mut conn).await {
+            Ok(vacuumed) => vacuumed,
+            Err(error) => {
+                tracing::warn!(%error, "vacuuming what the expired items left failed");
+                false
+            }
+        };
+        if !vacuumed && let Err(error) = self.mark_where_due(&mut conn).await {
+            tracing::warn!(%error, "marking the mirror's pages all visible failed");
         }
         if deleted > 0 {
             tracing::info!(deleted, "deleted expired items");
@@ -431,15 +519,16 @@ impl Inner {
     }
 
     /// Vacuum what a search reads, once enough was deleted that it shows. Beside
-    /// readers and writers alike: a vacuum locks out neither.
+    /// readers and writers alike: a vacuum locks out neither. Answers whether it
+    /// did.
     ///
     /// What another open transaction may still see, it can't free, and a run is
     /// one across its network work. That stays counted, so the next pass
     /// vacuums again, whether or not it deletes anything.
-    async fn vacuum_where_due(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    async fn vacuum_where_due(&self, conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
         let dead = self.unvacuumed.load(Ordering::Relaxed);
         if dead < VACUUM_AT_LEAST {
-            return Ok(());
+            return Ok(false);
         }
         let due: bool = sqlx::query_scalar(
             "select $1 >= $2 * greatest(c.reltuples, 0)
@@ -450,7 +539,7 @@ impl Inner {
         .fetch_one(&mut *conn)
         .await?;
         if !due {
-            return Ok(());
+            return Ok(false);
         }
         // This connection's own deletes are reported first. An analyze takes
         // those that aren't off the dead rows it counts, so what is read below
@@ -460,7 +549,7 @@ impl Inner {
             .await?;
         tokio::select! {
             biased;
-            () = self.quit.cancelled() => return Ok(()),
+            () = self.quit.cancelled() => return Ok(true),
             vacuumed = sqlx::query(VACUUM).execute(&mut *conn) => vacuumed?,
         };
         let left: i64 = sqlx::query_scalar(
@@ -470,6 +559,61 @@ impl Inner {
         .await?;
         let left = u64::try_from(left).unwrap_or(0).min(dead);
         self.unvacuumed.store(left, Ordering::Relaxed);
+        Ok(true)
+    }
+
+    /// Vacuum `sync.item` where too few of its pages are marked all visible
+    /// ([`MARKS_MISSING`]).
+    ///
+    /// Beside a transaction older than the stamps a vacuum marks nothing, and a
+    /// run is one across its network work. It is still made once, for its analyze:
+    /// the planner then stops counting on marks that are gone. After that the
+    /// transaction is remembered and waited out.
+    async fn mark_where_due(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        if let Err(error) = sqlx::query("create extension if not exists pg_visibility")
+            .execute(&mut *conn)
+            .await
+        {
+            tracing::debug!(%error, "no pg_visibility: the mirror's marks are left to autovacuum");
+            return Ok(());
+        }
+        if !self.marks_missing(conn).await? {
+            return Ok(());
+        }
+        let last = *self.beside.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((pid, since)) = last
+            && sqlx::query_scalar(STILL_OPEN)
+                .bind(pid)
+                .bind(since)
+                .fetch_one(&mut *conn)
+                .await?
+        {
+            return Ok(());
+        }
+        // Before the vacuum: one that ends during it has held it back as well.
+        let oldest: Option<Open> = sqlx::query_as(OLDEST_OPEN)
+            .fetch_optional(&mut *conn)
+            .await?;
+        tokio::select! {
+            biased;
+            () = self.quit.cancelled() => return Ok(()),
+            vacuumed = sqlx::query(MARK).execute(&mut *conn) => vacuumed?,
+        };
+        let beside = if self.marks_missing(conn).await? {
+            oldest
+        } else {
+            None
+        };
+        *self.beside.lock().unwrap_or_else(PoisonError::into_inner) = beside;
         Ok(())
+    }
+
+    /// [`MARKS_MISSING`], past this pass's limit.
+    async fn marks_missing(&self, conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(MARKS_MISSING)
+            .bind(self.due.at_least)
+            .bind(self.due.share)
+            .fetch_one(conn)
+            .await
     }
 }
