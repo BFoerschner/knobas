@@ -2,25 +2,24 @@
 //!
 //! A run stamps every row it saw, and the stamp takes the mark off the row's
 //! page. Autovacuum gives it back only once a fifth of the table is dead, which
-//! a reader or the next run prevents by clearing dead rows away. Each test has a
-//! database of its own with autovacuum off on `sync.item`, and asks the catalog
-//! and the visibility map, never a clock.
+//! a reader or the next run prevents by clearing dead rows away. Each test asks the
+//! catalog and the visibility map, never a clock.
 //!
-//! **Not independent of each other by that alone.** The databases are on one
-//! server, and a snapshot is as old as the oldest transaction id running anywhere on
-//! it. So another test's open writer and a query of this test that is open when the
-//! vacuum begins keep every page unmarked together, though neither does alone. Before
-//! a test lets a vacuum begin whose marks it asserts, it therefore waits until no
-//! other database has a transaction older than what it wrote itself
-//! ([`undisturbed`]). New ones may begin then: they are newer than its rows and hold
-//! none of them back. That hides nothing of the pass: what it does beside such a
-//! writer has tests of its own, which open one ([`marks_beside_a_writer_elsewhere`],
+//! **Each has a server of its own** ([`OwnServer`]), with autovacuum off: its worker
+//! would be one more holder, or bring the marks itself. What a vacuum may mark depends
+//! on the transactions of the whole server: a snapshot is as old as
+//! the oldest id running in any of its databases. On a server that other tests write on,
+//! a query here that is open when the vacuum begins would keep the marks away with them.
+//! What the pass does beside such a writer has tests of its own, which open one in a
+//! second database ([`marks_beside_a_writer_elsewhere`],
 //! [`the_vacuums_end_beside_a_writer_the_pass_cannot_see`]).
 //!
-//! **No test waits while it keeps a writer open itself.** Two of them would wait for
-//! each other, and it would be somebody older for the tests of every other file, for as
-//! long as it waits. It opens its writer and writes its rows at a moment when nobody
-//! older is there ([`beside`]).
+//! **Every page is asked for only where no row was stamped twice between two vacuums.**
+//! A second stamp needs the room of the old versions, and an update clears a page only
+//! if it gets that page for itself at once. Where somebody holds it just then, its rows
+//! go to a new page, and the next vacuum leaves the old one unmarked, for one page is
+//! under its limit and the pass's. Rare, and not only beside other tests. A vacuum
+//! passes over a page that somebody holds as well, but here nobody does.
 //!
 //! A test that fails prints who was open on the server meanwhile, and whose
 //! transactions wrote the rows ([`Filled`]).
@@ -29,6 +28,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration as Wait;
 
+use knobas_db::test_util::OwnServer;
 use knobas_sync::analyze::Analyzer;
 use knobas_sync::expired_rows::{ExpiredRows, MARK_LIMIT, MarkLimit};
 use knobas_sync::run_log::SyncTrigger;
@@ -99,141 +99,6 @@ async fn written(
         .unwrap();
 }
 
-/// How long a test waits for other databases' writers before it fails and names them.
-/// Only a wait that never ends is to fail: the fill of another file's test took over a
-/// minute on a slow machine.
-const OTHERS_AT_MOST: Wait = Wait::from_secs(600);
-
-/// From how long on a wait is said in the output, so that it shows how near to
-/// [`OTHERS_AT_MOST`] a gate came.
-const SAID_FROM: Wait = Wait::from_secs(10);
-
-/// A line in the test binary's output though the test is green: `println!` would be
-/// kept back.
-fn says(what: &str) {
-    use std::io::Write as _;
-    let test = std::thread::current().name().unwrap_or("-").to_owned();
-    let _ = std::io::stderr().write_all(format!("SAID {test}: {what}\n").as_bytes());
-}
-
-/// Who in another database has an id older than `$1`, but for the session `$2`.
-const OLDER_ELSEWHERE: &str =
-    "select format('%s, pid %s, %s, id %s: %s', a.datname, a.pid, a.state, a.backend_xid,
-                left(regexp_replace(a.query, '[[:space:]]+', ' ', 'g'), 200))
-  from pg_stat_activity a
-  where a.datname <> current_database() and a.pid <> $2
-    and age(a.backend_xid) > age($1::bigint::text::xid8::xid)";
-
-/// Until no other database has a transaction that is older than what this test has
-/// written so far. From then on none can be: an id that is given later is newer.
-async fn undisturbed(f: &Fixture) {
-    undisturbed_since(f, std::time::Instant::now()).await;
-}
-
-async fn undisturbed_since(f: &Fixture, begun: std::time::Instant) {
-    let next = next_id(f).await;
-    let waits = std::time::Instant::now();
-    let mut last = Vec::new();
-    loop {
-        let open = older_elsewhere(f, next, 0).await;
-        if open.is_empty() {
-            let waited = waits.elapsed();
-            if waited >= SAID_FROM {
-                says(&format!(
-                    "waited {} ms, at last for {last:?}",
-                    waited.as_millis()
-                ));
-            }
-            return;
-        }
-        assert!(
-            begun.elapsed() < OTHERS_AT_MOST,
-            "another database's transaction stays open, and this test's marks would depend on it: {open:#?}"
-        );
-        last = open;
-        tokio::time::sleep(Wait::from_millis(10)).await;
-    }
-}
-
-/// The next transaction id of the server.
-async fn next_id(f: &Fixture) -> i64 {
-    sqlx::query_scalar(
-        "select x.seen::text::bigint + age(x.seen::xid)
-           from (select pg_snapshot_xmax(pg_current_snapshot()) as seen) x",
-    )
-    .fetch_one(&f.pool)
-    .await
-    .unwrap()
-}
-
-/// The id of the transaction that wrote to `sync.item` last, by the rows that are there.
-async fn newest_row(f: &Fixture) -> i64 {
-    sqlx::query_scalar("select xmin::text::bigint from sync.item order by age(xmin) limit 1")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap()
-}
-
-async fn older_elsewhere(f: &Fixture, than: i64, but_for: i32) -> Vec<String> {
-    sqlx::query_scalar(OLDER_ELSEWHERE)
-        .bind(than)
-        .bind(but_for)
-        .fetch_all(&f.pool)
-        .await
-        .unwrap()
-}
-
-/// What a test keeps open beside a vacuum.
-trait Writer {
-    /// Its backend, where that is in another database and would be waited for.
-    fn elsewhere(&self) -> i32 {
-        0
-    }
-    async fn ends(self);
-}
-
-impl Writer for sqlx::Transaction<'static, sqlx::Postgres> {
-    async fn ends(self) {
-        self.rollback().await.unwrap();
-    }
-}
-
-impl<A: Writer, B: Writer> Writer for (A, B) {
-    async fn ends(self) {
-        self.0.ends().await;
-        self.1.ends().await;
-    }
-}
-
-/// `opens` a writer and then `writes` the test's rows, so that this writer is older than
-/// them and nobody in another database is. Where somebody came in between, it ends its
-/// own, waits with nothing open and does both over.
-///
-/// That alone decides it, and no pass may run meanwhile: it is for the time before a
-/// test asks for one or starts a scheduler, or between two passes it has waited for.
-async fn beside<W: Writer>(f: &Fixture, opens: impl AsyncFn() -> W, writes: impl AsyncFn()) -> W {
-    let begun = std::time::Instant::now();
-    let mut round = 0;
-    loop {
-        round += 1;
-        undisturbed_since(f, begun).await;
-        let writer = opens().await;
-        writes().await;
-        // Who is newer than these rows may be open, and in a whole gate somebody is.
-        let rows = newest_row(f).await;
-        if older_elsewhere(f, rows, writer.elsewhere())
-            .await
-            .is_empty()
-        {
-            if round > 1 {
-                says(&format!("set up in {round} rounds"));
-            }
-            return writer;
-        }
-        writer.ends().await;
-    }
-}
-
 /// Everybody with an id anywhere on the server, or a snapshot in the database `$1`.
 const OPEN: &str =
     "select format('%s | pid %s | %s | id %s | snapshot %s | %s', a.datname, a.pid, a.backend_type,
@@ -260,6 +125,8 @@ struct Filled {
     f: Fixture,
     seen: Seen,
     watch: tokio::task::JoinHandle<()>,
+    /// Last, so that it goes after everything that is connected to it.
+    _server: OwnServer,
 }
 
 impl std::ops::Deref for Filled {
@@ -270,7 +137,7 @@ impl std::ops::Deref for Filled {
 }
 
 impl Filled {
-    async fn watching(f: Fixture) -> Self {
+    async fn watching(f: Fixture, server: OwnServer) -> Self {
         let seen = Seen::default();
         // From the maintenance database, where its snapshots hold nothing back here.
         let mut asks = f
@@ -300,7 +167,12 @@ impl Filled {
                 }
             }
         });
-        Self { f, seen, watch }
+        Self {
+            f,
+            seen,
+            watch,
+            _server: server,
+        }
     }
 }
 
@@ -347,20 +219,12 @@ impl Drop for Filled {
     }
 }
 
-/// `items` mirrored items, about two a page, every page marked.
-async fn filled(label: &str, items: i32) -> Filled {
-    let f = Filled::watching(Fixture::alone(label).await).await;
-    // On every table: an analyze of autovacuum's of any of them is a transaction
-    // in this database too, and may hold a vacuum back.
-    execute(
-        &f,
-        "do $$ declare t text; begin
-           for t in select format('%I.%I', schemaname, tablename) from pg_tables
-                     where schemaname in ('knobas', 'sync')
-           loop execute 'alter table ' || t || ' set (autovacuum_enabled = false)'; end loop;
-         end $$",
-    )
-    .await;
+/// `items` mirrored items, about two a page, every page marked, on a server of their own.
+async fn filled(items: i32) -> Filled {
+    let server = OwnServer::start().await;
+    let connector = server.connector();
+    let f = Fixture::on(connector.pool(5).await.unwrap(), connector).await;
+    let f = Filled::watching(f, server).await;
     for sql in [
         "insert into knobas.entity (id, kind) select 'm:' || g, 'run' from generate_series(1, $1) g",
         "insert into sync.item (entity_id, source_id, kind, title, payload)
@@ -369,7 +233,6 @@ async fn filled(label: &str, items: i32) -> Filled {
     ] {
         written(&f, sqlx::query(sql).bind(items)).await;
     }
-    undisturbed(&f).await;
     execute(&f, "vacuum (analyze, index_cleanup on) sync.item").await;
     f
 }
@@ -489,6 +352,25 @@ async fn copies(f: &Fixture) -> (i64, i64) {
     .unwrap()
 }
 
+/// Until `rows` deleted search copies are counted: a backend may keep that back until
+/// it ends.
+async fn deletes_counted(f: &Fixture, rows: i64) {
+    tokio::time::timeout(PATIENCE, async {
+        while sqlx::query_scalar::<_, i64>(
+            "select n_tup_del from pg_stat_user_tables where relid = 'sync.item_search'::regclass",
+        )
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+            < rows
+        {
+            tokio::time::sleep(Wait::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the deletes are counted");
+}
+
 /// What the scheduler's tick asks for, over and done.
 async fn a_tick(rows: &ExpiredRows) {
     rows.request_held_back();
@@ -513,7 +395,7 @@ async fn no_longer_held_back(rows: &ExpiredRows) {
 /// neither leaves enough dead for autovacuum. Only `sync.item` is vacuumed.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_small_runs_unmarked_adds_up_to_a_vacuum() {
-    let f = filled("marks-add-up", 400).await;
+    let f = filled(400).await;
     let before = copies(&f).await.0;
     let rows = passes(
         &f,
@@ -531,7 +413,6 @@ async fn what_small_runs_unmarked_adds_up_to_a_vacuum() {
         "one run's fifteen hundredths are under the limit: {one:?}"
     );
     stamped(&f, 15, 30).await;
-    undisturbed(&f).await;
     a_pass(&rows).await;
     no_longer_held_back(&rows).await;
     let both = pages(&f).await;
@@ -547,11 +428,9 @@ async fn what_small_runs_unmarked_adds_up_to_a_vacuum() {
 /// the count autovacuum goes by with them, and marks nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_reader_cleared_is_marked_all_the_same() {
-    let f = filled("marks-read", 400).await;
+    let f = filled(400).await;
     stamped(&f, 0, 100).await;
-    // Unlike a vacuum, a read clears nothing that is newer than the oldest transaction
-    // of any database of the server, and other tests have theirs open on this one.
-    undisturbed(&f).await;
+    // Until the count has it: a backend reports what it cleared when it gets to it.
     let mut reader = f.connector.connect().await.unwrap();
     for sql in [
         "set enable_indexscan = off",
@@ -586,7 +465,6 @@ async fn what_a_reader_cleared_is_marked_all_the_same() {
     assert_eq!(pages(&f).await.marked, 0);
 
     let rows = passes(&f, FEW, CancellationToken::new());
-    undisturbed(&f).await;
     a_pass(&rows).await;
     no_longer_held_back(&rows).await;
     let after = pages(&f).await;
@@ -598,7 +476,7 @@ async fn what_a_reader_cleared_is_marked_all_the_same() {
 /// pass creates the extension it asks with.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_start_marks_what_the_last_one_left() {
-    let f = filled("marks-start", 400).await;
+    let f = filled(400).await;
     let last = passes(&f, FEW, CancellationToken::new());
     a_pass(&last).await;
     drop(last);
@@ -606,7 +484,6 @@ async fn a_new_start_marks_what_the_last_one_left() {
     // As a start does before its first pass (`knobas_search::warm`).
     execute(&f, "analyze sync.item").await;
     let rows = passes(&f, FEW, CancellationToken::new());
-    undisturbed(&f).await;
     a_pass(&rows).await;
     no_longer_held_back(&rows).await;
     let after = pages(&f).await;
@@ -617,7 +494,7 @@ async fn a_new_start_marks_what_the_last_one_left() {
 /// vacuum that was cut left it as it was.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_count_the_planner_has_wrong_is_put_right() {
-    let f = filled("marks-known", 400).await;
+    let f = filled(400).await;
     execute(
         &f,
         "update pg_class set relallvisible = 0 where oid = 'sync.item'::regclass",
@@ -626,7 +503,6 @@ async fn a_count_the_planner_has_wrong_is_put_right() {
     let cut = pages(&f).await;
     assert!(cut.marked == cut.all && cut.known == 0, "{cut:?}");
     let rows = passes(&f, FEW, CancellationToken::new());
-    undisturbed(&f).await;
     a_pass(&rows).await;
     no_longer_held_back(&rows).await;
     let after = pages(&f).await;
@@ -637,14 +513,13 @@ async fn a_count_the_planner_has_wrong_is_put_right() {
 /// that stamps every item unmarks a third of the pages.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_shrank_is_marked_again_too() {
-    let f = filled("marks-shrank", 600).await;
+    let f = filled(600).await;
     let file = all(&f).await;
     written(
         &f,
         sqlx::query("delete from sync.item where (ctid::text::point)[0] * 3 < $1 * 2").bind(file),
     )
     .await;
-    undisturbed(&f).await;
     execute(&f, "vacuum (analyze, index_cleanup on) sync.item").await;
     let shrunk = pages(&f).await;
     assert!(shrunk.whole(), "{shrunk:?}");
@@ -655,7 +530,6 @@ async fn a_file_that_shrank_is_marked_again_too() {
         "only the pages with items lost their mark: {after_run:?}"
     );
     let rows = passes(&f, FEW, CancellationToken::new());
-    undisturbed(&f).await;
     a_pass(&rows).await;
     no_longer_held_back(&rows).await;
     let after = pages(&f).await;
@@ -667,7 +541,7 @@ async fn a_file_that_shrank_is_marked_again_too() {
 /// the file. Nor after the quit.
 #[tokio::test(flavor = "multi_thread")]
 async fn too_little_and_a_quit_vacuum_nothing() {
-    let f = filled("marks-idle", 400).await;
+    let f = filled(400).await;
     let rows = passes(&f, FEW, CancellationToken::new());
     a_pass(&rows).await;
     stamped(&f, 0, 3).await;
@@ -695,7 +569,7 @@ async fn too_little_and_a_quit_vacuum_nothing() {
 /// network work. Once it is over, the next pass marks them.
 #[tokio::test(flavor = "multi_thread")]
 async fn beside_an_open_run_it_vacuums_once_and_marks_after_it() {
-    let f = filled("marks-beside", 400).await;
+    let f = filled(400).await;
     let other = open_run(&f).await;
     stamped(&f, 0, 100).await;
     let rows = passes(&f, FEW, CancellationToken::new());
@@ -709,7 +583,6 @@ async fn beside_an_open_run_it_vacuums_once_and_marks_after_it() {
         );
     }
     other.commit().await.unwrap();
-    undisturbed(&f).await;
     a_pass(&rows).await;
     no_longer_held_back(&rows).await;
     let after = pages(&f).await;
@@ -720,18 +593,14 @@ async fn beside_an_open_run_it_vacuums_once_and_marks_after_it() {
 /// oldest id and not the one that began first: a run fetches before it writes.
 #[tokio::test(flavor = "multi_thread")]
 async fn it_waits_for_the_oldest_id_and_not_the_first_to_begin() {
-    let f = filled("marks-oldest", 400).await;
+    let f = filled(400).await;
     let mut fetching = f.pool.begin().await.unwrap();
     sqlx::query("select 1")
         .execute(&mut *fetching)
         .await
         .unwrap();
-    let writing = beside(
-        &f,
-        async || open_run(&f).await,
-        async || stamped(&f, 0, 100).await,
-    )
-    .await;
+    let writing = open_run(&f).await;
+    stamped(&f, 0, 100).await;
     sqlx::query("select pg_current_xact_id()")
         .execute(&mut *fetching)
         .await
@@ -751,13 +620,10 @@ async fn it_waits_for_the_oldest_id_and_not_the_first_to_begin() {
 /// One that began after the first vacuum can't have, and none is made for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_holder_costs_one_vacuum_and_a_later_one_none() {
-    let f = filled("marks-holders", 400).await;
-    let (first, second) = beside(
-        &f,
-        async || (open_run(&f).await, open_run(&f).await),
-        async || stamped(&f, 0, 100).await,
-    )
-    .await;
+    let f = filled(400).await;
+    let first = open_run(&f).await;
+    let second = open_run(&f).await;
+    stamped(&f, 0, 100).await;
     let rows = passes(&f, FEW, CancellationToken::new());
     a_pass(&rows).await;
     assert_eq!(pages(&f).await.vacuums, 2);
@@ -796,7 +662,7 @@ const ANY: MarkLimit = MarkLimit {
 /// who began after the first vacuum is not waited for either.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_can_not_be_marked_costs_one_more_vacuum() {
-    let f = filled("marks-nobody", 400).await;
+    let f = filled(400).await;
     let rows = passes(&f, ANY, CancellationToken::new());
     a_pass(&rows).await;
     assert_eq!(pages(&f).await.vacuums, 2, "one a pass");
@@ -826,7 +692,7 @@ async fn a_file_that_can_not_be_marked_costs_one_more_vacuum() {
 /// waited for and asks, and the try settles it before that pass begins.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tick_during_the_one_more_try_owes_no_other() {
-    let f = filled("marks-during", 400).await;
+    let f = filled(400).await;
     let rows = passes(&f, ANY, CancellationToken::new());
     a_pass(&rows).await;
     assert!(rows.held_back());
@@ -847,7 +713,7 @@ async fn a_tick_during_the_one_more_try_owes_no_other() {
 /// good: here one that may not wait for the table, which somebody holds.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_vacuum_that_fails_is_not_tried_for_ever() {
-    let f = filled("marks-fails", 400).await;
+    let f = filled(400).await;
     stamped(&f, 0, 100).await;
     execute(
         &f,
@@ -868,20 +734,15 @@ async fn a_vacuum_that_fails_is_not_tried_for_ever() {
 /// holder if it started meanwhile. It ends, and the holder is still there.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_query_beside_the_holder_is_not_taken_for_it() {
-    let f = filled("marks-query", 400).await;
+    let f = filled(400).await;
     // Connected before the holder and after it, so that neither order picks it.
     let mut early = f.connector.connect().await.unwrap();
     let mut holder = f.connector.connect().await.unwrap();
     let mut late = f.connector.connect().await.unwrap();
-    // With a snapshot of its own, taken first: one counts what is open in every
-    // database of the server, and a query's could otherwise be older than it.
-    sqlx::raw_sql(
-        "begin isolation level repeatable read; select id from knobas.entity limit 1;
-         insert into knobas.entity (id, kind) values ('open:holder', 'run')",
-    )
-    .execute(&mut holder)
-    .await
-    .unwrap();
+    sqlx::raw_sql("begin; insert into knobas.entity (id, kind) values ('open:holder', 'run')")
+        .execute(&mut holder)
+        .await
+        .unwrap();
     const READS: &str =
         "begin isolation level repeatable read; select id from knobas.entity limit 1";
     for query in [&mut early, &mut late] {
@@ -897,7 +758,6 @@ async fn a_query_beside_the_holder_is_not_taken_for_it() {
     assert_eq!(pages(&f).await.vacuums, 2, "the holder is still open");
     assert!(rows.held_back());
     sqlx::raw_sql("commit").execute(&mut holder).await.unwrap();
-    undisturbed(&f).await;
     no_longer_held_back(&rows).await;
     let after = pages(&f).await;
     assert!(after.whole(), "{after:?}");
@@ -907,7 +767,7 @@ async fn a_query_beside_the_holder_is_not_taken_for_it() {
 /// the one that is waited for is still open: it holds nothing any more.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_deletes_vacuum_is_made_up_for_when_the_marks_come_by_themselves() {
-    let f = filled("marks-made-up", 1_500).await;
+    let f = filled(1_500).await;
     let mut holder = f.connector.connect().await.unwrap();
     sqlx::raw_sql("begin; declare c cursor for select id from knobas.entity; fetch 1 from c")
         .execute(&mut holder)
@@ -929,19 +789,11 @@ async fn the_deletes_vacuum_is_made_up_for_when_the_marks_come_by_themselves() {
     .await;
     a_pass(&rows).await;
     assert!(rows.held_back());
-    // The analyze pass the deletes asked for, and their count, which a backend may
-    // keep back until it ends.
+    // The analyze pass the deletes asked for, too.
     analyzer.idle().await;
-    tokio::time::timeout(PATIENCE, async {
-        while copies(&f).await.1 < 1_100 {
-            tokio::time::sleep(Wait::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("their dead rows are counted");
+    deletes_counted(&f, 1_100).await;
     // Its transaction stays open, and no snapshot of it.
     sqlx::raw_sql("close c").execute(&mut holder).await.unwrap();
-    undisturbed(&f).await;
     execute(&f, "vacuum (analyze, index_cleanup on) sync.item").await;
     let made = pages(&f).await;
     assert!(made.whole(), "{made:?}");
@@ -958,13 +810,9 @@ async fn the_deletes_vacuum_is_made_up_for_when_the_marks_come_by_themselves() {
 /// while the holder is open counts it as open and is as old as it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_later_one_as_old_as_the_holder_is_waited_for() {
-    let f = filled("marks-backup", 400).await;
-    let holder = beside(
-        &f,
-        async || open_run(&f).await,
-        async || stamped(&f, 0, 100).await,
-    )
-    .await;
+    let f = filled(400).await;
+    let holder = open_run(&f).await;
+    stamped(&f, 0, 100).await;
     let rows = passes(&f, FEW, CancellationToken::new());
     a_pass(&rows).await;
     let mut backup = f.connector.connect().await.unwrap();
@@ -992,7 +840,7 @@ async fn a_later_one_as_old_as_the_holder_is_waited_for() {
 /// not made at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn behind_the_deletes_own_vacuum_one_more_is_owed() {
-    let f = filled("marks-owed", 1_500).await;
+    let f = filled(1_500).await;
     execute(
         &f,
         "update knobas.entity set deleted_at = now(), expired = true
@@ -1000,11 +848,9 @@ async fn behind_the_deletes_own_vacuum_one_more_is_owed() {
     )
     .await;
     let rows = passes(&f, ANY, CancellationToken::new());
-    undisturbed(&f).await;
     a_pass(&rows).await;
     assert_eq!(pages(&f).await.vacuums, 2, "the deletes' own");
     assert!(rows.held_back());
-    undisturbed(&f).await;
     a_tick(&rows).await;
     assert_eq!(pages(&f).await.vacuums, 3);
     assert!(!rows.held_back());
@@ -1022,14 +868,13 @@ async fn unmarkable(f: &Fixture) {
 /// **An owed try finds the marks there**: it vacuums nothing and owes nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owed_try_vacuums_nothing_where_the_marks_came() {
-    let f = filled("marks-came", 400).await;
+    let f = filled(400).await;
     unmarkable(&f).await;
     let rows = passes(&f, FEW, CancellationToken::new());
     a_pass(&rows).await;
     let first = pages(&f).await;
     assert_eq!((first.marked, first.vacuums), (0, 2), "{first:?}");
     assert!(rows.held_back());
-    undisturbed(&f).await;
     execute(&f, "vacuum (analyze, index_cleanup on) sync.item").await;
     a_tick(&rows).await;
     let after = pages(&f).await;
@@ -1037,11 +882,31 @@ async fn an_owed_try_vacuums_nothing_where_the_marks_came() {
     assert!(!rows.held_back());
 }
 
+/// **A holder whose id is the newest there is is waited for** like any other, with
+/// nobody finished after it: no vacuum beside it, and one more once it is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_with_the_newest_id_is_waited_for() {
+    let f = filled(400).await;
+    // What it asks the map with is there already: the pass would make it in a
+    // transaction newer than the holder.
+    pages(&f).await;
+    let rows = passes(&f, ANY, CancellationToken::new());
+    let holder = open_run(&f).await;
+    a_pass(&rows).await;
+    assert_eq!(pages(&f).await.vacuums, 2);
+    a_tick(&rows).await;
+    assert_eq!(pages(&f).await.vacuums, 2, "none while it is open");
+    assert!(rows.held_back());
+    holder.commit().await.unwrap();
+    a_tick(&rows).await;
+    assert_eq!(pages(&f).await.vacuums, 3);
+}
+
 /// **A run that ends while one more try is owed starts over**: that try belongs to the
 /// stamps before. So one more is owed after its pass too, and the tick makes it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_ends_while_one_more_is_owed_starts_over() {
-    let f = filled("marks-over", 400).await;
+    let f = filled(400).await;
     let rows = passes(&f, ANY, CancellationToken::new());
     a_pass(&rows).await;
     assert!(rows.held_back(), "one more is owed");
@@ -1059,7 +924,7 @@ async fn a_run_that_ends_while_one_more_is_owed_starts_over() {
 /// when it ended.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_holder_is_waited_for_though_one_more_was_owed() {
-    let f = filled("marks-owed-held", 400).await;
+    let f = filled(400).await;
     unmarkable(&f).await;
     let rows = passes(&f, FEW, CancellationToken::new());
     a_pass(&rows).await;
@@ -1076,7 +941,6 @@ async fn a_holder_is_waited_for_though_one_more_was_owed() {
     a_tick(&rows).await;
     assert_eq!(pages(&f).await.vacuums, 3, "none while it is open");
     holder.commit().await.unwrap();
-    undisturbed(&f).await;
     a_tick(&rows).await;
     let after = pages(&f).await;
     assert!(after.whole() && after.vacuums == 4, "{after:?}");
@@ -1088,13 +952,12 @@ async fn a_holder_is_waited_for_though_one_more_was_owed() {
 /// lock hands it to whoever asked first.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tick_makes_the_one_more_try_and_rests() {
-    let f = filled("marks-once-more", 2_600).await;
+    let f = filled(2_600).await;
     sqlx::query("update knobas.source_config set enabled = false")
         .execute(&f.pool)
         .await
         .unwrap();
     unmarkable(&f).await;
-    undisturbed(&f).await;
     let holder = held(&f).await;
     let scheduler = scheduler_that(&f, QUICK).await;
     answers(&f, 1, VACUUM_WAITS).await;
@@ -1146,14 +1009,13 @@ async fn the_tick_makes_the_one_more_try_and_rests() {
 /// for a pass for good.
 #[tokio::test(flavor = "multi_thread")]
 async fn marks_somebody_else_made_are_not_waited_for() {
-    let f = filled("marks-else", 400).await;
+    let f = filled(400).await;
     let holder = open_run(&f).await;
     stamped(&f, 0, 100).await;
     let rows = passes(&f, FEW, CancellationToken::new());
     a_pass(&rows).await;
     assert!(rows.held_back());
     holder.commit().await.unwrap();
-    undisturbed(&f).await;
     execute(&f, "vacuum (analyze) sync.item").await;
     let made = pages(&f).await;
     assert!(made.whole(), "{made:?}");
@@ -1167,17 +1029,13 @@ async fn marks_somebody_else_made_are_not_waited_for() {
 /// scheduler's tick asks while something does: here no source is due and none runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tick_asks_until_the_holder_is_over() {
-    let f = filled("marks-tick", 2_600).await;
+    let f = filled(2_600).await;
     sqlx::query("update knobas.source_config set enabled = false")
         .execute(&f.pool)
         .await
         .unwrap();
-    let reader = beside(
-        &f,
-        async || open_run(&f).await,
-        async || stamped(&f, 0, 100).await,
-    )
-    .await;
+    let reader = open_run(&f).await;
+    stamped(&f, 0, 100).await;
     let scheduler = scheduler_that(&f, QUICK).await;
     let until = async |what: &str, waits: bool| {
         tokio::time::timeout(PATIENCE, async {
@@ -1208,7 +1066,7 @@ async fn the_tick_asks_until_the_holder_is_over() {
 /// pass would otherwise wait for as well.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_quit_ends_a_pass_that_is_vacuuming() {
-    let f = filled("marks-quit", 400).await;
+    let f = filled(400).await;
     stamped(&f, 0, 100).await;
     let holder = held(&f).await;
     let quit = CancellationToken::new();
@@ -1229,13 +1087,17 @@ async fn a_quit_ends_a_pass_that_is_vacuuming() {
 /// marks come and the dead rows go.
 #[tokio::test(flavor = "multi_thread")]
 async fn beside_the_holder_the_deletes_do_not_vacuum_at_every_pass() {
-    let f = filled("marks-deleted", 1_500).await;
+    let f = filled(1_500).await;
     let expire = "update knobas.entity set deleted_at = now(), expired = true
           where id in (select 'm:' || g from generate_series($1::int, $2::int) g)";
     written(&f, sqlx::query(expire).bind(1).bind(1_100)).await;
     let other = open_run(&f).await;
     stamped(&f, 0, 100).await;
-    let rows = passes(&f, FEW, CancellationToken::new());
+    let connections: Arc<dyn knobas_sync::scheduler::RunConnections> =
+        Arc::new(Conns(f.connector.clone()));
+    let analyzer = Analyzer::new(Arc::clone(&connections));
+    let rows =
+        ExpiredRows::with_mark_limit(connections, analyzer.clone(), CancellationToken::new(), FEW);
     for pass in 1..=5 {
         if pass == 3 {
             written(&f, sqlx::query(expire).bind(1_101).bind(1_110)).await;
@@ -1256,9 +1118,10 @@ async fn beside_the_holder_the_deletes_do_not_vacuum_at_every_pass() {
         .unwrap();
     assert_eq!(expired, 0, "they are deleted beside it");
 
+    // The analyze pass the deletes asked for would be somebody to wait for as well.
+    analyzer.idle().await;
+    deletes_counted(&f, 1_110).await;
     other.commit().await.unwrap();
-    undisturbed(&f).await;
-    // The analyze pass the deletes asked for may still be open, and hold it back.
     no_longer_held_back(&rows).await;
     let after = pages(&f).await;
     assert!(after.marked == after.all, "{after:?}");
@@ -1283,7 +1146,7 @@ impl knobas_sync::scheduler::RunConnections for AfterOne {
 /// tick asks for it: all of it, what expired is deleted too.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pass_without_a_connection_is_asked_for_again() {
-    let f = filled("marks-connection", 400).await;
+    let f = filled(400).await;
     stamped(&f, 0, 100).await;
     execute(
         &f,
@@ -1303,7 +1166,6 @@ async fn a_pass_without_a_connection_is_asked_for_again() {
     a_pass(&rows).await;
     assert_eq!(pages(&f).await.marked, 0);
     assert!(rows.held_back(), "so the tick asks");
-    undisturbed(&f).await;
     no_longer_held_back(&rows).await;
     let after = pages(&f).await;
     // But for the page of the one deleted row: a vacuum leaves dead rows on so few
@@ -1319,7 +1181,7 @@ async fn a_pass_without_a_connection_is_asked_for_again() {
 /// **The quit cuts the deletes' own vacuum short as well.**
 #[tokio::test(flavor = "multi_thread")]
 async fn a_quit_ends_the_deletes_vacuum_too() {
-    let f = filled("marks-quit-too", 1_500).await;
+    let f = filled(1_500).await;
     execute(
         &f,
         "update knobas.entity set deleted_at = now(), expired = true
@@ -1344,7 +1206,7 @@ async fn a_quit_ends_the_deletes_vacuum_too() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_is_over_before_its_pages_are_marked() {
     // Past the app's own limit, which the scheduler's passes have.
-    let f = filled("marks-behind", 2_600).await;
+    let f = filled(2_600).await;
     sqlx::query("update knobas.source_config set auth_kind = 'none' where id = $1")
         .bind(&f.source.id)
         .execute(&f.pool)
@@ -1380,7 +1242,6 @@ async fn a_run_is_over_before_its_pages_are_marked() {
     assert_eq!(scheduler.expired_rows().passes(), 0, "the pass still waits");
     assert_eq!(pages(&f).await.vacuums, 1);
 
-    undisturbed(&f).await;
     holder.rollback().await.unwrap();
     a_pass_of(&scheduler).await;
     no_longer_held_back(scheduler.expired_rows()).await;
@@ -1396,9 +1257,8 @@ async fn a_run_is_over_before_its_pages_are_marked() {
 /// rolled back.
 #[tokio::test(flavor = "multi_thread")]
 async fn behind_a_run_that_failed_the_pages_are_marked_too() {
-    let f = filled("marks-failed", 2_600).await;
+    let f = filled(2_600).await;
     stamped(&f, 0, 100).await;
-    undisturbed(&f).await;
     // No credential in the empty store: the run ends before it reads the source.
     let scheduler = scheduler(&f, Wait::from_secs(3_600)).await;
     let id = scheduler
@@ -1423,50 +1283,42 @@ async fn behind_a_run_that_failed_the_pages_are_marked_too() {
 const EXPIRES: &str = "update knobas.entity set deleted_at = now(), expired = true
   where id in (select 'm:' || g from generate_series(1, 1100) g)";
 
-/// Somebody's open transaction in another database of the server, which has written.
-struct Elsewhere {
-    conn: sqlx::PgConnection,
-    pid: i32,
-    /// The database is another test's once this is gone.
-    _database: knobas_db::embedded::Connector,
-}
+/// Somebody's open transaction in a second database of the test's server, which has
+/// written.
+struct Elsewhere(sqlx::PgConnection);
 
 impl Elsewhere {
-    /// The database it is to write in, made before anything is open.
-    async fn database() -> knobas_db::embedded::Connector {
-        knobas_db::test_util::scratch_database("marks-elsewhere").await
-    }
-
-    async fn writes(database: &knobas_db::embedded::Connector) -> Self {
-        let mut conn = database.connect().await.unwrap();
-        let pid = sqlx::query_scalar("select pg_backend_pid()")
-            .fetch_one(&mut conn)
+    async fn writes(f: &Fixture) -> Self {
+        let mut admin = f
+            .connector
+            .with_database("postgres")
+            .connect()
             .await
             .unwrap();
-        sqlx::raw_sql(
-            "begin; insert into knobas.entity (id, kind) values ('open:' || gen_random_uuid(), 'run')",
-        )
-        .execute(&mut conn)
-        .await
-        .unwrap();
-        Self {
-            conn,
-            pid,
-            _database: database.clone(),
-        }
+        sqlx::query("create database elsewhere")
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        let mut conn = f
+            .connector
+            .with_database("elsewhere")
+            .connect()
+            .await
+            .unwrap();
+        sqlx::query("create table written (a int)")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::raw_sql("begin; insert into written values (1)")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        Self(conn)
     }
-}
 
-impl Writer for Elsewhere {
-    fn elsewhere(&self) -> i32 {
-        self.pid
-    }
     async fn ends(mut self) {
-        sqlx::raw_sql("commit")
-            .execute(&mut self.conn)
-            .await
-            .unwrap();
-        sqlx::Connection::close(self.conn).await.unwrap();
+        sqlx::raw_sql("commit").execute(&mut self.0).await.unwrap();
+        sqlx::Connection::close(self.0).await.unwrap();
     }
 }
 
@@ -1548,75 +1400,21 @@ async fn a_vacuum_beside_a_query(f: &Fixture, rows: &ExpiredRows, ask: impl Fn(&
         .expect_err("the query ends by being cancelled");
 }
 
-/// **The setup itself, where somebody older comes in between**: it is done over, and then
-/// nobody in another database is older than the rows but the test's own writer.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_setup_that_somebody_older_came_into_is_done_over() {
-    let f = filled("marks-rounds", 400).await;
-    let there = Elsewhere::database().await;
-    let another = Elsewhere::database().await;
-    let rounds = std::sync::atomic::AtomicU32::new(0);
-    let writer = beside(
-        &f,
-        async || {
-            let writer = Elsewhere::writes(&there).await;
-            if rounds.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
-                // Older than the rows, and open until this round's writer is over.
-                let between = Elsewhere::writes(&another).await;
-                let mut asks = another.connect().await.unwrap();
-                let first = writer.pid;
-                tokio::spawn(async move {
-                    while sqlx::query_scalar::<_, bool>(
-                        "select exists(select from pg_stat_activity
-                          where pid = $1 and backend_xid is not null)",
-                    )
-                    .bind(first)
-                    .fetch_one(&mut asks)
-                    .await
-                    .unwrap()
-                    {
-                        tokio::time::sleep(Wait::from_millis(10)).await;
-                    }
-                    between.ends().await;
-                });
-            }
-            writer
-        },
-        async || stamped(&f, 0, 100).await,
-    )
-    .await;
-    // Another test's writer may make it three.
-    assert!(rounds.into_inner() >= 2);
-    let rows = newest_row(&f).await;
-    assert_eq!(
-        older_elsewhere(&f, rows, writer.pid).await,
-        Vec::<String>::new()
-    );
-    assert_eq!(older_elsewhere(&f, rows, 0).await.len(), 1, "its own");
-    writer.ends().await;
-}
-
 /// **Neither of the two holds the marks back alone**: a writer in another database,
 /// and a query here that begins after the pass asked who is open.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_writer_elsewhere_or_a_query_here_alone_holds_nothing_back() {
-    let f = filled("marks-apart", 400).await;
+    let f = filled(400).await;
     let rows = passes(&f, FEW, CancellationToken::new());
 
     stamped(&f, 0, 100).await;
-    undisturbed(&f).await;
     a_vacuum_beside_a_query(&f, &rows, ExpiredRows::request).await;
     let query = pages(&f).await;
     assert!(query.whole() && query.vacuums == 2, "{query:?}");
     assert!(!rows.held_back());
 
-    let there = Elsewhere::database().await;
-    let writer = beside(
-        &f,
-        async || Elsewhere::writes(&there).await,
-        async || stamped(&f, 0, 100).await,
-    )
-    .await;
+    let writer = Elsewhere::writes(&f).await;
+    stamped(&f, 0, 100).await;
     a_pass(&rows).await;
     let beside = pages(&f).await;
     assert!(beside.whole() && beside.vacuums == 3, "{beside:?}");
@@ -1629,14 +1427,9 @@ async fn a_writer_elsewhere_or_a_query_here_alone_holds_nothing_back() {
 /// neither of them, and its one more try meets the next query.
 #[tokio::test(flavor = "multi_thread")]
 async fn marks_beside_a_writer_elsewhere() {
-    let f = filled("marks-together", 400).await;
-    let there = Elsewhere::database().await;
-    let writer = beside(
-        &f,
-        async || Elsewhere::writes(&there).await,
-        async || stamped(&f, 0, 100).await,
-    )
-    .await;
+    let f = filled(400).await;
+    let writer = Elsewhere::writes(&f).await;
+    stamped(&f, 0, 100).await;
     let rows = passes(&f, FEW, CancellationToken::new());
 
     a_vacuum_beside_a_query(&f, &rows, ExpiredRows::request).await;
@@ -1654,7 +1447,6 @@ async fn marks_beside_a_writer_elsewhere() {
     }
     let over = pages(&f).await;
     assert_eq!((over.marked, over.vacuums), (0, 3), "nobody asks");
-    undisturbed(&f).await;
     a_pass(&rows).await;
     let after = pages(&f).await;
     assert!(after.whole(), "a run's end does: {after:?}");
@@ -1666,32 +1458,32 @@ async fn marks_beside_a_writer_elsewhere() {
 /// at five, and the tick asks no more. A run's end starts the count again.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_vacuums_end_beside_a_writer_the_pass_cannot_see() {
-    five_and_no_more("marks-five", false, None).await;
+    five_and_no_more(false, None).await;
 }
 
 /// The deletes' own vacuum counts as the pass's.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_deletes_vacuums_end_beside_a_writer_the_pass_cannot_see() {
-    five_and_no_more("marks-five-deletes", true, None).await;
+    five_and_no_more(true, None).await;
 }
 
 /// A vacuum that fails counts too, here one that may not wait for the table.
 #[tokio::test(flavor = "multi_thread")]
 async fn vacuums_that_fail_end_beside_a_writer_the_pass_cannot_see() {
-    five_and_no_more("marks-five-fail", false, Some(MIRROR)).await;
+    five_and_no_more(false, Some(MIRROR)).await;
 }
 
 /// Both of a pass's vacuums fail, and the pass counts once.
 #[tokio::test(flavor = "multi_thread")]
 async fn passes_whose_two_vacuums_fail_end_too() {
-    five_and_no_more("marks-five-both-fail", true, Some(MIRROR)).await;
+    five_and_no_more(true, Some(MIRROR)).await;
 }
 
 /// The deletes' own fails for good, and `sync.item`'s behind it leaves marks missing:
 /// five of the one sort, however many of the other.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_marks_own_vacuums_behind_failed_ones_end_at_five() {
-    five_and_no_more("marks-five-copies-fail", true, Some(COPIES)).await;
+    five_and_no_more(true, Some(COPIES)).await;
 }
 
 /// **The vacuums end where each of them costs the pass its connection**: here the
@@ -1699,7 +1491,7 @@ async fn the_marks_own_vacuums_behind_failed_ones_end_at_five() {
 /// one that held the marks back is gone, and the tick asks as long as it is remembered.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_vacuums_end_where_each_one_costs_the_connection() {
-    let f = filled("marks-dies", 1_500).await;
+    let f = filled(1_500).await;
     let mut reader = f.connector.connect().await.unwrap();
     sqlx::raw_sql("begin isolation level repeatable read; select id from knobas.entity limit 1")
         .execute(&mut reader)
@@ -1755,7 +1547,6 @@ async fn the_vacuums_end_where_each_one_costs_the_connection() {
 
     ending.abort();
     holder.rollback().await.unwrap();
-    undisturbed(&f).await;
     a_pass(&rows).await;
     no_longer_held_back(&rows).await;
     let after = pages(&f).await;
@@ -1767,7 +1558,7 @@ async fn the_vacuums_end_where_each_one_costs_the_connection() {
 /// reason to vacuum at every tick: here what asks for them is dropped meanwhile.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_vacuums_end_where_the_marks_cannot_be_asked_for_after_them() {
-    let f = filled("marks-unasked", 400).await;
+    let f = filled(400).await;
     let mut reader = f.connector.connect().await.unwrap();
     sqlx::raw_sql("begin isolation level repeatable read; select id from knobas.entity limit 1")
         .execute(&mut reader)
@@ -1782,9 +1573,11 @@ async fn the_vacuums_end_where_the_marks_cannot_be_asked_for_after_them() {
     for _ in 0..8 {
         if rows.held_back() {
             asked += 1;
-            // Each vacuum finds marks missing, and may well bring them all.
-            stamped(&f, 0, 100).await;
-            undisturbed(&f).await;
+            // The first stamps are still unmarked. From then on each vacuum brings the
+            // marks, and the next one is to find some missing again.
+            if asked > 1 {
+                stamped(&f, 0, 100).await;
+            }
             let holder = held(&f).await;
             rows.request_held_back();
             answers(&f, 1, VACUUM_WAITS).await;
@@ -1804,14 +1597,9 @@ async fn the_vacuums_end_where_the_marks_cannot_be_asked_for_after_them() {
 /// is missing. A query is open at each vacuum, so that one stays due.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_deletes_vacuums_end_where_the_marks_cannot_be_asked_for_after_them() {
-    let f = filled("marks-deletes-unasked", 1_500).await;
-    let there = Elsewhere::database().await;
-    let writer = beside(
-        &f,
-        async || Elsewhere::writes(&there).await,
-        async || execute(&f, EXPIRES).await,
-    )
-    .await;
+    let f = filled(1_500).await;
+    let writer = Elsewhere::writes(&f).await;
+    execute(&f, EXPIRES).await;
     let connections: Arc<dyn knobas_sync::scheduler::RunConnections> =
         Arc::new(Conns(f.connector.clone()));
     let analyzer = Analyzer::new(Arc::clone(&connections));
@@ -1852,7 +1640,6 @@ async fn the_deletes_vacuums_end_where_the_marks_cannot_be_asked_for_after_them(
 
     sqlx::raw_sql("commit").execute(&mut reader).await.unwrap();
     writer.ends().await;
-    undisturbed(&f).await;
     a_pass(&rows).await;
     no_longer_held_back(&rows).await;
     let after = pages(&f).await;
@@ -1865,7 +1652,7 @@ async fn the_deletes_vacuums_end_where_the_marks_cannot_be_asked_for_after_them(
 /// lasts would otherwise keep every page unmarked.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_marks_come_though_the_deletes_own_vacuum_failed() {
-    let f = filled("marks-deletes-fail", 1_500).await;
+    let f = filled(1_500).await;
     execute(
         &f,
         "update knobas.entity set deleted_at = now(), expired = true
@@ -1879,7 +1666,6 @@ async fn the_marks_come_though_the_deletes_own_vacuum_failed() {
     let analyzer = Analyzer::new(Arc::clone(&connections));
     let rows =
         ExpiredRows::with_mark_limit(connections, analyzer.clone(), CancellationToken::new(), FEW);
-    undisturbed(&f).await;
     a_pass(&rows).await;
     analyzer.idle().await;
     let after = pages(&f).await;
@@ -1888,7 +1674,6 @@ async fn the_marks_come_though_the_deletes_own_vacuum_failed() {
     assert!(!rows.held_back(), "nothing to wait for");
 
     holder.rollback().await.unwrap();
-    undisturbed(&f).await;
     a_pass(&rows).await;
     assert_eq!(copies(&f).await.1, 0, "the next run's pass frees the rest");
 }
@@ -1902,21 +1687,14 @@ const READS_ON: &str =
 
 /// `deletes`: the deletes' own vacuum is due. `lock`: what somebody holds, so that a
 /// vacuum of it fails.
-async fn five_and_no_more(label: &str, deletes: bool, lock: Option<&'static str>) {
+async fn five_and_no_more(deletes: bool, lock: Option<&'static str>) {
     // The deletes' own vacuum takes a thousand to be due.
-    let f = filled(label, if deletes { 1_500 } else { 400 }).await;
-    let there = Elsewhere::database().await;
-    let writer = beside(
-        &f,
-        async || Elsewhere::writes(&there).await,
-        async || {
-            stamped(&f, 0, 100).await;
-            if deletes {
-                execute(&f, EXPIRES).await;
-            }
-        },
-    )
-    .await;
+    let f = filled(if deletes { 1_500 } else { 400 }).await;
+    let writer = Elsewhere::writes(&f).await;
+    stamped(&f, 0, 100).await;
+    if deletes {
+        execute(&f, EXPIRES).await;
+    }
     let connections: Arc<dyn knobas_sync::scheduler::RunConnections> =
         Arc::new(Conns(f.connector.clone()));
     let analyzer = Analyzer::new(Arc::clone(&connections));
@@ -1975,7 +1753,6 @@ async fn five_and_no_more(label: &str, deletes: bool, lock: Option<&'static str>
         )
         .await;
     }
-    undisturbed(&f).await;
     a_pass(&rows).await;
     no_longer_held_back(&rows).await;
     let after = pages(&f).await;

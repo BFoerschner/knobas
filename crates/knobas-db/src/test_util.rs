@@ -70,6 +70,7 @@
 //! $TMPDIR/knobas-test-<pid>/           scratch: data/ and .pgpass
 //! $TMPDIR/knobas-test-<pid>/.run       this run's nonce, written at claim
 //! $TMPDIR/knobas-test-<pid>.lock       ownership lock, a *sibling* of it
+//! $TMPDIR/knobas-test-<pid>-own-<n>/   the same for a server of one test's own
 //! ```
 //!
 //! The lock deliberately sits outside the directory the reaper deletes. Were
@@ -320,6 +321,33 @@ cat >/dev/null 2>&1
 rm -rf "$2" "$3" >/dev/null 2>&1
 "#;
 
+/// The same for a server of one test's own ([`OwnServer`]), with `$1` the
+/// installation's directory. It is there before the server, so that no moment is
+/// left in which a kill leaves one behind.
+///
+/// So the process may have ended in the middle of a start, whose `initdb` or
+/// `pg_ctl` goes on without it. Nothing is removed before they are through and what
+/// they started is stopped, or the files would come back and a server run without
+/// its own. Whatever works in the data directory has its path in its command line.
+/// It looks every tenth of a second, 600 times at most. A look that finds a server
+/// also waits for its stop, up to half a minute.
+#[cfg(unix)]
+const OWN_SUPERVISOR_SCRIPT: &str = r#"trap '' HUP INT TERM
+cat >/dev/null 2>&1
+n=0
+while [ "$n" -lt 600 ]; do
+  if [ -e "$2/data/postmaster.pid" ]; then
+    for pg_ctl in "$1"/bin/pg_ctl "$1"/*/bin/pg_ctl; do
+      [ -x "$pg_ctl" ] && "$pg_ctl" stop -D "$2/data" -m immediate -w -t 30 >/dev/null 2>&1 && break
+    done
+  fi
+  ps ax -ww -o command= 2>/dev/null | grep -v grep | grep -qF -- "$2/data" || break
+  sleep 0.1
+  n=$((n + 1))
+done
+rm -rf "$2" "$3" >/dev/null 2>&1
+"#;
+
 /// Start the process that stops this binary's server, and removes its
 /// scratch root, once this process is gone -- however it goes. Returns the
 /// write end of its stdin, for the caller to keep open for the life of the
@@ -348,8 +376,6 @@ rm -rf "$2" "$3" >/dev/null 2>&1
 /// foreground group (and a hang-up) never reaches it.
 #[cfg(unix)]
 fn supervise(root: &Path, lock: &File) -> Option<ChildStdin> {
-    use std::os::unix::process::CommandExt;
-
     let Some(pg_ctl) = crate::embedded::find_tool(
         &crate::embedded::installation_dir(),
         crate::embedded::PG_CTL,
@@ -357,6 +383,18 @@ fn supervise(root: &Path, lock: &File) -> Option<ChildStdin> {
         eprintln!("test_util: no pg_ctl under the installation; the server has no supervisor");
         return None;
     };
+    // Not waited for: it ends after this process, and is then init's.
+    spawn_supervisor(SUPERVISOR_SCRIPT, &pg_ctl, root, lock)?
+        .stdin
+        .take()
+}
+
+/// A supervisor's process running `script`, whose `$1` is `tools`, with the write
+/// end of its stdin. See [`supervise`].
+#[cfg(unix)]
+fn spawn_supervisor(script: &str, tools: &Path, root: &Path, lock: &File) -> Option<Child> {
+    use std::os::unix::process::CommandExt;
+
     let held = match lock.try_clone() {
         Ok(held) => held,
         Err(error) => {
@@ -366,23 +404,18 @@ fn supervise(root: &Path, lock: &File) -> Option<ChildStdin> {
     };
     let mut sh = Command::new("/bin/sh");
     sh.arg("-c")
-        .arg(SUPERVISOR_SCRIPT)
+        .arg(script)
         .arg("knobas-test-supervisor")
-        .arg(pg_ctl)
+        .arg(tools)
         .arg(root)
         .arg(lock_path(root))
         .stdin(Stdio::piped())
         .stdout(Stdio::from(held))
         .stderr(Stdio::null())
         .process_group(0);
-    match sh.spawn() {
-        // Not waited for: it ends after this process, and is then init's.
-        Ok(mut child) => child.stdin.take(),
-        Err(error) => {
-            eprintln!("test_util: the server has no supervisor: {error}");
-            None
-        }
-    }
+    sh.spawn()
+        .inspect_err(|error| eprintln!("test_util: the server has no supervisor: {error}"))
+        .ok()
 }
 
 /// No `/bin/sh`, and a Windows file lock dies with the process that took it,
@@ -392,6 +425,173 @@ fn supervise(root: &Path, lock: &File) -> Option<ChildStdin> {
 fn supervise(_root: &Path, _lock: &File) -> Option<ChildStdin> {
     None
 }
+
+/// A server of one test's own, for a test that can't share one: what a vacuum
+/// may clean up depends on the transactions of every database of a server, so on
+/// the shared one it depends on whatever other tests have open.
+///
+/// Its `knobas` database is empty, and nobody but the test connects to it.
+/// Autovacuum is off: a worker would be somebody with a snapshot and an id, at a
+/// moment no test chooses.
+///
+/// It ends with this handle. If the process ends first, however it does and
+/// wherever the server is in its start, a [supervisor](OWN_SUPERVISOR_SCRIPT) stops
+/// it and removes its files.
+///
+/// Each is a postmaster with its own memory, and on macOS a SysV segment, of
+/// which there are 32 in all. So a process has [`OWN_AT_ONCE`] at a time, and who
+/// asks for one more waits. A test takes one: several that each held one and asked
+/// for a second could wait for each other for good.
+pub struct OwnServer {
+    /// Taken by the drop, after the server has been stopped: its own drop would
+    /// otherwise stop it the slow way, with a checkpoint.
+    db: Option<EmbeddedDb>,
+    root: PathBuf,
+    /// Held as long as the root is there ([`claim`]).
+    lock: File,
+    /// Waits for this process's end. Ended by the drop.
+    #[cfg(unix)]
+    supervisor: Option<Child>,
+    /// The last field, so given back once the server is gone.
+    _turn: tokio::sync::SemaphorePermit<'static>,
+}
+
+/// How many servers of their own the tests of one process have at a time.
+const OWN_AT_ONCE: usize = 4;
+
+/// How often [`OwnServer::start`] tries: a port is free when it is picked and not
+/// reserved, so another process may have it by the time the server binds it.
+const OWN_START_TRIES: u32 = 3;
+
+impl OwnServer {
+    /// Start one, in a scratch root beside the binary's.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the server cannot be started or asked: no test can go on without it.
+    pub async fn start() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(OWN_AT_ONCE);
+
+        let turn = TURNS.acquire().await.expect("never closed");
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("{DIR_PREFIX}{}-own-{n}", std::process::id()));
+        let claimed = root.clone();
+        let lock = tokio::task::spawn_blocking(move || {
+            let lock = own_lock(&claimed);
+            take_over(&claimed);
+            lock
+        })
+        .await
+        .expect("claim the scratch root");
+        // Before the server, and the handle before it too: a start that panics is
+        // cleaned up by the drop.
+        let mut server = Self {
+            db: None,
+            #[cfg(unix)]
+            supervisor: spawn_supervisor(
+                OWN_SUPERVISOR_SCRIPT,
+                &crate::embedded::installation_dir(),
+                &root,
+                &lock,
+            ),
+            root,
+            lock,
+            _turn: turn,
+        };
+        for attempt in 1..=OWN_START_TRIES {
+            match EmbeddedDb::start_with_max_connections(server.root.clone(), OWN_MAX_CONNECTIONS)
+                .await
+            {
+                Ok(db) => {
+                    server.db = Some(db);
+                    break;
+                }
+                Err(error) => {
+                    // Past the harness, which keeps back what a green test prints: a
+                    // second try must not hide a fault of the start.
+                    let said = format!(
+                        "test_util: attempt {attempt} at a server of its own failed: {error}\n"
+                    );
+                    let _ = std::io::stderr().write_all(said.as_bytes());
+                    assert!(
+                        attempt < OWN_START_TRIES,
+                        "no server of the test's own after {attempt} attempts: {error}"
+                    );
+                    // The next one begins from nothing.
+                    stop_server(&server.root);
+                    let _ = std::fs::remove_dir_all(server.root.join("data"));
+                }
+            }
+        }
+        server.without_autovacuum().await;
+        server
+    }
+
+    /// How to reach it. Other databases on it through `with_database`.
+    ///
+    /// # Panics
+    ///
+    /// Never: the server is there until the handle is dropped.
+    #[must_use]
+    pub fn connector(&self) -> crate::embedded::Connector {
+        self.db
+            .as_ref()
+            .expect("a server until the drop")
+            .connector()
+    }
+
+    /// Switch autovacuum off, and wait until it is gone: a worker that had begun
+    /// would still hold a snapshot.
+    async fn without_autovacuum(&self) {
+        let mut admin = self.connector().connect().await.expect("ask the server");
+        for sql in [
+            "alter system set autovacuum = off",
+            "select pg_reload_conf()",
+        ] {
+            sqlx::query(sql)
+                .execute(&mut admin)
+                .await
+                .expect("switch autovacuum off");
+        }
+        let gone = async {
+            while sqlx::query_scalar::<_, bool>(
+                "select exists(select from pg_stat_activity
+                                where backend_type like 'autovacuum%')",
+            )
+            .fetch_one(&mut admin)
+            .await
+            .expect("ask for autovacuum")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), gone)
+            .await
+            .expect("autovacuum ends");
+        let _ = admin.close().await;
+    }
+}
+
+impl Drop for OwnServer {
+    /// Here and now, so that the next test's server doesn't come on top of this one.
+    fn drop(&mut self) {
+        stop_server(&self.root);
+        drop(self.db.take());
+        let _ = std::fs::remove_dir_all(&self.root);
+        // After them, so that there is one for as long as there is something to stop.
+        #[cfg(unix)]
+        if let Some(mut supervisor) = self.supervisor.take() {
+            let _ = supervisor.kill();
+            let _ = supervisor.wait();
+        }
+        let _ = std::fs::remove_file(lock_path(&self.root));
+        let _ = self.lock.unlock();
+    }
+}
+
+/// Connections a test's own server takes: PostgreSQL's default.
+const OWN_MAX_CONNECTIONS: u32 = 100;
 
 /// A database of its own on this binary's shared server, migrated and in the
 /// state a fresh copy of the template is in.
@@ -853,8 +1053,16 @@ fn is_ours(root: &Path) -> bool {
 fn claim(root_dir: &Path) -> &'static File {
     static HELD: OnceLock<File> = OnceLock::new();
 
+    let file = own_lock(root_dir);
+    let held = HELD.get_or_init(move || file);
+    take_over(root_dir);
+    held
+}
+
+/// The ownership lock of `root_dir`, taken.
+fn own_lock(root_dir: &Path) -> File {
     let path = lock_path(root_dir);
-    let file = loop {
+    loop {
         let file = File::create(&path).expect("create owner lock");
         lock_with_backoff(&file, &path);
         if still_current(&file, &path) {
@@ -862,10 +1070,7 @@ fn claim(root_dir: &Path) -> &'static File {
         }
         // A reaper unlinked the file between `create` and `try_lock`; the lock
         // we hold protects an inode nobody can see. Start over.
-    };
-    let held = HELD.get_or_init(move || file);
-    take_over(root_dir);
-    held
+    }
 }
 
 /// Take the OS lock on `file`, waiting for whoever holds it.
