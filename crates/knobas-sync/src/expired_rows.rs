@@ -452,6 +452,12 @@ impl Inner {
         if !due {
             return Ok(());
         }
+        // This connection's own deletes are reported first. An analyze takes
+        // those that aren't off the dead rows it counts, so what is read below
+        // would be none, and come back once they are.
+        sqlx::query("select pg_stat_force_next_flush()")
+            .execute(&mut *conn)
+            .await?;
         tokio::select! {
             biased;
             () = self.quit.cancelled() => return Ok(()),
