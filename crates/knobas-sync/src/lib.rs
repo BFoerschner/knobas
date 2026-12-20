@@ -100,6 +100,7 @@ pub mod held_read;
 pub mod held_sections;
 pub mod item_read;
 pub mod kind_count;
+mod not_stored;
 mod passes;
 pub mod pipeline_logs;
 pub mod progress;
@@ -159,7 +160,8 @@ pub const HOLD_AT_LEAST: u64 = 10;
 /// emits the same entity twice contributes one. `deleted` is a subset of
 /// `upserted` -- every item is written to both tables and `deleted` says how
 /// many of them ended the run tombstoned -- so after a full sync,
-/// `upserted == count(sync.item where source_id = <id>)`.
+/// `upserted == count(sync.item where source_id = <id>)`, but for the old copies
+/// of items the mirror could not take (#3231).
 #[derive(Debug, Clone, serde::Serialize, ts_rs::TS)]
 #[ts(export_to = "sources.ts")]
 pub struct SyncReport {
@@ -188,11 +190,11 @@ pub struct SyncReport {
     /// Where the source says the next run should resume. Opaque to the
     /// frontend: it is handed back, unread, to resume an incremental sync.
     pub cursor: Cursor,
-    /// What the adapter said this run left out, and why
-    /// ([`Sink::left_out`], #2374): the scheduler writes it as the detail of
-    /// the source's `ok` credential health. A run that is held has no report, and
-    /// its hold keeps the line ([`TombstoneHold::left_out`], #3249). Not on the
-    /// wire: the health is.
+    /// What this run could not store (#3231), then what the adapter said it left
+    /// out, and why ([`Sink::left_out`], #2374): the scheduler writes it as the
+    /// detail of the source's `ok` credential health. A run that is held has no
+    /// report, and its hold keeps the line ([`TombstoneHold::left_out`], #3249).
+    /// Not on the wire: the health is.
     #[serde(skip)]
     #[ts(skip)]
     pub left_out: Option<String>,
@@ -775,6 +777,7 @@ async fn run_inner(
         swept,
         previous,
         left_out,
+        not_stored,
         otp_keys,
         dropped_hold,
     } = locked;
@@ -792,6 +795,7 @@ async fn run_inner(
     let changed_nothing = report.upserted == 0
         && report.deleted == 0
         && report.swept == 0
+        && not_stored.count() == 0
         && previous.as_deref() == Some(&report.cursor);
     // The report *is* the detail; hand-copying its fields here is how the two
     // drift apart. But for the position: no line is ever deleted and nothing
@@ -799,6 +803,10 @@ async fn run_inner(
     let mut detail = serde_json::to_value(&report).expect("a SyncReport serializes");
     if let Some(fields) = detail.as_object_mut() {
         fields.remove("cursor");
+        // The source's row says it until the next run; this line stays (#3231).
+        if let Some(not_stored) = not_stored.detail() {
+            fields.insert("not_stored".to_owned(), not_stored);
+        }
     }
     if !changed_nothing
         && let Err(error) = activity::record(
@@ -933,6 +941,7 @@ struct Locked {
     /// The position the run started from, for the "changed nothing" test.
     previous: Option<Cursor>,
     left_out: Option<String>,
+    not_stored: not_stored::NotStored,
     otp_keys: RunOtpKeys,
     dropped_hold: bool,
 }
@@ -1076,6 +1085,7 @@ async fn run_locked(
         whole,
         role_check,
         left_out,
+        not_stored,
         otp_keys,
         expiry_check,
         // Back from the sink with the parents it refused (#3082).
@@ -1121,6 +1131,7 @@ async fn run_locked(
             sink.whole,
             sink.roles,
             sink.left_out,
+            sink.not_stored,
             sink.otp_keys,
             sink.expiry_check,
             sink.expiry,
@@ -1259,6 +1270,10 @@ async fn run_locked(
             ..hold
         })));
     }
+    // What the mirror could not take goes first: nobody else says it (#3231). After
+    // the hold, which keeps the adapter's line alone (#3249): its copy stays, so it
+    // is never among what a hold counts, and a held run stored nothing at all.
+    let left_out = not_stored.before(left_out);
     // The run read from the top because its position was refused (#3145): its
     // row says so, and where fewer went than were held back. Before anything
     // expires, which the hold never named. Nothing else goes in this walk
@@ -1366,6 +1381,7 @@ async fn run_locked(
         swept,
         previous,
         left_out,
+        not_stored,
         otp_keys,
         dropped_hold: dropped_hold.unwrap_or(false),
     })))
@@ -1374,8 +1390,8 @@ async fn run_locked(
 /// What the source's row says of a run that read from the top because the
 /// adapter refused its position (#3145): `why` is the adapter's line, `fewer`
 /// the kinds of which fewer went than were held back
-/// ([`TombstoneHold::fewer_went`]), `left_out` what the adapter said of the walk
-/// itself.
+/// ([`TombstoneHold::fewer_went`]), `left_out` what the walk could not store (#3231)
+/// and what the adapter said it left out.
 fn read_anew(why: &str, fewer: Option<String>, left_out: Option<String>) -> String {
     let why = why.trim().trim_end_matches('.');
     let mut line =
@@ -1895,6 +1911,8 @@ struct PgSink<'t, 'c> {
     expired: u64,
     /// The last line the adapter said it left out (`Sink::left_out`, #2374).
     left_out: Option<String>,
+    /// The items the mirror could not take (#3231).
+    not_stored: not_stored::NotStored,
     /// The last line the adapter said of a position it cannot go on from
     /// (`Sink::position_refused`, #3145).
     position_refused: Option<String>,
@@ -1933,6 +1951,7 @@ impl<'t, 'c> PgSink<'t, 'c> {
             rewritten: 0,
             expired: 0,
             left_out: None,
+            not_stored: not_stored::NotStored::default(),
             position_refused: None,
             private_titles: HashSet::new(),
             otp_keys: Vec::new(),
@@ -2019,15 +2038,30 @@ impl<'t, 'c> PgSink<'t, 'c> {
     ///
     /// Failures surface as [`SourceError::Sink`] from both call sites -- the
     /// adapter's mid-run flush and [`run_once`]'s final one -- so the same
-    /// database failure is reported the same way wherever it happens.
+    /// database failure is reported the same way wherever it happens. So does a
+    /// run of which more than [`not_stored::AT_MOST`] items can't be stored
+    /// (#3231): that many is not about an item.
     async fn flush(&mut self) -> Result<(), SourceError> {
         self.write_batch()
             .await
-            .map_err(|e| SourceError::Sink(e.to_string()))
+            .map_err(|e| SourceError::Sink(e.to_string()))?;
+        match self.not_stored.line() {
+            Some(line) if self.not_stored.count() > not_stored::AT_MOST => {
+                Err(SourceError::Sink(line))
+            }
+            _ => Ok(()),
+        }
     }
 
-    /// One batch, as two array-valued upserts and the stamp of what they left
-    /// alone.
+    /// One batch, and beside it the kept counts and expiry on arrival.
+    ///
+    /// It is written in one attempt ([`Self::write_attempt`]) under a savepoint.
+    /// Where the database refuses something in it as too large to index, the
+    /// batch is halved until the item stands alone, and that one is left out
+    /// (#3231): one of 500 costs some nine refused attempts, and a batch that was
+    /// too large only together is written in two. Any other failure is the run's.
+    /// A run of more than 64 batches has more savepoints than PostgreSQL shows to
+    /// readers: ADR-0075 has what that costs them.
     async fn write_batch(&mut self) -> Result<(), sqlx::Error> {
         if self.buf.is_empty() {
             return Ok(());
@@ -2062,13 +2096,65 @@ impl<'t, 'c> PgSink<'t, 'c> {
         if arrived.expired > 0 {
             source_changed::stamp(self.tx, &self.source_id).await?;
         }
+        // One left out earlier in the run that is gone now, or expired.
+        for id in &moved {
+            if batch.get(id).is_none_or(|item| item.deleted) {
+                self.not_stored.settled(id);
+            }
+        }
         if batch.is_empty() {
             shares.settle(self.tx, &self.source_id, &moved).await?;
             return Ok(());
         }
 
+        // The first half on top, so the items are written in the ids' order.
+        let mut waiting = vec![batch];
+        while let Some(mut batch) = waiting.pop() {
+            sqlx::query("savepoint batch")
+                .execute(&mut **self.tx)
+                .await?;
+            let refused = match self.write_attempt(&batch).await {
+                Ok(()) => None,
+                Err(error) if not_stored::too_large(&error) => {
+                    sqlx::query("rollback to savepoint batch")
+                        .execute(&mut **self.tx)
+                        .await?;
+                    Some(error)
+                }
+                Err(error) => return Err(error),
+            };
+            sqlx::query("release savepoint batch")
+                .execute(&mut **self.tx)
+                .await?;
+            let Some(error) = refused else { continue };
+            if batch.len() > 1
+                && let Some(middle) = batch.keys().nth(batch.len() / 2).cloned()
+            {
+                let rest = batch.split_off(&middle);
+                waiting.push(rest);
+                waiting.push(batch);
+                continue;
+            }
+            for (id, item) in batch {
+                self.leave_out(id, item, &error).await?;
+            }
+            // The run fails for it, so the rest need not be tried.
+            if self.not_stored.count() > not_stored::AT_MOST {
+                break;
+            }
+        }
+        shares.settle(self.tx, &self.source_id, &moved).await
+    }
+
+    /// Write `batch`: two array-valued upserts and the stamp of what they left
+    /// alone. The sink's own counts move once all of it is in the transaction, so
+    /// an attempt that is refused leaves none behind.
+    async fn write_attempt(
+        &mut self,
+        batch: &BTreeMap<String, SyncItem>,
+    ) -> Result<(), sqlx::Error> {
         let n = batch.len();
-        let mut ids = Vec::with_capacity(n);
+        let mut ids: Vec<&str> = Vec::with_capacity(n);
         let mut kinds = Vec::with_capacity(n);
         let mut titles = Vec::with_capacity(n);
         let mut bodies = Vec::with_capacity(n);
@@ -2083,18 +2169,18 @@ impl<'t, 'c> PgSink<'t, 'c> {
             // A kind whose title stays in the mirror is named by its id alone
             // where a backup or a share export can carry it (ADR-0056).
             entity_titles.push(if self.private_titles.contains(&item.kind) {
-                String::new()
+                ""
             } else {
-                item.title.clone()
+                item.title.as_str()
             });
-            kinds.push(item.kind);
-            titles.push(item.title);
-            bodies.push(item.body_text);
-            authors.push(item.author);
+            kinds.push(item.kind.as_str());
+            titles.push(item.title.as_str());
+            bodies.push(item.body_text.as_str());
+            authors.push(item.author.as_deref());
             updated.push(item.updated_at);
             deleted.push(item.deleted);
-            payloads.push(item.payload);
-            web_urls.push(item.web_url);
+            payloads.push(&item.payload);
+            web_urls.push(item.web_url.as_deref());
         }
 
         // The entity first: `sync.item.entity_id` references it.
@@ -2128,7 +2214,6 @@ impl<'t, 'c> PgSink<'t, 'c> {
                 .await?;
         }
         let rewritten = u64::try_from(entities.len()).unwrap_or(u64::MAX) + items.rows_affected();
-        self.rewritten += rewritten;
         if rewritten > 0 {
             source_changed::stamp(self.tx, &self.source_id).await?;
         }
@@ -2136,13 +2221,64 @@ impl<'t, 'c> PgSink<'t, 'c> {
             .bind(&ids)
             .execute(&mut **self.tx)
             .await?;
-        shares.settle(self.tx, &self.source_id, &moved).await?;
 
         // Counted only once the rows are actually in the transaction.
+        self.rewritten += rewritten;
         for (id, tombstoned) in ids.iter().zip(&deleted) {
             self.count(id, *tombstoned);
+            self.not_stored.settled(id);
         }
-        self.emitted.extend(kinds);
+        self.emitted.extend(kinds.into_iter().map(str::to_owned));
+        Ok(())
+    }
+
+    /// Leave out the one item the database refused (#3231). The copy the mirror
+    /// holds stays and is stamped as seen, so neither the sweep nor the tombstone
+    /// hold takes it for gone, and its kind arrived. An item handed as deleted
+    /// needs nothing of what it holds: its copy is tombstoned by its id.
+    async fn leave_out(
+        &mut self,
+        id: String,
+        item: SyncItem,
+        why: &sqlx::Error,
+    ) -> Result<(), sqlx::Error> {
+        let held: bool =
+            sqlx::query_scalar("select exists (select 1 from sync.item where entity_id = $1)")
+                .bind(&id)
+                .fetch_one(&mut **self.tx)
+                .await?;
+        if item.deleted && held {
+            let gone = sqlx::query(
+                "update knobas.entity set deleted_at = now() where id = $1 and deleted_at is null",
+            )
+            .bind(&id)
+            .execute(&mut **self.tx)
+            .await?
+            .rows_affected();
+            if gone > 0 {
+                sqlx::query(ITEM_CHANGED)
+                    .bind(std::slice::from_ref(&id))
+                    .execute(&mut **self.tx)
+                    .await?;
+                source_changed::stamp(self.tx, &self.source_id).await?;
+            }
+            self.rewritten += gone;
+            self.count(&id, true);
+        }
+        sqlx::query(ITEM_STAMP)
+            .bind(std::slice::from_ref(&id))
+            .execute(&mut **self.tx)
+            .await?;
+        self.emitted.insert(item.kind);
+        if !item.deleted {
+            tracing::warn!(
+                source_id = self.source_id,
+                id = not_stored::shown(&id),
+                %why,
+                "the database can't index an item, which is not stored"
+            );
+            self.not_stored.too_large(id);
+        }
         Ok(())
     }
 
@@ -2283,9 +2419,10 @@ select i.id, $9, i.kind, i.title, i.body_text, i.author,
 /// `sync.item`: this run saw every row of the batch, so each gets the run's
 /// `synced_at` -- what the sweep (`SWEEP`) reads "this run saw it" from. A row
 /// [`ITEM_UPSERT`] wrote has it already; the rest are the rows it left alone
-/// because nothing in them changed. Only `synced_at` is set, so no vector is
-/// written (`0117`'s trigger fires on its own columns), and where the row's page has room for its next
-/// version (migration `0064`) no index entry is added either (#2189).
+/// because nothing in them changed, or because the item that arrived could not be
+/// stored (#3231). Only `synced_at` is set, so no vector is written (`0117`'s
+/// trigger fires on its own columns), and where the row's page has room for its
+/// next version (migration `0064`) no index entry is added either (#2189).
 const ITEM_STAMP: &str = r#"
 update sync.item
    set synced_at = now()
@@ -2303,8 +2440,24 @@ impl Sink for PgSink<'_, '_> {
     /// item is not this source's to emit, or if the write failed. Either way
     /// the adapter must propagate it and abandon the sync, which rolls the
     /// whole run back.
-    async fn item(&mut self, item: SyncItem) -> Result<(), SourceError> {
+    ///
+    /// Not for what the database can't hold of one item (#3231): a NUL and a date
+    /// it doesn't know are taken out here, and an item that can't be stored is
+    /// left out and named ([`not_stored`]).
+    async fn item(&mut self, mut item: SyncItem) -> Result<(), SourceError> {
         self.check(&item)?;
+        if not_stored::holds_nul(&item.entity.key) {
+            let id = item.entity.to_string();
+            tracing::warn!(
+                source_id = self.source_id,
+                id = not_stored::shown(&id),
+                "an item's id holds a NUL, so the item is not stored"
+            );
+            self.not_stored.nul_in_id(id);
+            self.emitted.insert(item.kind);
+            return Ok(());
+        }
+        not_stored::repair(&mut item);
         if let Some(roles) = &mut self.roles {
             roles.observe(&item.kind, &item.payload);
         }

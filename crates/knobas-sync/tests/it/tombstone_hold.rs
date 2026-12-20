@@ -48,6 +48,8 @@ struct Next {
     as_ticket: Vec<String>,
     /// The line it leaves out, after its walk.
     left_out: Option<String>,
+    /// The pages it hands with an author no index takes (#3231).
+    too_large: Vec<String>,
     /// What it does with a position it is handed, where it can't go on from
     /// one. A walk from the top doesn't meet it.
     refuses: Option<Refusal>,
@@ -148,6 +150,10 @@ impl Next {
         let mut item = item(id, key, deleted);
         if self.as_ticket.iter().any(|other| other == key) {
             item.kind = "ticket".to_owned();
+        }
+        if self.too_large.iter().any(|other| other == key) {
+            let parts = (0..200).map(|_| uuid::Uuid::new_v4().simple().to_string());
+            item.author = Some(parts.collect());
         }
         item
     }
@@ -745,6 +751,35 @@ async fn a_tombstone_handed_again_for_a_dead_page_is_not_counted() {
         .expect("the same ten tombstones again retire nothing");
     assert_eq!(report.deleted, 10);
     assert_eq!(wiki.live().await, 10);
+}
+
+/// **The source's row names a page the mirror could not take** (#3231), before
+/// what the wiki itself left out. The next run that doesn't meet the page says
+/// nothing of it, though it is still not stored: no list is kept.
+#[tokio::test]
+async fn the_row_names_a_page_that_was_not_stored_until_the_next_run() {
+    let wiki = Fixture::seeded(3).await;
+    wiki.hands(Next {
+        live: keys("P", 4),
+        too_large: vec!["P-4".to_owned()],
+        left_out: Some("boards unavailable".to_owned()),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    let health = wiki.health().await;
+    assert_eq!(health.state, AuthState::Ok);
+    assert_eq!(
+        health.detail,
+        Some(format!(
+            "1 item too large to index was not stored: {}:P-4; boards unavailable",
+            wiki.id
+        ))
+    );
+    assert_eq!(wiki.live().await, 3);
+
+    wiki.hands(Next::default());
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.health().await.detail, None);
 }
 
 /// **A backfill reads nothing while a hold stands** (#3137), accepted or not:
@@ -2057,6 +2092,25 @@ async fn a_held_run_keeps_what_the_adapter_said_it_left_out() {
         assert_eq!(hold.left_out.as_deref(), Some("boards not read: board-21"));
         let says = health.detail.unwrap_or_default();
         assert!(says.contains("(boards not read: board-21)"), "{says}");
+    }
+}
+
+/// What the mirror could not take is not in that line (#3231): its copy stays, so it
+/// is none of what would go. The next run that commits says it on the source's row.
+#[tokio::test]
+async fn a_held_run_does_not_name_what_the_mirror_could_not_take() {
+    let wiki = Fixture::seeded(20).await;
+    for left_out in [Some("boards not read: board-21".to_owned()), None] {
+        wiki.hands(Next {
+            live: keys("P", 5),
+            whole: true,
+            too_large: vec!["P-5".to_owned()],
+            left_out: left_out.clone(),
+            ..Next::default()
+        });
+        let hold = held(wiki.engine_run().await);
+        assert_eq!(hold.tombstones, 15, "P-5 is still there");
+        assert_eq!(hold.left_out, left_out);
     }
 }
 
