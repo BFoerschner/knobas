@@ -860,3 +860,28 @@ async fn the_accepted_run_tells_the_health_without_the_hold_it_spent() {
     assert!(last.hold.is_none(), "{told:?}");
     assert!(wiki.health().await.hold.is_none());
 }
+
+/// **No more goes on an accept than the reader was shown, also where a walk
+/// comes first** (#3137). The accept for 31 pages is stored and its run waits
+/// for the source's lock, which a walk under a parent has: the walk finds 31
+/// gone, and the run after it the 29 others.
+#[tokio::test]
+async fn a_walk_and_the_accepts_run_do_not_both_use_the_accept() {
+    let wiki = Fixture::seeded(60).await;
+    keep(&wiki.pool, &wiki.id, "page", 31, true).await;
+    wiki.hands(Next {
+        walk_gone: keys("P", 60)[..31].to_vec(),
+        ..Next::default()
+    });
+    let walked = wiki.refresh("P-1").await;
+    wiki.hands(Next {
+        gone: keys("P", 60)[31..].to_vec(),
+        ..Next::default()
+    });
+    let ran = wiki.engine_run().await.map(|report| report.deleted);
+    let went = 60 - wiki.live().await;
+    assert!(
+        went <= 31,
+        "{went} pages went on an accept for 31: {walked:?}, {ran:?}"
+    );
+}
