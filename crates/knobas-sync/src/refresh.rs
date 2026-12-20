@@ -28,11 +28,12 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 use crate::scheduler::SchedulerDeps;
 use crate::{
-    Before, Declared, HOLD_AT_LEAST, HeldBy, HoldAt, PerItem, PgSink, SyncError, check_source_id,
+    Before, Declared, HOLD_AT_LEAST, HeldBy, HoldAt, LiveBefore, PerItem, PgSink, SyncError,
+    check_source_id,
     item_read::{self, Compare},
     keep_hold,
     kind_count::Shares,
-    live_per_kind, per_item_work, role_check, would_hold,
+    per_item_work, role_check, would_hold,
 };
 
 /// What a refresh did.
@@ -368,18 +369,20 @@ async fn refresh_locked(
             // The walk may hand any number of tombstones (ADR-0047: a parent
             // the source no longer has, with what stood under it), so it is
             // held as a run is (#2702; the final review of #2638, finding
-            // 1): counted against what was live before it, and rolled back
-            // past the threshold. Also where the reader accepted a removal
-            // (#3137): the accept is for the one run it starts, and a walk
+            // 1): counted against what was live before it, each item for the
+            // kind the mirror held it in, read before the write (#3195), and
+            // rolled back past the threshold. Also where the reader accepted
+            // a removal (#3137): the accept is for the one run it starts, and a walk
             // that used it too would let as many go again. A walk that hands
             // fewer than the hold's floor is never held, and counts nothing
             // (#3112).
-            let tombstones = || items.iter().filter(|item| item.deleted);
-            let live_before = if tombstones().count() as u64 >= HOLD_AT_LEAST {
-                let mut kinds: Vec<String> = tombstones().map(|item| item.kind.clone()).collect();
-                kinds.sort();
-                kinds.dedup();
-                Some(live_per_kind(&mut **tx, source_id, &kinds).await?)
+            let handed: Vec<String> = items
+                .iter()
+                .filter(|item| item.deleted)
+                .map(|item| item.entity.to_string())
+                .collect();
+            let live_before = if handed.len() as u64 >= HOLD_AT_LEAST {
+                Some(LiveBefore::read(tx, source_id, &handed).await?)
             } else {
                 None
             };
@@ -397,7 +400,7 @@ async fn refresh_locked(
                 && let Some(hold) = would_hold(
                     tx,
                     source_id,
-                    Before::Counted(&live_before),
+                    Before::Read(&live_before),
                     &plurals,
                     HoldAt::MostOfAKind,
                 )

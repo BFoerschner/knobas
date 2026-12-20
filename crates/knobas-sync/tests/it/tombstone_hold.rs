@@ -43,6 +43,9 @@ struct Next {
     fails: bool,
     /// The pages a refresh under a parent (ADR-0047) hands as deleted.
     walk_gone: Vec<String>,
+    /// Which of all these it hands under the kind `ticket`, whatever their key
+    /// says (#3195).
+    as_ticket: Vec<String>,
     /// The line it leaves out, after its walk.
     left_out: Option<String>,
     /// What it does with a position it is handed, where it can't go on from
@@ -136,6 +139,17 @@ fn item(id: &str, key: &str, deleted: bool) -> SyncItem {
         payload: serde_json::json!({}),
         web_url: None,
         deleted,
+    }
+}
+
+impl Next {
+    /// [`item`] as this run hands it: under `ticket` where it is to be.
+    fn item(&self, id: &str, key: &str, deleted: bool) -> SyncItem {
+        let mut item = item(id, key, deleted);
+        if self.as_ticket.iter().any(|other| other == key) {
+            item.kind = "ticket".to_owned();
+        }
+        item
     }
 }
 
@@ -236,10 +250,10 @@ impl Source for Wiki {
             };
         }
         for key in &next.live {
-            sink.item(item(&self.id, key, false)).await?;
+            sink.item(next.item(&self.id, key, false)).await?;
         }
         for key in &next.gone {
-            sink.item(item(&self.id, key, true)).await?;
+            sink.item(next.item(&self.id, key, true)).await?;
         }
         if next.whole {
             sink.walked_whole("page").await;
@@ -285,7 +299,7 @@ impl Source for Wiki {
             items: next
                 .walk_gone
                 .iter()
-                .map(|key| item(&self.id, key, true))
+                .map(|key| next.item(&self.id, key, true))
                 .collect(),
             cursor: Some("walked".to_owned()),
         })
@@ -1484,4 +1498,158 @@ async fn a_refresh_under_a_hold_never_reads_from_the_top() {
     assert_eq!(wiki.walked_anew(), [""; 0]);
     assert_eq!(wiki.standing().await, Some((15, false)));
     assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+}
+
+// -- #3195: an item counts for the kind it was live in ------------------------
+
+/// What [`Fixture::waits_for`] answers for one kind.
+fn held_kind(kind: &str, goes: u64, live: u64) -> [(String, u64, u64); 1] {
+    [(kind.to_owned(), goes, live)]
+}
+
+/// **A tombstone counts for the kind the mirror held the item live in**,
+/// whatever kind it is handed under: pages that go as tickets are pages that
+/// go, in a source with no ticket and in one with more tickets than pages.
+#[tokio::test]
+async fn a_page_handed_gone_as_a_ticket_counts_as_a_page() {
+    for (tickets, goes) in [(0, 20), (30, 11)] {
+        let wiki = Fixture::new().await;
+        wiki.hands(Next {
+            live: [keys("P", 20), keys("T", tickets)].concat(),
+            ..Next::default()
+        });
+        wiki.engine_run().await.expect("the first sync commits");
+        wiki.hands(Next {
+            gone: keys("P", goes),
+            as_ticket: keys("P", goes),
+            ..Next::default()
+        });
+        let hold = held(wiki.engine_run().await);
+        assert_eq!(hold.plural, "pages");
+        assert_eq!(wiki.waits_for().await, held_kind("page", goes as u64, 20));
+        assert_eq!(wiki.live_kinds().await, (20, tickets as i64));
+    }
+}
+
+/// So does a walk under a parent, read before it writes.
+#[tokio::test]
+async fn a_walk_s_page_handed_gone_as_a_ticket_counts_as_a_page() {
+    for tickets in [0, 30] {
+        let wiki = Fixture::new().await;
+        wiki.hands(Next {
+            live: [keys("P", 20), keys("T", tickets)].concat(),
+            ..Next::default()
+        });
+        wiki.engine_run().await.expect("the first sync commits");
+        let gone = keys("P", 20)[1..12].to_vec();
+        wiki.hands(Next {
+            walk_gone: gone.clone(),
+            as_ticket: gone,
+            ..Next::default()
+        });
+        let walked = wiki.refresh("P-1").await;
+        assert!(matches!(walked, Err(SyncError::Held(_))), "{walked:?}");
+        assert_eq!(wiki.waits_for().await, held_kind("page", 11, 20));
+        assert_eq!(wiki.live_kinds().await, (20, tickets as i64));
+        assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+    }
+}
+
+/// And the walk from the top, which is held for one page, and whose row counts
+/// the pages that went as pages.
+#[tokio::test]
+async fn the_walk_from_the_top_counts_a_page_handed_gone_as_a_ticket_as_a_page() {
+    let wiki = held_at_fifteen().await;
+    let last = keys("P", 20)[19..].to_vec();
+    wiki.hands(Next {
+        live: keys("P", 19),
+        gone: last.clone(),
+        as_ticket: last,
+        refuses: Some(Refusal::said()),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.waits_for().await, held_kind("page", 1, 20));
+    assert_eq!(wiki.live().await, 20);
+
+    let wiki = held_at_fifteen().await;
+    wiki.accept().await;
+    let gone = keys("P", 20)[5..].to_vec();
+    wiki.hands(Next {
+        live: keys("P", 5),
+        gone: gone.clone(),
+        as_ticket: gone,
+        refuses: Some(Refusal::said()),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live().await, 5);
+    assert_eq!(
+        wiki.health().await.detail.as_deref(),
+        Some(READ_FROM_THE_TOP)
+    );
+}
+
+/// A run that hands the pages live as tickets first, and deletes them a batch
+/// later, has rewritten their kind by then. They were pages before it began.
+#[tokio::test]
+async fn a_page_the_run_itself_made_a_ticket_still_counts_as_a_page() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        live: [keys("P", 20), keys("N", knobas_sync::BATCH)].concat(),
+        gone: keys("P", 20),
+        as_ticket: keys("P", 20),
+        ..Next::default()
+    });
+    held(wiki.engine_run().await);
+    assert_eq!(wiki.waits_for().await, held_kind("page", 20, 20));
+    assert_eq!(wiki.live_kinds().await, (20, 0));
+}
+
+/// A tombstone for a page that was not live removes nothing and counts for
+/// nothing: one the mirror never held, and one that was dead and that the same
+/// run raises and deletes again.
+#[tokio::test]
+async fn a_tombstone_for_a_page_that_was_not_live_counts_for_nothing() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        gone: keys("X", 11),
+        ..Next::default()
+    });
+    let report = wiki.engine_run().await.expect("nothing is removed");
+    assert_eq!((report.deleted, wiki.live().await), (11, 20));
+
+    wiki.hands(Next {
+        gone: keys("P", 10),
+        ..Next::default()
+    });
+    wiki.engine_run().await.expect("half commits");
+    wiki.hands(Next {
+        live: [keys("P", 10), keys("N", knobas_sync::BATCH)].concat(),
+        gone: keys("P", 10),
+        ..Next::default()
+    });
+    wiki.engine_run().await.expect("nothing is removed");
+    let new = i64::try_from(knobas_sync::BATCH).unwrap();
+    assert_eq!(wiki.live_kinds().await, (10 + new, 0));
+}
+
+/// A live page that becomes a ticket leaves nothing, and holds nothing. From
+/// then on it is a ticket, and goes as one.
+#[tokio::test]
+async fn a_live_page_that_becomes_a_ticket_is_not_held_and_then_goes_as_one() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        live: keys("P", 20),
+        as_ticket: keys("P", 20),
+        ..Next::default()
+    });
+    wiki.engine_run().await.expect("nothing is removed");
+    assert_eq!(wiki.live_kinds().await, (0, 20));
+    wiki.hands(Next {
+        gone: keys("P", 20),
+        ..Next::default()
+    });
+    held(wiki.engine_run().await);
+    assert_eq!(wiki.waits_for().await, held_kind("ticket", 20, 20));
 }
