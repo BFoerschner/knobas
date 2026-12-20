@@ -204,8 +204,7 @@ const VACUUM_SHARE: f64 = 0.02;
 ///
 /// It frees their pages for later rows and doesn't shrink an index's file. The
 /// planner prices reading an index whole by the file, so after a big pass a
-/// browse may still be planned as if they were there (its own issue, found
-/// with #3138).
+/// browse may still be planned as if they were there (#3150).
 const VACUUM: &str = "vacuum (analyze) sync.item_search, sync.item_initial, sync.item,
   sync.item_field, knobas.entity";
 
