@@ -672,6 +672,43 @@ async fn an_expired_parent_stays_until_the_last_live_item_under_it_has_left() {
     assert_eq!(f.written().await, ["other"]);
 }
 
+/// **Only a live item keeps its parent.** Two runs expire as they arrive, each
+/// with a slip under it that the mirror holds. One slip is refused with its run
+/// and stays for the time observed on it: expired itself, it needs no parent any
+/// more, and the run goes with the first pass. The other is linked, so it is
+/// live, and its run stays.
+#[tokio::test]
+async fn an_expired_child_that_is_kept_does_not_keep_its_parent() {
+    let mut f = Fixture::alone("expired-child-kept").await;
+    f.source.slips_leave = true;
+    let slips = || vec![slip("a-observed", "goes"), slip("b-linked", "waits")];
+    f.hands([done(&["goes", "waits"]), vec![run("on", "running", None)]].concat());
+    f.hands_slips(slips());
+    f.run_at(noon()).await.unwrap();
+    f.link("b-linked", "on").await;
+    f.hands(done(&["goes", "waits"]));
+    f.hands_slips(slips());
+    two_days_on(&f).await;
+    assert_eq!(f.slips().await, [left("a-observed"), stays("b-linked")]);
+    for (child, parent) in [("a-observed", "goes"), ("b-linked", "waits")] {
+        let named: i64 = rows(&f, "sync.item_leaves_with", "parent_id", &f.id(parent)).await;
+        assert_eq!(named, 1, "{child} still names {parent}");
+    }
+    execute(
+        &f,
+        "insert into knobas.heartbeat (at, entity_id) values ('2026-12-01T12:00:00Z', $1)",
+        &f.id("a-observed"),
+    )
+    .await;
+
+    assert_eq!(clear(&f).await, 1);
+    assert_eq!(
+        f.written().await,
+        ["a-observed", "b-linked", "on", "waits"],
+        "the parent of the expired one went"
+    );
+}
+
 /// What an adapter that hands a slip alone gets, once its run was deleted: the
 /// slip is written and stays, as one whose parent was never mirrored does
 /// (ADR-0068), until a run hands the parent again, past its keep time.
