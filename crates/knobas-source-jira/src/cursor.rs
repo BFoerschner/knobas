@@ -164,6 +164,11 @@ impl Tickets {
         self.0.is_empty()
     }
 
+    /// Whether a ticket of `project` is named.
+    pub(crate) fn names_one_of(&self, project: &str) -> bool {
+        self.0.contains_key(project)
+    }
+
     /// The project and the number of `key`. `None` where they don't spell the
     /// key back, so no other key is ever read in its place.
     fn parts(key: &str) -> Option<(&str, u64)> {

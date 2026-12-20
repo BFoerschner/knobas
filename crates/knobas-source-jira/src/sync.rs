@@ -514,9 +514,10 @@ impl SyncRun<'_> {
             unswept_since = unswept_since.or(Some(self.now));
             swept = false;
         }
-        // Who answers, once more (#3186). Jira serves a token that expired
-        // during the walk as nobody, who sees fewer tickets and gets a 404 for
-        // the others, and the engine would retire them on this word.
+        // Who answers, once more (#3186). Jira serves a token it can't resolve
+        // as nobody, who sees fewer tickets and gets a 404 for the others, and
+        // the engine would retire them on this word. That it does so with one
+        // that expires during a walk is assumed: no run of ours has seen it.
         if swept {
             crate::identity::confirm(self.api, self.cfg).await?;
             sink.walked_whole(crate::KIND_TICKET).await;
@@ -584,7 +585,11 @@ impl SyncRun<'_> {
     /// passed. The first, because one is enough to keep the sweep away, and
     /// then the other reads protect nothing.
     ///
-    /// A ticket of a project that is not in the list costs no request.
+    /// A ticket of a project that is not in the list costs no request. But a
+    /// project may be listed by a key it had before: Jira goes on accepting the
+    /// old one in a search (documented since 6.1, not seen by a run of ours) and
+    /// answers the tickets under the new. So a project the walk met a ticket of
+    /// is in scope whatever the list calls it.
     async fn first_the_index_lacks(
         &self,
         named: &Tickets,
@@ -594,6 +599,7 @@ impl SyncRun<'_> {
             self.cfg.jql_filter.is_some()
                 || self.cfg.projects.is_empty()
                 || self.cfg.projects.iter().any(|p| p == project)
+                || met.names_one_of(project)
         };
         for key in named.missing_from(met, listed) {
             if self.the_index_lacks(&key).await? {
@@ -837,6 +843,9 @@ mod tests {
         indexed_after_the_walk: Vec<&'static str>,
         /// A ticket the index lists only from the second question by key on.
         indexed_after_a_question: Option<&'static str>,
+        /// A project's former key and the one it has now: a search for the
+        /// former answers its tickets under the latter.
+        renamed: Option<(&'static str, &'static str)>,
         /// The status every read of one issue by key fails with, 0 for none:
         /// a connection that died.
         issue_status: Option<u16>,
@@ -865,6 +874,7 @@ mod tests {
                 moved: HashMap::new(),
                 indexed_after_the_walk: Vec::new(),
                 indexed_after_a_question: None,
+                renamed: None,
                 issue_status: None,
                 key_search_status: None,
                 named_times: None,
@@ -1042,6 +1052,14 @@ mod tests {
             max_results: u32,
             _fields: &str,
         ) -> Result<SearchPage, SourceError> {
+            let now_called;
+            let jql = match self.renamed {
+                Some((former, now)) => {
+                    now_called = jql.replace(former, now);
+                    now_called.as_str()
+                }
+                None => jql,
+            };
             if self.unauthorized {
                 return Err(SourceError::unauthorized());
             }
@@ -1767,6 +1785,20 @@ mod tests {
         let high = cfg(json!({ "jql_filter": "priority = High" }));
         let (_, whole, _) = run_at(&api, &high, 0, &cursor).await;
         assert!(!whole);
+    }
+
+    /// The source lists the project by the key it had before. Jira's own
+    /// re-index after the rename is when its index may lack tickets.
+    #[tokio::test]
+    async fn a_ticket_of_a_project_listed_by_its_former_key_is_kept() {
+        let (mut api, cursor) = synced().await;
+        api.renamed = Some(("BANK", "PAY"));
+        api.indexed_as.insert("PAY-228", None);
+        let bank = cfg(json!({ "projects": ["BANK"] }));
+        let (handed, whole, _) = run_at(&api, &bank, 0, &cursor).await;
+        assert_eq!(handed, ["PAY-219", "PAY-231", "PAY-236"]);
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:PAY-228"], "and none of OPS");
     }
 
     #[tokio::test]
