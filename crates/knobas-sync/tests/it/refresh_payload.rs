@@ -346,7 +346,7 @@ async fn a_refresh_a_walk_and_a_direct_write_fail_on_an_item_too_large_to_index(
     }
     let walked = walked.unwrap_err().to_string();
     assert!(
-        walked.contains("was not stored, nor were 1 more."),
+        walked.contains("was not stored, nor was 1 more."),
         "{walked}"
     );
     assert_eq!((f.row("p-1").await, f.row("p-2").await), before);

@@ -118,8 +118,9 @@ impl NotStored {
         self.nul_in_id.insert(id);
     }
 
-    /// `id` was written after all, as it was handed later in the run.
-    pub(crate) fn stored(&mut self, id: &str) {
+    /// The run dealt with `id` after all: it handed the item again in a form that
+    /// fits, or as gone.
+    pub(crate) fn settled(&mut self, id: &str) {
         self.too_large.remove(id);
     }
 
@@ -180,6 +181,7 @@ impl NotStored {
         };
         let more = match self.count() - 1 {
             0 => String::new(),
+            1 => ", nor was 1 more".to_owned(),
             more => format!(", nor were {more} more"),
         };
         Some(format!("{first}{more}. The mirror keeps what it had."))
@@ -193,19 +195,21 @@ impl NotStored {
                 .iter()
                 .chain(&self.nul_in_id)
                 .take(LOGGED)
-                .map(|id| shown(id).replace('\0', ""))
+                .map(|id| shown(id))
                 .collect();
             serde_json::json!({ "count": self.count(), "ids": ids })
         })
     }
 }
 
-/// `id`, cut where it is long.
+/// `id` as a line shows it: cut where it is long, and a NUL written out, because
+/// without it the id would be another item's.
 pub(crate) fn shown(id: &str) -> String {
-    match id.char_indices().nth(ID_SHOWN) {
+    let cut = match id.char_indices().nth(ID_SHOWN) {
         Some((end, _)) => format!("{}…", &id[..end]),
         None => id.to_owned(),
-    }
+    };
+    cut.replace('\0', "\\0")
 }
 
 #[cfg(test)]
@@ -277,11 +281,10 @@ mod tests {
         assert_eq!(none.before(None), None);
     }
 
-    /// An item handed again in a form that fits is stored, and no longer named.
     #[test]
-    fn an_item_stored_later_in_the_run_is_not_named() {
+    fn an_item_the_run_dealt_with_later_is_not_named() {
         let mut two = large(&["a:1", "a:2"]);
-        two.stored("a:1");
+        two.settled("a:1");
         assert_eq!(
             two.line().unwrap(),
             "1 item too large to index was not stored: a:2"

@@ -1781,6 +1781,19 @@ async fn a_walk_that_refuses_its_parent_refuses_what_it_hands_under_it() {
     assert!(!f.written().await.contains(&"over".to_owned()));
 }
 
+/// A refresh takes a NUL out before it looks for a parent by what the item says
+/// (#3231), as a run does: the slip is written under the run it names.
+#[tokio::test]
+async fn a_walk_finds_a_parent_whose_key_came_with_a_nul() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.hands_in_order(vec![running("on")]);
+    f.run_at(noon()).await.unwrap();
+    *f.source.walk.lock().unwrap() = Some(vec![running("on"), under("a", "o\0n")]);
+    f.refresh_at(noon(), "on").await.unwrap();
+    assert_eq!(f.slips().await, [stays("a")]);
+}
+
 /// Every one of many refused parents is remembered to the run's end: 1,200
 /// over three batches, each with an item handed before all of them and one
 /// after.

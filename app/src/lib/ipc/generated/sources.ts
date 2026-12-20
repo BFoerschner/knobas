@@ -389,8 +389,9 @@ checked_at: string | null,
 /**
  * One line of detail for the sources view -- the server's own message
  * where there is one. Never a secret. On `ok`, what the last sync on
- * the good credential left out and why (#2374): *boards unavailable:
- * Jira Software is unlicensed or refuses this account (403)*.
+ * the good credential could not store (#3231), and what it left out and
+ * why (#2374): *boards unavailable: Jira Software is unlicensed or refuses
+ * this account (403)*.
  */
 detail: string | null, 
 /**

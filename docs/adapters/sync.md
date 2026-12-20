@@ -162,13 +162,15 @@ match self.read_boards() {
 - A run that says nothing clears the line a previous run left, and a run that fails leaves it as it was. So a source that starts serving the part again loses the line on its next good run.
 - The host takes any spelling of the source's secret out of the line before it is stored.
 
+Since 1.8.0 (`sink.left-out`); a component built on 1.7.0 or earlier shows no line.
+
 ### An item knobas can't store
 
-PostgreSQL can't index every item. A text with more than 1 MiB of words is too much for the search index. So is a value of some kilobytes in the title, the author, the web address, the id, or a declared path such as a status, an assignee, a project, a reviewer or a mention. knobas leaves such an item out, keeps the copy it had, and goes on with the run (#3231). The source's row names it, before your own line. It is tried again when you hand it again. If your source allows texts of that size, such as a log pasted into a page, hand the part worth searching as `body_text`.
+PostgreSQL can't index every item. About 0.9 MB of different words in a text is too much for the search index. So is a value of some kilobytes in the title, the author, the web address, the id, or a declared path such as a status, an assignee, a project, a reviewer or a mention. knobas doesn't store such an item, nor one whose id holds a NUL. It keeps the copy it had and goes on with the run (#3231). The source's row names the item, before your own line and whatever version you are built on. knobas tries it again when you hand it again. If your source allows such texts, as a page with a log pasted into it, hand the part worth searching as `body_text`.
 
-A NUL in a text or in the payload is taken out, and a date of 4713 BC or before is read as none. An id with a NUL is not stored. More than 100 such items fail the run. A refresh or a write that brings one fails too.
+More than 100 items that can't be stored fail the run. A refresh or a write that brings even one fails.
 
-Since 1.8.0 (`sink.left-out`); a component built on 1.7.0 or earlier shows no line.
+Two things are repaired, and the item is stored: a NUL is taken out of the texts and the payload, and a date of 4713 BC or before is read as none.
 
 ## Progress
 

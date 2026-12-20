@@ -29,6 +29,14 @@ enum Next {
     /// Hands the folder and no entry, and still says it walked the entries
     /// whole (#2702): the answer a guest gets from a vault it may not open.
     NoEntries,
+    /// One entry whose title no index takes (#3231).
+    LongTitle,
+}
+
+/// A title PostgreSQL can't compress under its limit for an index.
+fn long_title() -> String {
+    let noise = (0..200).map(|_| uuid::Uuid::new_v4().simple().to_string());
+    format!("grafana root {}", noise.collect::<String>())
 }
 
 struct Vault {
@@ -121,7 +129,9 @@ impl Source for Vault {
             can_read: true,
             ..EntryRecord::default()
         };
+        let long = long_title();
         let entries: &[(&str, &str, &str)] = match self.next {
+            Next::LongTitle => &[("e1", long.as_str(), "EEEEEEEEEEEEEEEE")],
             Next::Both | Next::FailAfterKeys => &[
                 ("e1", "payout-service database user", "AAAAAAAAAAAAAAAA"),
                 ("e2", "wiki admin", "BBBBBBBBBBBBBBBB"),
@@ -428,4 +438,49 @@ async fn a_direct_writes_item_reaches_the_mirror_without_a_run() {
     )
     .await;
     assert!(other.is_err(), "an item of another source was written");
+}
+
+/// **An entry the mirror can't take is named by its id and never by its title**
+/// (#3231): the source's row and a failed write are read outside the mirror, where
+/// an entry's title may not go (ADR-0056).
+#[tokio::test]
+async fn an_entry_not_stored_is_named_by_its_id_and_not_by_its_title() {
+    let pool = knobas_db::test_util::test_pool().await;
+    knobas_db::migrate::run(&pool).await.unwrap();
+    let id = format!("pw-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let vault = Vault {
+        id: id.clone(),
+        next: Next::LongTitle,
+    };
+    let report = knobas_sync::run_once(&pool, &vault, None).await.unwrap();
+    assert_eq!(
+        report.left_out,
+        Some(format!("1 item too large to index was not stored: {id}:e1"))
+    );
+    let detail: serde_json::Value =
+        sqlx::query_scalar("select detail from knobas.activity where actor = $1")
+            .bind(format!("sync:{id}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!detail.to_string().contains("grafana"), "{detail}");
+
+    let mut conn = knobas_db::test_util::test_connector()
+        .await
+        .connect()
+        .await
+        .unwrap();
+    let head = EntryHead {
+        source: id.clone(),
+        key: "e9".into(),
+        title: long_title(),
+        updated_at: None,
+    };
+    let entry = passwords::entry_item(head, &EntryRecord::default());
+    let refused = knobas_sync::refresh::write_direct(&mut conn, &vault, entry)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains(&format!("{id}:e9")), "{refused}");
+    assert!(!refused.contains("grafana"), "{refused}");
 }
