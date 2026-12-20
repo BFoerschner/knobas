@@ -27,6 +27,8 @@
 //! just gitea-live
 //! ```
 
+mod held_pack;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -79,12 +81,16 @@ impl Seen {
 /// A scratch database holding a Gitea source at the testenv address and one
 /// repo of it, and a clones root under a temporary folder.
 async fn fixture(full_name: &str) -> (PgPool, String, tempfile::TempDir, PathBuf) {
+    fixture_at(gitea_url(), full_name).await
+}
+
+/// [`fixture`], with the source at `base`.
+async fn fixture_at(base: String, full_name: &str) -> (PgPool, String, tempfile::TempDir, PathBuf) {
     let pool = knobas_db::test_util::scratch_database("clone_live")
         .await
         .pool(4)
         .await
         .expect("a pool onto the scratch database");
-    let base = gitea_url();
     let source = format!("gitea-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     sqlx::query(
         "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
@@ -271,7 +277,10 @@ async fn a_bad_name_is_refused() {
 #[tokio::test]
 #[ignore = "needs the testenv Gitea: just gitea-live"]
 async fn stopping_a_clone_leaves_nothing_behind() {
-    let (pool, id, _dir, root) = fixture(SEEDED).await;
+    // The server holds the pack back, so the clone can't end before the stop,
+    // however small the repository is (#3212).
+    let mut server = held_pack::start(&gitea_url()).await;
+    let (pool, id, _dir, root) = fixture_at(server.url.clone(), SEEDED).await;
     let seen = Arc::new(Seen::default());
     let clones = Clones::global();
 
@@ -285,20 +294,22 @@ async fn stopping_a_clone_leaves_nothing_behind() {
     )
     .await
     .unwrap();
-    // Stopped once git is talking to the server, not before it has started.
-    for _ in 0..200 {
+    // Stopped once git is talking to the server, not before it has started: the
+    // server has sent its progress and git has reported some of it.
+    server.holds().await;
+    for _ in 0..1200 {
         if !seen.all().is_empty() {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     println!("stopping after: {:?}", seen.all());
+    assert!(!seen.all().is_empty(), "git reported no progress");
     assert!(
-        matches!(
-            seen.all().first().map(|e| &e.state),
-            Some(CloneState::Progress { .. })
-        ),
-        "git reported no progress before the stop: {:?}",
+        seen.all()
+            .iter()
+            .all(|event| matches!(event.state, CloneState::Progress { .. })),
+        "the clone ended with its pack held back: {:?}",
         seen.all()
     );
     let answer = stop(&pool, &clones, &id).await.unwrap();
