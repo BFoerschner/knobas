@@ -1941,6 +1941,47 @@ async fn zero_sixty_removes_a_context_without_its_entity_and_keeps_the_rest() {
     );
 }
 
+/// `0125` on an install that predates it (#3183): the table starts empty beside
+/// a mirror that has items, and a row goes with its item. Wound back to the
+/// schema `0124` left.
+#[tokio::test]
+async fn one_two_five_starts_empty_and_a_row_goes_with_its_item() {
+    let pool = knobas_db::test_util::scratch_database("brought-in-125")
+        .await
+        .pool(2)
+        .await
+        .expect("a pool on the scratch database");
+    sqlx::raw_sql(
+        "drop table sync.item_brought_in;
+         delete from public._sqlx_migrations where version = 125;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    mirror_row(&pool, "wiki:1", "Runbook", "").await;
+
+    migrate::run(&pool).await.unwrap();
+
+    let kept = || async {
+        sqlx::query_scalar::<_, String>("select entity_id from sync.item_brought_in")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    assert!(kept().await.is_empty());
+    sqlx::query("insert into sync.item_brought_in (entity_id, source_id) values ($1, 'wiki')")
+        .bind("wiki:1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept().await, ["wiki:1"]);
+    sqlx::query("delete from sync.item where entity_id = 'wiki:1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(kept().await.is_empty());
+}
+
 /// An existing install (#1245): the views, their members and a ticket view's
 /// reference written under `0044`'s names are there under `0053`'s, so the
 /// rename asks no sync to run again. Its own database, because the wind-back

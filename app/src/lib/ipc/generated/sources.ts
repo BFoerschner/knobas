@@ -2529,7 +2529,8 @@ deleted: number,
  * Also counts the items this run **expired** (#2751, ADR-0068), on
  * arrival and after the run, whatever the run's kind (#2770): like the
  * sweep's, a tombstone the adapter never handed, and a change to the
- * mirror that `last_changed` and the activity line must see.
+ * mirror that `last_changed` and the activity line must see. So are the
+ * items a refresh brought in that the source no longer has (#3183).
  */
 swept: number, 
 /**

@@ -7,7 +7,9 @@
 //! entity writes (`PgSink`), and with a run's per-item work for its one item
 //! (the role check, a monitor's sample, alerts and attachments, the
 //! saved-view projection, the job contexts' follow). It moves no cursor,
-//! sweeps nothing and writes no "synced" activity line.
+//! sweeps nothing and writes no "synced" activity line. An item new to the
+//! mirror by its read is noted, since no run has met it (#3183,
+//! `crate::brought_in`).
 //!
 //! **Serialized, not versioned.** The read happens inside the lock, so a
 //! refresh that arrives while a run of its source is in flight waits for that
@@ -266,9 +268,28 @@ async fn wait_at_most(
     }
 }
 
-/// Tombstone one entity, keeping a tombstone's first time.
-const TOMBSTONE: &str =
-    "update knobas.entity set deleted_at = now() where id = $1 and deleted_at is null";
+/// Tombstone the entities `ids`, which the source says are gone, keeping a
+/// tombstone's first time. The kinds' counts move with them (#2828). Answers how
+/// many it tombstoned.
+pub(crate) async fn tombstone(
+    tx: &mut Transaction<'_, Postgres>,
+    source_id: &str,
+    ids: &[String],
+) -> Result<u64, sqlx::Error> {
+    let shares = Shares::before(tx, source_id, ids).await?;
+    let tombstoned = sqlx::query(
+        "update knobas.entity set deleted_at = now() where id = any($1) and deleted_at is null",
+    )
+    .bind(ids)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    shares.settle(tx, source_id, ids).await?;
+    if tombstoned > 0 {
+        crate::source_changed::stamp(tx, source_id).await?;
+    }
+    Ok(tombstoned)
+}
 
 async fn refresh_locked(
     tx: &mut Transaction<'_, Postgres>,
@@ -430,18 +451,7 @@ async fn refresh_locked(
             }
         }
         RefreshAnswer::Gone => {
-            // The kinds' counts move with the tombstone (#2828).
-            let ids = [entity.to_owned()];
-            let shares = Shares::before(tx, source_id, &ids).await?;
-            let tombstoned = sqlx::query(TOMBSTONE)
-                .bind(entity)
-                .execute(&mut **tx)
-                .await?
-                .rows_affected();
-            shares.settle(tx, source_id, &ids).await?;
-            if tombstoned > 0 {
-                crate::source_changed::stamp(tx, source_id).await?;
-            }
+            tombstone(tx, source_id, &[entity.to_owned()]).await?;
             RefreshOutcome::Gone
         }
         RefreshAnswer::Item(item) => {
@@ -452,6 +462,7 @@ async fn refresh_locked(
                 ))));
             }
             let deleted = item.deleted;
+            let held_live = payload.is_some();
             let rewritten = write_items(
                 tx,
                 source_id,
@@ -462,6 +473,11 @@ async fn refresh_locked(
                 vec![item],
             )
             .await?;
+            // New to the mirror by this read alone: no run has handed it, so
+            // no position names it (#3183).
+            if !held_live && tombstoned(tx, entity).await? == Some(false) {
+                crate::brought_in::note(tx, source_id, entity).await?;
+            }
             if deleted || (rewritten == 0 && tombstoned(tx, entity).await? == Some(true)) {
                 // Answered deleted, or past its keep time on arrival and so
                 // not written (#2751): either way the mirror holds no live

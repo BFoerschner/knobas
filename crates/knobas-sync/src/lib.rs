@@ -75,6 +75,7 @@ pub mod alerts;
 pub mod analyze;
 pub mod attach;
 pub mod background;
+mod brought_in;
 pub mod code_files;
 pub mod config;
 pub mod expired_rows;
@@ -164,7 +165,8 @@ pub struct SyncReport {
     /// Also counts the items this run **expired** (#2751, ADR-0068), on
     /// arrival and after the run, whatever the run's kind (#2770): like the
     /// sweep's, a tombstone the adapter never handed, and a change to the
-    /// mirror that `last_changed` and the activity line must see.
+    /// mirror that `last_changed` and the activity line must see. So are the
+    /// items a refresh brought in that the source no longer has (#3183).
     pub swept: u64,
     /// Where the source says the next run should resume. Opaque to the
     /// frontend: it is handed back, unread, to resume an incremental sync.
@@ -359,6 +361,12 @@ fn check_source_id(id: &str) -> Result<(), SyncError> {
 /// taken out of a Jira source's scope, a space out of a Confluence source's,
 /// or an owner out of a Gitea source's is retired from the mirror. A run that walked nothing whole
 /// stays under (3).
+///
+/// **Since #3183 an item a refresh brought in, which no run has handed yet, is
+/// kept apart from all three.** No position names it, and the listing a walk
+/// reads may lag behind it. The sweep spares it for a day. Each run but a
+/// backfill asks the source for at most eight of them by id, until a read
+/// fails, and tombstones those it says are gone (the `brought_in` module).
 ///
 /// # Errors
 ///
@@ -1183,6 +1191,17 @@ async fn run_locked(
         }
     };
 
+    // What a refresh brought in and this run did not hand (#3183): the source
+    // is asked for it by its id, and one it no longer has leaves here. After
+    // the hold, which counts what a walk lost, and these are read one by one.
+    // A backfill removes nothing, so it leaves the question to the next run.
+    let asked = if may_sweep {
+        Some(brought_in::ask_again(tx, source, source_id).await?)
+    } else {
+        None
+    };
+    let no_longer_there = asked.as_ref().map_or(0, |asked| asked.removed);
+
     // Expiry (#2751, ADR-0068): after the hold, which an expired item is
     // never counted toward, and before anything is built on the mirror.
     // The data check's verdicts first, so a path that missed on this very
@@ -1200,7 +1219,7 @@ async fn run_locked(
     // tombstone, as the sweep's is: counted with it, so `last_changed`, the
     // activity line and its "removed" see a run that only expired items
     // (#2770). Counted after the hold, which never counts expiry.
-    let swept = swept + expired_on_arrival + expired_after;
+    let swept = swept + no_longer_there + expired_on_arrival + expired_after;
 
     // A run's per-item work, over the mirror this run left: also a
     // refresh's, for its one item (ADR-0031).
@@ -1253,6 +1272,7 @@ async fn run_locked(
     .bind(settles_a_hold)
     .fetch_optional(&mut **tx)
     .await?;
+    brought_in::settle(tx, source_id, asked.as_ref()).await?;
 
     Ok(Walked::Done(Box::new(Locked {
         cursor,
@@ -1665,6 +1685,10 @@ async fn per_item_work(
 /// indexed by `(source_id, …)`, so this touches one source's rows instead of
 /// scanning every entity knobas holds.
 ///
+/// An item a refresh brought in within the last day, which no run has handed
+/// yet, is spared ([`brought_in`], #3183): the walk may have read a listing that
+/// lags behind it.
+///
 /// `deleted_at is null` keeps the **first** deletion's timestamp, exactly as
 /// `ENTITY_UPSERT` does -- a tombstone restamped by every later run would
 /// report a month-old deletion as fresh for ever -- and is also what makes
@@ -1680,6 +1704,9 @@ update knobas.entity e
    and i.kind = any($2)
    and i.synced_at < now()
    and e.deleted_at is null
+   and not exists (
+         select 1 from sync.item_brought_in b
+          where b.entity_id = i.entity_id and b.at > now() - interval '24 hours')
 "#;
 
 /// The [`Sink`] the engine hands to an adapter: buffers items and writes them
