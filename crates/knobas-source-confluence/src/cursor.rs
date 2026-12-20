@@ -132,6 +132,9 @@ pub(crate) struct ConfluenceCursor {
     /// handed it, or `pages` no longer names it. One that `pages` never named is
     /// not owed (#3199).
     ///
+    /// Also a page whose edit or new place the mirror doesn't have, because its
+    /// comments were refused when it was to be handed (#3199).
+    ///
     /// Left out of the JSON when empty, as it nearly always is, so it came
     /// without a version bump.
     #[serde(default, skip_serializing_if = "Pages::is_empty")]
