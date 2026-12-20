@@ -378,13 +378,13 @@ async fn the_app_clones_over_https_and_ssh_only() {
 const HELPER: &str = r#"( sleep 1; mkdir -p "$folder"; : > "$folder/late" ) > /dev/null &"#;
 /// It has git's stderr and does nothing: a sign-in nobody finishes.
 #[cfg(unix)]
-const HOLDER: &str = "lives : > /dev/null &";
+const HOLDER: &str = "( lives : ) > /dev/null &";
 /// It writes to git's stderr five times a second.
 #[cfg(unix)]
-const TALKER: &str = "lives 'echo busy' >&2 &";
+const TALKER: &str = "( lives 'echo busy' ) >&2 &";
 /// The reader's own, which a helper started: it has nothing of git's.
 #[cfg(unix)]
-const PROGRAM: &str = "lives : > /dev/null 2>&1 &";
+const PROGRAM: &str = "( lives : ) > /dev/null 2>&1 &";
 
 /// A limit that no test reaches, for one that waits for an end.
 #[cfg(unix)]
@@ -395,7 +395,8 @@ const SHORT: Duration = Duration::from_secs(1);
 
 /// A clone whose git is an `sh` script that starts one of the above and then goes on or
 /// `ends`, as the test needs. What `lives` goes on until the test is over and its script
-/// is gone, for two minutes at most.
+/// is gone, for two minutes at most. It is called in `( )`: where the call itself is
+/// redirected, `dash` keeps git's stderr open beside it.
 #[cfg(unix)]
 struct StandIn {
     pool: PgPool,
