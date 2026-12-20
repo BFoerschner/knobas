@@ -345,7 +345,7 @@ async fn a_sixth_write_s_follow_stops_the_oldest_of_five() {
 async fn an_item_that_expired_and_was_deleted_takes_a_comment_and_its_row_s_action() {
     let state = movable("page_writes_expired").await;
     // The fixture comments only for a source with an account.
-    sqlx::query("update knobas.source_config set auth_kind = 'Pat' where id = 'yard'")
+    sqlx::query("update knobas.source_config set auth_kind = 'pat' where id = 'yard'")
         .execute(&state.pool)
         .await
         .unwrap();
@@ -410,7 +410,7 @@ async fn an_item_that_expired_and_was_deleted_takes_a_comment_and_its_row_s_acti
         .into_iter()
         .find(|r| r.key == failed.key)
         .expect("the page still draws it, from its source");
-    assert_eq!(row.actions[0].label, "Retry");
+    assert_eq!(row.actions[0].label, "Retry…");
     let comment = json!({ "Comment": { "entity": entity, "body": "Looked into it" } });
     let commented = write_queue::submit_in_background(&state, comment)
         .await
