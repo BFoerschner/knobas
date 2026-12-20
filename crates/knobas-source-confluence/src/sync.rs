@@ -391,13 +391,13 @@ impl SyncRun<'_> {
         };
         // The rows swept so far, on which the walk reading counts on.
         let swept_rows = swept.as_ref().map_or(0, |s| s.len() as u64);
-        // What such a walk may not lose sight of: the pages the dropped
-        // position named.
-        let mut named_before = Pages::new();
+        // The position such a walk drops. The walk may not lose sight of the
+        // pages it names, nor of its watermark where no page it meets has one.
+        let mut dropped: Option<ConfluenceCursor> = None;
         let missing = match looked {
             Looked::At(missing) => missing,
             Looked::OwesTheWholeWalk => {
-                named_before = previous.take().and_then(|c| c.pages).unwrap_or_default();
+                dropped = previous.take();
                 swept = None;
                 Missing::default()
             }
@@ -514,7 +514,15 @@ impl SyncRun<'_> {
         // after it retires every page it did not hand. So each page the
         // dropped position named and the index lacks is read by its id, and
         // one Confluence still answers is handed with the rest (#3152).
-        let unmet: Vec<String> = named_before.difference(&walked_pages).cloned().collect();
+        // Compared with what the walk met, not with the listing it began on:
+        // the index may have dropped a page in between. A page that answers
+        // neither way is the sweep's to retire.
+        let unmet: Vec<String> = dropped
+            .iter()
+            .flat_map(|position| position.pages.iter().flatten())
+            .filter(|id| !walked_pages.contains(*id))
+            .cloned()
+            .collect();
         for id in &unmet {
             let Some(mut raw) = self.live_page(id).await? else {
                 continue;
@@ -529,6 +537,11 @@ impl SyncRun<'_> {
             sink.item(item).await?;
             emitted += 1;
         }
+
+        // A walk a lost page cost may meet no dated page at all. Its position
+        // then keeps the watermark of the one it dropped: without one the
+        // next run would walk whole too, and compare with nothing.
+        let watermark = watermark.or(dropped.as_ref().and_then(|position| position.modified_to));
 
         // A full sync has just delivered every page with its whole
         // discussion, so the comment walk owes it only the `seen` entries the
@@ -1207,8 +1220,13 @@ mod tests {
         /// Pages the search index leaves out while the content endpoint
         /// answers them: an index that lags, or is being rebuilt.
         unlisted: Mutex<Vec<&'static str>>,
+        /// Pages the page walk alone does not meet: the index dropped them
+        /// after the positions sweep had listed them.
+        lost_by_the_walk: Vec<&'static str>,
         /// The status every read of one page by id fails with.
         content_status: Option<u16>,
+        /// One page whose read by id fails, with this status.
+        content_fails_for: Option<(&'static str, u16)>,
         /// What the trash answers in place of the page's own record.
         trash: Trash,
     }
@@ -1255,7 +1273,9 @@ mod tests {
                 user_fault: None,
                 reports_total: false,
                 unlisted: Mutex::new(Vec::new()),
+                lost_by_the_walk: Vec::new(),
                 content_status: None,
+                content_fails_for: None,
                 trash: Trash::Reads,
             }
         }
@@ -1352,7 +1372,11 @@ mod tests {
                     .map(|key| key.trim_matches('"').to_owned())
                     .collect()
             });
-            let unlisted = self.unlisted.lock().unwrap().clone();
+            let mut unlisted = self.unlisted.lock().unwrap().clone();
+            // The page walk's order, which no other query has.
+            if cql.contains("id asc") {
+                unlisted.extend(&self.lost_by_the_walk);
+            }
             let mut rows: Vec<Value> = pages
                 .into_iter()
                 // A search answers current content alone.
@@ -1553,6 +1577,11 @@ mod tests {
                 return Err(clone_fault(fault));
             }
             if let Some(status) = self.content_status {
+                return Err(refused_with(status));
+            }
+            if let Some((failing, status)) = self.content_fails_for
+                && failing == id
+            {
                 return Err(refused_with(status));
             }
             let pages = self.pages.lock().unwrap().clone();
@@ -2697,6 +2726,7 @@ mod tests {
         let (idle, whole, _) = run_whole(&fake, &eng, Some(after)).await;
         assert!(idle.is_empty(), "{:?}", ids(&idle));
         assert!(whole.is_empty(), "{whole:?}");
+        assert!(reads_by_id(&fake).is_empty(), "{:?}", fake.calls());
     }
 
     /// A backfill that is handed `discarded`: the pages it handed, none of them
@@ -3488,29 +3518,92 @@ mod tests {
 
     /// That walk reads the search index too, and the sweep after it takes what
     /// the walk did not hand. A page the index lacks and Confluence still
-    /// answers must be among the ones handed.
+    /// answers is read by its id and handed with the rest.
     #[tokio::test]
-    async fn the_walk_a_lost_page_costs_keeps_a_page_the_index_lacks() {
+    async fn a_due_walk_keeps_a_page_the_index_lacks_and_confluence_answers_current() {
         let mut fake = Fake::new(a_corpus());
         let all = cfg(json!({}));
         let (_, first) = run(&fake, &all, None).await.unwrap();
         purge(&fake, "101");
         *fake.unlisted.lock().unwrap() = vec!["102"];
         fake.trash = Trash::Hidden;
-        let (walked, after) = run_at(&fake, &all, &unstamped(&first), noon()).await;
+        let due = noon() + hours(24);
+        let (walked, after) = run_at(&fake, &all, &first, due).await;
         assert_eq!(walked.whole, [crate::KIND_PAGE]);
-        assert_eq!(
-            sorted(ids(&walked.items)),
-            ["100", "102", "103", "104"],
-            "102 is live, so the sweep must find it handed"
-        );
+        assert_eq!(sorted(ids(&walked.items)), ["100", "102", "103", "104"]);
         assert!(walked.items.iter().all(|i| !i.deleted));
         assert_eq!(pages_of(&after), ["100", "102", "103", "104"]);
+        assert!(
+            !reads_by_id(&fake)
+                .iter()
+                .any(|read| ["content 100", "content 103", "content 104"].contains(&read.as_str())),
+            "a page the walk met is not read again: {:?}",
+            reads_by_id(&fake)
+        );
+        let (idle, again) = run_at(&fake, &all, &after, due).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
 
-        // It could not find out: the run fails, and nothing is swept.
-        fake.content_status = Some(500);
-        let error = run(&fake, &all, Some(unstamped(&first))).await.unwrap_err();
+    /// The walk is held to what it met itself. The listing the run began on
+    /// may name a page the index has dropped since.
+    #[tokio::test]
+    async fn a_page_the_listing_named_and_the_walk_lost_is_kept() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.lost_by_the_walk = vec!["102"];
+        fake.trash = Trash::Hidden;
+        let (walked, after) = run_at(&fake, &all, &first, noon() + hours(24)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(sorted(ids(&walked.items)), ["100", "102", "103", "104"]);
+        assert_eq!(pages_of(&after), ["100", "102", "103", "104"]);
+    }
+
+    /// One that answers from a space out of scope is not handed, so the sweep
+    /// takes it with its row as it stands.
+    #[tokio::test]
+    async fn a_page_out_of_scope_after_a_due_walk_is_left_to_the_sweep() {
+        let mut fake = Fake::new(vec![
+            page_in("ENG", "100", "2026-08-17T10:00:00.000Z"),
+            page_in("ENG", "101", "2026-08-18T10:00:00.000Z"),
+            page_in("ENG", "103", "2026-08-22T11:48:00.000Z"),
+        ]);
+        let eng = cfg(json!({ "spaces": ["ENG"] }));
+        let (_, first) = run(&fake, &eng, None).await.unwrap();
+        purge(&fake, "100");
+        fake.pages.lock().unwrap()[0]["space"]["key"] = json!("OPS");
+        fake.trash = Trash::Hidden;
+        let (walked, after) = run_at(&fake, &eng, &first, noon() + hours(24)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(ids(&walked.items), ["103"]);
+        assert_eq!(pages_of(&after), ["103"]);
+    }
+
+    /// Where the run can't find out, it fails, and nothing is swept.
+    #[tokio::test]
+    async fn a_failed_read_after_a_due_walk_fails_the_run() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.lost_by_the_walk = vec!["102"];
+        fake.trash = Trash::Hidden;
+        fake.content_fails_for = Some(("102", 500));
+        let mut sink = Walking::default();
+        let error = SyncRun {
+            api: &fake,
+            cfg: &all,
+            source_id: "confluence",
+            base_url: "http://127.0.0.1:8090",
+            now: noon() + hours(24),
+        }
+        .run(Some(first), &mut sink)
+        .await
+        .unwrap_err();
         assert_eq!(error.status(), Some(500), "{error:?}");
+        assert!(sink.whole.is_empty(), "{:?}", sink.whole);
     }
 
     /// The comment index can still name a page that is in the trash. The page
@@ -3726,7 +3819,7 @@ mod tests {
     /// kind a run handed nothing of, so the last page stays named and leaves
     /// once there is another.
     #[tokio::test]
-    async fn the_last_page_stays_in_the_position_until_there_is_another() {
+    async fn a_due_walk_that_meets_no_page_returns_its_cursor() {
         let mut fake = Fake::new(vec![page("100", "Alone", "2026-07-02T00:00:00.000Z", 1)]);
         let all = cfg(json!({}));
         let (_, first) = run(&fake, &all, None).await.unwrap();
@@ -3742,6 +3835,32 @@ mod tests {
         assert_eq!(ids(&walked.items), ["101"]);
         assert_eq!(walked.whole, [crate::KIND_PAGE]);
         assert_eq!(pages_of(&after), ["101"]);
+    }
+
+    /// Such a walk still reads the pages its position named. One Confluence
+    /// answers is handed, and the watermark stays, so the next run is an
+    /// ordinary one that asks for it by id, not a whole walk with nothing to
+    /// compare.
+    #[tokio::test]
+    async fn a_due_walk_that_meets_no_page_still_hands_what_answers_current() {
+        let mut fake = Fake::new(vec![
+            page("100", "Gone", "2026-07-02T00:00:00.000Z", 1),
+            page("101", "Still here", "2026-08-01T00:00:00.000Z", 1),
+        ]);
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "100");
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        fake.trash = Trash::Hidden;
+        let due = noon() + hours(24);
+        let (walked, after) = run_at(&fake, &all, &first, due).await;
+        assert_eq!(ids(&walked.items), ["101"]);
+        assert!(!walked.items[0].deleted);
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(watermark(&after), watermark(&first));
+        let (idle, again) = run_at(&fake, &all, &after, due).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
     }
 
     #[tokio::test]
