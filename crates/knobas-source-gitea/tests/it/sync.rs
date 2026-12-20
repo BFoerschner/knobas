@@ -2161,43 +2161,48 @@ async fn the_last_configured_repository_leaves_before_the_source_fails_on_its_na
 
 /// A renamed or transferred repository answers under its old name with the
 /// record of the new one. The old rows leave, and the new name arrives as
-/// the listing has it, on either selection path that names it.
+/// the listing has it. A name that only changed its case is another name
+/// too, since an entity's key keeps the case.
 #[tokio::test]
 async fn a_repository_answered_under_another_name_is_gone_under_the_old_one() {
-    const NOW: &str = "tidewater/payouts";
-    let mut state = State::tidewater().with_elsewhere();
-    let fake = Fake::start(&state).await;
-    let source = source(fake.base_url(), serde_json::json!({}));
-    let (_, cursor) = full(&*source).await;
-    let was = state
-        .repos
-        .iter_mut()
-        .find(|repo| repo["full_name"] == PAYOUT)
-        .expect("the fixture's repository");
-    was["full_name"] = serde_json::json!(NOW);
-    was["name"] = serde_json::json!("payouts");
-    let branches = state.branches.remove(PAYOUT).unwrap();
-    state.branches.insert(NOW.to_owned(), branches);
-    state.renamed.insert(PAYOUT.to_owned(), NOW.to_owned());
-    // No pull requests or commits under the new name: not what this asks.
-    for records in state.pulls.values_mut() {
-        records.clear();
-    }
-    state.pulls.insert(NOW.to_owned(), Vec::new());
-    state.issues.insert(NOW.to_owned(), Vec::new());
-    for branch in ["main", FEATURE] {
-        let records = state.commits.remove(&format!("{PAYOUT}@{branch}")).unwrap();
-        state.commits.insert(format!("{NOW}@{branch}"), records);
-    }
-    fake.remount(&state).await;
+    for now in ["payouts", "Payout-Service"] {
+        let full_name = format!("tidewater/{now}");
+        let mut state = State::tidewater().with_elsewhere();
+        let fake = Fake::start(&state).await;
+        let source = source(fake.base_url(), serde_json::json!({}));
+        let (_, cursor) = full(&*source).await;
+        let was = state
+            .repos
+            .iter_mut()
+            .find(|repo| repo["full_name"] == PAYOUT)
+            .expect("the fixture's repository");
+        was["full_name"] = serde_json::json!(full_name);
+        was["name"] = serde_json::json!(now);
+        let branches = state.branches.remove(PAYOUT).unwrap();
+        state.branches.insert(full_name.clone(), branches);
+        state.renamed.insert(PAYOUT.to_owned(), full_name.clone());
+        // No pull requests or commits under the new name: not what this asks.
+        for records in state.pulls.values_mut() {
+            records.clear();
+        }
+        state.pulls.insert(full_name.clone(), Vec::new());
+        state.issues.insert(full_name.clone(), Vec::new());
+        for branch in ["main", FEATURE] {
+            let records = state.commits.remove(&format!("{PAYOUT}@{branch}")).unwrap();
+            state
+                .commits
+                .insert(format!("{full_name}@{branch}"), records);
+        }
+        fake.remount(&state).await;
 
-    let (items, after) = again(&*source, &cursor).await;
-    assert_eq!(gone(&items), payout_and_its_branches());
-    let live: Vec<SyncItem> = items.into_iter().filter(|i| !i.deleted).collect();
-    assert_eq!(ids(&live, "repo"), ["gitea:tidewater/payouts"]);
-    assert_eq!(ids(&live, "branch").len(), 2);
-    assert!(entry(&after, PAYOUT).is_null(), "{after}");
-    assert!(entry(&after, NOW).is_object(), "{after}");
+        let (items, after) = again(&*source, &cursor).await;
+        assert_eq!(gone(&items), payout_and_its_branches());
+        let live: Vec<SyncItem> = items.into_iter().filter(|i| !i.deleted).collect();
+        assert_eq!(ids(&live, "repo"), [format!("gitea:{full_name}")]);
+        assert_eq!(ids(&live, "branch").len(), 2);
+        assert!(entry(&after, PAYOUT).is_null(), "{after}");
+        assert!(entry(&after, &full_name).is_object(), "{after}");
+    }
 }
 
 /// #3152: a backfill hands nothing as gone, so it keeps the entry of a
