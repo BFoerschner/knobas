@@ -251,7 +251,7 @@ pub async fn run(
             if wants_folder {
                 // What it started may still write: killed before `{outdir}`
                 // is read (ADR-0046).
-                crate::renderers::kill_left(pid).await;
+                kill_left(pid).await;
             }
             if status != Some(0) {
                 Ran::Failed { status, stderr }
@@ -272,6 +272,23 @@ pub async fn run(
         super::runs::ended(pid);
     }
     ran
+}
+
+/// Kill what a tool that has ended left running: its process group on Unix
+/// (the leader is reaped, so its id is the group's until the group is empty;
+/// "no such process" is the usual answer), `taskkill /T` on Windows, which
+/// finds no tree under a parent that has ended (ADR-0046 names the gap).
+async fn kill_left(pid: Option<u32>) {
+    let Some(pid) = pid else { return };
+    #[cfg(unix)]
+    if let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+    #[cfg(windows)]
+    crate::renderers::kill_tree(pid).await;
 }
 
 /// The one file a run wrote under `out`.

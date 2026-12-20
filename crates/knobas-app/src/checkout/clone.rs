@@ -30,8 +30,7 @@
 //!   credential helper. `GIT_TERMINAL_PROMPT=0` makes a missing credential a
 //!   failure git reports instead of a prompt nobody can answer.
 //! - **Cancellable**, by [`stop`], and by the quit ([`stop_all`], #1633), which
-//!   removes the half-made folder the same way. Both end git with everything it
-//!   started, and so does a clone that failed, before the folder goes ([`remove`]).
+//!   removes the half-made folder the same way.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -309,8 +308,8 @@ pub async fn stop(
 }
 
 /// How long the quit waits for the running clones to be stopped and their
-/// folders removed: [`remove`]'s own five seconds, and a moment for the removal.
-/// Every clone's kill goes out before any of them waits.
+/// folders removed, all at once: [`HELPERS_PATIENCE`], and as long again for
+/// [`remove`], which tries for up to five seconds where nobody waits for it.
 const STOP_ALL_PATIENCE: Duration = Duration::from_secs(6);
 
 /// Stop every running clone and remove its half-made folder, as [`stop`]
@@ -319,7 +318,7 @@ const STOP_ALL_PATIENCE: Duration = Duration::from_secs(6);
 /// and the folder stayed for the next *Clone* to refuse as a clone that did
 /// not finish.
 ///
-/// Bounded by [`STOP_ALL_PATIENCE`]: a folder somebody may still write into is
+/// Bounded by [`STOP_ALL_PATIENCE`]: a folder a helper keeps writing into is
 /// left after that, as [`stop`] reports `removed: false` for it.
 pub async fn stop_all(clones: &Clones) {
     let senders: Vec<oneshot::Sender<Reply>> = {
@@ -600,13 +599,7 @@ async fn spawn_into(
         )));
     }
 
-    let mut built = knobas_db::console::command(git);
-    // Its own process group, so that what git started ends with it ([`remove`]). An
-    // `ssh` that wants to ask on the terminal a development build was started from is
-    // stopped there instead, and the app's own *Stop* ends it.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut built, 0);
-    let mut command = tokio::process::Command::from(built);
+    let mut command = tokio::process::Command::from(knobas_db::console::command(git));
     command
         .args(clone::clone_args(url, target, protocols))
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -691,8 +684,6 @@ async fn run(
     mut stop: oneshot::Receiver<Reply>,
 ) {
     let path = target.to_string_lossy().into_owned();
-    // Asked now: a child that was reaped has none any more.
-    let pid = child.id();
     let send = |state: CloneState| {
         events.clone_progress(CloneEvent {
             entity_id: repo_id.clone(),
@@ -709,16 +700,19 @@ async fn run(
         }
     };
 
+    // Not `transfer`'s own, which a stop drops: what git started is read on.
+    let mut stderr = child.stderr.take();
     let exited = tokio::select! {
         reply = asked => {
-            crate::renderers::stop(&mut child).await;
-            let removed = remove(&target, pid).await;
+            let _ = child.kill().await;
+            helpers_end(stderr.take()).await;
+            let removed = remove(&target).await;
             clones.release(&repo_id, run_id);
             send(CloneState::Stopped { removed });
             let _ = reply.send(Some(removed));
             return;
         }
-        exited = transfer(&mut child, &send) => exited,
+        exited = transfer(&mut child, stderr.as_mut(), &send) => exited,
     };
     let (success, kept) = exited;
 
@@ -735,11 +729,7 @@ async fn run(
         }
         return;
     }
-    // git's stderr is at its end, so a helper still there has closed its own: one that
-    // went to the background, which would hold the wait up to its end.
-    #[cfg(unix)]
-    crate::renderers::kill_left(pid).await;
-    let removed = remove(&target, pid).await;
+    let removed = remove(&target).await;
     clones.release(&repo_id, run_id);
     let reason = clone::failure_reason(&kept)
         .unwrap_or("git stopped without saying why")
@@ -756,7 +746,11 @@ async fn run(
 
 /// Read git's stderr to its end, sending progress, and wait for git: whether
 /// it succeeded, and the lines that were not progress.
-async fn transfer(child: &mut tokio::process::Child, send: &impl Fn(CloneState)) -> (bool, String) {
+async fn transfer(
+    child: &mut tokio::process::Child,
+    stderr: Option<&mut tokio::process::ChildStderr>,
+    send: &impl Fn(CloneState),
+) -> (bool, String) {
     let mut kept = String::new();
     let mut line = Vec::new();
     let mut last_phase = String::new();
@@ -772,7 +766,7 @@ async fn transfer(child: &mut tokio::process::Child, send: &impl Fn(CloneState))
             kept.drain(..cut);
         }
     };
-    if let Some(mut stderr) = child.stderr.take() {
+    if let Some(stderr) = stderr {
         let mut buf = [0_u8; 4096];
         loop {
             let n = stderr.read(&mut buf).await.unwrap_or(0);
@@ -812,56 +806,35 @@ async fn transfer(child: &mut tokio::process::Child, send: &impl Fn(CloneState))
     (success, kept)
 }
 
-/// How long a folder's removal waits for what git started to end.
-#[cfg(unix)]
-const GROUP_PATIENCE: Duration = Duration::from_secs(5);
+/// How long a stop waits for what git started to end. git's progress lines are a second
+/// apart at most, after two silent ones at the start, so a helper still at work has
+/// written by then and meets the closed pipe at its next line.
+const HELPERS_PATIENCE: Duration = Duration::from_secs(3);
 
-/// Remove the folder this run made, once nobody of git's process group `git` is left
-/// to write into it (#3216); whether it is gone. The caller has killed the group.
+/// Wait until nobody holds git's `stderr` any more, at most [`HELPERS_PATIENCE`], and
+/// close it (#3216). The caller has killed git.
 ///
-/// The helpers git started (`git-remote-https`, `index-pack`) are in that group, and
-/// killing git alone leaves them until they notice. One that made a file after the
-/// removal made the folder again. Where somebody is left after [`GROUP_PATIENCE`], the
-/// folder stays and the answer is `false`.
-#[cfg(unix)]
-async fn remove(target: &Path, git: Option<u32>) -> bool {
-    if tokio::time::timeout(GROUP_PATIENCE, group_ended(git))
-        .await
-        .is_err()
-    {
-        tracing::warn!(target = %target.display(), "what git started has not ended: its folder stays");
-        return false;
-    }
-    let _ = tokio::fs::remove_dir_all(target).await;
-    tokio::fs::symlink_metadata(target).await.is_err()
-}
-
-/// Until the process group `git` led has nobody in it.
+/// Killing git does not kill the helpers it started (`git-remote-https`,
+/// `index-pack`), and one that writes after the folder was removed makes it again.
+/// They have git's stderr, so its end says that they are gone, as it does for a clone
+/// that fails ([`transfer`]).
 ///
-/// Only "no such process" says so: a group of which nothing but an ended process is
-/// left, which its parent has yet to reap, answers `EPERM` on macOS. The id is free
-/// once the group is empty, so nothing is asked of it after that, and nothing here
-/// sends it a signal.
-#[cfg(unix)]
-async fn group_ended(git: Option<u32>) {
-    let Some(group) = git
-        .and_then(|pid| i32::try_from(pid).ok())
-        .and_then(rustix::process::Pid::from_raw)
-    else {
-        return;
-    };
-    while rustix::process::test_kill_process_group(group) != Err(rustix::io::Errno::SRCH) {
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+/// **None of them is killed**, nor git's process group: a credential helper that signs
+/// in on a web page may have started the reader's browser. Such a helper holds the pipe
+/// as well and writes nothing into the folder, so the stop goes on without its end.
+async fn helpers_end(stderr: Option<tokio::process::ChildStderr>) {
+    let Some(mut stderr) = stderr else { return };
+    let mut buf = [0_u8; 4096];
+    let ended = async { while stderr.read(&mut buf).await.is_ok_and(|n| n > 0) {} };
+    let _ = tokio::time::timeout(HELPERS_PATIENCE, ended).await;
 }
 
 /// Remove the folder this run made; whether it is gone.
 ///
-/// Tried until the folder stays gone for a moment, up to five seconds: a helper
-/// `taskkill` missed can put a file back after the first removal, and a file somebody
-/// has open can't be removed. One that does nothing for that moment is not seen.
-#[cfg(windows)]
-async fn remove(target: &Path, _git: Option<u32>) -> bool {
+/// Tried until the folder stays gone for a moment, up to five seconds: a file from
+/// outside, such as Finder's `.DS_Store`, can make a try fail, and a helper that outlived
+/// [`helpers_end`]'s wait can put one back after the first removal.
+async fn remove(target: &Path) -> bool {
     for _ in 0..50 {
         let _ = tokio::fs::remove_dir_all(target).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
