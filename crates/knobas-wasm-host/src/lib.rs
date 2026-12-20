@@ -49,6 +49,8 @@ use wasmtime::{Engine, Store};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 pub mod allow;
+#[cfg(feature = "test-util")]
+mod compiled_once;
 mod convert;
 mod declared_paths;
 pub mod docs_contract;
@@ -63,6 +65,8 @@ mod rate;
 mod redact;
 mod source;
 
+#[cfg(feature = "test-util")]
+pub use compiled_once::times_compiled;
 pub use kept::{Compiled, KeptForms};
 pub use source::WasmSource;
 
@@ -332,14 +336,22 @@ impl WasmAdapter {
     /// Blocks while the component runs its descriptor, on a thread of its
     /// own, so it may be called from inside an async runtime.
     ///
+    /// Under `test-util` a process compiles the same bytes once and shares what
+    /// came of it (#2954); every check runs on each call all the same.
+    ///
     /// # Errors
     ///
     /// The [`LoadError`] naming which of those failed.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, LoadError> {
         let engine = limits::engine().clone();
-        let component = Component::from_binary(&engine, bytes)
-            .map_err(|e| LoadError::NotAComponent(format!("{e:#}")))?;
-        Self::from_component(engine, component, Compiled::Anew, manifest::sha256(bytes))
+        let digest = manifest::sha256(bytes);
+        let compile = || Component::from_binary(&engine, bytes);
+        #[cfg(not(feature = "test-util"))]
+        let component = compile();
+        #[cfg(feature = "test-util")]
+        let component = compiled_once::component(&digest, compile);
+        let component = component.map_err(|e| LoadError::NotAComponent(format!("{e:#}")))?;
+        Self::from_component(engine, component, Compiled::Anew, digest)
     }
 
     /// As [`Self::from_bytes`], with the compiled component read back from

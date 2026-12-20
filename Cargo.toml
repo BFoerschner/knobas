@@ -89,9 +89,10 @@ debug = "line-tables-only"
 debug = 0
 incremental = false
 
-# The WASM compiler, optimized even in dev and test builds: every test that
-# loads an external adapter compiles the fixture component with Cranelift, and
-# an unoptimized Cranelift made those tests most of `knobas-app`'s test time.
+# The WASM compiler, optimized even in dev and test builds: a test process
+# compiles every external adapter artifact it loads with Cranelift, each once
+# (#2954). Before that each test compiled it again, and an unoptimized Cranelift
+# made those tests most of `knobas-app`'s test time.
 # Only these crates: everything else keeps the dev profile's fast compile.
 [profile.dev.package.cranelift-codegen]
 opt-level = 3
