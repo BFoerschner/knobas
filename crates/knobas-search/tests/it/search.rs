@@ -626,6 +626,56 @@ async fn a_filter_with_no_text_browses_rather_than_answering_nothing() {
     assert!(r.groups[0].hits.iter().all(|h| h.snippet.is_empty()));
 }
 
+/// A browse leaves out what is not live, and counts none of it: an item its
+/// source withdrew, and every item of a source that is turned off.
+#[tokio::test]
+async fn a_browse_leaves_out_a_withdrawn_item_and_a_source_turned_off() {
+    let pool = pool().await;
+    let t = token("live");
+    let (on, off) = (format!("on-{t}"), format!("off-{t}"));
+    for (id, source) in [("1", &on), ("2", &on), ("3", &off)] {
+        seed(
+            &pool,
+            &format!("{source}:{id}"),
+            "ticket",
+            source,
+            &format!("{t} item {id}"),
+            "body",
+            None,
+            at(),
+        )
+        .await;
+    }
+    let browse = async || {
+        let mut query = q("");
+        query.filters.sources = vec![on.clone(), off.clone()];
+        let response = searcher(&pool).search(query).await.unwrap();
+        (ids(&response), response.total)
+    };
+    // A source nobody configured is not turned off.
+    let all = [format!("{off}:3"), format!("{on}:1"), format!("{on}:2")];
+    assert_eq!(browse().await, (all.to_vec(), 3));
+
+    sqlx::query(
+        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind, enabled)
+         values ($1, 'teamcity', $1, 'https://example.invalid', 'none', false)",
+    )
+    .bind(&off)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(browse().await, (all[1..].to_vec(), 2));
+
+    sqlx::query(
+        "update knobas.entity set deleted_at = timestamptz '2026-12-02 00:00:00+00' where id = $1",
+    )
+    .bind(&all[1])
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(browse().await, (all[2..].to_vec(), 1));
+}
+
 #[tokio::test]
 async fn hostile_input_is_answered_not_executed() {
     let pool = pool().await;

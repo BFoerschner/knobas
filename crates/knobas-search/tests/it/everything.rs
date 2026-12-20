@@ -236,6 +236,34 @@ async fn a_word_only_in_a_run_log_answers_the_pipeline_coloured_by_its_last_run(
     assert!(all_hits(&search(&pool, &t, true).await).is_empty());
 }
 
+/// A browse, a filter and no word, draws and counts a pipeline with a stored run
+/// log once (#3166): its own row is the hit.
+#[tokio::test]
+async fn a_browse_counts_a_pipeline_with_a_run_log_once() {
+    let pool = pool().await;
+    searcher(&pool).await;
+    let t = token();
+    let name = format!("deploy-{t}");
+    let (id, run) = pipeline(&pool, &t, &name).await;
+    log(&pool, &id, &run, 1, "Step 1/1: ledger posted").await;
+
+    for raw in [
+        format!("name:{name}"),
+        format!("type:pipeline name:{name}"),
+        format!("in:teamcity name:{name}"),
+    ] {
+        for titles in [false, true] {
+            let response = search(&pool, &raw, titles).await;
+            let drawn: Vec<&str> = all_hits(&response)
+                .iter()
+                .map(|hit| hit.row.entity_id.as_str())
+                .collect();
+            assert_eq!(drawn, [id.as_str()], "{raw}, titles {titles}");
+            assert_eq!(response.total, 1, "{raw}, titles {titles}");
+        }
+    }
+}
+
 // -- Settings › Search (the everything-search decisions, 2026-11-20, D13) --
 
 async fn search_with(

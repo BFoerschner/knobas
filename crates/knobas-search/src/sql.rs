@@ -150,7 +150,8 @@ impl SearchSql {
 /// Assemble the launcher's query.
 ///
 /// * `corpora` -- the relations to search. M1 passes `&[&LIVE_ITEM]`; more than
-///   one becomes a `union all` inside the match CTE.
+///   one becomes a `union all` inside the match CTE, which a browse leaves a
+///   corpus out of where its rows are the mirror's (`Corpus::drawn_as_mirror`).
 /// * `text` -- the search terms, or `None` for **browse mode**: no ranking, no
 ///   excerpts, ordered by recency. A browse with no filters at all is refused
 ///   upstream rather than counting the whole corpus.
@@ -1097,10 +1098,17 @@ fn build_with(
 
     let mut narrowly = false;
     sql.push_str("m as materialized (\n");
+    let mut first = true;
     for (index, corpus) in corpora.iter().enumerate() {
-        if index > 0 {
+        // With no word every row of such a corpus is one the mirror's branch
+        // gives too (`Corpus::drawn_as_mirror`, #3166).
+        if text.is_none() && mirror.is_some() && corpus.drawn_as_mirror {
+            continue;
+        }
+        if !first {
             sql.push_str("  union all\n");
         }
+        first = false;
         if broad.is_some() && Some(index) == mirror {
             narrowly = true;
             let _ = writeln!(
@@ -1192,8 +1200,10 @@ fn build_with(
         }
         // The rows of this corpus, matched through its narrower relation
         // where the query asks nothing that relation does not hold
-        // (`Corpus::matched`); the page's rows are drawn from `corpus` below.
+        // (`Corpus::matched`), and the mirror's off its own rows where there
+        // is no word; the page's rows are drawn from `corpus` below.
         let corpus: &Corpus = match corpus.matched {
+            _ if text.is_none() && Some(index) == mirror => &crate::corpus::LIVE_ITEM_BROWSED,
             Some(narrower)
                 if text.is_some() && !by_letter && matched_narrowly(&bound, narrower) =>
             {
@@ -3512,6 +3522,18 @@ mod tests {
             }
         }
         seen
+    }
+
+    /// A browse reads no run log beside the mirror, whose rows its pipelines
+    /// already are (#3166), and reads them where they are all it is asked of.
+    #[test]
+    fn a_browse_reads_the_run_logs_only_without_the_mirror() {
+        let browse = |corpora: &[&Corpus]| {
+            let built = search_sql(corpora, None, false, &filters(&[], &[], None, &[]), 10, 40);
+            built.sql().contains("sync.pipeline_log")
+        };
+        assert!(!browse(crate::corpus::ALL));
+        assert!(browse(&[&crate::corpus::PIPELINE_LOG]));
     }
 
     #[test]
