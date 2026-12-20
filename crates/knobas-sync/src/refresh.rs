@@ -9,7 +9,8 @@
 //! saved-view projection, the job contexts' follow). It moves no cursor,
 //! sweeps nothing and writes no "synced" activity line. An item new to the
 //! mirror by its read is noted, since no run has met it (#3183,
-//! `crate::brought_in`).
+//! `crate::brought_in`), and so is one a removed source left that the source
+//! added again has not handed (#3249).
 //!
 //! **Serialized, not versioned.** The read happens inside the lock, so a
 //! refresh that arrives while a run of its source is in flight waits for that
@@ -341,16 +342,20 @@ async fn refresh_locked(
     // The payload the mirror holds live for the item, read inside the lock
     // as the run's own writes are (#2778): a source that dropped the item
     // answers it from this, and a tombstoned or expired one is never handed
-    // back, so a refresh cannot raise what the mirror let go.
-    let payload: Option<serde_json::Value> = sqlx::query_scalar(
-        "select i.payload
-           from sync.item i join knobas.entity e on e.id = i.entity_id
+    // back, so a refresh cannot raise what the mirror let go. And whether the
+    // source never handed it (#3249), before the write stamps it.
+    let held: Option<(serde_json::Value, bool)> = sqlx::query_as(
+        "select i.payload, coalesce(i.synced_at < c.created_at, false)
+           from sync.item i
+           join knobas.entity e on e.id = i.entity_id
+           left join knobas.source_config c on c.id = i.source_id
           where i.entity_id = $1 and i.source_id = $2 and e.deleted_at is null",
     )
     .bind(entity)
     .bind(source_id)
     .fetch_optional(&mut **tx)
     .await?;
+    let (payload, never_handed) = held.unzip();
     let answer = match &payload {
         Some(payload) => source.refresh_with_payload(entity, payload).await?,
         None => source.refresh(entity).await?,
@@ -424,10 +429,11 @@ async fn refresh_locked(
                     Before::Read(&live_before),
                     &plurals,
                     HoldAt::MostOfAKind,
+                    &std::collections::HashSet::new(),
                 )
                 .await?
             {
-                return Err(SyncError::Held(hold));
+                return Err(SyncError::Held(Box::new(hold)));
             }
             // The parent's position moves with its rows, in this transaction:
             // Gitea's change gates compare the forge with the position, so
@@ -462,7 +468,9 @@ async fn refresh_locked(
                 ))));
             }
             let deleted = item.deleted;
-            let held_live = payload.is_some();
+            // New to the mirror by this read, or left by the source that was
+            // removed.
+            let brought_in = never_handed.unwrap_or(true);
             let rewritten = write_items(
                 tx,
                 source_id,
@@ -473,9 +481,8 @@ async fn refresh_locked(
                 vec![item],
             )
             .await?;
-            // New to the mirror by this read alone: no run has handed it, so
-            // no position names it (#3183).
-            if !held_live && tombstoned(tx, entity).await? == Some(false) {
+            // No run has handed it, so no position names it (#3183, #3249).
+            if brought_in && tombstoned(tx, entity).await? == Some(false) {
                 crate::brought_in::note(tx, source_id, entity).await?;
             }
             if deleted || (rewritten == 0 && tombstoned(tx, entity).await? == Some(true)) {

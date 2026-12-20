@@ -300,7 +300,7 @@ mod tests {
 
         // A run the tombstone hold rolled back (#2702) is the source's,
         // and asks a person, as a refused credential does.
-        let held = knobas_sync::SyncError::Held(knobas_sync::TombstoneHold {
+        let held = knobas_sync::SyncError::Held(Box::new(knobas_sync::TombstoneHold {
             kind: "page".to_owned(),
             plural: "pages".to_owned(),
             tombstones: 17,
@@ -308,7 +308,9 @@ mod tests {
             accepted: false,
             others: Vec::new(),
             no_position: false,
-        });
+            never_handed: false,
+            left_out: None,
+        }));
         let routed = IpcError::from_sync_error(&held, Some("wiki"));
         assert_eq!(routed.code, IpcErrorCode::Unauthorized);
         assert_eq!(routed.source_id.as_deref(), Some("wiki"));

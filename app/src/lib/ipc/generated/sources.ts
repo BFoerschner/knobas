@@ -2589,8 +2589,10 @@ export type SyncTrigger = "schedule" | "manual" | "first_run" | "backfill";
  * A run the engine rolled back because of how much it would have tombstoned
  * (#2702, the tombstone hold): more than half of a kind's live items and at
  * least [`crate::HOLD_AT_LEAST`] of them, or, where the run read the source
- * from the top under a hold (#3145) or had no position to go on from
- * ([`no_position`](Self::no_position), #3232), any item that no accept covered.
+ * from the top under a hold (#3145), had no position to go on from
+ * ([`no_position`](Self::no_position), #3232) or would have swept one the source
+ * never handed ([`never_handed`](Self::never_handed), #3249), any item that no
+ * accept covered.
  *
  * The case it is for: a credential that stopped working, answered by the
  * product as an anonymous guest with a `200` and a smaller listing. Nothing
@@ -2636,7 +2638,20 @@ others?: Array<HeldKind>,
  * and added again. The source may still have what the run did not find.
  * Absent when false, and in a hold stored before it was kept.
  */
-no_position?: boolean, };
+no_position?: boolean, 
+/**
+ * The run would have swept an item the mirror held before the source was
+ * added, and that no run has handed since (#3249). The source may still have
+ * it. Absent when false, and in a hold stored before it was kept.
+ */
+never_handed?: boolean, 
+/**
+ * What the adapter said the run left out (`Sink::left_out`, #3249). Some of
+ * what it would have removed may be in that part, and some of that part may be
+ * kept: the engine can't tell. Absent where it left nothing out, and in a hold
+ * stored before it was kept.
+ */
+left_out?: string, };
 
 /**
  * What a reader picks for one state word: one of the five tones, or *No

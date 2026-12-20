@@ -6,6 +6,10 @@
 //! the next run doesn't meet it, and no position an adapter stores names it:
 //! a refresh of one item moves none. To a whole walk it looks deleted.
 //!
+//! An item that a removed source left is no other, where the source added again
+//! has not handed it yet (#3249): the refresh says that it is there, and the
+//! position doesn't name it.
+//!
 //! So the engine keeps it in mind, until a run hands it at the latest. For a
 //! day the sweep spares it ([`crate::SWEEP`]). A run asks the source for such
 //! items by their id, at most eight of them ([`ask_again`]), which is also how
@@ -24,7 +28,8 @@ use sqlx::{PgConnection, Postgres, Transaction};
 const ASKED_AT_MOST: i64 = 8;
 
 /// Note that a refresh brought `entity` into the mirror, which held no live
-/// copy of it. The caller wrote the item in the same transaction.
+/// copy of it, or one that its source had not handed since it was added (#3249).
+/// The caller wrote the item in the same transaction.
 ///
 /// One already noted left the mirror in between, so its day starts again.
 pub(crate) async fn note(
