@@ -199,11 +199,11 @@ impl Filled {
                         .await
                         .unwrap_or_default();
                     for (one, at) in open {
-                        seen.lock()
-                            .unwrap_or_else(PoisonError::into_inner)
+                        let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+                        let (_, last) = seen
                             .entry(one)
-                            .or_insert_with(|| (at.clone(), String::new()))
-                            .1 = at;
+                            .or_insert_with(|| (at.clone(), String::new()));
+                        *last = at;
                     }
                     tokio::time::sleep(Wait::from_millis(25)).await;
                 }
@@ -232,21 +232,26 @@ impl Drop for Filled {
         // On a runtime of its own: this one may be what failed.
         let connector = self.f.connector.clone();
         let after = std::thread::spawn(move || {
+            let asked = async {
+                let mut conn = connector.connect().await?;
+                sqlx::query_scalar::<_, String>(AFTERWARDS)
+                    .fetch_all(&mut conn)
+                    .await
+            };
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .ok()?
-                .block_on(tokio::time::timeout(Wait::from_secs(10), async {
-                    let mut conn = connector.connect().await.ok()?;
-                    sqlx::query_scalar::<_, String>(AFTERWARDS)
-                        .fetch_all(&mut conn)
-                        .await
-                        .ok()
-                }))
-                .ok()?
+                .expect("a runtime")
+                // The limit is made inside: it needs the runtime's clock.
+                .block_on(async { tokio::time::timeout(Wait::from_secs(10), asked).await })
         });
-        for line in after.join().ok().flatten().unwrap_or_default() {
-            println!("OPEN {line}");
+        match after.join() {
+            Ok(Ok(Ok(lines))) => {
+                for line in lines {
+                    println!("OPEN {line}");
+                }
+            }
+            other => println!("OPEN whose rows they are could not be asked: {other:?}"),
         }
     }
 }
