@@ -2275,8 +2275,10 @@ struct Inner {
     /// of their own, so a fresh install's reads plan with statistics within
     /// seconds of its first sync rather than whenever autovacuum gets there.
     analyzer: crate::analyze::Analyzer,
-    /// Asked for a pass once after the start and after every run that
-    /// committed (#3138): it deletes what expired, on a connection of its own.
+    /// Asked for a pass once after the start and after every run (#3138): it
+    /// deletes what expired, on a connection of its own, and marks the mirror's
+    /// pages all visible again (#3172). And by the tick, for the marks alone, while
+    /// a later pass may bring some that are missing.
     expired_rows: crate::expired_rows::ExpiredRows,
 }
 
@@ -3709,9 +3711,13 @@ impl Inner {
         // pass is a background task, and the run's ending must not wait on it.
         if result.outcome == SyncOutcome::Ok {
             self.analyzer.request();
-            // And what the run marked as expired is deleted behind it (#3138).
-            self.expired_rows.request();
         }
+        // What the run marked as expired is deleted behind it (#3138), and the
+        // pages it stamped are marked all visible again (#3172). Behind a run
+        // that failed as well: its stamps took the marks away though they were
+        // rolled back, and the vacuum another run's pass made while this one was
+        // open marked nothing and waits for its end.
+        self.expired_rows.request();
         let ending = ending(
             run_id,
             source_id,
@@ -3899,6 +3905,13 @@ async fn tick_loop(inner: Arc<Inner>) {
         // source, each of which may spend the 45 s send budget, and inline
         // here it held every source's schedule for as long.
         inner.flush_due.notify_one();
+
+        // The mirror's marks wait for a transaction that need not be a run's, whose
+        // end would ask, such as a backup or somebody's long read, or for one more
+        // try (#3172).
+        if inner.expired_rows.held_back() {
+            inner.expired_rows.request_held_back();
+        }
 
         tokio::select! {
             biased;

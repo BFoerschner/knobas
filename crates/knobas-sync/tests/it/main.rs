@@ -24,6 +24,7 @@ mod hold_floor;
 mod item_read;
 mod jira_views;
 mod job_contexts;
+mod marked_pages;
 mod passwords_run;
 mod progress;
 mod refresh_payload;
