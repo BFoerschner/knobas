@@ -158,7 +158,7 @@ attachment,comment,worklog";
 /// engine's licence to tombstone every row a `cursor: None` run did not
 /// return, and since #2186 every row any walk from no watermark did not
 /// return (a changed scope, an unreadable cursor), unless Jira still has one of
-/// them in scope (#3186) -- so a truncated walk reported as `Ok` authorises deleting whatever
+/// them in scope (#3186) or they are more than a run asks for (#3206) -- so a truncated walk reported as `Ok` authorises deleting whatever
 /// fell off the end. The query is `ORDER BY created ASC`, so what falls off
 /// the end is the *most recently filed* work: the tickets someone is looking
 /// at today. And it is not a first-sync-only hazard, because any later
@@ -194,7 +194,8 @@ const WORKLOG_READS_IN_FLIGHT: usize = 8;
 const ISSUES: &str = "issues";
 
 /// How long a whole walk is not swept after because the search index lacks a
-/// ticket Jira still has (#3186). Then it is made again and swept, so a ticket
+/// ticket Jira still has (#3186), or because the walk missed more than a run
+/// asks for (#3206). Then it is made again and swept, so a ticket
 /// the index never lists can't keep what left the scope in the mirror for good.
 const SWEPT_AFTER_HOURS: i64 = 24;
 
@@ -242,7 +243,8 @@ impl SyncRun<'_> {
     ///   return. A backfill sweeps nothing, so the position returned records
     ///   no scope. That matches none, and the next run walks whole.
     /// * **The tickets it did not meet.** They stay named in the position
-    ///   returned, and that run asks Jira for them (#3186).
+    ///   returned, and that run asks Jira for them, if they are not too many
+    ///   (#3186, #3206).
     /// * **The views.** They are never said to be walked whole, so one Jira no
     ///   longer lists is found only against the position, which goes on
     ///   holding it. Such a position has no board stamp: the next run reads
@@ -499,8 +501,9 @@ impl SyncRun<'_> {
         // what was delivered, not walked whole, and say nothing.
         //
         // Not where the walk met no ticket, which the engine never sweeps
-        // after. Nor, for a day, where Jira still has a ticket that its index
-        // lacks (#3186): nothing can be handed for it, because an item is made
+        // after. Nor, for a day, where it missed more than a run asks for
+        // (#3206), or where Jira still has a ticket that its index lacks
+        // (#3186): nothing can be handed for it, because an item is made
         // of the search's record alone, so only a run that isn't swept after
         // keeps it. A backfill is never swept after and asks nothing.
         let stood = previous.as_ref().or(discarded.as_ref());
@@ -615,7 +618,8 @@ impl SyncRun<'_> {
 
     /// Whether tickets of `project` may be in the source's scope, as far as the
     /// list and what a whole walk met can tell. One taken out of the list is not,
-    /// and its tickets cost no request.
+    /// and its tickets cost no request. Nor is one the reader lists by its new
+    /// key after a rename, though the index may lack its tickets then (#3211).
     ///
     /// A project may be listed by a key it had before: Jira goes on accepting
     /// the old one in a search (documented since 6.1, not seen by a run of ours)
