@@ -271,6 +271,10 @@ const MARK: &str = "vacuum (analyze) sync.item";
 /// transaction ids and not by when it began: a run takes its id at its first
 /// write, which may be long after.
 ///
+/// Only one that began before `$1`, the first vacuum that marked too little. A
+/// later one can't hold the same stamps back, so the vacuums for them are at most
+/// one for each transaction open at that moment, and the first.
+///
 /// Nothing else holds one back on the app's own server. A prepared transaction
 /// has no backend to list, but `max_prepared_transactions` is 0 unless somebody
 /// sets it, and knobas makes no replication slot. On a server somebody else runs,
@@ -279,7 +283,7 @@ const MARK: &str = "vacuum (analyze) sync.item";
 /// are under a fiftieth of the file, so under [`MARK_LIMIT`].
 const OLDEST_OPEN: &str = "select a.pid, a.xact_start from pg_stat_activity a
   where a.datname = current_database() and a.pid <> pg_backend_pid()
-    and a.xact_start is not null
+    and a.xact_start < $1
     and (a.backend_xid is not null or a.backend_xmin is not null)
   order by greatest(age(a.backend_xid), age(a.backend_xmin)) desc
   limit 1";
@@ -290,6 +294,15 @@ const STILL_OPEN: &str = "select exists(select from pg_stat_activity a
 
 /// A transaction by its backend and when it began.
 type Open = (i32, DateTime<Utc>);
+
+/// What the marks wait for.
+#[derive(Debug, Clone, Copy)]
+struct HeldBack {
+    /// The transaction the last vacuum for them could mark too little beside.
+    by: Open,
+    /// When the first such vacuum began, by the server's clock.
+    since: DateTime<Utc>,
+}
 
 /// What one batch did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -440,10 +453,10 @@ struct Inner {
     unvacuumed: AtomicU64,
     /// How much of `sync.item` may stand unmarked.
     limit: MarkLimit,
-    /// The transaction the last vacuum for marks could mark nothing beside.
-    /// Until it is over another would do no better, and the end of a run asks
-    /// for a pass.
-    held_back_by: Mutex<Option<Open>>,
+    /// Until that transaction is over another vacuum for marks would do no
+    /// better. Meanwhile the scheduler's tick asks for passes: it need not be a
+    /// run, whose end asks.
+    held_back: Mutex<Option<HeldBack>>,
 }
 
 impl ExpiredRows {
@@ -474,7 +487,7 @@ impl ExpiredRows {
                 quit,
                 unvacuumed: AtomicU64::new(0),
                 limit,
-                held_back_by: Mutex::new(None),
+                held_back: Mutex::new(None),
             }),
             passes: Passes::new(),
         }
@@ -497,6 +510,13 @@ impl ExpiredRows {
     /// Wait until no pass is running and none is owed.
     pub async fn idle(&self) {
         self.passes.idle().await;
+    }
+
+    /// Whether the mirror's marks wait for somebody's transaction to end, so that
+    /// a pass is to be asked for until it has.
+    #[must_use]
+    pub fn held_back(&self) -> bool {
+        self.inner.held_back().is_some()
     }
 
     /// How many passes have finished.
@@ -588,7 +608,7 @@ impl Inner {
     /// Beside a transaction older than the stamps a vacuum marks nothing, and a
     /// run is one across its network work. It is still made once, for its analyze:
     /// the planner then stops counting on marks that are gone. After that the
-    /// transaction is remembered and waited out.
+    /// transaction is remembered and waited out, and after it there is one more.
     async fn mark_where_due(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
         let (large, askable): (bool, bool) = sqlx::query_as(ASKABLE)
             .bind(self.limit.at_least)
@@ -616,21 +636,29 @@ impl Inner {
             }
             Err(error) => return Err(error),
         }
-        let last = *self
-            .held_back_by
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some((pid, since)) = last
+        let last = self.held_back();
+        if let Some(HeldBack {
+            by: (pid, began), ..
+        }) = last
             && sqlx::query_scalar(STILL_OPEN)
                 .bind(pid)
-                .bind(since)
+                .bind(began)
                 .fetch_one(&mut *conn)
                 .await?
         {
             return Ok(());
         }
+        let since = match last {
+            Some(last) => last.since,
+            None => {
+                sqlx::query_scalar("select clock_timestamp()")
+                    .fetch_one(&mut *conn)
+                    .await?
+            }
+        };
         // Before the vacuum: one that ends during it has held it back as well.
         let oldest: Option<Open> = sqlx::query_as(OLDEST_OPEN)
+            .bind(since)
             .fetch_optional(&mut *conn)
             .await?;
         tokio::select! {
@@ -638,16 +666,23 @@ impl Inner {
             () = self.quit.cancelled() => return Ok(()),
             vacuumed = sqlx::query(MARK).execute(&mut *conn) => vacuumed?,
         };
-        let held_back_by = if self.marks_missing(conn).await? {
-            oldest
+        let held_back = if self.marks_missing(conn).await? {
+            oldest.map(|by| HeldBack { by, since })
         } else {
             None
         };
         *self
-            .held_back_by
+            .held_back
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = held_back_by;
+            .unwrap_or_else(PoisonError::into_inner) = held_back;
         Ok(())
+    }
+
+    fn held_back(&self) -> Option<HeldBack> {
+        *self
+            .held_back
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// [`MARKS_MISSING`], past this pass's limit.

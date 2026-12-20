@@ -12,9 +12,10 @@ use std::time::Duration as Wait;
 use knobas_sync::analyze::Analyzer;
 use knobas_sync::expired_rows::{ExpiredRows, MARK_LIMIT, MarkLimit};
 use knobas_sync::run_log::SyncTrigger;
+use knobas_sync::scheduler::SchedulerTiming;
 use tokio_util::sync::CancellationToken;
 
-use super::expired_rows::{Conns, PATIENCE, a_pass_of, scheduler};
+use super::expired_rows::{Conns, PATIENCE, a_pass_of, scheduler, scheduler_that};
 use super::expiry::{Fixture, run};
 
 /// Small enough for the small tables here. The share is the app's.
@@ -381,6 +382,111 @@ async fn it_waits_for_the_oldest_id_and_not_the_first_to_begin() {
     let after = pages(&f).await;
     assert!(after.whole() && after.vacuums == 3, "{after:?}");
     fetching.rollback().await.unwrap();
+}
+
+/// **One vacuum for each transaction that held the stamps back, and the first.**
+/// One that began after the first vacuum can't have, and none is made for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_holder_costs_one_vacuum_and_a_later_one_none() {
+    let f = filled("marks-holders", 400).await;
+    let first = open_run(&f).await;
+    let second = open_run(&f).await;
+    stamped(&f, 0, 100).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    a_pass(&rows).await;
+    assert_eq!(pages(&f).await.vacuums, 2);
+    assert!(rows.held_back());
+    let later = open_run(&f).await;
+    a_pass(&rows).await;
+    assert_eq!(pages(&f).await.vacuums, 2, "the first is still open");
+
+    first.commit().await.unwrap();
+    for pass in 1..=2 {
+        a_pass(&rows).await;
+        assert_eq!(
+            pages(&f).await.vacuums,
+            3,
+            "the second holds it, pass {pass}"
+        );
+    }
+    assert!(rows.held_back());
+    second.commit().await.unwrap();
+    a_pass(&rows).await;
+    let after = pages(&f).await;
+    assert!(after.whole() && after.vacuums == 4, "{after:?}");
+    assert!(!rows.held_back(), "nothing to wait for");
+    later.rollback().await.unwrap();
+}
+
+/// **Where nobody holds it back and marks are missing all the same**, nothing is
+/// remembered, so no tick asks and the next run's end is the next vacuum. Nor is
+/// somebody remembered who began after the first vacuum.
+#[tokio::test(flavor = "multi_thread")]
+async fn marks_nobody_holds_back_are_not_waited_for() {
+    let f = filled("marks-nobody", 400).await;
+    let always = MarkLimit {
+        at_least: 0,
+        share: 0.0,
+    };
+    let rows = passes(&f, always, CancellationToken::new());
+    a_pass(&rows).await;
+    assert_eq!(pages(&f).await.vacuums, 2);
+    assert!(!rows.held_back());
+
+    let holder = open_run(&f).await;
+    a_pass(&rows).await;
+    assert!(rows.held_back());
+    let later = open_run(&f).await;
+    holder.commit().await.unwrap();
+    a_pass(&rows).await;
+    assert_eq!(pages(&f).await.vacuums, 4);
+    assert!(!rows.held_back(), "the later one held nothing back");
+    later.rollback().await.unwrap();
+}
+
+/// **What holds it back need not be a run**, whose end asks for a pass. The
+/// scheduler's tick asks while something does: here no source is due and none runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tick_asks_until_the_holder_is_over() {
+    let f = filled("marks-tick", 2_600).await;
+    sqlx::query("update knobas.source_config set enabled = false")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let reader = open_run(&f).await;
+    stamped(&f, 0, 100).await;
+    let scheduler = scheduler_that(
+        &f,
+        SchedulerTiming {
+            startup_delay: Wait::from_millis(10),
+            tick: Wait::from_millis(20),
+            ..SchedulerTiming::default()
+        },
+    )
+    .await;
+    let until = async |what: &str, waits: bool| {
+        tokio::time::timeout(PATIENCE, async {
+            while scheduler.expired_rows().passes() == 0
+                || scheduler.expired_rows().held_back() != waits
+            {
+                tokio::time::sleep(Wait::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never: {what}"));
+    };
+    until("the start's pass waits for the reader", true).await;
+    assert_eq!(pages(&f).await.marked, 0);
+    reader.commit().await.unwrap();
+    until("the tick's pass made the marks", false).await;
+    let after = pages(&f).await;
+    assert!(after.whole(), "{after:?}");
+    let runs: i64 = sqlx::query_scalar("select count(*) from knobas.sync_run")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0, "no run asked");
+    scheduler.shutdown().await;
 }
 
 /// **The quit cuts a vacuum short**: here one that waits for the table, which the

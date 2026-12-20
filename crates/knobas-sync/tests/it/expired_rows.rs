@@ -1491,16 +1491,21 @@ impl SyncEvents for Silent {
 }
 
 pub(super) async fn scheduler(f: &Fixture, startup_delay: Wait) -> Scheduler {
+    let timing = SchedulerTiming {
+        startup_delay,
+        ..SchedulerTiming::default()
+    };
+    scheduler_that(f, timing).await
+}
+
+pub(super) async fn scheduler_that(f: &Fixture, timing: SchedulerTiming) -> Scheduler {
     Scheduler::start(SchedulerDeps {
         pool: f.connector.pool(5).await.unwrap(),
         connections: Arc::new(Conns(f.connector.clone())),
         registry: Arc::new(Only(f.source.clone())),
         secrets: Arc::new(MemoryStore::new()),
         events: Arc::new(Silent),
-        timing: SchedulerTiming {
-            startup_delay,
-            ..SchedulerTiming::default()
-        },
+        timing,
         quit: knobas_sync::scheduler::Quit::default(),
     })
     .await

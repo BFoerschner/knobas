@@ -3905,6 +3905,12 @@ async fn tick_loop(inner: Arc<Inner>) {
         // here it held every source's schedule for as long.
         inner.flush_due.notify_one();
 
+        // The mirror's marks wait for a transaction that need not be a run's, whose
+        // end would ask: a backup, or somebody's long read (#3172).
+        if inner.expired_rows.held_back() {
+            inner.expired_rows.request();
+        }
+
         tokio::select! {
             biased;
             () = inner.cancel.cancelled() => return,
