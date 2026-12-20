@@ -1700,7 +1700,7 @@ const LATEST_BY_ACTOR: &str = "select id, at, actor, verb, entity_id, detail
 /// Re-read the line the run wrote and hand it to the status bar.
 ///
 /// Read back rather than reconstructed: `run_inner` owns the shape of that line
-/// (its `detail` is the serialized report), and a second hand-built copy is how
+/// (its `detail` is the serialized report without its position), and a second hand-built copy is how
 /// the two drift apart.
 async fn emit_latest_activity(deps: &SchedulerDeps, source_id: &str) {
     let actor = format!("sync:{source_id}");
