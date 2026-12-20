@@ -244,6 +244,12 @@ pub const MARK_LIMIT: MarkLimit = MarkLimit {
 /// otherwise vacuum at every tick, for as long as that one is open.
 const FRUITLESS_AT_MOST: u32 = 5;
 
+/// How often a pass that a run asked for and that broke off is made again, by the
+/// scheduler's tick: its connection was gone in the middle, say, or a batch met an
+/// error. Then it is left until a run ends. Without an end, a batch that fails on the
+/// same row every time would walk every expired item at each tick.
+const AGAIN_AT_MOST: u32 = 2;
+
 /// Whether `$1` pages and a share of `$2` of `sync.item` have no mark in its
 /// visibility map, which is what a scan asks, or are missing from the count the
 /// planner prices by (`relallvisible`, as of the last vacuum or analyze).
@@ -521,6 +527,9 @@ struct Inner {
     /// How many passes vacuumed and left marks missing since a run last asked for one
     /// ([`FRUITLESS_AT_MOST`]).
     fruitless: AtomicU32,
+    /// How often the last pass a run asked for may still be made again, for it broke off
+    /// ([`AGAIN_AT_MOST`]). 0 where it went through.
+    again: AtomicU32,
 }
 
 impl ExpiredRows {
@@ -554,6 +563,7 @@ impl ExpiredRows {
                 in_full: AtomicBool::new(false),
                 waiting: Mutex::new(None),
                 fruitless: AtomicU32::new(0),
+                again: AtomicU32::new(0),
             }),
             passes: Passes::new(),
         }
@@ -568,7 +578,8 @@ impl ExpiredRows {
 
     /// Ask for what is waited for ([`held_back`](Self::held_back)) alone, as the
     /// scheduler's tick does: a pass that walks no expired items, and that does
-    /// nothing where nothing is waited for any more once it starts.
+    /// nothing where nothing is waited for any more once it starts. Where the pass a
+    /// run asked for broke off, it is that one made again.
     pub fn request_held_back(&self) {
         self.pass_soon();
     }
@@ -592,10 +603,12 @@ impl ExpiredRows {
 
     /// Whether a later pass may bring what this one could not, so that one is to be
     /// asked for: somebody's transaction holds the marks back, one more try is owed,
-    /// or the pass a run asked for got no connection.
+    /// or the pass a run asked for got no connection or broke off.
     #[must_use]
     pub fn held_back(&self) -> bool {
-        self.inner.waiting().is_some() || self.inner.in_full.load(Ordering::Acquire)
+        self.inner.waiting().is_some()
+            || self.inner.in_full.load(Ordering::Acquire)
+            || self.inner.again.load(Ordering::Acquire) > 0
     }
 
     /// How many passes have finished.
@@ -613,22 +626,30 @@ impl Inner {
         }
         // A tick during the pass before may have asked for what that one settled.
         // Starting over then would owe one more try again, and so for ever.
-        let in_full = self.in_full.swap(false, Ordering::AcqRel);
-        if !in_full && self.waiting().is_none() {
+        let asked = self.in_full.swap(false, Ordering::AcqRel);
+        let again = !asked && self.again.load(Ordering::Acquire) > 0;
+        if !asked && !again && self.waiting().is_none() {
             return Ok(());
         }
         let mut conn = match self.connections.open().await {
             Ok(conn) => conn,
             Err(error) => {
                 // Still owed to whoever asked, and the tick asks for it.
-                self.in_full.fetch_or(in_full, Ordering::AcqRel);
+                self.in_full.fetch_or(asked, Ordering::AcqRel);
                 return Err(error);
             }
         };
-        let (deleted, ended) = if in_full {
+        if asked {
             self.fruitless.store(0, Ordering::Relaxed);
+            self.again.store(AGAIN_AT_MOST, Ordering::Release);
+        } else if again {
+            // The count goes on: a connection that dies in every vacuum would otherwise
+            // get round its end.
+            self.again.fetch_sub(1, Ordering::AcqRel);
+        }
+        let (deleted, ended) = if asked || again {
             // The run has just made stamps of its own, and the try that is owed belongs
-            // to the ones before. Somebody may hold these back, and is to be looked for.
+            // to the ones before, or to a pass that could not ask who holds these back.
             if matches!(self.waiting(), Some(Waiting::OneMore)) {
                 self.wait_for(None);
             }
@@ -636,12 +657,22 @@ impl Inner {
         } else {
             (0, Ok(()))
         };
+        let mut broke_off = false;
         if let Err(error) = ended {
             tracing::warn!(deleted, %error, "deleting expired items stopped early");
+            broke_off = true;
         }
         self.unvacuumed.fetch_add(deleted, Ordering::Relaxed);
         if let Err(error) = self.vacuum(&mut conn).await {
-            tracing::warn!(%error, "looking whether the mirror wants a vacuum failed");
+            tracing::warn!(%error, "marking the mirror's pages all visible failed");
+            broke_off = true;
+        }
+        if !broke_off {
+            self.again.store(0, Ordering::Release);
+        } else if again && self.again.load(Ordering::Acquire) == 0 {
+            tracing::warn!(
+                "the pass behind a sync broke off each time: left until the next sync ends"
+            );
         }
         if deleted > 0 {
             tracing::info!(deleted, "deleted expired items");
@@ -658,6 +689,11 @@ impl Inner {
     /// **None while the transaction that is waited for is open.** It could free
     /// nothing and mark nothing, what it left would be due again, and the tick asks
     /// for a pass every few seconds meanwhile. What was deleted stays counted.
+    ///
+    /// # Errors
+    ///
+    /// The database's, where it could not be asked what is to be vacuumed, or after a
+    /// vacuum who holds the marks back.
     async fn vacuum(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
         let held = self.still_held_back(conn).await?;
         let deletes = if held {
@@ -672,9 +708,7 @@ impl Inner {
         if self.quit.is_cancelled() {
             return Ok(());
         }
-        if let Err(error) = self.mark_where_due(conn, held, deletes).await {
-            tracing::warn!(%error, "marking the mirror's pages all visible failed");
-        }
+        self.mark_where_due(conn, held, deletes).await?;
         // Somebody else brought the marks, so nobody is waited for and no tick asks:
         // what the deletes left is not to wait for the next run.
         if held && self.waiting().is_none() {
@@ -778,7 +812,7 @@ impl Inner {
     ///
     /// # Errors
     ///
-    /// The database's, where this pass made no vacuum. What is waited for and the count
+    /// The database's. Where this pass made no vacuum, what is waited for and the count
     /// stay as they were.
     async fn mark_where_due(
         &self,
@@ -787,17 +821,14 @@ impl Inner {
         deletes: DeletesVacuum,
     ) -> Result<(), sqlx::Error> {
         let vacuumed = deletes == DeletesVacuum::Made;
-        let beside = match self.mark(conn, held, vacuumed).await {
+        let (beside, ended) = match self.mark(conn, held, vacuumed).await {
             Ok(Marks::Untouched) => return Ok(()),
             Ok(Marks::Settled) => {
                 self.wait_for(None);
                 return Ok(());
             }
-            Ok(Marks::Missing(beside)) => beside,
-            Err(error) if deletes != DeletesVacuum::NotDue => {
-                tracing::warn!(%error, "asking for the marks after a vacuum failed");
-                None
-            }
+            Ok(Marks::Missing(beside)) => (beside, Ok(())),
+            Err(error) if deletes != DeletesVacuum::NotDue => (None, Err(error)),
             Err(error) => return Err(error),
         };
         let fruitless = self.fruitless.fetch_add(1, Ordering::Relaxed) + 1;
@@ -812,7 +843,7 @@ impl Inner {
             _ if fruitless >= FRUITLESS_AT_MOST => None,
             _ => Some(beside.unwrap_or(Waiting::OneMore)),
         });
-        Ok(())
+        ended
     }
 
     fn wait_for(&self, next: Option<Waiting>) {

@@ -1178,6 +1178,182 @@ async fn a_pass_without_a_connection_is_asked_for_again() {
     assert_eq!(expired, 0);
 }
 
+/// Connections that open and are gone before anything is asked on them, `gone` of them,
+/// and how many were opened.
+struct Broken {
+    sound: Conns,
+    gone: u32,
+    opened: std::sync::atomic::AtomicU32,
+}
+
+#[async_trait::async_trait]
+impl knobas_sync::scheduler::RunConnections for Broken {
+    async fn open(&self) -> Result<sqlx::PgConnection, sqlx::Error> {
+        let mut conn = self.sound.open().await?;
+        let before = self
+            .opened
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if before < self.gone {
+            let pid: i32 = sqlx::query_scalar("select pg_backend_pid()")
+                .fetch_one(&mut conn)
+                .await?;
+            // Waits until it has ended, ten seconds at most.
+            let ended: bool = sqlx::query_scalar("select pg_terminate_backend($1, 10000)")
+                .bind(pid)
+                .fetch_one(&mut self.sound.open().await?)
+                .await?;
+            assert!(ended);
+        }
+        Ok(conn)
+    }
+}
+
+/// Passes over connections of which the first `gone` break, with the connections.
+fn broken(f: &Fixture, gone: u32) -> (ExpiredRows, Arc<Broken>) {
+    let connections = Arc::new(Broken {
+        sound: Conns(f.connector.clone()),
+        gone,
+        opened: std::sync::atomic::AtomicU32::new(0),
+    });
+    let rows = ExpiredRows::with_mark_limit(
+        Arc::clone(&connections) as Arc<dyn knobas_sync::scheduler::RunConnections>,
+        Analyzer::new(Arc::new(Conns(f.connector.clone()))),
+        CancellationToken::new(),
+        FEW,
+    );
+    (rows, connections)
+}
+
+async fn expired(f: &Fixture) -> i64 {
+    sqlx::query_scalar("select count(*) from knobas.entity where expired")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+}
+
+/// **A pass whose connection broke is made again by the tick**, all of it: what
+/// expired is deleted, and the marks come.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_whose_connection_broke_is_made_again() {
+    let f = filled(400).await;
+    stamped(&f, 0, 100).await;
+    execute(
+        &f,
+        "update knobas.entity set deleted_at = now(), expired = true where id = 'm:1'",
+    )
+    .await;
+    let (rows, _) = broken(&f, 1);
+    a_pass(&rows).await;
+    assert_eq!((pages(&f).await.marked, expired(&f).await), (0, 1));
+    assert!(rows.held_back(), "so the tick asks");
+    a_tick(&rows).await;
+    let after = pages(&f).await;
+    // But for the page of the one deleted row, as above.
+    assert!(after.all - after.marked < FEW.at_least, "{after:?}");
+    assert_eq!(expired(&f).await, 0);
+    assert!(!rows.held_back(), "and no more");
+}
+
+/// **Twice at most**, and then it is left until a run ends, whose pass is made again
+/// as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_that_always_breaks_is_made_three_times() {
+    let f = filled(400).await;
+    let (rows, connections) = broken(&f, u32::MAX);
+    for run in 1..=2 {
+        a_pass(&rows).await;
+        for _ in 0..10 {
+            // As the scheduler's tick does.
+            if rows.held_back() {
+                a_tick(&rows).await;
+            }
+        }
+        assert_eq!(
+            connections
+                .opened
+                .load(std::sync::atomic::Ordering::Relaxed),
+            3 * run,
+            "run {run}"
+        );
+    }
+}
+
+/// **A pass made again doesn't start the count of vacuums again**: five that left marks
+/// missing, though the first three of them are passes in full. Here a batch fails each
+/// time, and a query is open whenever the pass looks, as old as a writer elsewhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn passes_made_again_end_at_five_vacuums_too() {
+    let f = filled(400).await;
+    for sql in [
+        "create function public.stays() returns trigger language plpgsql as
+           $$ begin raise exception 'it stays'; end $$",
+        "create trigger stays before delete on knobas.entity
+           for each row execute function public.stays()",
+        "update knobas.entity set deleted_at = now(), expired = true where id = 'm:1'",
+    ] {
+        execute(&f, sql).await;
+    }
+    let writer = Elsewhere::writes(&f).await;
+    stamped(&f, 0, 100).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    let mut reader = f.connector.connect().await.unwrap();
+    sqlx::raw_sql(READS).execute(&mut reader).await.unwrap();
+    a_pass(&rows).await;
+    let mut asked = 0;
+    for _ in 0..40 {
+        sqlx::raw_sql(READS_ON).execute(&mut reader).await.unwrap();
+        if rows.held_back() {
+            asked += 1;
+            a_tick(&rows).await;
+        }
+    }
+    assert_eq!((asked, pages(&f).await.vacuums - 1), (4, 5));
+    assert_eq!(expired(&f).await, 1, "it stayed");
+    sqlx::raw_sql("commit").execute(&mut reader).await.unwrap();
+    writer.ends().await;
+}
+
+/// **Who holds the marks back is looked for again**, where a pass could not ask after
+/// its vacuum: the one more try that is owed then would find somebody and remember
+/// nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_the_broken_pass_could_not_see_is_waited_for() {
+    let f = filled(1_500).await;
+    pages(&f).await;
+    let holder = open_run(&f).await;
+    stamped(&f, 0, 100).await;
+    execute(&f, EXPIRES).await;
+    let connections: Arc<dyn knobas_sync::scheduler::RunConnections> =
+        Arc::new(Conns(f.connector.clone()));
+    let analyzer = Analyzer::new(Arc::clone(&connections));
+    let rows =
+        ExpiredRows::with_mark_limit(connections, analyzer.clone(), CancellationToken::new(), FEW);
+    execute(
+        &f,
+        "alter function pg_visibility_map_summary(regclass) rename to not_there",
+    )
+    .await;
+    a_pass(&rows).await;
+    // The analyze pass the deletes asked for would be somebody to wait for as well.
+    analyzer.idle().await;
+    execute(
+        &f,
+        "alter function not_there(regclass) rename to pg_visibility_map_summary",
+    )
+    .await;
+    assert!(rows.held_back(), "it broke off behind its vacuum");
+    a_tick(&rows).await;
+    let beside = pages(&f).await;
+    assert_eq!(beside.marked, 0);
+    assert!(rows.held_back(), "the holder is waited for");
+    a_tick(&rows).await;
+    assert_eq!(pages(&f).await.vacuums, beside.vacuums, "none meanwhile");
+    holder.commit().await.unwrap();
+    no_longer_held_back(&rows).await;
+    let after = pages(&f).await;
+    assert!(after.marked == after.all, "{after:?}");
+}
+
 /// **The quit cuts the deletes' own vacuum short as well.**
 #[tokio::test(flavor = "multi_thread")]
 async fn a_quit_ends_the_deletes_vacuum_too() {
