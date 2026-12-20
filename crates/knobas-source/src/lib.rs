@@ -2664,13 +2664,16 @@ pub trait Source: Send + Sync {
     /// position a run would walk that kind whole from. Otherwise what left the
     /// scope stays in the mirror (#3142).
     ///
-    /// The engine asks it once more, of a run that is no backfill: where a
-    /// tombstone hold stands and [`sync`](Source::sync) said that it cannot go
-    /// on from the stored position ([`Sink::position_refused`], #3145). That
-    /// run sweeps, so an item it did not hand may be retired.
-    ///
     /// The engine runs it as the backfill it stands in for: under the run
-    /// lock, no sweep, the position it returns stored. The default asks
+    /// lock, no sweep, the position it returns stored.
+    ///
+    /// It asks it of one run that is no backfill: where a tombstone hold stands
+    /// and [`sync`](Source::sync) said that it cannot go on from the stored
+    /// position ([`Sink::position_refused`], #3145). **That run sweeps**: an
+    /// item of a `full_sync_exhaustive` kind that this did not hand is retired,
+    /// also one that the position it returns still names.
+    ///
+    /// The default asks
     /// `sync(None, sink)` and ignores `discarded`, so an adapter whose
     /// position follows nothing and never owes a whole walk walks as before.
     /// [`contract::battery`]

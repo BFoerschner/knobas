@@ -55,9 +55,11 @@ struct Next {
 struct Refusal {
     /// What it hands before it finds out.
     handed: Vec<String>,
-    /// The line it says of it (`Sink::position_refused`), if it says one.
-    says: Option<String>,
+    /// What it says of it (`Sink::position_refused`), line by line.
+    says: Vec<String>,
     ends: Ends,
+    /// It refuses the walk from the top too, in the same words.
+    anew: bool,
 }
 
 /// How a run that met a [`Refusal`] ends.
@@ -75,8 +77,13 @@ impl Refusal {
     fn said() -> Self {
         Self {
             handed: Vec::new(),
-            says: Some("the server no longer has journal 4711.".to_owned()),
+            // The last line said is the one that counts.
+            says: vec![
+                "reading journal 4711".to_owned(),
+                "the server no longer has journal 4711.".to_owned(),
+            ],
             ends: Ends::Fails,
+            anew: false,
         }
     }
 }
@@ -194,7 +201,7 @@ impl Source for Wiki {
             for key in &refusal.handed {
                 sink.item(page(&self.id, key, false)).await?;
             }
-            if let Some(why) = &refusal.says {
+            for why in &refusal.says {
                 sink.position_refused(why).await;
             }
             return match refusal.ends {
@@ -236,10 +243,13 @@ impl Source for Wiki {
         discarded: Cursor,
         sink: &mut (dyn Sink + Send),
     ) -> Result<Cursor, SourceError> {
+        self.anew.lock().unwrap().push(discarded.clone());
+        let refusal = self.next.lock().unwrap().refuses.clone();
+        if refusal.is_some_and(|refusal| refusal.anew) {
+            return self.sync(Some(discarded), sink).await;
+        }
         self.sync(None, sink).await?;
-        let next = format!("anew from {discarded}");
-        self.anew.lock().unwrap().push(discarded);
-        Ok(next)
+        Ok(format!("anew from {discarded}"))
     }
 
     async fn refresh_under(
@@ -1193,7 +1203,7 @@ async fn a_refused_position_with_no_hold_fails_the_run() {
 #[tokio::test]
 async fn a_failure_the_adapter_says_nothing_of_is_a_failure() {
     let silent = Refusal {
-        says: None,
+        says: Vec::new(),
         ..Refusal::said()
     };
     let at_the_sink = Refusal {
@@ -1209,6 +1219,38 @@ async fn a_failure_the_adapter_says_nothing_of_is_a_failure() {
         assert_eq!(wiki.standing().await, Some((15, false)));
         assert_eq!(wiki.live().await, 20);
     }
+}
+
+/// An adapter that refuses the walk from the top too isn't asked a third time:
+/// the run fails, and its accept is withdrawn.
+#[tokio::test]
+async fn a_walk_from_the_top_that_is_refused_too_ends_the_run() {
+    let wiki = held_at_fifteen().await;
+    wiki.accept().await;
+    let refusal = Refusal {
+        anew: true,
+        ..Refusal::said()
+    };
+    wiki.shows_a_guest_and_refuses(5, refusal);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Error);
+    assert_eq!(wiki.walked_anew(), ["run-1"], "once");
+    assert_eq!(wiki.standing().await, Some((15, false)));
+    assert_eq!(wiki.live().await, 20);
+}
+
+/// A word with nothing in it still starts the walk, and the row says no reason.
+#[tokio::test]
+async fn a_position_refused_without_a_reason_leaves_none_on_the_row() {
+    let wiki = held_at_fifteen().await;
+    wiki.accept().await;
+    let refusal = Refusal {
+        says: vec![" ".to_owned()],
+        ..Refusal::said()
+    };
+    wiki.shows_a_guest_and_refuses(5, refusal);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    let (says, _) = READ_FROM_THE_TOP.split_once(':').unwrap();
+    assert_eq!(wiki.health().await.detail.as_deref(), Some(says));
 }
 
 /// An adapter that says it and goes on all the same is believed: its run is

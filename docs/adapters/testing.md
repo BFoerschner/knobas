@@ -89,7 +89,7 @@ knobas_source::contract::battery(|fault| checked.adapter.build(instance(fault)).
 - **Unreachable**: a base URL nothing listens on, `http://127.0.0.1:9`.
 - **Unauthorized**: a credential the instance refuses. Prefer a user that does not exist to a wrong password for a real one: products lock accounts after failed logins. XWiki does after three in five minutes, and a locked account is served as the guest with the right password too.
 
-The battery is safe against a live instance: it never performs a write you declare. It does run every read: three syncs and a backfill's walk, `view` of every item, a refresh of every item. It needs an instance that does not change between its first sync and its second. The XWiki adapter's first battery run failed clause 2 because a background job edited pages outside the synced spaces and its cursor moved for them; the fix was in the adapter, not the test ([sync.md](sync.md#cursors)).
+The battery is safe against a live instance: it never performs a write you declare. It does run every read: three syncs, a backfill's walk and a sync from a cursor you did not write, which is one more walk of everything where you walk without it, `view` of every item, a refresh of every item. It needs an instance that does not change between its first sync and its second. The XWiki adapter's first battery run failed clause 2 because a background job edited pages outside the synced spaces and its cursor moved for them; the fix was in the adapter, not the test ([sync.md](sync.md#cursors)).
 
 ### The battery's clauses
 

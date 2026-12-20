@@ -10,7 +10,7 @@ knobas calls `sync(cursor)` on the source's schedule, never below the descriptor
 fn sync(&self, cursor: Option<Cursor>, sink: &mut Sink) -> Result<Cursor, SourceError>
 ```
 
-`None` is a **full sync**: read the source from the top. knobas asks for one on a source's first run and on a **backfill**, which a reader starts by hand from the source's page to re-fetch unchanged items after a release widens what a payload holds. A backfill of a source with a stored cursor asks `sync_anew` instead, handed that cursor, which is `sync(None)` unless you implement it ([below](#a-backfill-and-the-cursor-it-discards)). It runs no periodic full sync. Every other run is incremental, from the cursor your previous run returned.
+`None` is a **full sync**: read the source from the top. knobas asks for one on a source's first run and on a **backfill**, which a reader starts by hand from the source's page to re-fetch unchanged items after a release widens what a payload holds. A backfill of a source with a stored cursor asks `sync_anew` instead, handed that cursor, which is `sync(None)` unless you implement it ([below](#a-backfill-and-the-cursor-it-discards)). So does a run whose cursor you refused while a removal is held back ([below](#a-cursor-you-cannot-go-on-from)). It runs no periodic full sync. Every other run is incremental, from the cursor your previous run returned.
 
 ## The rules
 
@@ -90,7 +90,7 @@ There are two ways a deleted record leaves the mirror.
 - **The sweep.** After a run the engine started without a cursor, knobas tombstones every item of each kind declared `full_sync_exhaustive` that the run did not touch. Declare a kind exhaustive only when a full sync really hands over all of it. A kind your full sync budgets (the newest 100 builds) is not exhaustive, or every run would tombstone the rest.
 - **A tombstone you hand over.** An item with `deleted: true`, its entity and kind set, and anything for the rest. knobas tombstones it.
 
-The engine starts a run without a cursor for a source's first run, when there is nothing to sweep, for a backfill, which deliberately sweeps nothing (`knobas_sync::run_backfill`; it is handed the cursor it discards, [above](#a-backfill-and-the-cursor-it-discards)), and for the first run after a backup is restored, which clears every source's cursor. Otherwise the sweep runs for an established source only when the adapter says it walked a kind whole.
+The engine starts a run without a cursor for a source's first run, when there is nothing to sweep, for a backfill, which deliberately sweeps nothing (`knobas_sync::run_backfill`; it is handed the cursor it discards, [above](#a-backfill-and-the-cursor-it-discards)), and for the first run after a backup is restored, which clears every source's cursor. Otherwise the sweep runs for an established source in two cases: the adapter says it walked a kind whole, or it refused its cursor while a removal was held back, and the run then read the source from the top ([below](#a-cursor-you-cannot-go-on-from)).
 
 ### Saying you walked a kind whole
 
@@ -132,6 +132,8 @@ let Some(changes) = self.changes_since(&cursor)? else {
 The run fails with your error, and the reader's way on is *Backfill*, which asks `sync_anew`.
 
 While knobas holds a removal back, *Backfill* is refused, because it sweeps nothing and could lose the removal. The note is what gets the reader out. knobas drops what your walk handed and asks `sync_anew` in the same run, sweeps, and holds the result to what the reader accepted, as it does any run's. With no accept, or with more going than they were shown, the run is held again. What that walk doesn't find gone stays in the mirror, and the source's row says how many of which kind. So hand from `sync_anew` what you still can of the cursor it is given.
+
+This walk is swept, and a backfill's is not. A record that your listing missed and that you only kept in the cursor you return is safe in a backfill and retired here, if its kind is `full_sync_exhaustive`. Where your listing lags behind the source, as a search index does, read each missing record by its id before you leave it out.
 
 Say it only for the cursor. A server that doesn't answer, or an answer you can't use, is a failure like any other, and under a hold the note would have the source read whole for it. Clause 60 hands your `sync` a cursor you didn't write and asks that it succeeds or says this first.
 

@@ -530,6 +530,12 @@ pub trait Adapter: Sized + 'static {
     /// return a cursor that a run would walk that kind whole from too: the
     /// backfill swept nothing, and what left the scope would stay (#3142).
     ///
+    /// From 1.22.0 knobas asks it of one run that is no backfill too: where a
+    /// removal is held back and your `sync` said
+    /// [`position_refused`](Sink::position_refused) (#3145). That run
+    /// **sweeps**: an item of a `full_sync_exhaustive` kind that this did not
+    /// hand is retired, also one the cursor you return still names.
+    ///
     /// The default asks `sync(None, sink)`. Built against 1.11.0 or
     /// earlier, it does not exist: knobas asks `sync` with no cursor.
     #[cfg(since_1_12)]
