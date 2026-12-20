@@ -25,6 +25,7 @@
 //! change requested from the orchestrator then costs one file to apply, not a
 //! sweep across the crate.
 
+use chrono::{DateTime, Utc};
 use knobas_http::{Auth, CredentialRules, HttpClient, HttpConfig, Method, TokenSpelling};
 use knobas_source::{AuthMethod, SourceError};
 
@@ -103,14 +104,35 @@ impl ConfluenceHttp {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<T, SourceError> {
+        Ok(self.get_dated_json(path, query).await?.0)
+    }
+
+    /// [`Self::get_json`], and when the server says it answered: the `Date`
+    /// header, or `None` where it sends none that can be read. No body this
+    /// adapter reads carries the server's clock (#3227).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get_json`].
+    pub(crate) async fn get_dated_json<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<(T, Option<DateTime<Utc>>), SourceError> {
         let request = self.client.request(Method::GET, path).query(query);
         let response = self.client.send(request).await?;
-        response.json::<T>().await.map_err(|error| {
+        let answered_at = response
+            .headers()
+            .get(knobas_http::header::DATE)
+            .and_then(|date| date.to_str().ok())
+            .and_then(crate::time::parse_http_date);
+        let body = response.json::<T>().await.map_err(|error| {
             SourceError::protocol(format!(
                 "{path} did not answer with the shape the Confluence REST v1 API documents: \
                  {error}"
             ))
-        })
+        })?;
+        Ok((body, answered_at))
     }
 
     /// `GET <base><path_and_query>` -- a link **Confluence itself built**.

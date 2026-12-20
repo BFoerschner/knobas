@@ -57,6 +57,24 @@ pub(crate) fn build_cql(
     render_query("type = page", cfg, since, offset_secs, order_by)
 }
 
+/// The run-start probe where the newest page is dated after the server's
+/// `present` (#3227): the same question of what is not later than it. The
+/// literal is the minute before it, which is over whether `<=` means a minute's
+/// start or its end.
+pub(crate) fn build_newest_before_cql(
+    cfg: &ConfluenceConfig,
+    present: DateTime<Utc>,
+    offset_secs: i32,
+) -> String {
+    let over = present - chrono::Duration::minutes(1);
+    let mut clauses = scoped("type = page", cfg);
+    clauses.push(format!(
+        "lastmodified <= \"{}\"",
+        Cql::render(over, offset_secs)
+    ));
+    format!("{} order by lastmodified desc", clauses.join(" AND "))
+}
+
 /// `type = comment [AND space in (…)] [AND lastmodified >= "…"] order by
 /// lastmodified asc` -- the **comment walk** (#2073).
 ///
@@ -197,6 +215,19 @@ mod tests {
                 Order::Ascending
             ),
             "type = page AND space in (\"ENG\", \"OPS\") order by created asc, id asc"
+        );
+    }
+
+    #[test]
+    fn the_second_probe_asks_for_the_minute_before_the_present() {
+        assert_eq!(
+            build_newest_before_cql(
+                &cfg(json!({ "spaces": ["ENG"] })),
+                utc("2026-08-22T10:38:00Z"),
+                7200
+            ),
+            "type = page AND space in (\"ENG\") AND lastmodified <= \"2026-08-22 12:37\" \
+             order by lastmodified desc"
         );
     }
 

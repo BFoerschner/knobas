@@ -58,6 +58,27 @@ Read a cursor your adapter cannot parse, or one of an older version, as `None` a
 
 Take the position from **the same clock** the next incremental read filters on. XWiki stamps a page's version in its history up to a second later than the page record's own `modified`. The XWiki adapter's first release took its position from the records and its incremental read from the history, so a page edited at the boundary came back on the next idle run, and clause 2 failed. It now reads the history's newest instant before the walk.
 
+**Never take a position from a record dated after the source's present** (#3227). An import, or a server whose clock was wrong, can date a record in 2099. Taken as the position, every later run asks for what is newer than that, finds nothing and ends fine, and correcting the record doesn't help. So read the source's own clock once at the start of a run: a field of its status call, or the `Date` header of an answer, and your own clock only where it says neither. Hand the record like any other. Take the position from the newest record at or before that present, and the present itself only where there is none, since no record witnesses a clock. Remember the records dated ahead apart from the others, or the newest-first cap on what you recognise drops the real ones. If a stored position is past the present already, walk the source whole: what changed since it jumped is unread. Keep that position until a walk has read a record, since it is what says the walk is owed. After one that did, make no other for this for a day. A run that finds the position ahead within that day resumes from it and records in its cursor that a walk is owed, also when it hands nothing, and the first run after the day makes it. The clock may pass the position before the day is over, and then nothing else tells that changes went unread.
+
+`knobas_adapter_sdk::spi::watermark` does this arithmetic for a minute-resolution query. Since #3227 `advanced` takes the source's present as its second argument, so a call written before doesn't compile against the new SDK. A component already built keeps working.
+
+```rust
+use knobas_adapter_sdk::spi::watermark::{self, Bounds, Jql};
+
+// Once, at the start of the run. `stored` and `stored_offset` are the cursor's,
+// `offset_secs` is the server's UTC offset now.
+let present = server_time.unwrap_or(machine_now);
+let since = watermark::since(stored, stored_offset, offset_secs);
+let resumes = !watermark::starts_past::<Jql>(since, offset_secs, present);
+// `None` walks the source from the top.
+let since = since.filter(|_| resumes);
+
+// After the walk. `ceiling` is the newest stamp at or before `present`, probed
+// before the walk; `newest` is the newest the walk handed.
+let bounds = Bounds { previous: stored.filter(|_| resumes), ceiling };
+let next = watermark::advanced::<Jql, _>(bounds, present, newest, offset_secs, &seen_in_window);
+```
+
 Move the position only for changes in scope. A sync of two spaces that advanced its cursor for an edit in a third would hand nothing and return a new cursor: an idle run that looks busy.
 
 ### A backfill and the cursor it discards

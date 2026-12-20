@@ -1,4 +1,4 @@
-//! The seven calls this adapter's sync makes.
+//! The calls this adapter's sync makes.
 //!
 //! A trait rather than a direct dependency on [`crate::http::ConfluenceHttp`],
 //! because the interesting part of this adapter is paging, the ceiling and
@@ -12,6 +12,7 @@
 //! |---|---|---|
 //! | [`current_user`](ConfluenceApi::current_user) | `rest/api/user/current` | *(none)* |
 //! | [`search`](ConfluenceApi::search) | `rest/api/content/search` | `cql`, `start`, `limit`, `expand` (`space` alone for the thin read by ids after a whole walk under a space list, #3171, #3224) |
+//! | [`probe`](ConfluenceApi::probe) | `rest/api/content/search` | as `search`; the answer's `Date` header is read too (#3227) |
 //! | [`follow`](ConfluenceApi::follow) | whatever `_links.next` said | *(the server's own)* |
 //! | [`comments`](ConfluenceApi::comments) | `rest/api/content/{id}/child/comment` | `limit`, `start`, `expand` |
 //! | [`content`](ConfluenceApi::content) | `rest/api/content/{id}` | `expand` |
@@ -31,6 +32,7 @@
 //! [`ConfluenceHttp::get_link`](crate::http::ConfluenceHttp::get_link) -- and
 //! start at `0`.
 
+use chrono::{DateTime, Utc};
 use knobas_source::SourceError;
 
 use crate::model::{ContentPage, CurrentUser, RawContent};
@@ -118,6 +120,11 @@ pub(crate) trait ConfluenceApi: Send + Sync {
         limit: u32,
         expand: &str,
     ) -> Result<ContentPage, SourceError>;
+    /// One row of a [`search`](Self::search) with its `version` alone, and when
+    /// the server says it answered: the run-start probe. That time is the only
+    /// clock of Confluence's this adapter gets to see (#3227). Behind a proxy it
+    /// may be the proxy's.
+    async fn probe(&self, cql: &str) -> Result<(ContentPage, Option<DateTime<Utc>>), SourceError>;
     /// The `_links.next` of a page this run already received.
     async fn follow(&self, path_and_query: &str) -> Result<ContentPage, SourceError>;
     /// `GET /rest/api/content/{id}/child/comment` -- the completion path, for
@@ -177,6 +184,19 @@ impl ConfluenceApi for crate::http::ConfluenceHttp {
                 ("start", start.to_string()),
                 ("limit", limit.to_string()),
                 ("expand", expand.to_owned()),
+            ],
+        )
+        .await
+    }
+
+    async fn probe(&self, cql: &str) -> Result<(ContentPage, Option<DateTime<Utc>>), SourceError> {
+        self.get_dated_json(
+            "rest/api/content/search",
+            &[
+                ("cql", cql.to_owned()),
+                ("start", "0".to_owned()),
+                ("limit", "1".to_owned()),
+                ("expand", "version".to_owned()),
             ],
         )
         .await
