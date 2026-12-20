@@ -606,7 +606,7 @@ impl SyncRun<'_> {
                 knobas_source::watermark::since(Some(held), offset, offset)
             })
         });
-        emitted += self
+        let commented = self
             .comment_walk(
                 &Window {
                     since: comments_since,
@@ -620,6 +620,7 @@ impl SyncRun<'_> {
                 sink,
             )
             .await?;
+        emitted += commented.len();
 
         // The places among siblings (#1138). A full sync read them off the
         // walk; an incremental run sweeps them, because a reorder makes no
@@ -676,9 +677,10 @@ impl SyncRun<'_> {
             if unswept || discarded.is_some() {
                 walked_pages.extend(replaced.into_iter().flat_map(|p| p.pages).flatten());
             }
-            if met_nothing {
-                walked_pages.extend(delivered);
-            }
+            // The page walk didn't meet these, and the next one may not either:
+            // unnamed, they would leave with its sweep. Not all of `delivered`,
+            // which holds the pages settled above too.
+            walked_pages.extend(commented);
             (walked_pages, walked_at)
         };
         // No list is recorded where the walk is still owed, which matches none
@@ -977,7 +979,7 @@ impl SyncRun<'_> {
     /// The comment walk: every comment created or edited since the cursor,
     /// emitted as the **page** it is on (#2073).
     ///
-    /// Answers how many items it pushed. The module docs carry why this is a
+    /// Answers the pages it pushed. The module docs carry why this is a
     /// second query and why it must not move the watermark; the three
     /// decisions that live here:
     ///
@@ -1012,9 +1014,9 @@ impl SyncRun<'_> {
         comments_seen: &mut Vec<Seen>,
         users: &mut Directory,
         sink: &mut (dyn Sink + Send),
-    ) -> Result<usize, SourceError> {
+    ) -> Result<Pages, SourceError> {
         let cql = build_comment_cql(self.cfg, window.since, window.offset_secs);
-        let mut emitted: usize = 0;
+        let mut handed = Pages::new();
         let mut walk = Walk::new(
             self.api,
             &cql,
@@ -1057,10 +1059,10 @@ impl SyncRun<'_> {
                 let mut target = self.api.content(&page_id, EXPAND).await?;
                 let item = self.mapped(&mut target, users).await?;
                 sink.item(item).await?;
-                emitted += 1;
+                handed.insert(page_id);
             }
         }
-        Ok(emitted)
+        Ok(handed)
     }
 
     /// **A refresh** (ADR-0031, #2096): the page with content id `id`, read
