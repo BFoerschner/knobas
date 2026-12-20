@@ -447,15 +447,16 @@ async fn the_source_s_keep_times_are_listed_set_applied_and_dropped_with_it() {
 }
 
 /// **A source's kept items keep the reader's keep times** (#3235). The reader keeps
-/// the reefer lane's done transfers a month, removes the source with its items kept
-/// and adds it again. Its next run goes by that month in the lane and by the
-/// adapter's day elsewhere. Gone by the day, they would be deleted for good. The
-/// times go once the source is removed with its items.
+/// the source's failed transfers for 90 days and the reefer lane's done ones for 30,
+/// removes the source with its items kept and adds it again. Nine days on, its first
+/// run goes by those times, and by the adapter's day for the other lanes' done ones.
+/// By the adapter's times all of them would be gone, and deleted for good. The times
+/// go once the source is removed with its items.
 #[tokio::test]
 async fn items_kept_past_their_source_keep_the_reader_s_keep_times() {
-    use knobas_app::sources::keeps::set_parent_keep;
+    use knobas_app::sources::keeps::{set_parent_keep, set_source_keep};
     use knobas_source::expiry::Keep;
-    const DAY_ON: &str = "2026-12-02T13:00:00Z";
+    const NINE_DAYS_ON: &str = "2026-12-10T13:00:00Z";
     let (pool, connector) = scratch("yard-kept-items").await;
     let store = tempfile::tempdir().unwrap();
     let registry = Registry::default();
@@ -481,6 +482,10 @@ async fn items_kept_past_their_source_keep_the_reader_s_keep_times() {
     )
     .await
     .unwrap();
+    let keep = Some(Keep::Quarter);
+    set_source_keep(&pool, &registry, "yard", "transfer", "failed", keep)
+        .await
+        .unwrap();
     let times = async || knobas_sync::expiry::settings(&pool, "yard").await.unwrap();
     let chosen = times().await;
     assert_ne!(chosen, knobas_sync::expiry::KeepSettings::default());
@@ -497,14 +502,17 @@ async fn items_kept_past_their_source_keep_the_reader_s_keep_times() {
     assert_eq!(times().await, chosen);
     let source = add_source(&pool, &registry, "yard", config()).await;
     assert_eq!(times().await, chosen);
+    // Held, it would expire nothing and show nothing (#3232).
     knobas_sync::expiry::at(
-        at(DAY_ON),
+        at(NINE_DAYS_ON),
         knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
     )
     .await
-    .expect("a run that only expires is not held");
-    let (reefer, others): (Vec<_>, Vec<_>) = transfers(&pool)
-        .await
+    .expect("the walk finds every transfer, so it is not held");
+    let held = transfers(&pool).await;
+    let failed: Vec<_> = held.iter().filter(|(_, s, ..)| s == "failed").collect();
+    assert!(!failed.is_empty() && failed.iter().all(|(_, _, live, _)| *live));
+    let (reefer, others): (Vec<_>, Vec<_>) = held
         .into_iter()
         .filter(|(_, state, ..)| state == "done")
         .partition(|(id, ..)| id.starts_with("yard:reefer-"));

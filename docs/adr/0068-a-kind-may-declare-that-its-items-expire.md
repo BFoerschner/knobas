@@ -22,7 +22,7 @@ An integration server runs a great many short-lived items, and its source keeps 
 
 - **A keep time per resting state, at three levels**: the source, a parent, and a group inside a parent. The nearest setting wins, then the adapter's suggestion.
 - **The choices are *do not keep*, 1 day, 7 days, 30 days, 90 days and *forever*.**
-- **The source's level is set on its page in Settings.** A parent's and a group's are set on the adapter page, from that scope's menu, in a dialog the shell owns. All three are carried in a backup and dropped with their source. (*Amended by #3235, 2026-12-20: they go only where the source's items go too. A source removed with its items kept and added again under the same id finds them, or its first run would expire what the reader chose to keep.*)
+- **The source's level is set on its page in Settings.** A parent's and a group's are set on the adapter page, from that scope's menu, in a dialog the shell owns. All three are carried in a backup and dropped with their source. (*Amended by #3235, 2026-12-20: they go only where the source's items go too. A source removed with its items kept and added again under the same id finds them, or its first run would expire what the reader chose to keep. Times left under an id whose items are gone are dropped when a source is added under it.*)
 
 ### knobas enforces it
 
