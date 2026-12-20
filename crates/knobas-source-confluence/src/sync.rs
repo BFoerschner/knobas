@@ -438,10 +438,7 @@ impl SyncRun<'_> {
         // comment walk asks for none of them: each answers a 404 or a 403,
         // which would fail the run.
         let mut gone = Pages::new();
-        // Those of them no read has answered. A comment the comment walk meets
-        // on one makes its page owed (#3184).
-        let mut unread = missing.waiting;
-        delivered.extend(unread.iter().cloned());
+        delivered.extend(missing.waiting);
         // The pages the position owes, and the ones an item is handed for.
         let mut owed = [&previous, &dropped, &discards]
             .into_iter()
@@ -588,7 +585,7 @@ impl SyncRun<'_> {
         // backfill, which compares nothing: what it discards is not dropped.
         let met_nothing = since.is_none() && walked_pages.is_empty();
         if met_nothing {
-            unread.extend(unmet.drain(..));
+            unmet.clear();
         }
         // Under another list, most unmet pages are those of a space taken
         // out, and a search says so in groups.
@@ -597,7 +594,7 @@ impl SyncRun<'_> {
             unmet.retain(|id| !elsewhere.contains(id));
         }
         let mut refused = false;
-        for (at, id) in unmet.iter().enumerate() {
+        for id in &unmet {
             let mut raw = match self.live_page(id).await? {
                 Answer::Live(raw) => *raw,
                 Answer::NotLive => continue,
@@ -606,7 +603,6 @@ impl SyncRun<'_> {
                 // either, so the rest are not asked for.
                 Answer::Refused => {
                     refused = true;
-                    unread.extend(unmet[at..].iter().cloned());
                     break;
                 }
             };
@@ -653,7 +649,7 @@ impl SyncRun<'_> {
         // that (#3184). For them it starts where a run from the position would
         // have.
         let comments_since = match ConfluenceCursor::lower_bound(dropped.as_ref(), offset) {
-            Some(at) if !unread.is_empty() => comments_since.map(|since| since.min(at)),
+            Some(at) if refused => comments_since.map(|since| since.min(at)),
             _ => comments_since,
         };
         // But not on a run handed no cursor whose page walk met no page
@@ -673,7 +669,6 @@ impl SyncRun<'_> {
                 },
                 &mut delivered,
                 &Settled {
-                    unread: &unread,
                     position: previous.as_ref().or(dropped.as_ref()),
                     threads: &sent_threads,
                 },
@@ -1074,11 +1069,11 @@ impl SyncRun<'_> {
     /// The comment walk: every comment created or edited since the cursor,
     /// emitted as the **page** it is on (#2073).
     ///
-    /// Answers the pages it pushed, and those it owes: a page that counts as
-    /// handed though no read has answered it ([`Settled::unread`]), with a comment that is
-    /// new. Its comment goes into `seen` all the same, because a page edited
-    /// later can carry the watermark past it, and then no run would meet it
-    /// again (#3184).
+    /// Answers the pages it pushed, and those with a new comment that counted as
+    /// handed already. Where no item was handed for one, because the run could
+    /// not read it, its page is owed. The comment goes into `seen` all the same:
+    /// a page edited later can carry the watermark past it, and then no run
+    /// would meet it again (#3184).
     ///
     /// The module docs carry why this is a second query and why it must not
     /// move the watermark; the decisions that live here:
@@ -1157,7 +1152,7 @@ impl SyncRun<'_> {
                     let known = settled
                         .position
                         .is_some_and(|c| c.already_delivered(&raw.content.id, number));
-                    if !known && settled.unread.contains(&page_id) {
+                    if !known {
                         commented.owed.insert(page_id);
                     }
                     continue;
@@ -1345,8 +1340,6 @@ enum Answer {
 
 /// What a run knows of the pages it counts as handed, for the comment walk.
 struct Settled<'a> {
-    /// Those no read has answered.
-    unread: &'a Pages,
     /// The position the run was handed, resumed from or not: a comment it knows
     /// is in the mirror, or its page is owed already.
     position: Option<&'a ConfluenceCursor>,
@@ -1362,7 +1355,8 @@ struct Commented {
     /// Their versions, for a run that reads one by its id while the index lacks
     /// it to know it was handed.
     seen: Vec<Seen>,
-    /// The pages with a new comment that the run could not read (#3184).
+    /// The pages with a new comment that counted as handed already (#3184). A
+    /// page the run did hand is taken out again at its end.
     owed: Pages,
 }
 
