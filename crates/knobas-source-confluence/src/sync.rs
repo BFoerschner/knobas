@@ -21,8 +21,9 @@
 //!    is handed (#3171). Pages of a space taken out are told by a search. Where
 //!    one can't be read, or they are more than [`ASKS_BY_ID`], or up to ten
 //!    pages the walk met have comments that can't be read, the run says nothing
-//!    whole. Where it could hand no page at all for that, it fails. The walk is made again a day later where rows wait that the
-//!    position doesn't name (#3224).
+//!    whole. Where it could hand no page at all for that, it fails. The walk is
+//!    made again a day later where rows wait that the position doesn't name
+//!    (#3224).
 //!    A backfill sweeps nothing, so the position it returns still owes that
 //!    walk where the one it discards did ([`SyncRun::run_anew`], #3142).
 //!    A run handed no cursor names no page to check, and over items a removed
@@ -45,7 +46,8 @@
 //!    So are those not asked for because that read ended the reads, one not
 //!    asked for that has a new comment, and one whose comments can't be read
 //!    when it is to be handed live here or in step 7. Only a page the position
-//!    names can be owed.
+//!    names can be owed. A run asks for no more once ten can't be settled, and
+//!    counts the owed and the others apart ([`STOP_ASKING_AFTER`]).
 //! 5. Query `lastmodified >= watermark − 2 minutes order by created asc, id
 //!    asc`, each result asked from the last page read, until one offers no
 //!    `_links.next` ([`crate::walk`], #1976).
@@ -58,10 +60,13 @@
 //!    pages whose swept place differs from the cursor's record, less those
 //!    already pushed, are read again whole and pushed, and so are the owed ones
 //!    it lists. One that can't be read, or whose comments can't, is skipped and
-//!    owed (#3224). A page a comment leads to that answers 404 or 403 is skipped for the run
-//!    (#3199). A run handed no cursor whose page walk met no page skips this walk (#3182).
-//! 8. If nothing was pushed, hand back the cursor byte-identically. Otherwise
-//!    advance the watermark to `max(previous, min(newest emitted, ceiling))`.
+//!    owed (#3224). A page a comment leads to that answers 404 or 403 is skipped
+//!    for the run (#3199). A run handed no cursor whose page walk met no page
+//!    skips this walk (#3182).
+//! 8. If nothing was pushed, hand back the cursor byte-identically, or fail
+//!    where a whole walk met pages and could hand none (#3224). Otherwise advance
+//!    the watermark to `max(previous, min(newest, ceiling))`, the newest being of
+//!    the pages handed and of those a whole walk met and had to skip.
 //!
 //! # Why the comment walk is a second query and not a wider first one
 //!
@@ -197,8 +202,9 @@ const SWEEP_PAGE_SIZE: u32 = 200;
 /// How long after a whole walk the next one may be made for a page gone without
 /// a record ([`SyncRun::missing`], #3152), for more missing pages than a run
 /// asks for, for rows the position no longer names (#3224), or for a position
-/// past Confluence's present (#3227). Where the account can't read the trash, every deletion is such a page, and a busy wiki
-/// would otherwise walk whole on most runs.
+/// past Confluence's present (#3227). Where the account can't read the trash,
+/// every deletion is such a page, and a busy wiki would otherwise walk whole on
+/// most runs.
 const WALK_AGAIN_AFTER_HOURS: i64 = 24;
 
 /// How many pages gone without a record, refused, or failing, a run asks for
@@ -1632,10 +1638,11 @@ impl SyncRun<'_> {
     /// the zone of the last answer, so a second answer in another zone is asked
     /// for once more in its own. With no such page there is no ceiling, the
     /// watermark is held at the present itself
-    /// ([`knobas_source::watermark::advanced`]), and the zone is the fallback. A wiki whose pages are all dated ahead then
-    /// reads its comments some 12 hours further back than the position remembers
-    /// them, and hands their pages on every run. Nothing is lost, and it ends with
-    /// the first page dated before the present.
+    /// ([`knobas_source::watermark::advanced`]), and the zone is the fallback.
+    /// A wiki whose pages are all dated ahead then reads its comments some 12
+    /// hours further back than the position remembers them, and hands their
+    /// pages on every run. Nothing is lost, and it ends with the first page
+    /// dated before the present.
     async fn run_start(&self) -> Result<RunStart, SourceError> {
         let newest = build_cql(self.cfg, None, 0, Order::Descending);
         let (page, answered_at) = self.api.probe(&newest).await?;
@@ -6409,6 +6416,7 @@ mod tests {
         assert!(handed.whole.is_empty(), "{:?}", handed.whole);
         assert_eq!(watermark(&after), "2099-01-01T00:00:00Z");
         assert_eq!(field(&after, "walked_at"), field(&first, "walked_at"));
+        assert_eq!(field(&after, "scope"), field(&first, "scope"));
 
         let (idle, again) = run_at(&fake, &all, &after, due + hours(1)).await;
         assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
@@ -6433,7 +6441,12 @@ mod tests {
             assert!(idle.items.is_empty() && idle.whole.is_empty());
             assert_eq!(again, ahead);
             let calls = fake.calls();
-            assert!(calls.iter().any(|c| c.contains("id asc")), "{calls:?}");
+            let walks: Vec<&String> = calls.iter().filter(|c| c.contains("id asc")).collect();
+            assert!(!walks.is_empty(), "{calls:?}");
+            assert!(
+                walks.iter().all(|c| !c.contains("lastmodified")),
+                "each run asks for every page: {walks:?}"
+            );
         }
     }
 
@@ -6485,6 +6498,30 @@ mod tests {
         let (handed, _) = run_at(&fake, &all, &after, due + hours(24)).await;
         assert_eq!(ids(&handed.items), ["102", "103"]);
         assert!(handed.whole.is_empty(), "an ordinary run");
+    }
+
+    /// What #3224 does with a page it can't hand, in a walk from such a position.
+    /// 300 is named and dated ahead, and 200 is new. Neither can be read whole.
+    #[tokio::test]
+    async fn pages_skipped_by_a_walk_from_a_position_past_the_present_hold_no_position() {
+        let (mut fake, first) = synced_with_one_ahead().await;
+        let all = cfg(json!({}));
+        let new = page_in("ENG", "200", "2026-08-20T09:00:00.000Z");
+        fake.pages.lock().unwrap().push(new);
+        cut_and_refuse(&mut fake, "200", 500);
+        cut_and_refuse(&mut fake, "300", 500);
+        fake.comments_fail_for = vec![("200", 500), ("300", 500)];
+        let due = noon() + hours(24);
+        let (walked, after) = run_at(&fake, &all, &taken_to_2099(&first), due).await;
+        assert_eq!(ids(&walked.items), EVERY);
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(watermark(&after), NEWEST_REAL);
+        assert_eq!(owed_by(&after), json!(["300"]));
+        assert_eq!(pages_of(&after), ["100", "101", "102", "103", "104", "300"]);
+        assert_eq!(field(&after, "walked_at"), json!("2026-08-24T12:00:00Z"));
+        let (idle, again) = run_at(&fake, &all, &after, due + hours(1)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
     }
 
     /// Confluence renders a date in the zone of that date. The summer's in winter
@@ -7441,6 +7478,19 @@ mod tests {
         assert_eq!(ids(&handed.items), ["112"]);
         assert_eq!(re_reads(&fake), 10);
         assert_eq!(owed_by(&after), json!(first_of(12)), "none is forgotten");
+    }
+
+    /// A failure that answers costs no waiting, so it ends nothing.
+    #[tokio::test]
+    async fn twelve_searches_that_answer_500_hide_no_page_behind_them() {
+        let (mut fake, first) = a_wiki(13).await;
+        for (n, id) in first_of(13).into_iter().enumerate() {
+            move_to(&fake, id, 50 + n);
+        }
+        fake.search_breaks_on = first_of(12).into_iter().map(|id| (id, 500)).collect();
+        let (handed, after) = run_at(&fake, &cfg(json!({})), &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["112"]);
+        assert_eq!(owed_by(&after), json!(first_of(12)));
     }
 
     #[tokio::test]

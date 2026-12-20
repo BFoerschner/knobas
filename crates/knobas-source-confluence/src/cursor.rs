@@ -12,10 +12,11 @@
 //!  "unswept":true}                        // rows wait that `pages` doesn't name (#3224)
 //! ```
 //!
-//! **`modified_to` never stands past Confluence's own clock** (#3227). A page
-//! dated in the future would take it there, and no run would find anything after
-//! that. One an earlier build left there is told by
-//! [`ConfluenceCursor::is_ahead`].
+//! **No page takes `modified_to` past Confluence's own clock** (#3227). One dated
+//! in the future would, and no run would find anything after that. It stands there
+//! all the same where an earlier build left it, where that clock was set back, and
+//! after a whole walk from such a position that met no page.
+//! [`ConfluenceCursor::is_ahead`] tells.
 //!
 //! `seen` is the price of correctness. **CQL resolves to the minute**, so the
 //! next query must start *before* the watermark -- and everything in that
@@ -145,8 +146,9 @@ pub(crate) struct ConfluenceCursor {
     /// Also a page whose edit or new place the mirror may lack (#3199, #3224): its
     /// comments could not be read when it was to be handed, or the run asked for
     /// it, by its id or among the pages read again, and that failed, or an earlier
-    /// failure ended the reads before it. The window moves past such an edit with the next page handed.
-    /// At most 500 from one run.
+    /// failure ended the reads before it. The window moves past such an edit with
+    /// the next page handed. The reads by id add at most 500 from one run, and the
+    /// pages read again as many as were to be.
     ///
     /// Left out of the JSON when empty, as it nearly always is, so it came
     /// without a version bump.

@@ -10,9 +10,10 @@
 //!                                         // past Jira's present (#3227)
 //! ```
 //!
-//! **`updated_to` never stands past Jira's own clock** (#3227). A ticket dated in
-//! the future would take it there, and no run would find anything after that. One
-//! an earlier build left there is told by [`JiraCursor::is_ahead`].
+//! **No ticket takes `updated_to` past Jira's own clock** (#3227). One dated in the
+//! future would, and no run would find anything after that. It stands there all the
+//! same where an earlier build left it, and where that clock was set back.
+//! [`JiraCursor::is_ahead`] tells.
 //!
 //! `seen` is the price of correctness. JQL resolves to the minute, so the next
 //! query must start *before* the watermark (interfaces §4.2: the two-minute
