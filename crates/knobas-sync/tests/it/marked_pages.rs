@@ -166,6 +166,14 @@ async fn next_id(f: &Fixture) -> i64 {
     .unwrap()
 }
 
+/// The id of the transaction that wrote to `sync.item` last, by the rows that are there.
+async fn newest_row(f: &Fixture) -> i64 {
+    sqlx::query_scalar("select xmin::text::bigint from sync.item order by age(xmin) limit 1")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+}
+
 async fn older_elsewhere(f: &Fixture, than: i64, but_for: i32) -> Vec<String> {
     sqlx::query_scalar(OLDER_ELSEWHERE)
         .bind(than)
@@ -212,12 +220,7 @@ async fn beside<W: Writer>(f: &Fixture, opens: impl AsyncFn() -> W, writes: impl
         let writer = opens().await;
         writes().await;
         // Who is newer than these rows may be open, and in a whole gate somebody is.
-        let rows: i64 = sqlx::query_scalar(
-            "select xmin::text::bigint from sync.item order by age(xmin) limit 1",
-        )
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
+        let rows = newest_row(f).await;
         if older_elsewhere(f, rows, writer.elsewhere())
             .await
             .is_empty()
@@ -546,9 +549,9 @@ async fn what_small_runs_unmarked_adds_up_to_a_vacuum() {
 async fn what_a_reader_cleared_is_marked_all_the_same() {
     let f = filled("marks-read", 400).await;
     stamped(&f, 0, 100).await;
-    // Read until it did: unlike a vacuum, a read clears nothing that is newer than
-    // the oldest transaction of any database of the server, and other tests have
-    // theirs open on this one.
+    // Unlike a vacuum, a read clears nothing that is newer than the oldest transaction
+    // of any database of the server, and other tests have theirs open on this one.
+    undisturbed(&f).await;
     let mut reader = f.connector.connect().await.unwrap();
     for sql in [
         "set enable_indexscan = off",
@@ -1441,7 +1444,7 @@ impl Elsewhere {
             .await
             .unwrap();
         sqlx::raw_sql(
-            "begin; insert into knobas.entity (id, kind) values ('open:elsewhere', 'run')",
+            "begin; insert into knobas.entity (id, kind) values ('open:' || gen_random_uuid(), 'run')",
         )
         .execute(&mut conn)
         .await
@@ -1543,6 +1546,54 @@ async fn a_vacuum_beside_a_query(f: &Fixture, rows: &ExpiredRows, ask: impl Fn(&
         .await
         .unwrap()
         .expect_err("the query ends by being cancelled");
+}
+
+/// **The setup itself, where somebody older comes in between**: it is done over, and then
+/// nobody in another database is older than the rows but the test's own writer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setup_that_somebody_older_came_into_is_done_over() {
+    let f = filled("marks-rounds", 400).await;
+    let there = Elsewhere::database().await;
+    let another = Elsewhere::database().await;
+    let rounds = std::sync::atomic::AtomicU32::new(0);
+    let writer = beside(
+        &f,
+        async || {
+            let writer = Elsewhere::writes(&there).await;
+            if rounds.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                // Older than the rows, and open until this round's writer is over.
+                let between = Elsewhere::writes(&another).await;
+                let mut asks = another.connect().await.unwrap();
+                let first = writer.pid;
+                tokio::spawn(async move {
+                    while sqlx::query_scalar::<_, bool>(
+                        "select exists(select from pg_stat_activity
+                          where pid = $1 and backend_xid is not null)",
+                    )
+                    .bind(first)
+                    .fetch_one(&mut asks)
+                    .await
+                    .unwrap()
+                    {
+                        tokio::time::sleep(Wait::from_millis(10)).await;
+                    }
+                    between.ends().await;
+                });
+            }
+            writer
+        },
+        async || stamped(&f, 0, 100).await,
+    )
+    .await;
+    // Another test's writer may make it three.
+    assert!(rounds.into_inner() >= 2);
+    let rows = newest_row(&f).await;
+    assert_eq!(
+        older_elsewhere(&f, rows, writer.pid).await,
+        Vec::<String>::new()
+    );
+    assert_eq!(older_elsewhere(&f, rows, 0).await.len(), 1, "its own");
+    writer.ends().await;
 }
 
 /// **Neither of the two holds the marks back alone**: a writer in another database,
@@ -1837,6 +1888,7 @@ async fn the_marks_come_though_the_deletes_own_vacuum_failed() {
     assert!(!rows.held_back(), "nothing to wait for");
 
     holder.rollback().await.unwrap();
+    undisturbed(&f).await;
     a_pass(&rows).await;
     assert_eq!(copies(&f).await.1, 0, "the next run's pass frees the rest");
 }
