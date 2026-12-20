@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use super::expiry::{Fixture, Run, Runs, Step, left, noon, run, slip, stays};
 
 /// A hang guard: far longer than a pass here ever takes.
-const PATIENCE: Wait = Wait::from_secs(60);
+pub(super) const PATIENCE: Wait = Wait::from_secs(60);
 
 /// A pass, without its pauses.
 async fn clear(f: &Fixture) -> u64 {
@@ -1462,7 +1462,7 @@ async fn what_a_pass_deleted_is_vacuumed_once_it_is_a_fiftieth() {
     assert_eq!(vacuumed().await, (3, 0));
 }
 
-struct Conns(Connector);
+pub(super) struct Conns(pub(super) Connector);
 
 #[async_trait::async_trait]
 impl RunConnections for Conns {
@@ -1490,7 +1490,7 @@ impl SyncEvents for Silent {
     fn activity_new(&self, _row: knobas_core::activity::ActivityRow) {}
 }
 
-async fn scheduler(f: &Fixture, startup_delay: Wait) -> Scheduler {
+pub(super) async fn scheduler(f: &Fixture, startup_delay: Wait) -> Scheduler {
     Scheduler::start(SchedulerDeps {
         pool: f.connector.pool(5).await.unwrap(),
         connections: Arc::new(Conns(f.connector.clone())),
@@ -1508,7 +1508,7 @@ async fn scheduler(f: &Fixture, startup_delay: Wait) -> Scheduler {
 }
 
 /// Until `scheduler` has finished a pass and owes none.
-async fn a_pass_of(scheduler: &Scheduler) {
+pub(super) async fn a_pass_of(scheduler: &Scheduler) {
     tokio::time::timeout(PATIENCE, async {
         while scheduler.expired_rows().passes() == 0 {
             tokio::time::sleep(Wait::from_millis(10)).await;

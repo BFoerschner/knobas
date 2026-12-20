@@ -2275,8 +2275,9 @@ struct Inner {
     /// of their own, so a fresh install's reads plan with statistics within
     /// seconds of its first sync rather than whenever autovacuum gets there.
     analyzer: crate::analyze::Analyzer,
-    /// Asked for a pass once after the start and after every run that
-    /// committed (#3138): it deletes what expired, on a connection of its own.
+    /// Asked for a pass once after the start and after every run (#3138): it
+    /// deletes what expired, on a connection of its own,
+    /// and marks the mirror's pages all visible again (#3172).
     expired_rows: crate::expired_rows::ExpiredRows,
 }
 
@@ -3709,9 +3710,13 @@ impl Inner {
         // pass is a background task, and the run's ending must not wait on it.
         if result.outcome == SyncOutcome::Ok {
             self.analyzer.request();
-            // And what the run marked as expired is deleted behind it (#3138).
-            self.expired_rows.request();
         }
+        // What the run marked as expired is deleted behind it (#3138), and the
+        // pages it stamped are marked all visible again (#3172). Behind a run
+        // that failed as well: its stamps took the marks away though they were
+        // rolled back, and the vacuum another run's pass made while this one was
+        // open marked nothing and waits for its end.
+        self.expired_rows.request();
         let ending = ending(
             run_id,
             source_id,
