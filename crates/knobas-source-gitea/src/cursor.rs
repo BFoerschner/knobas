@@ -177,9 +177,10 @@ pub(crate) struct RepoCursor {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commits_seen_ahead: BTreeMap<String, DateTime<Utc>>,
     /// When a run last read a kind of this repository again because its position
-    /// stood past the forge's clock (#3239), by knobas' clock. None does for a
-    /// day, or two proxies whose clocks differ would start the walk over before
-    /// it ends. Written only by a run that read one again.
+    /// stood past the forge's clock (#3239), by knobas' clock. No run does so again
+    /// for a day, or two proxies whose clocks differ would start the read over
+    /// before it ends. Written only by a run that read one again, and kept after
+    /// that, though nothing is dated ahead any more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead_walked_at: Option<DateTime<Utc>>,
     /// The kinds such a read is owed for (#3227): a run found their position past

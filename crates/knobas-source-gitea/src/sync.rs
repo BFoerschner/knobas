@@ -661,8 +661,10 @@ async fn walk_all(
 ///   entry leaves the position, so one that comes back is walked from blank.
 /// * **Any other refusal fails the refresh**: `walk_repo`'s skip arms are a
 ///   run's, which goes on to the next repository; a refresh has none.
-/// * **The position moves only when the walk emitted something**, as a run's
-///   does; every other repository's entry and `repos_listed_at` stay.
+/// * **The position moves only when the walk emitted something.** A run stores
+///   more than that: that a kind is owed a read ([`RepoCursor::ahead_owed`]). The
+///   next run sees the same position and does. Every other repository's entry and
+///   `repos_listed_at` stay.
 pub(crate) async fn walk_one(
     source: &crate::GiteaSource,
     owner: &str,
@@ -1272,8 +1274,8 @@ struct Clock {
     /// would take the watermark of its kind there, and every later run would find
     /// nothing and end fine. A commit's date is written by the machine of the
     /// person who committed, so one wrong clock is enough. The present becomes a
-    /// watermark in one place alone: a walk that reads every pull request again,
-    /// and is cut before it met one that is not dated ahead ([`pulls`]).
+    /// watermark in one place alone: a walk of the pull requests from the top that
+    /// is cut before it met one that is not dated ahead ([`pulls`]).
     present: DateTime<Utc>,
     /// This machine's, for [`RepoCursor::ahead_walked_at`] alone.
     now: DateTime<Utc>,

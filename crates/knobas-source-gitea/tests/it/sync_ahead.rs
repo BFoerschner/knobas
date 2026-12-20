@@ -499,6 +499,9 @@ async fn a_kind_that_is_not_read_keeps_its_position_past_the_present() {
         assert_eq!(entry[kind.mark()], json!(FAR), "{kind:?}");
     }
     assert!(entry.get("ahead_walked_at").is_none(), "{entry}");
+    // The clock may pass the position before the kind is switched on again.
+    let every = json!({ "pulls": true, "issues": true, "commits": true });
+    assert_eq!(entry["ahead_owed"], every);
 }
 
 /// Dropped meanwhile, the position would leave the budget's newest alone.
@@ -532,6 +535,7 @@ async fn a_refused_issue_listing_keeps_the_issue_position() {
         assert_eq!(entry[field], before[field]);
     }
     assert!(entry.get("ahead_walked_at").is_none(), "{entry}");
+    assert_eq!(entry["ahead_owed"], Kind::Issue.owed());
 }
 
 /// An issue listing without an end, newest created first. `since=` admits nothing.
@@ -838,8 +842,8 @@ fn shas(numbers: &[u64]) -> Vec<String> {
     numbers.iter().map(|n| sha(*n)).collect()
 }
 
-/// An earlier build read no branch from below the cut again once it took `newest`
-/// for a position past the present.
+/// Taken for a position past the present, `newest` would have every branch read from
+/// its head, and the rest of the push would stay below the cut.
 #[tokio::test]
 async fn a_commit_catch_up_is_finished_though_its_newest_is_past_the_present() {
     let (_server, moving, source, cursor) = commits_under_a_budget().await;
