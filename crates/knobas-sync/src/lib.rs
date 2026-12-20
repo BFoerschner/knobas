@@ -351,8 +351,8 @@ fn check_source_id(id: &str) -> Result<(), SyncError> {
 /// **Since #3183 an item a refresh brought in, which no run has handed yet, is
 /// kept apart from all three.** No position names it, and the listing a walk
 /// reads may lag behind it. The sweep spares it for a day. Each run but a
-/// backfill asks the source for at most eight of them by id, the newest first,
-/// and tombstones those it says are gone (the `brought_in` module).
+/// backfill asks the source for at most eight of them by id, until a read
+/// fails, and tombstones those it says are gone (the `brought_in` module).
 ///
 /// # Errors
 ///
@@ -1089,11 +1089,12 @@ async fn run_locked(
     // is asked for it by its id, and one it no longer has leaves here. After
     // the hold, which counts what a walk lost, and these are read one by one.
     // A backfill removes nothing, so it leaves the question to the next run.
-    let no_longer_there = if may_sweep {
-        brought_in::still_there(tx, source, source_id).await?
+    let asked = if may_sweep {
+        Some(brought_in::ask_again(tx, source, source_id).await?)
     } else {
-        0
+        None
     };
+    let no_longer_there = asked.as_ref().map_or(0, |asked| asked.removed);
 
     // Expiry (#2751, ADR-0068): after the hold, which an expired item is
     // never counted toward, and before anything is built on the mirror.
@@ -1165,7 +1166,7 @@ async fn run_locked(
     .bind(settles_a_hold)
     .fetch_optional(&mut **tx)
     .await?;
-    brought_in::forget(tx, source_id, may_sweep).await?;
+    brought_in::settle(tx, source_id, asked.as_ref()).await?;
 
     Ok(Locked {
         cursor,

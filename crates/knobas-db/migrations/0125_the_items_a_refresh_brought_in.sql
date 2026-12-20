@@ -16,15 +16,20 @@
 --
 -- * `entity_id`: the item.
 -- * `source_id`: its source, so a run finds its own.
--- * `at`: when the read brought it in. The sweep spares it for a day after.
+-- * `at`: when the read brought it in, the last time if it left the mirror in
+--   between. The sweep spares it for a day after.
+-- * `asked_at`: when a run last asked the source for it by its id, answered or
+--   not. Those never asked for are asked first, then the one asked longest ago.
 --
 -- ## When it is written
 --
 -- `knobas_sync::refresh` adds a row where the mirror held no live copy of the
--- item before the read and holds one after it. A run takes rows out as its last
--- step (`knobas_sync::brought_in`), only those nobody holds. The key below makes
--- a source being deleted take its items' rows, and it then waits for the
--- source's row, which the run holds by then.
+-- item before the read and holds one after it. A run stamps the rows it asked
+-- for and takes rows out as its last step (`knobas_sync::brought_in`): of the
+-- items it handed, of those a day old the source answered for, and any a week
+-- old. Only rows nobody holds: the key below makes a source being deleted take
+-- its items' rows, and it then waits for the source's row, which the run holds
+-- by then.
 --
 -- ## The first start
 --
@@ -34,5 +39,6 @@
 create table sync.item_brought_in (
   entity_id text collate "C" primary key references sync.item (entity_id) on delete cascade,
   source_id text        not null,
-  at        timestamptz not null default now()
+  at        timestamptz not null default now(),
+  asked_at  timestamptz
 );

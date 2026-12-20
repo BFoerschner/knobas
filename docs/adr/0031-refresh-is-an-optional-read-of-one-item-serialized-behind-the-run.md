@@ -75,9 +75,9 @@ Spec #2719, #2746, [ADR-0067](0067-a-shown-page-is-watched-and-a-watch-may-write
 
 #3183. *Consequences* below says the next incremental run delivers a refreshed item again. That is false where the source's listing lags behind the item, as Confluence's search index does for a page just created: the run doesn't meet it, and no position names it. A whole walk in that time retired it, and one deleted before any run met it stayed.
 
-- **The engine keeps it in mind** (`sync.item_brought_in`, migration `0125`) from the refresh that brought it into the mirror, new or back from a tombstone, until a run hands it.
-- **The sweep spares it for a day.**
-- **Each run but a backfill asks for it again** by its id, after the hold has judged the run, at most eight of them. *Gone* tombstones it and counts as removed by that run. Any other answer writes nothing. So a refresh is now also asked inside a run, under the same lock.
+- **The engine keeps it in mind** (`sync.item_brought_in`, migration `0125`) from the refresh that brought it into the mirror, new or back from a tombstone, until a run hands it. After a day one answer of the source is enough to forget it, and after a week it is forgotten without one.
+- **The sweep spares it for a day**, and for another if it left the mirror and a refresh brought it back.
+- **Each run but a backfill asks for it again** by its id, after the hold has judged the run: at most eight, those never asked for first, and none after the first read that fails. *Gone* tombstones it and counts as removed by that run. Any other answer writes nothing. So a refresh is now also asked inside a run, under the same lock.
 
 ## Rejected
 

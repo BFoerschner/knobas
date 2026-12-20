@@ -395,7 +395,8 @@ async fn a_failed_read_of_a_brought_in_item_fails_no_run() {
     assert_eq!(f.live().await, ["1"]);
 }
 
-/// A bound on what a run reads beside its walk: the newest eight.
+/// A bound on what a run reads beside its walk: the newest eight of those it
+/// never asked for.
 #[tokio::test]
 async fn at_most_eight_brought_in_items_are_read_again_in_a_run() {
     let f = Fixture::synced().await;
@@ -528,4 +529,100 @@ async fn a_run_does_not_wait_for_a_delete_that_took_a_brought_in_item() {
         .expect("the run waited for the delete");
     delete.commit().await.unwrap();
     assert_eq!(f.live().await, ["1"]);
+}
+
+/// A read that failed learned nothing, so it is no reason to forget the page,
+/// however old. It may be gone.
+#[tokio::test]
+async fn a_brought_in_item_whose_read_failed_is_asked_again_after_the_day() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.has(&["1"]);
+    *f.wiki.failing.lock().unwrap() = vec!["2"];
+    f.hours_pass(25).await;
+    f.runs_on().await;
+    assert_eq!(f.live().await, ["1", "2"]);
+    f.wiki.failing.lock().unwrap().clear();
+    f.runs_on().await;
+    assert_eq!(f.asked(), ["2", "2"]);
+    assert_eq!(f.live().await, ["1"]);
+}
+
+/// Nor is a page forgotten that no run got to, behind eight others.
+#[tokio::test]
+async fn the_ninth_and_tenth_brought_in_items_are_asked_by_the_next_run() {
+    let f = Fixture::synced().await;
+    let made = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "11"];
+    f.has(&made);
+    for key in made {
+        f.refreshes(key).await;
+    }
+    f.has(&["1"]);
+    f.hours_pass(25).await;
+    assert_eq!(f.runs_on().await.swept, 8);
+    assert_eq!(f.runs_on().await.swept, 2);
+    assert_eq!(f.live().await, ["1"]);
+}
+
+/// A page whose read never answers would cost a read on every run for good.
+#[tokio::test]
+async fn an_item_never_answered_is_forgotten_after_seven_days() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    *f.wiki.failing.lock().unwrap() = vec!["2"];
+    f.hours_pass(6 * 24).await;
+    f.runs_on().await;
+    f.runs_on().await;
+    assert_eq!(f.asked(), ["2", "2"], "within the week");
+    f.hours_pass(25).await;
+    f.runs_on().await;
+    assert_eq!(f.asked(), ["2"], "the last time");
+    f.runs_on().await;
+    assert!(f.asked().is_empty());
+}
+
+/// Found gone, and back before its first day was over: the index may lag
+/// behind it as long as behind a new page.
+#[tokio::test]
+async fn an_item_brought_in_again_is_spared_for_a_day_again() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.has(&["1"]);
+    f.runs_on().await;
+    assert_eq!(f.live().await, ["1"]);
+    f.hours_pass(23).await;
+    f.has(&["1", "2"]);
+    f.refreshes("2").await;
+    f.hours_pass(2).await;
+    assert_eq!(f.walks_whole().await.swept, 0);
+    assert_eq!(f.live().await, ["1", "2"]);
+}
+
+/// A source that hangs costs a run one read's time.
+#[tokio::test]
+async fn the_reads_stop_at_the_first_one_that_fails() {
+    let f = Fixture::synced().await;
+    f.has(&["1", "2", "3", "4"]);
+    for key in ["2", "3", "4"] {
+        f.refreshes(key).await;
+    }
+    *f.wiki.failing.lock().unwrap() = vec!["3"];
+    f.runs_on().await;
+    assert_eq!(f.asked(), ["4", "3"]);
+}
+
+/// The next run starts with the page the failure kept it from, then goes by how
+/// long ago each was asked for.
+#[tokio::test]
+async fn the_item_whose_read_failed_is_asked_last_by_the_next_run() {
+    let f = Fixture::synced().await;
+    f.has(&["1", "2", "3", "4"]);
+    for key in ["2", "3", "4"] {
+        f.refreshes(key).await;
+    }
+    *f.wiki.failing.lock().unwrap() = vec!["3"];
+    f.runs_on().await;
+    f.asked();
+    f.runs_on().await;
+    assert_eq!(f.asked(), ["2", "4", "3"]);
 }
