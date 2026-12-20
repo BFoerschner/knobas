@@ -8,7 +8,7 @@
 //!  "positions":{"98307":0,"98311":1},     // each placed page's place (#1138)
 //!  "pages":["98307","98311"],             // the pages the mirror holds (#3152), but see `unswept`
 //!  "walked_at":"2026-08-22T09:00:00Z",    // the last whole walk (#3152)
-//!  "owed":["98311"],                      // pages with an undelivered comment (#3184)
+//!  "owed":["98311"],                      // pages with an undelivered comment or edit (#3184, #3224)
 //!  "unswept":true}                        // rows wait that `pages` doesn't name (#3224)
 //! ```
 //!
@@ -135,8 +135,11 @@ pub(crate) struct ConfluenceCursor {
     /// handed it, or `pages` no longer names it. One that `pages` never named is
     /// not owed (#3199).
     ///
-    /// Also a page whose edit or new place the mirror doesn't have, because its
-    /// comments were refused when it was to be handed (#3199).
+    /// Also a page whose edit or new place the mirror may lack (#3199, #3224): its
+    /// comments could not be read when it was to be handed, or the run asked for
+    /// it by its id and that read failed, or an earlier failure ended the reads
+    /// before it. The window moves past such an edit with the next page handed.
+    /// At most 500 from one run.
     ///
     /// Left out of the JSON when empty, as it nearly always is, so it came
     /// without a version bump.
@@ -148,6 +151,10 @@ pub(crate) struct ConfluenceCursor {
     /// settled, so that the next one asks for others. The rows leave with the
     /// first whole walk that is swept after, which this owes: an ordinary run
     /// makes it once the last one is a day old.
+    ///
+    /// Also whether such a walk was owed and not swept after, from a position
+    /// without a list or without `pages`: rows may wait that it never named
+    /// (#3142).
     ///
     /// Left out of the JSON when false, so it came without a version bump. An
     /// older build drops it, and the rows wait for its next whole walk.
