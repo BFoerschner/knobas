@@ -418,7 +418,8 @@ pub async fn run_once(
 /// borrowed for microseconds, and it goes through `knobas_core::activity` so
 /// that this crate does not carry a second copy of the activity schema. The
 /// other is one count before the commit, only for a run with at least
-/// [`HOLD_AT_LEAST`] tombstones (#3112): what was live before it, which its
+/// [`HOLD_AT_LEAST`] tombstones (#3112), or one where it read the source from
+/// the top under a hold (#3145): what was live before it, which its
 /// own transaction can no longer see. The adapter is done by then, so the
 /// connection waits on no network. A run that gets none fails. (Where a hold
 /// is kept, after the rollback, that goes through `pool` as well.)
@@ -589,7 +590,8 @@ impl CursorSource {
     /// `run_locked`, because these and [`Self::settles_a_hold`] are the whole
     /// of what a backfill *is* and a reader should find them together. They
     /// are still three, not one flag: each has its own reason and none implies
-    /// another.
+    /// another. [`Self::Anew`] reads no row: the position it was refused is the
+    /// one its first walk read.
     fn discards_the_stored_position(&self) -> bool {
         matches!(self, CursorSource::Backfill | CursorSource::Anew { .. })
     }
@@ -937,9 +939,9 @@ async fn run_locked(
         _ => None,
     };
     // `cursor` is what the adapter is handed; `previous` is where the source
-    // stood before this run. The same value for every run but a backfill,
-    // which is the point of separating them: a backfill *has* a position and
-    // deliberately does not resume from it, and reporting `previous` as `None`
+    // stood before this run. The same value for every run but a backfill and a
+    // walk after a refused position, which is the point of separating them:
+    // each *has* a position and deliberately does not resume from it, and reporting `previous` as `None`
     // there would tell the activity log that a source with a stored position
     // had none.
     let (cursor, previous) = match from {
@@ -1223,8 +1225,8 @@ async fn run_locked(
     }
 
     // A committed run settles the hold, in its own transaction (#2702): it
-    // carried the accepted removal out, or it judged the source from the same
-    // position and no longer tombstones most of a kind. With the commit and
+    // carried the accepted removal out, or it judged the source, from the same
+    // position or from the top, and found nothing to hold back. With the commit and
     // not after it, so that no second run goes through on one accept, and a
     // hold a walk keeps once this run is over is not dropped with it (#3137).
     // A backfill judged nothing and leaves it alone: one that stands by now
@@ -1380,8 +1382,8 @@ async fn tombstoned_now(
 }
 
 /// The hold this run earns, if any (#2702): every kind where it would
-/// tombstone as much as `at` says. All of them, because the reader accepts what they are shown
-/// (#3137).
+/// tombstone as much as `at` says. All of them, because the reader accepts
+/// what they are shown (#3137).
 ///
 /// "Would tombstone" is every row of the source whose tombstone is stamped
 /// with this transaction's `now()`: `SWEEP` stamps `now()`, and
@@ -1391,9 +1393,9 @@ async fn tombstoned_now(
 /// counts too; it is measured against the kind's live items, which it was
 /// not among, so it can only make the hold more careful.
 ///
-/// Asked only where the floor of `at` was handed or swept (#3112). A run counts the live items of the kinds that reached it and of
-/// no other, and a count that cannot be read fails the run: nothing goes
-/// through unjudged.
+/// Asked only where the floor of `at` was handed or swept (#3112). A run
+/// counts the live items of the kinds that reached it and of no other, and a
+/// count that cannot be read fails the run: nothing goes through unjudged.
 pub(crate) async fn would_hold(
     tx: &mut Transaction<'_, Postgres>,
     source_id: &str,

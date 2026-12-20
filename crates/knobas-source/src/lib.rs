@@ -3934,7 +3934,8 @@ pub trait Sink {
     /// While a hold stands a backfill is refused, so the engine reads the
     /// source from the top in the same run: it drops what this walk handed,
     /// asks [`sync_anew`](Source::sync_anew) with the refused position, sweeps,
-    /// and removes nothing that an accept does not cover, not one item.
+    /// and tombstones nothing that an accept does not cover, not one item.
+    /// What expires ([`expiry`]) goes as after any run.
     ///
     /// It counts only on a run that was handed a position and returns an
     /// error. The engine ignores it on one that returns `Ok`, in
