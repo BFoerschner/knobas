@@ -33,8 +33,9 @@
 //! [`a_word_with_an_author_reads_what_a_word_in_a_source_reads`],
 //! [`a_rare_author_reads_their_own_items`],
 //! [`a_date_that_moves_writes_no_index_of_the_copy`],
-//! [`a_word_with_a_key_is_matched_in_the_search_copy`] and
-//! [`an_undeclared_key_opens_no_row`] count, buffers and rows, and all of the
+//! [`a_word_with_a_key_is_matched_in_the_search_copy`],
+//! [`an_undeclared_key_opens_no_row`] and
+//! [`a_browse_looks_none_of_its_items_up`] count, buffers and rows, and all of the
 //! rest. On a machine carrying another agent's
 //! `just check` this file fails on cases that have never been near the budget:
 //! `browse, no text` was measured at 27 ms and at **429 ms** on the same tree
@@ -665,6 +666,97 @@ async fn the_match_set_is_not_joined_row_by_row() {
         "the Docs search touched {docs} buffers for {matches} matches: each is \
          looked up by its key again, in `sync.item` or among the withdrawn \
          entities"
+    );
+}
+
+/// A browse, a filter and no word, finds its items without looking any of them up
+/// in another table (#3150).
+///
+/// Until then its match stage joined the search copy and the entity to every item
+/// the filter admits, and the planner chose each join by the size of its files.
+/// On a mirror that had held expired items, `in:tc` probed an index of each for
+/// every item: about 190,000 buffers for 26,668 rows, 2,600 on one that never
+/// held any. A probe touches three buffers at least, so one for each item is past
+/// the bound of every case here.
+///
+/// **The fixture is the state that chose the probes**: 100,000 live items with as
+/// many expired ones among them, most of those deleted since, 10,000 left
+/// withdrawn, and every table vacuumed. The files keep the size they had. It is a
+/// database of its own, because every later test would read those files too.
+#[tokio::test]
+#[ignore = "needs a mirror large enough for a probe an item to show"]
+async fn a_browse_looks_none_of_its_items_up() {
+    let pool = knobas_db::test_util::scratch_database("perf_browse")
+        .await
+        .pool(5)
+        .await
+        .expect("a pool on the scratch database");
+    testing::seed_sources(&pool).await.unwrap();
+    testing::seed_corpus(&pool, 200_000).await.unwrap();
+    // Every other fifteen rows, so each kind of each source expires alike.
+    for statement in [
+        "update knobas.entity set deleted_at = timestamptz '2026-12-02 00:00:00+00', expired = true
+          where id in (select 'bench:' || g from generate_series(1, 200000) g where (g / 15) % 2 = 1)",
+        "vacuum (analyze) sync.item_search, sync.item_initial, sync.item, sync.item_field, knobas.entity",
+        "delete from knobas.entity
+          where id in (select 'bench:' || g from generate_series(1, 200000) g
+                        where (g / 15) % 2 = 1 and (g / 15) % 20 <> 1)",
+        "vacuum (analyze) sync.item_search, sync.item_initial, sync.item, sync.item_field, knobas.entity",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let withdrawn: i64 =
+        sqlx::query_scalar("select count(*) from knobas.entity where deleted_at is not null")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        (9_000..11_000).contains(&withdrawn),
+        "{withdrawn} withdrawn"
+    );
+
+    let one = one_connection(&pool).await;
+    let searcher = Searcher::new(one.clone());
+    let mut over = Vec::new();
+    for (raw, source, kind, author, most) in [
+        ("in:tc", Some("teamcity"), None, None, 10_000),
+        ("kind:ticket", None, Some("ticket"), None, 10_000),
+        // Its authors are no part of the index the others are read off, so it
+        // reads the items' own rows, a page for nearly each.
+        (
+            "kind:build by:jonas.becker",
+            None,
+            Some("build"),
+            Some("jonas.becker"),
+            15_000,
+        ),
+    ] {
+        searcher.search(q(raw)).await.unwrap();
+        let before = touched(&one).await;
+        let found = searcher.search(q(raw)).await.unwrap();
+        let buffers = touched(&one).await - before;
+        // The launcher leaves every commit out.
+        let live: i64 = sqlx::query_scalar(
+            "select count(*) from sync.live_item
+              where kind <> 'commit' and source_id = coalesce($1, source_id)
+                and kind = coalesce($2, kind) and author = coalesce($3, author)",
+        )
+        .bind(source)
+        .bind(kind)
+        .bind(author)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        println!("{raw:<28} {buffers:>7} buffers of {most}, {live} rows");
+        assert!(live > 5_000, "{raw} is of {live} rows: the fixture moved");
+        assert_eq!(i64::from(found.total), live, "{raw}");
+        if buffers > most {
+            over.push(format!("{raw}: {buffers} buffers, {most} allowed"));
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "a browse looks each of its items up again: {over:#?}"
     );
 }
 
