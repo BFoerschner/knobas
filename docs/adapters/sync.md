@@ -117,6 +117,26 @@ An incremental run that walks only what changed cannot say it walked anything wh
 
 **knobas holds back a run that would tombstone most of a kind.** Before a run with ten tombstones or more commits, the engine counts per kind what it would retire: the sweep's rows and your own new `deleted: true` items alike. When that is at least ten items and more than half of the kind's live items, the run is rolled back: nothing is tombstoned, the cursor does not move, and the source's row in Settings says how many of which kind the run would have removed and asks the reader to check the credential or accept the removal once. It covers a guest answer your own check missed, but it is the last line, not your check: a guest that sees half the wiki still retires the other half one run at a time. A source's first sync and an empty kind have nothing to retire and are never held.
 
+## A cursor you cannot go on from
+
+Your server may no longer have what the cursor names: a journal it rotated, a sequence it reset, changes it keeps for 30 days. If you can walk without it, do that, as the built-in adapters do: walk from the top, and say `walked_whole` for each kind you read whole. If you can't, or won't without the reader's word, say so and fail:
+
+```rust
+let Some(changes) = self.changes_since(&cursor)? else {
+    let why = "the server no longer has the changes since this source's last sync";
+    sink.position_refused(why);
+    return Err(SourceError::protocol(why));
+};
+```
+
+The run fails with your error, and the reader's way on is *Backfill*, which asks `sync_anew`.
+
+While knobas holds a removal back, *Backfill* is refused, because it sweeps nothing and could lose the removal. The note is what gets the reader out. knobas drops what your walk handed and asks `sync_anew` in the same run, sweeps, and holds the result to what the reader accepted, as it does any run's. With no accept, or with more going than they were shown, the run is held again. What that walk doesn't find gone stays in the mirror, and the source's row says how many of which kind. So hand from `sync_anew` what you still can of the cursor it is given.
+
+Say it only for the cursor. A server that doesn't answer, or an answer you can't use, is a failure like any other, and under a hold the note would have the source read whole for it. Clause 60 hands your `sync` a cursor you didn't write and asks that it succeeds or says this first.
+
+Since 1.22.0 (`sink.position-refused`, #3145). A component built on 1.21.0 or earlier can't say it: *Accept removal* runs from the stored cursor, fails with your error, and the hold stays. Its reader can install a release of your adapter built on 1.22.0 and press *Accept removal* or *Sync now* again, or remove the source and add it anew.
+
 ## What the source left out
 
 A source sometimes refuses part of what a run reads while the rest answers: an optional API the licence does not cover, a listing the account may not open. The run still succeeds. Say what it left out, in one line, and the source's row in Settings shows it beside the last sync:
