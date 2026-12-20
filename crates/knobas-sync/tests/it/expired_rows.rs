@@ -1320,9 +1320,10 @@ async fn a_pass_with_nothing_to_delete_reads_little_and_locks_nothing() {
     }
 }
 
-/// A mirror on a server of the test's own, for a test that asserts what a vacuum freed:
-/// beside an old transaction of another test, in whichever database of the server, it
-/// may free nothing. The server outlives what is returned, so it is started first.
+/// A mirror on a server of the test's own, for a test that asserts what a vacuum freed.
+/// On the shared one it may free nothing: a snapshot in the test's own database, such as
+/// an autovacuum worker's, is as old as the oldest transaction of any other test. The
+/// server outlives what is returned, so it is started first.
 async fn on_its_own(server: &OwnServer) -> Fixture {
     let connector = server.connector();
     Fixture::on(connector.pool(5).await.unwrap(), connector).await
