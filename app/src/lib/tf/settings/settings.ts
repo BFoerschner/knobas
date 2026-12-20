@@ -505,7 +505,7 @@ export function credentialAlert(
   if (hold) {
     // What the sync did not read may be among what it would have removed (#3249).
     const unread = hold.left_out
-      ? ` This sync also did not read everything: ${hold.left_out}. What it did not read may be among them. Then sync again later. If you accept, knobas removes them until a sync reads them again.`
+      ? ` This sync also did not read everything: ${hold.left_out.replace(/\.+$/, "")}. What it did not read may be among them. Then sync again later. If you accept, knobas removes them until a sync reads them again.`
       : "";
     return heldAlert(name, word.toLowerCase(), hold) + unread;
   }

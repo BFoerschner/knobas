@@ -231,8 +231,9 @@ impl TombstoneHold {
         };
         match &self.left_out {
             Some(line) => format!(
-                "{why}. The run did not read everything ({line}), and what it left out may be \
-                 among them: then sync again later"
+                "{why}. The run did not read everything ({}), and what it left out may be \
+                 among them: then sync again later",
+                line.trim().trim_end_matches('.')
             ),
             None => why,
         }
@@ -386,7 +387,7 @@ mod tests {
 
         let said = TombstoneHold {
             never_handed: true,
-            left_out: Some("boards not read: board-21".to_owned()),
+            left_out: Some("boards not read: board-21.".to_owned()),
             ..plain.clone()
         };
         let stored = serde_json::to_value(&said).unwrap();

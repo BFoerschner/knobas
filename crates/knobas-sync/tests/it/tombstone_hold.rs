@@ -1884,8 +1884,8 @@ async fn a_whole_walk_of_a_source_never_removed_keeps_the_threshold() {
 }
 
 /// **By the item, and not by the source or the kind**: what a run has handed since
-/// goes under the threshold, though another old page of its kind is still unmet by
-/// any run, and stays.
+/// goes under the threshold, though before this run another page of its kind had been
+/// met by none.
 #[tokio::test]
 async fn an_item_the_source_handed_since_goes_under_the_threshold() {
     let wiki = Fixture::added_again_over(20).await;
@@ -1900,6 +1900,26 @@ async fn an_item_the_source_handed_since_goes_under_the_threshold() {
     });
     assert_eq!(wiki.engine_run().await.unwrap().swept, 1);
     assert_eq!(wiki.live().await, 19);
+}
+
+/// Nor by old items of another kind that no run has met: the tickets stay, and a page
+/// handed since goes.
+#[tokio::test]
+async fn old_items_of_another_kind_hold_no_item_handed_since() {
+    let wiki = Fixture::new().await;
+    wiki.hands(Next {
+        live: [keys("P", 20), keys("T", 5)].concat(),
+        ..Next::default()
+    });
+    wiki.engine_run().await.unwrap();
+    let wiki = wiki.added_again().await;
+    wiki.hands(Next::default());
+    wiki.engine_run().await.unwrap();
+    wiki.lists(20);
+    wiki.engine_run().await.unwrap();
+    wiki.shows_a_guest(19);
+    assert_eq!(wiki.engine_run().await.unwrap().swept, 1);
+    assert_eq!(wiki.live_kinds().await, (19, 5));
 }
 
 /// A page the wiki itself hands as deleted is its word on that page, and no run from
@@ -2037,6 +2057,22 @@ async fn a_held_run_keeps_what_the_adapter_said_it_left_out() {
         let says = health.detail.unwrap_or_default();
         assert!(says.contains("(boards not read: board-21)"), "{says}");
     }
+}
+
+/// A NUL in the line costs neither the hold nor the line: no column can hold one, and
+/// a hold that isn't stored can't be accepted.
+#[tokio::test]
+async fn a_line_with_a_nul_is_kept_with_the_hold() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        live: keys("P", 5),
+        whole: true,
+        left_out: Some("boards\0 not read".to_owned()),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    let hold = wiki.health().await.hold.expect("a hold to accept");
+    assert_eq!(hold.left_out.as_deref(), Some("boards not read"));
 }
 
 /// And it goes with the next held run that left nothing out.

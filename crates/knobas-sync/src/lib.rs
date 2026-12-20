@@ -189,7 +189,9 @@ pub struct SyncReport {
     pub cursor: Cursor,
     /// What the adapter said this run left out, and why
     /// ([`Sink::left_out`], #2374): the scheduler writes it as the detail of
-    /// the source's `ok` credential health. Not on the wire: the health is.
+    /// the source's `ok` credential health. A run that is held has no report, and
+    /// its hold keeps the line ([`TombstoneHold::left_out`], #3249). Not on the
+    /// wire: the health is.
     #[serde(skip)]
     #[ts(skip)]
     pub left_out: Option<String>,
@@ -253,11 +255,10 @@ pub enum SyncError {
     /// at least [`HOLD_AT_LEAST`] of them, and the reader had not accepted
     /// it (#2702); or a walk from the top under a hold, or a scheduled run with
     /// no position over live items, would have tombstoned one that no accept
-    /// covers (#3145, #3232); or a backfill met such a hold, and read nothing
-    /// (#3137).
-    /// Rolled back like any failure: nothing is tombstoned and
-    /// the cursor does not move. The hold is stored for the source's health
-    /// line (`0108`).
+    /// covers (#3145, #3232); or a later run's sweep would have taken one the
+    /// source never handed (#3249); or a backfill met such a hold, and read nothing
+    /// (#3137). Rolled back like any failure: nothing is tombstoned and the cursor
+    /// does not move. The hold is stored for the source's health line (`0108`).
     #[error("{}", .0.sentence())]
     Held(TombstoneHold),
 }
@@ -647,7 +648,8 @@ impl CursorSource {
     /// reader did not accept. By the walk and not by the hold that stands when
     /// it is judged: that one may be gone by then (#3145). `run_locked` also holds
     /// a [`Self::Stored`] run at any item, where no position is stored and the
-    /// mirror holds a live item (#3232).
+    /// mirror holds a live item (#3232), and a kind of one whose sweep takes an item
+    /// the source never handed (#3249).
     fn holds_at(&self) -> HoldAt {
         match self {
             CursorSource::Anew { .. } => HoldAt::AnyItem,
@@ -1207,8 +1209,8 @@ async fn run_locked(
 
     // The tombstone hold (#2702): after the sweep and the adapter's own
     // tombstones are in, before anything is built on them. A run with fewer
-    // than the floor of both together asks nothing (#3112): no kind can
-    // reach it, whatever is live. `deleted` counts every entity the
+    // than the floor of both together asks nothing (#3112), but for an item the
+    // source never handed (#3249): no other kind can reach it, whatever is live. `deleted` counts every entity the
     // adapter handed as deleted, new or not, and `swept` every row the sweep
     // took, so together they are never below what the run tombstoned.
     //
@@ -2318,15 +2320,17 @@ impl Sink for PgSink<'_, '_> {
         self.whole.insert(kind.to_owned());
     }
 
-    /// Kept for the source's credential health (#2374): the last line wins.
+    /// Kept for the source's credential health (#2374), and for the hold of a held
+    /// run (#3249): the last line wins. Without a NUL, which no column can hold: a
+    /// hold that can't be stored leaves nothing to accept.
     async fn left_out(&mut self, why: &str) {
-        self.left_out = Some(why.to_owned());
+        self.left_out = Some(why.replace('\0', ""));
     }
 
     /// Kept for `run_locked`, which alone decides what follows from it
     /// (#3145): nothing with no hold, or on a walk that succeeds.
     async fn position_refused(&mut self, why: &str) {
-        self.position_refused = Some(why.to_owned());
+        self.position_refused = Some(why.replace('\0', ""));
     }
 
     /// Kept in memory for the run, never written here: the scheduler hands

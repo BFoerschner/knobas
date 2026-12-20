@@ -669,7 +669,7 @@ test("a sync held over items no sync has found says so (#3249)", async () => {
 });
 
 test.each<Partial<Hold>>([{}, { no_position: true }, { never_handed: true }])("a held sync that left something out says what, whatever held it: %o (#3249)", async (why) => {
-  const { alert } = await heldPage(() => Promise.resolve(43), { ...HOLD, ...why, left_out: "boards not read: board-21" });
+  const { alert } = await heldPage(() => Promise.resolve(43), { ...HOLD, ...why, left_out: "boards not read: board-21." });
   expect(alert()).toContain("would have removed 16 of 20 builds");
   expect(alert()).toContain(
     "This sync also did not read everything: boards not read: board-21. What it did not read may be among them. Then sync again later. If you accept, knobas removes them until a sync reads them again.",
