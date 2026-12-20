@@ -108,8 +108,10 @@ pub(crate) fn build_positions_cql(cfg: &ConfluenceConfig) -> String {
 }
 
 /// `type = page AND id in (…)` -- the pages the positions sweep found moved,
-/// read again whole. The ids come from the server's own answer; any that is
-/// not all digits is dropped rather than written into a query.
+/// read again whole, or the pages a whole walk did not meet, asked for their
+/// space (#3171). The ids come from the server's own answers, the latter
+/// through the cursor; any that is not all digits is dropped rather than
+/// written into a query.
 pub(crate) fn build_ids_cql(ids: &[&str]) -> String {
     let list = ids
         .iter()

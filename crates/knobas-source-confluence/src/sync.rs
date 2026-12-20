@@ -143,7 +143,7 @@ use crate::walk::ContentWalk;
 /// engine's licence to tombstone every row a `cursor: None` run did not
 /// return, and since #2186 every row any walk from no watermark did not
 /// return (a changed space list, an unreadable cursor, a page gone without a
-/// record) -- so a truncated walk reported as `Ok` authorises deleting whatever
+/// record), less the pages a read by id still found (#3171) -- so a truncated walk reported as `Ok` authorises deleting whatever
 /// fell off the end. The walk is `order by created asc`, so what falls off
 /// the end is the *most recently created* work: the pages someone is reading
 /// today.
@@ -180,7 +180,8 @@ const STOP_ASKING_AFTER: usize = 10;
 /// [`MAX_PAGES`] refusal in the one place it lives.
 ///
 /// Every walk in this module but the page walk (the comment walk, the
-/// positions sweep, the re-read of moved pages) is this one: the transport's
+/// positions sweep, the re-read of moved pages, the search for the space of
+/// unmet ones) is this one: the transport's
 /// [`PageWalk`] over the [`NextLink`] protocol, which follows the link,
 /// refuses one that is not rooted at the instance, and answers the cap. The
 /// caller owns the rows; this names what they are when the cap refuses.
@@ -681,8 +682,10 @@ impl SyncRun<'_> {
             (walked_pages, walked_at)
         };
         // No list is recorded where the walk is still owed, which matches none
-        // (#3142): after such a backfill, and where the position handed was not
-        // one to resume from and nothing is swept.
+        // (#3142): after such a backfill, and where nothing is swept after a
+        // walk from a position not under this list, or from one unread. From
+        // one under this list it is recorded: the pages that position names are
+        // all in scope, so the next run reads by id those its listing lacks.
         let recorded = (!still_owed && !(unresumed && unswept)).then_some(scope);
         let recording = |cursor: ConfluenceCursor| {
             cursor

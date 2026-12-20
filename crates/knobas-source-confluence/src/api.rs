@@ -11,7 +11,7 @@
 //! | Call | Path | Parameters |
 //! |---|---|---|
 //! | [`current_user`](ConfluenceApi::current_user) | `rest/api/user/current` | *(none)* |
-//! | [`search`](ConfluenceApi::search) | `rest/api/content/search` | `cql`, `start`, `limit`, `expand` |
+//! | [`search`](ConfluenceApi::search) | `rest/api/content/search` | `cql`, `start`, `limit`, `expand` (`space` alone for the thin read by ids, #3171) |
 //! | [`follow`](ConfluenceApi::follow) | whatever `_links.next` said | *(the server's own)* |
 //! | [`comments`](ConfluenceApi::comments) | `rest/api/content/{id}/child/comment` | `limit`, `start`, `expand` |
 //! | [`content`](ConfluenceApi::content) | `rest/api/content/{id}` | `expand` |

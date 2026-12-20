@@ -6,7 +6,7 @@
 //!  "tz_offset_secs":7200,                 // the zone that watermark was queried in
 //!  "seen":[{"i":"98307","n":3,"u":"2026-08-22T10:40:00Z"}],
 //!  "positions":{"98307":0,"98311":1},     // each placed page's place (#1138)
-//!  "pages":["98307","98311"],             // every page in scope (#3152)
+//!  "pages":["98307","98311"],             // every page the mirror holds (#3152)
 //!  "walked_at":"2026-08-22T09:00:00Z"}    // the last whole walk (#3152)
 //! ```
 //!
@@ -97,8 +97,8 @@ pub(crate) struct ConfluenceCursor {
     /// The space list the watermark was taken under (#2181): the CQL clause
     /// `spaces` renders to, empty for none. A cursor under another list --
     /// a space added -- is read as no cursor, because the watermark says
-    /// nothing about pages the old list never asked for. Optional, so the
-    /// version stays 3; an envelope written before the field matches no
+    /// nothing about pages the old list never asked for. Optional, so it
+    /// came without a version bump; an envelope written before the field matches no
     /// list, so every source syncs in full once after the upgrade. Left out
     /// where a full sync is still owed: after a backfill (#3142), and after a
     /// run under another list that may not be swept (#3171).
@@ -118,8 +118,9 @@ pub(crate) struct ConfluenceCursor {
     pub pages: Option<Pages>,
     /// When a run last walked the pages whole, by knobas' clock. A page gone
     /// without a record costs such a walk, at most once a day
-    /// (`crate::sync::SyncRun::missing`). A backfill keeps the one of the
-    /// position it discards, since nothing is swept after it.
+    /// (`crate::sync::SyncRun::missing`). A run nothing is swept after keeps
+    /// the one it found: a backfill, a walk that met no page, and one under a
+    /// changed list after which a page was refused (#3171).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walked_at: Option<DateTime<Utc>>,
 }
