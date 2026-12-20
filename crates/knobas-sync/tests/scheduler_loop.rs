@@ -669,6 +669,155 @@ async fn the_ticker_runs_a_due_source_by_itself() {
     retire(&pool, &ids).await;
 }
 
+/// A look at what is due that comes to a source late: it found the source due
+/// while its run was going, and that run is over by the
+/// time the ticker gets to it (#3136). Answers that run, and any after it.
+/// `found_as` is the ticker's spelling for the source it found: a first run
+/// where none has finished yet, a scheduled one after.
+///
+/// The gap is made, not waited for. The ticker triggers what it found due one
+/// after the other, in id order, and is held at the first of three sources
+/// until the run of the second is over. That the third one has a run says the
+/// ticker has been past the second.
+async fn a_tick_that_comes_late(
+    found_as: SyncTrigger,
+    fault: Option<fn() -> SourceError>,
+) -> Vec<run_log::SyncRunRow> {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let mut ids = seed_quiet(&pool, 3).await;
+    ids.sort();
+    let [first, late, last] = ids.as_slice() else {
+        unreachable!("three were seeded")
+    };
+    let (mut deps, held) = held_deps(sched_pool).await;
+    deps.registry = Arc::new(SlowRegistry {
+        inside: Arc::clone(&held.inside),
+        peak: Arc::new(AtomicUsize::new(0)),
+        door: Some(Arc::clone(&held.door)),
+        dwell: Duration::ZERO,
+        fault,
+    });
+    let (start, let_go) = HoldsAt::the_start_of(first);
+    deps.events = Arc::clone(&start) as Arc<dyn SyncEvents>;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+
+    if found_as == SyncTrigger::Schedule {
+        held.door.admit(1);
+        a_run_an_hour_ago(&pool, &scheduler, late).await;
+    }
+    let heard = Heard::new();
+    let run = scheduler
+        .trigger(late, SyncTrigger::Schedule, Some(heard.sink()))
+        .await
+        .unwrap();
+    await_inside(&held.inside).await;
+    // All three in one statement, so the look that finds the first due finds
+    // the other two with it, the second one's run still going.
+    sqlx::query("update knobas.source_config set backoff_until = null where id = any($1)")
+        .bind(&ids)
+        .execute(&pool)
+        .await
+        .unwrap();
+    start.a_run_is_held().await;
+    let due = config::due(&pool).await.unwrap();
+    let found = due.iter().find(|d| d.id == *late).expect("due as it runs");
+    assert_eq!(found.first_run, found_as == SyncTrigger::FirstRun);
+
+    // The run ends, and its ending is sent as its source is let go.
+    held.door.open();
+    assert_eq!(await_ending(&heard).await.run_id, run);
+    if fault.is_some() {
+        // Past its interval, so the backoff alone holds the source off.
+        an_hour_ago(&pool, run).await;
+    }
+    assert!(
+        config::due(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .all(|d| d.id != *late),
+        "its run is over, so it is not due"
+    );
+    let_go.send(()).expect("the ticker is still held");
+    await_source_idle(&pool, last).await;
+    await_source_idle(&pool, first).await;
+    scheduler.shutdown().await;
+    let mut runs = run_log::list(&pool, Some(late), 10).await.unwrap();
+    runs.retain(|r| r.id >= run);
+    retire(&pool, &ids).await;
+    runs
+}
+
+/// Run `source` to its end and set the run back an hour, past the interval.
+async fn a_run_an_hour_ago(pool: &PgPool, scheduler: &Scheduler, source: &str) {
+    let heard = Heard::new();
+    let run = scheduler
+        .trigger(source, SyncTrigger::Manual, Some(heard.sink()))
+        .await
+        .unwrap();
+    await_ending(&heard).await;
+    an_hour_ago(pool, run).await;
+}
+
+/// Set a finished run back an hour.
+async fn an_hour_ago(pool: &PgPool, run: i64) {
+    sqlx::query(
+        "update knobas.sync_run
+            set started_at = started_at - interval '1 hour',
+                finished_at = finished_at - interval '1 hour'
+          where id = $1",
+    )
+    .bind(run)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// **A source whose run ended after the ticker found it due is not run again**
+/// (#3136): its next run is an interval away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tick_that_comes_after_the_run_it_saw_going_starts_no_second_one() {
+    for found_as in [SyncTrigger::FirstRun, SyncTrigger::Schedule] {
+        let runs = a_tick_that_comes_late(found_as, None).await;
+        assert_eq!(runs.len(), 1, "{found_as:?}, a second run: {runs:?}");
+    }
+}
+
+/// **Nor is one whose run failed**: that run has just set the backoff, and a
+/// second one would ask a source that is down again at once (P7).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tick_that_comes_after_a_failed_run_waits_out_its_backoff() {
+    for found_as in [SyncTrigger::FirstRun, SyncTrigger::Schedule] {
+        let down = || SourceError::protocol("it is down");
+        let runs = a_tick_that_comes_late(found_as, Some(down)).await;
+        assert_eq!(runs.len(), 1, "{found_as:?}, past the backoff: {runs:?}");
+    }
+}
+
+/// **A source that has run is run again once it falls due**: what the ticker
+/// leaves alone is a source whose interval has not passed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_ticker_runs_a_source_again_once_it_falls_due() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    let (deps, held) = held_deps(sched_pool).await;
+    held.door.open();
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    // Its run ended ok, which lifts the hold `seed_quiet` put on it.
+    a_run_an_hour_ago(&pool, &scheduler, &ids[0]).await;
+    let mut newest = run_log::list(&pool, Some(&ids[0]), 1).await.unwrap();
+    let deadline = tokio::time::Instant::now() + HANG_GUARD;
+    while newest[0].trigger != SyncTrigger::Schedule && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        newest = run_log::list(&pool, Some(&ids[0]), 1).await.unwrap();
+    }
+    assert_eq!(newest[0].trigger, SyncTrigger::Schedule, "{newest:?}");
+    scheduler.shutdown().await;
+    retire(&pool, &ids).await;
+}
+
 /// Carry-over: "quitting mid-sync stalls on `pool.close()` until the run's
 /// transaction drains". A 30-second Jira page would be a 30-second hang on
 /// Cmd-Q. Shutdown must be bounded, and the interrupted run must not be left
@@ -1128,39 +1277,55 @@ async fn a_sync_after_a_write_with_nothing_in_flight_starts_one_run_and_no_more(
 
 // -- #3127: a run that is over takes nobody in --------------------------------
 
-/// Holds the first run that ends inside its own ending: after its row is
-/// closed, and before its source is let go. `sync:state` is told in between, so
-/// a listener that does not return keeps the gap open for as long as a test
-/// needs it, where it is 3 to 64 ms by itself.
-struct HoldsTheEnding {
+/// Holds whoever tells the first `sync:state` that `when` picks, by not
+/// returning: a gap of milliseconds stays open for as long as a test needs it.
+struct HoldsAt {
+    when: Box<dyn Fn(&SourceSyncStatus) -> bool + Send + Sync>,
     inside: tokio::sync::Semaphore,
     let_go: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
-impl HoldsTheEnding {
-    /// The listener, and what lets the run it holds go.
-    fn new() -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
+impl HoldsAt {
+    /// Holds the first run that ends inside its own ending: after its row is
+    /// closed, and before its source is let go (3 to 64 ms by itself).
+    fn the_ending() -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
+        Self::holding(|s| !s.running)
+    }
+
+    /// Holds the trigger that starts a run of `source`, after the run's row is
+    /// opened: where the ticker started it, the ticker, with the rest of what
+    /// it found due still in its hands.
+    fn the_start_of(source: &str) -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
+        let source = source.to_owned();
+        Self::holding(move |s| s.running && s.source_id == source)
+    }
+
+    /// The listener, and what lets the one it holds go.
+    fn holding(
+        when: impl Fn(&SourceSyncStatus) -> bool + Send + Sync + 'static,
+    ) -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
         let (go, let_go) = std::sync::mpsc::channel();
         let held = Self {
+            when: Box::new(when),
             inside: tokio::sync::Semaphore::new(0),
             let_go: std::sync::Mutex::new(Some(let_go)),
         };
         (Arc::new(held), go)
     }
 
-    /// Wait until a run is held in its ending.
+    /// Wait until a run is held.
     async fn a_run_is_held(&self) {
         tokio::time::timeout(HANG_GUARD, self.inside.acquire())
             .await
-            .expect("a run ends")
+            .expect("a run gets to where it is held")
             .expect("never closed")
             .forget();
     }
 }
 
-impl SyncEvents for HoldsTheEnding {
+impl SyncEvents for HoldsAt {
     fn sync_state(&self, s: SourceSyncStatus) {
-        if s.running {
+        if !(self.when)(&s) {
             return;
         }
         let held = self.let_go.lock().unwrap().take();
@@ -1201,7 +1366,7 @@ async fn a_run_being_closed(trigger: SyncTrigger) -> BeingClosed {
     let (pool, sched_pool) = pools().await;
     let id = seed_quiet(&pool, 1).await.remove(0);
     let (mut deps, held) = held_deps(sched_pool).await;
-    let (ending, let_go) = HoldsTheEnding::new();
+    let (ending, let_go) = HoldsAt::the_ending();
     deps.events = Arc::clone(&ending) as Arc<dyn SyncEvents>;
     let scheduler = Scheduler::start(deps).await.unwrap();
     // This run and no other passes the adapter's door.

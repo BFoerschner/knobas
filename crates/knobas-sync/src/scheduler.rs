@@ -2017,7 +2017,8 @@ impl WeakScheduler {
 /// wizard watched its own run fail, which is the ordinary one.
 ///
 /// A trigger with no sink -- the ticker's wake -- never claims: it wants work
-/// done, and a run of its own is what it should get when the last one is over.
+/// done, and a run of its own is what it should get when the last one is over
+/// and the source is still due (#3136).
 struct RunEntry {
     watchers: Arc<Watchers>,
     /// What the run was started as. A backfill is joined only to a backfill
@@ -2587,7 +2588,7 @@ impl Scheduler {
         // otherwise wait out the create's whole run (the pr-state fix).
         let triggered = self
             .inner
-            .trigger_as(source_id, SyncTrigger::Manual, Some(sink), true)
+            .trigger_as(source_id, SyncTrigger::Manual, Some(sink), true, false)
             .await?;
         let _ = wait.await;
         Ok(triggered)
@@ -3066,6 +3067,29 @@ impl Inner {
             trigger,
             progress,
             trigger == SyncTrigger::Schedule,
+            false,
+        )
+        .await
+    }
+
+    /// The ticker's trigger for a source it found due: as
+    /// [`trigger`](Self::trigger), but where the source's last run is over by
+    /// now, another starts only if the source is still due (#3136).
+    async fn trigger_due(
+        self: &Arc<Self>,
+        source: &config::DueSource,
+    ) -> Result<Triggered, TriggerError> {
+        let trigger = if source.first_run {
+            SyncTrigger::FirstRun
+        } else {
+            SyncTrigger::Schedule
+        };
+        self.trigger_as(
+            &source.id,
+            trigger,
+            None,
+            trigger == SyncTrigger::Schedule,
+            true,
         )
         .await
     }
@@ -3084,12 +3108,16 @@ impl Inner {
     /// stopped for a landed write's item (the ticker's, and the run after a
     /// write); a caller that may not, joining a run that may, takes
     /// that leave away. A first sync and a backfill never stand aside.
+    /// `only_if_due` is the ticker's, which saw the source due a moment ago:
+    /// it gets no run right behind one that ended since, unless the source is
+    /// due after that one too.
     async fn trigger_as(
         self: &Arc<Self>,
         source_id: &str,
         trigger: SyncTrigger,
         progress: Option<Arc<dyn ProgressSink>>,
         may_stand_aside: bool,
+        only_if_due: bool,
     ) -> Result<Triggered, TriggerError> {
         // Derived, never passed alongside: see `impl From<SyncTrigger> for
         // RunMode`. This is what makes "the log says `backfill`" and "the run
@@ -3172,6 +3200,16 @@ impl Inner {
                 } else {
                     Triggered::Existing(run_id)
                 });
+            }
+            // **The run the ticker saw going may be over by now** (#3136). A
+            // source found due stays due until its run's row is closed, so the
+            // ticker can find it due and get here after the run's last word: a
+            // run of its own would be the second in a row, and past the
+            // backoff a failed one has just set. `settle` wrote both before
+            // the watchers closed, and no other run can start while this lock
+            // is held, so the answer holds.
+            if only_if_due && !config::is_due(&self.deps.pool, source_id).await? {
+                return Ok(Triggered::Existing(run_id));
             }
             let unclaimed = !entry.first_run_claimed;
             // That run is over, so the entry has no claim on the source any
@@ -3615,14 +3653,9 @@ async fn tick_loop(inner: Arc<Inner>) {
         match config::due(&inner.deps.pool).await {
             Ok(due) => {
                 for source in due {
-                    let trigger = if source.first_run {
-                        SyncTrigger::FirstRun
-                    } else {
-                        SyncTrigger::Schedule
-                    };
                     // `UnknownSource` here means the source was deleted between
                     // the query and the claim: nothing to report.
-                    if let Err(error) = inner.trigger(&source.id, trigger, None).await {
+                    if let Err(error) = inner.trigger_due(&source).await {
                         match error {
                             TriggerError::ShuttingDown => return,
                             other => {
