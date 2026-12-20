@@ -72,6 +72,8 @@ The default is `sync(None, sink)`, which is right for a cursor that is a positio
 
 Implement it too when your cursor **records its scope**, so that a run under another one walks a kind whole ([below](#saying-you-walked-a-kind-whole)). A reader can take a space out and press *Backfill* before the next sync. The backfill sweeps nothing. If its cursor names the new scope, the next run has nothing left to compare, and the removed space's pages stay in the mirror. So where a run from `discarded` would have walked a kind whole, return a cursor a run would walk it whole from, for example one that records no scope. The next sync then sweeps what left. Where `discarded` was taken under today's scope, record the scope as usual, or every backfill costs a second whole walk (#3142).
 
+From `sync_anew`, hand an item gone only where a run from `discarded` would do so at once. A backfill that hands most of a kind gone is held like any run. The reader's accept then starts an ordinary run from the old cursor, and if that run doesn't find the items gone too, it ends the hold and removes nothing. Keep the rest in the cursor you return, so that the next run finds it.
+
 A `discarded` you cannot read is no reason to fail. A backfill is also how a reader gets past a cursor your `sync` refuses, so walk without it. Clause 40 hands it the cursor of the full sync it just ran and holds that the walk hands every item that sync handed, none tombstoned, and that a run from the cursor it returns hands nothing. The fixture's yard is a worked example (`lanes::anew` in `crates/knobas-wasm-fixture`). [The reference](reference/interface.md#interface-backfill-exported-optional-since-1120) has the rest.
 
 ## Deletions

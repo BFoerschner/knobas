@@ -208,15 +208,20 @@ impl SyncRun<'_> {
     }
 
     /// A **backfill**'s walk from the top, handed the position it discards
-    /// (`Source::sync_anew`). It hands what `run(None)` does, and keeps what
-    /// the discarded position knew and a backfill can't act on (#3142):
+    /// (`Source::sync_anew`). It hands what `run(None)` does and nothing as
+    /// gone. What a run from the discarded position would have found gone, the
+    /// position it returns leaves to the next run, which the engine judges
+    /// (#2702, #3142):
     ///
     /// * **The whole walk.** Where a run from `discarded` would have walked
     ///   the tickets whole, the engine would have retired what it did not
     ///   return. A backfill sweeps nothing, so the position returned records
     ///   no scope. That matches none, and the next run walks whole.
     /// * **The views.** They are never said to be walked whole, so one Jira no
-    ///   longer lists is found only against the position, and handed gone here.
+    ///   longer lists is found only against the position, which goes on
+    ///   holding it. Such a position has no board stamp: the next run reads
+    ///   the boards, also inside the hour, and so does the run that carries a
+    ///   held removal out. A walk of one view is not offered from it.
     pub(crate) async fn run_anew(
         &self,
         discarded: &str,
@@ -376,9 +381,8 @@ impl SyncRun<'_> {
                 server_now,
                 self.cfg,
             );
-        // What the mirror was last handed, as the stored position says: a
-        // backfill sends every view again, and reads off the one it discards
-        // which are gone.
+        // What the mirror was last handed, as the stored position says, the
+        // one a backfill discards included.
         let delivered = previous
             .as_ref()
             .or(discarded.as_ref())
@@ -416,16 +420,24 @@ impl SyncRun<'_> {
                         .cloned(),
                 );
             }
+            // The views gone from Jira that a backfill leaves to the next run.
+            let mut kept: Vec<crate::cursor::SeenView> = Vec::new();
             for old in delivered {
-                if !now.iter().any(|seen| seen.k == old.k) {
-                    sink.item(crate::views::gone(self.source_id, &old.k))
-                        .await?;
-                    views_emitted += 1;
+                if now.iter().any(|seen| seen.k == old.k) {
+                    continue;
                 }
+                if backfill {
+                    kept.push(old.clone());
+                    continue;
+                }
+                sink.item(crate::views::gone(self.source_id, &old.k))
+                    .await?;
+                views_emitted += 1;
             }
             // A refused listing read no board, so the hour does not restart
-            // on it: the next run asks again.
-            let board_read = if boards_refused {
+            // on it: the next run asks again. Nor on a read that left a view
+            // to the next run.
+            let board_read = if boards_refused || !kept.is_empty() {
                 previous.as_ref().and_then(|c| c.board_read.clone())
             } else {
                 server_now
@@ -435,6 +447,7 @@ impl SyncRun<'_> {
                         scope: crate::views::scope(self.cfg),
                     })
             };
+            now.extend(kept);
             (now, board_read)
         } else {
             (
