@@ -235,8 +235,8 @@ pub const MARK_LIMIT: MarkLimit = MarkLimit {
     share: 0.02,
 };
 
-/// How many vacuums behind one run may leave marks missing: the first, one for each
-/// of three transactions that held them back, and the one more.
+/// How many passes behind one run may vacuum and leave marks missing: the first, one
+/// for each of three transactions that held them back, and the one more.
 ///
 /// After them the pass **forgets what it waited for, and that is meant**: the marks
 /// may stay missing until a run ends and the count starts again. Where the one that
@@ -336,8 +336,19 @@ enum Waiting {
     },
     /// Nothing but the next look. Marks were missing and nobody was open, so what
     /// kept them away may be over by then. Once: a file that can't be marked is
-    /// left alone after it, until a run ends.
+    /// left alone after it, until a run ends, whose pass starts over.
     OneMore,
+}
+
+/// What became of the vacuum for what was deleted ([`VACUUM`]), in one pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeletesVacuum {
+    /// None was due, or the one that is waited for is still open.
+    NotDue,
+    /// It is the pass's vacuum, for it is of `sync.item` too.
+    Made,
+    /// It may not have come to `sync.item`.
+    Failed,
 }
 
 /// What the step for the marks found ([`Inner::mark`]).
@@ -507,7 +518,7 @@ struct Inner {
     /// scheduler's tick asks for passes: whoever holds the marks back need not be a
     /// run, whose end asks.
     waiting: Mutex<Option<Waiting>>,
-    /// How many vacuums left marks missing since a run last asked for a pass
+    /// How many passes vacuumed and left marks missing since a run last asked for one
     /// ([`FRUITLESS_AT_MOST`]).
     fruitless: AtomicU32,
 }
@@ -616,6 +627,11 @@ impl Inner {
         };
         let (deleted, ended) = if in_full {
             self.fruitless.store(0, Ordering::Relaxed);
+            // The run has just made stamps of its own, and the try that is owed belongs
+            // to the ones before. Somebody may hold these back, and is to be looked for.
+            if matches!(self.waiting(), Some(Waiting::OneMore)) {
+                self.wait_for(None);
+            }
             pass(&mut conn, &self.quit, BATCH, LEAST_PAUSE).await
         } else {
             (0, Ok(()))
@@ -644,19 +660,19 @@ impl Inner {
     /// for a pass every few seconds meanwhile. What was deleted stays counted.
     async fn vacuum(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
         let held = self.still_held_back(conn).await?;
-        let vacuumed = !held
-            && match self.vacuum_where_due(conn).await {
-                Ok(vacuumed) => vacuumed,
-                Err(error) => {
-                    tracing::warn!(%error, "looking whether the expired items want a vacuum failed");
-                    false
-                }
-            };
+        let deletes = if held {
+            DeletesVacuum::NotDue
+        } else {
+            self.vacuum_where_due(conn).await.unwrap_or_else(|error| {
+                tracing::warn!(%error, "looking whether the expired items want a vacuum failed");
+                DeletesVacuum::NotDue
+            })
+        };
         // It may have cut that vacuum, whose connection would only wait for it.
         if self.quit.is_cancelled() {
             return Ok(());
         }
-        if let Err(error) = self.mark_where_due(conn, held, vacuumed).await {
+        if let Err(error) = self.mark_where_due(conn, held, deletes).await {
             tracing::warn!(%error, "marking the mirror's pages all visible failed");
         }
         // Somebody else brought the marks, so nobody is waited for and no tick asks:
@@ -683,17 +699,19 @@ impl Inner {
     }
 
     /// Vacuum what a search reads, once enough was deleted that it shows. Beside
-    /// readers and writers alike: a vacuum locks out neither. Answers whether one
-    /// was due, which is this pass's vacuum even if it failed: an error is only of
-    /// what is asked before it.
+    /// readers and writers alike: a vacuum locks out neither. An error is only of what
+    /// is asked before it.
     ///
     /// What another open transaction may still see, it can't free, and a run is
     /// one across its network work. That stays counted, so the next pass
     /// vacuums again, whether or not it deletes anything.
-    async fn vacuum_where_due(&self, conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    async fn vacuum_where_due(
+        &self,
+        conn: &mut PgConnection,
+    ) -> Result<DeletesVacuum, sqlx::Error> {
         let dead = self.unvacuumed.load(Ordering::Relaxed);
         if dead < VACUUM_AT_LEAST {
-            return Ok(false);
+            return Ok(DeletesVacuum::NotDue);
         }
         let due: bool = sqlx::query_scalar(
             "select $1 >= $2 * greatest(c.reltuples, 0)
@@ -704,7 +722,7 @@ impl Inner {
         .fetch_one(&mut *conn)
         .await?;
         if !due {
-            return Ok(false);
+            return Ok(DeletesVacuum::NotDue);
         }
         // This connection's own deletes are reported first. An analyze takes
         // those that aren't off the dead rows it counts, so what is read below
@@ -714,11 +732,11 @@ impl Inner {
             .await?;
         tokio::select! {
             biased;
-            () = self.quit.cancelled() => return Ok(true),
+            () = self.quit.cancelled() => return Ok(DeletesVacuum::Failed),
             vacuumed = sqlx::query(VACUUM).execute(&mut *conn) => {
                 if let Err(error) = vacuumed {
                     tracing::warn!(%error, "vacuuming what the expired items left failed");
-                    return Ok(true);
+                    return Ok(DeletesVacuum::Failed);
                 }
             }
         }
@@ -735,7 +753,7 @@ impl Inner {
             // All of them stay counted.
             Err(error) => tracing::warn!(%error, "asking what a vacuum left failed"),
         }
-        Ok(true)
+        Ok(DeletesVacuum::Made)
     }
 
     /// Vacuum `sync.item` where too few of its pages are marked all visible
@@ -748,14 +766,15 @@ impl Inner {
     ///
     /// `held` is whether the transaction that is waited for is still open
     /// ([`still_held_back`](Self::still_held_back)).
-    /// `vacuumed` is whether this pass has just vacuumed for what it deleted
-    /// ([`VACUUM`]), which is of `sync.item` too and counts as this pass's vacuum.
+    /// `deletes` is what became of the vacuum for what was deleted. One that was made is
+    /// this pass's vacuum. Behind one that failed `sync.item` still gets its own: a
+    /// lasting fault at the search copies would otherwise keep it unmarked for good.
     ///
-    /// **Here alone what is waited for is settled, and a vacuum that left marks missing
-    /// counted** ([`FRUITLESS_AT_MOST`]), whichever way [`mark`](Self::mark) ended. A
-    /// pass that made or tried a vacuum and can't ask for the marks afterwards counts
-    /// as one that left some: its connection may die in every one of them, and the tick
-    /// asks as long as something is waited for.
+    /// **Here alone what is waited for is settled, and a pass that left marks missing
+    /// counted** ([`FRUITLESS_AT_MOST`]), once for all it vacuumed and whichever way
+    /// [`mark`](Self::mark) ended. One that made or tried a vacuum and can't ask for the
+    /// marks afterwards counts as one that left some: its connection may die in every
+    /// vacuum, and the tick asks as long as something is waited for.
     ///
     /// # Errors
     ///
@@ -765,8 +784,9 @@ impl Inner {
         &self,
         conn: &mut PgConnection,
         held: bool,
-        vacuumed: bool,
+        deletes: DeletesVacuum,
     ) -> Result<(), sqlx::Error> {
+        let vacuumed = deletes == DeletesVacuum::Made;
         let beside = match self.mark(conn, held, vacuumed).await {
             Ok(Marks::Untouched) => return Ok(()),
             Ok(Marks::Settled) => {
@@ -774,7 +794,7 @@ impl Inner {
                 return Ok(());
             }
             Ok(Marks::Missing(beside)) => beside,
-            Err(error) if vacuumed => {
+            Err(error) if deletes != DeletesVacuum::NotDue => {
                 tracing::warn!(%error, "asking for the marks after a vacuum failed");
                 None
             }
@@ -783,7 +803,7 @@ impl Inner {
         let fruitless = self.fruitless.fetch_add(1, Ordering::Relaxed) + 1;
         if fruitless == FRUITLESS_AT_MOST {
             tracing::info!(
-                vacuums = fruitless,
+                passes = fruitless,
                 "the mirror's pages are still not marked all visible: left until the next sync ends"
             );
         }
@@ -801,8 +821,8 @@ impl Inner {
 
     /// [`mark_where_due`](Self::mark_where_due)'s work.
     ///
-    /// So a run's stamps cost one vacuum, one for each transaction that held them
-    /// back, and one more, and no more than [`FRUITLESS_AT_MOST`] that leave marks
+    /// So a run's stamps cost one pass that vacuums, one for each transaction that held
+    /// them back, and one more, and no more than [`FRUITLESS_AT_MOST`] that leave marks
     /// missing.
     ///
     /// # Errors
