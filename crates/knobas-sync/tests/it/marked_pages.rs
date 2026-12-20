@@ -82,7 +82,17 @@ async fn written(
 /// `items` mirrored items, about two a page, every page marked.
 async fn filled(label: &str, items: i32) -> Fixture {
     let f = Fixture::alone(label).await;
-    execute(&f, "alter table sync.item set (autovacuum_enabled = false)").await;
+    // On every table: an analyze of autovacuum's of any of them is a transaction
+    // in this database too, and may hold a vacuum back.
+    execute(
+        &f,
+        "do $$ declare t text; begin
+           for t in select format('%I.%I', schemaname, tablename) from pg_tables
+                     where schemaname in ('knobas', 'sync')
+           loop execute 'alter table ' || t || ' set (autovacuum_enabled = false)'; end loop;
+         end $$",
+    )
+    .await;
     for sql in [
         "insert into knobas.entity (id, kind) select 'm:' || g, 'run' from generate_series(1, $1) g",
         "insert into sync.item (entity_id, source_id, kind, title, payload)
@@ -180,6 +190,18 @@ async fn a_pass(rows: &ExpiredRows) {
         .expect("a pass ends");
 }
 
+/// Passes until nothing is waited for, as the scheduler's tick asks for them.
+async fn no_longer_held_back(rows: &ExpiredRows) {
+    tokio::time::timeout(PATIENCE, async {
+        while rows.held_back() {
+            a_pass(rows).await;
+            tokio::time::sleep(Wait::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("whoever held the marks back is over");
+}
+
 /// **Small runs add up**, though each of them alone is under the limit and
 /// neither leaves enough dead for autovacuum. Only `sync.item` is vacuumed.
 #[tokio::test(flavor = "multi_thread")]
@@ -222,24 +244,40 @@ async fn what_small_runs_unmarked_adds_up_to_a_vacuum() {
 async fn what_a_reader_cleared_is_marked_all_the_same() {
     let f = filled("marks-read", 400).await;
     stamped(&f, 0, 100).await;
+    // Read until it did: unlike a vacuum, a read clears nothing that is newer than
+    // the oldest transaction of any database of the server, and other tests have
+    // theirs open on this one.
     let mut reader = f.connector.connect().await.unwrap();
     for sql in [
         "set enable_indexscan = off",
         "set enable_indexonlyscan = off",
         "set enable_bitmapscan = off",
-        "select sum(length(title)) from sync.item",
-        "select pg_stat_force_next_flush()",
     ] {
         sqlx::query(sql).execute(&mut reader).await.unwrap();
     }
-    sqlx::Connection::close(reader).await.unwrap();
-    let dead: i64 = sqlx::query_scalar(
-        "select n_dead_tup from pg_stat_user_tables where relid = 'sync.item'::regclass",
-    )
-    .fetch_one(&f.pool)
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            for sql in [
+                "select sum(length(title)) from sync.item",
+                "select pg_stat_force_next_flush()",
+            ] {
+                sqlx::query(sql).execute(&mut reader).await.unwrap();
+            }
+            let dead: i64 = sqlx::query_scalar(
+                "select n_dead_tup from pg_stat_user_tables where relid = 'sync.item'::regclass",
+            )
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+            if dead < 80 {
+                break;
+            }
+            tokio::time::sleep(Wait::from_millis(10)).await;
+        }
+    })
     .await
-    .unwrap();
-    assert!(dead < 80, "the read cleared them: {dead}");
+    .expect("a read clears the dead rows");
+    sqlx::Connection::close(reader).await.unwrap();
     assert_eq!(pages(&f).await.marked, 0);
 
     a_pass(&passes(&f, FEW, CancellationToken::new())).await;
@@ -525,10 +563,12 @@ async fn it_does_not_vacuum_again_behind_the_deletes_own() {
     a_pass(&rows).await;
     let beside = pages(&f).await;
     assert_eq!((beside.marked, beside.vacuums), (0, 2), "{beside:?}");
+    assert!(rows.held_back(), "it is waited for all the same");
     other.commit().await.unwrap();
-    a_pass(&rows).await;
+    // The analyze pass the deletes asked for may still be open, and hold it back.
+    no_longer_held_back(&rows).await;
     let after = pages(&f).await;
-    assert!(after.marked == after.all && after.vacuums == 3, "{after:?}");
+    assert!(after.marked == after.all, "{after:?}");
 }
 
 /// **No run waits for it.** Somebody holds the table's vacuum off. The run ends
@@ -575,8 +615,11 @@ async fn a_run_is_over_before_its_pages_are_marked() {
 
     holder.rollback().await.unwrap();
     a_pass_of(&scheduler).await;
+    no_longer_held_back(scheduler.expired_rows()).await;
     let after = pages(&f).await;
-    assert!(after.whole(), "{after:?}");
+    // But for a page or two the second run has just written: the analyze pass
+    // behind the first one may be older than that.
+    assert!(after.all - after.marked < FEW.at_least, "{after:?}");
     scheduler.shutdown().await;
 }
 
@@ -600,6 +643,8 @@ async fn behind_a_run_that_failed_the_pages_are_marked_too() {
     )
     .await;
     a_pass_of(&scheduler).await;
+    // The tick's part, which is not running here.
+    no_longer_held_back(scheduler.expired_rows()).await;
     let after = pages(&f).await;
     assert!(after.whole(), "{after:?}");
     scheduler.shutdown().await;

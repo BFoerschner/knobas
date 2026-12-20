@@ -545,7 +545,7 @@ impl Inner {
                 false
             }
         };
-        if !vacuumed && let Err(error) = self.mark_where_due(&mut conn).await {
+        if let Err(error) = self.mark_where_due(&mut conn, vacuumed).await {
             tracing::warn!(%error, "marking the mirror's pages all visible failed");
         }
         if deleted > 0 {
@@ -609,7 +609,15 @@ impl Inner {
     /// run is one across its network work. It is still made once, for its analyze:
     /// the planner then stops counting on marks that are gone. After that the
     /// transaction is remembered and waited out, and after it there is one more.
-    async fn mark_where_due(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    ///
+    /// `vacuumed` is whether this pass has just vacuumed for what it deleted
+    /// ([`VACUUM`]), which is of `sync.item` too. Beside somebody's transaction
+    /// that one did all that can be done, and only the remembering is left.
+    async fn mark_where_due(
+        &self,
+        conn: &mut PgConnection,
+        vacuumed: bool,
+    ) -> Result<(), sqlx::Error> {
         let (large, askable): (bool, bool) = sqlx::query_as(ASKABLE)
             .bind(self.limit.at_least)
             .fetch_one(&mut *conn)
@@ -661,6 +669,10 @@ impl Inner {
             .bind(since)
             .fetch_optional(&mut *conn)
             .await?;
+        if vacuumed && let Some(by) = oldest {
+            self.wait_for(Some(HeldBack { by, since }));
+            return Ok(());
+        }
         tokio::select! {
             biased;
             () = self.quit.cancelled() => return Ok(()),
@@ -671,11 +683,15 @@ impl Inner {
         } else {
             None
         };
+        self.wait_for(held_back);
+        Ok(())
+    }
+
+    fn wait_for(&self, held_back: Option<HeldBack>) {
         *self
             .held_back
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = held_back;
-        Ok(())
     }
 
     fn held_back(&self) -> Option<HeldBack> {
