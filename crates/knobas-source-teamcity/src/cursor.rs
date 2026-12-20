@@ -1,5 +1,6 @@
 //! The incremental position: `{"v":2,"since_build_id":N}`, plus `"scope"` for a
-//! scoped source (#2181) (interfaces §4.2; version 2 since #1448).
+//! scoped source (#2181) and `"in_flight"` while builds run (#3153)
+//! (interfaces §4.2; version 2 since #1448).
 //!
 //! Opaque to everything outside this crate, versioned so a later shape change
 //! is detectable, and byte-stable so an idle run can hand back exactly what it
@@ -14,6 +15,11 @@
 /// that re-reads each configuration's `builds_per_config` window with the
 /// counts: a backfill (CONTEXT.md). A build older than the window keeps none.
 /// The engine holds a position for that run, so it does not sweep.
+///
+/// **The next bump, if it changes only the payload**, also reads the previous
+/// version's `in_flight`, in the same pull request. A position of another
+/// version is not read, so without that the first run after the update leaves
+/// a build `running` that finished past its configuration's window (#3153).
 const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -31,6 +37,14 @@ pub(crate) struct CursorState {
     /// as unscoped, so it reads its window again once after the upgrade.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// The builds in scope the run handed queued or running, ascending: the
+    /// ones that hold the watermark down (#3153). An incremental run finds
+    /// them above it. A walk from the top has no watermark and reads only
+    /// each configuration's newest builds, so it reads those of the position
+    /// it replaces by id where it did not meet them. Left out when empty, so
+    /// the version stays 2; a cursor from before the field names none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub in_flight: Vec<i64>,
 }
 
 pub(crate) fn new(since_build_id: i64, scope: Option<String>) -> CursorState {
@@ -38,6 +52,15 @@ pub(crate) fn new(since_build_id: i64, scope: Option<String>) -> CursorState {
         v: VERSION,
         since_build_id,
         scope,
+        in_flight: Vec::new(),
+    }
+}
+
+impl CursorState {
+    /// This position, naming the builds the run handed in flight.
+    pub(crate) fn with_in_flight(mut self, in_flight: Vec<i64>) -> Self {
+        self.in_flight = in_flight;
+        self
     }
 }
 
@@ -203,6 +226,13 @@ mod tests {
             r#"{"v":2,"since_build_id":412,"scope":"projects:Payout|build_types:"}"#
         );
         assert_eq!(parse(&render(&scoped)), Some(scoped));
+        // #3153: the builds in flight, only while there are any.
+        let running = new(1149, None).with_in_flight(vec![1150, 1152]);
+        assert_eq!(
+            render(&running),
+            r#"{"v":2,"since_build_id":1149,"in_flight":[1150,1152]}"#
+        );
+        assert_eq!(parse(&render(&running)), Some(running));
     }
 
     /// An unrecognised version means "full sync" (interfaces §4.1), not a

@@ -48,6 +48,13 @@
 //! payload never alternates between a rich and a lean shape. If nothing was
 //! emitted, the cursor handed in comes back byte-identical (contract battery
 //! clause 2).
+//!
+//! A walk from the top that replaces a position -- a **backfill**
+//! ([`execute_anew`]), or a run under another scope -- also reads by id the
+//! builds that position saw in flight and this walk did not meet (#3153).
+//! They may have finished past their configuration's window, and no query
+//! would ever list them again. The old watermark is never carried along: a
+//! backfill is the way out of one too far behind to catch up.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -112,13 +119,53 @@ pub(crate) async fn execute(
     cursor_in: Option<Cursor>,
     sink: &mut (dyn Sink + Send),
 ) -> Result<Cursor, SourceError> {
+    walk(source_id, base_url, cfg, rest, (cursor_in, None), sink).await
+}
+
+/// A **backfill**'s walk from the top, handed the position it discards
+/// (`Source::sync_anew`, #3153): what `execute` does with no cursor, and the
+/// builds only `discarded` still knew to be in flight, each read by id.
+pub(crate) async fn execute_anew(
+    source_id: &str,
+    base_url: &str,
+    cfg: &TeamCityConfig,
+    rest: &dyn Rest,
+    discarded: Cursor,
+    sink: &mut (dyn Sink + Send),
+) -> Result<Cursor, SourceError> {
+    walk(
+        source_id,
+        base_url,
+        cfg,
+        rest,
+        (None, Some(discarded)),
+        sink,
+    )
+    .await
+}
+
+/// The walk both share: from the cursor, or from the top over the position a
+/// backfill discards. Never both.
+async fn walk(
+    source_id: &str,
+    base_url: &str,
+    cfg: &TeamCityConfig,
+    rest: &dyn Rest,
+    (cursor_in, discarded): (Option<Cursor>, Option<Cursor>),
+    sink: &mut (dyn Sink + Send),
+) -> Result<Cursor, SourceError> {
     // A cursor taken under another scope is no cursor (#2181): this run reads
-    // the scope as it is now the way a first run does.
+    // the scope as it is now the way a first run does. What was in flight at
+    // the position such a walk replaces is all it takes from it.
     let scope_now = cursor::scope(cfg);
-    let previous = cursor_in
-        .as_deref()
-        .and_then(cursor::parse)
-        .filter(|p| p.scope == scope_now);
+    let handed = cursor_in.as_deref().and_then(cursor::parse);
+    let (previous, replaced) = match handed {
+        Some(held) if held.scope == scope_now => (Some(held), None),
+        other => (
+            None,
+            other.or_else(|| discarded.as_deref().and_then(cursor::parse)),
+        ),
+    };
     let cursor_in = cursor_in.filter(|_| previous.is_some());
     let before = previous.as_ref().map_or(0, |p| p.since_build_id);
     let mut configs: BTreeMap<String, Rec<BuildType>> = BTreeMap::new();
@@ -248,7 +295,7 @@ pub(crate) async fn execute(
     let mut builds: Vec<SyncItem> = Vec::new();
     let mut touched: BTreeSet<String> = BTreeSet::new();
     let mut max_finished: Option<i64> = None;
-    let mut min_unfinished: Option<i64> = None;
+    let mut unfinished: Vec<i64> = Vec::new();
     // An incremental run walks the builds it listed rather than configurations
     // (#1382), so a run that pushes nothing still moves the bar. A full sync
     // already reported its walk over the configurations above.
@@ -277,7 +324,7 @@ pub(crate) async fn execute(
             // Only in-scope builds clamp, for the mirror image of the reason
             // above: holding the watermark back for a build that will never be
             // emitted buys nothing and costs every later run.
-            min_unfinished = Some(min_unfinished.map_or(b.rec.id, |m: i64| m.min(b.rec.id)));
+            unfinished.push(b.rec.id);
         }
         if !in_scope {
             continue;
@@ -289,6 +336,33 @@ pub(crate) async fn execute(
     }
     if reports_builds {
         sink.walked(builds_of, Some(builds_of), BUILDS).await;
+    }
+
+    // 5a. The builds the replaced position saw in flight and this walk did
+    //     not meet (#3153). They say nothing about the watermark, which is
+    //     the walk's own.
+    let missed: Vec<i64> = replaced
+        .into_iter()
+        .flat_map(|position| position.in_flight)
+        .filter(|id| !observed.contains_key(id))
+        .collect();
+    if !cfg.project_ids.is_empty() && !missed.is_empty() {
+        read_tree(rest, &mut tree).await?;
+    }
+    for id in missed {
+        let b = match rest.build(id).await {
+            Ok(Some(b)) => b,
+            // TeamCity no longer has it. Its row stays as it stands: a run
+            // of this adapter removes nothing.
+            Ok(None) => continue,
+            // Nor may a build the account can no longer read fail the walk,
+            // or no backfill of the source would succeed again.
+            Err(error) if error.status() == Some(403) => continue,
+            Err(error) => return Err(error),
+        };
+        if in_scope_build(cfg, tree.as_ref().unwrap_or(&no_tree), &b.rec) {
+            builds.push(map::build_item(source_id, base_url, &b.raw, &b.rec));
+        }
     }
 
     // 6. The configurations of the builds that moved. Fetched from the same
@@ -329,17 +403,18 @@ pub(crate) async fn execute(
         // items" as "nothing happened" and writes no activity line.
         return Ok(cursor_in.unwrap_or_else(|| cursor::render(&cursor::new(0, scope_now))));
     }
-    Ok(cursor::render(&cursor::new(
-        cursor::advance(
-            before,
-            cursor::Seen {
-                max_finished,
-                min_unfinished,
-                ceiling,
-            },
-        ),
-        scope_now,
-    )))
+    let since = cursor::advance(
+        before,
+        cursor::Seen {
+            max_finished,
+            // Ascending, as `observed` is.
+            min_unfinished: unfinished.first().copied(),
+            ceiling,
+        },
+    );
+    Ok(cursor::render(
+        &cursor::new(since, scope_now).with_in_flight(unfinished),
+    ))
 }
 
 /// Whether a page just answered is the whole of its query.
@@ -813,7 +888,9 @@ async fn refuse_a_replaced_server(
 /// reaches them. A deliberate full sync after this lands is the healing move
 /// (CONTEXT.md calls it a backfill); anything older than
 /// `builds_per_config` back is gone. That is the permanence issue #105
-/// measured, now bounded instead of ongoing.
+/// measured, now bounded instead of ongoing. A build that ran at the position
+/// a backfill discards is healed past the window too, by its id
+/// ([`execute_anew`], #3153).
 ///
 /// # One configuration, or the whole server
 ///
@@ -1855,10 +1932,19 @@ mod tests {
         cfg: &TeamCityConfig,
         discarded: &str,
     ) -> (Vec<SyncItem>, String) {
-        let _ = discarded;
-        let (items, next) = run(rest, cfg, None).await;
-        assert!(items.iter().all(|i| !i.deleted), "{items:?}");
-        (items, next)
+        let mut sink = VecSink(Vec::new());
+        let next = execute_anew(
+            "teamcity",
+            TEST_BASE_URL,
+            cfg,
+            rest,
+            discarded.to_owned(),
+            &mut sink,
+        )
+        .await
+        .expect("the backfill succeeds");
+        assert!(sink.0.iter().all(|i| !i.deleted), "{:?}", sink.0);
+        (sink.0, next)
     }
 
     /// The builds read by id, as their records.
@@ -2096,7 +2182,7 @@ mod tests {
         );
         let cfg = TeamCityConfig::default();
         let (_, first) = run(&rest, &cfg, None).await;
-        assert_eq!(first, r#"{"v":2,"since_build_id":1149}"#);
+        assert_eq!(first, r#"{"v":2,"since_build_id":1149,"in_flight":[1150]}"#);
 
         let rest = FakeRest::new(
             vec![build_type("Payout_Build", "Payout")],

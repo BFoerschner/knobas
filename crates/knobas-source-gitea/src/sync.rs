@@ -363,21 +363,24 @@ fn carry_skipped_forward(previous: &GiteaCursor, skipped: &[String], next: &mut 
 }
 
 /// Leave in `next`, a backfill's position, what a run from `discarded` would
-/// have found gone or walked whole ([`run_anew`]).
-fn keep_owed(discarded: &str, next: &mut GiteaCursor) {
-    let held = GiteaCursor::parse(Some(discarded)).unwrap_or_else(GiteaCursor::empty);
-    if held.repos.is_empty() {
+/// have found gone or walked whole ([`run_anew`]). `None` is a position that
+/// could not be read.
+fn keep_owed(discarded: Option<&GiteaCursor>, next: &mut GiteaCursor) {
+    let Some(held) = discarded.filter(|held| !held.repos.is_empty()) else {
         next.repos.clear();
         return;
-    }
-    for (name, stood) in held.repos {
-        if let Some(walked) = next.repos.get_mut(&name) {
-            for (branch, head) in stood.branches {
-                walked.branches.entry(branch).or_insert(head);
+    };
+    for (name, stood) in &held.repos {
+        if let Some(walked) = next.repos.get_mut(name) {
+            for (branch, head) in &stood.branches {
+                walked
+                    .branches
+                    .entry(branch.clone())
+                    .or_insert_with(|| head.clone());
             }
         } else {
             // Out of scope, or in scope and not listed.
-            next.repos.insert(name, stood);
+            next.repos.insert(name.clone(), stood.clone());
         }
     }
 }
@@ -414,6 +417,8 @@ pub(crate) async fn run(
 /// * **A repository in scope that this walk did not list.** Its entry stays as
 ///   it stood (#3152). The next run reads it by name, and hands it and its
 ///   branches as gone on a 404.
+/// * **Pull requests changed beyond the budget.** The walk takes the watermark
+///   `discarded` held and a catch-up down to it ([`pulls`], #3153).
 pub(crate) async fn run_anew(
     source: &crate::GiteaSource,
     discarded: &str,
@@ -460,7 +465,13 @@ async fn walk_all(
             .keys()
             .any(|name| !in_scope(&source.config, name))
     });
-    let recovered = recovered.filter(|_| !narrowed);
+    // The position a walk from the top replaces, for what only it knows
+    // ([`pulls`], #3153): the one a backfill discards, or the narrowed one.
+    let (recovered, replaced) = if narrowed {
+        (None, recovered)
+    } else {
+        (recovered, GiteaCursor::parse(discarded))
+    };
     let full_sync = recovered
         .as_ref()
         .is_none_or(|position| position.repos.is_empty());
@@ -522,6 +533,9 @@ async fn walk_all(
                 source,
                 selected,
                 previous.repo(&selected.full_name),
+                replaced
+                    .as_ref()
+                    .and_then(|position| position.repos.get(&selected.full_name)),
                 full_sync,
             ));
         }
@@ -600,8 +614,8 @@ async fn walk_all(
     {
         return Ok(unchanged);
     }
-    if let Some(discarded) = discarded {
-        keep_owed(discarded, &mut next);
+    if discarded.is_some() {
+        keep_owed(replaced.as_ref(), &mut next);
     }
     Ok(next.to_json())
 }
@@ -685,6 +699,7 @@ pub(crate) async fn walk_one(
         source,
         &selected,
         &before,
+        None,
         &mut after,
         &mut buffer,
         &mut emitted,
@@ -744,6 +759,7 @@ async fn walk_repo<'a>(
     source: &crate::GiteaSource,
     selected: &'a Selected,
     before: RepoCursor,
+    owed: Option<&RepoCursor>,
     full_sync: bool,
 ) -> (&'a Selected, Outcome) {
     let mut after = before.clone();
@@ -754,6 +770,7 @@ async fn walk_repo<'a>(
         source,
         selected,
         &before,
+        owed,
         &mut after,
         &mut buffer,
         &mut emitted,
@@ -1059,6 +1076,7 @@ async fn sync_repo(
     source: &crate::GiteaSource,
     selected: &Selected,
     before: &RepoCursor,
+    owed: Option<&RepoCursor>,
     after: &mut RepoCursor,
     sink: &mut (dyn Sink + Send),
     emitted: &mut u64,
@@ -1113,7 +1131,8 @@ async fn sync_repo(
     //    Not where the record says Gitea would answer 404 (a mirror, an empty
     //    repository, the unit switched off), which a cursor-less run would
     //    otherwise read as a hole and fail on.
-    pulls(source, at, &selected.repo, before, after, sink, emitted).await?;
+    let from = PullsFrom { before, owed };
+    pulls(source, at, &selected.repo, &from, after, sink, emitted).await?;
 
     // 3a. Issues, as tickets (#1206), down to their own watermark.
     issues(source, at, &selected.repo, before, after, sink, emitted).await?;
@@ -1323,15 +1342,29 @@ async fn branches(
 /// the top with what is left of the budget. Spec #1618 ruling A6; the cursor
 /// type says why the oldest examined is where the next run continues and the
 /// watermark stays put.
+///
+/// # A walk from the top over an older position (#3153)
+///
+/// A backfill, or a run under a narrowed scope, starts from no watermark and
+/// replaces a position that had one ([`PullsFrom::owed`]). Where the budget
+/// stops it above that watermark, nobody read what changed in between, and a
+/// pull request merged there would stay open in the mirror. So the walk ends
+/// as a cut-short incremental one does: on the old watermark, with a
+/// [`PullsCatchUp`] down to it. A catch-up the old position was in itself is
+/// not copied, because the new window reaches down to the same watermark.
+///
+/// Commits are left: one never changes, so a commit the budget did not reach
+/// is absent from the mirror and nothing there is wrong (ADR-0003).
 async fn pulls(
     source: &crate::GiteaSource,
     at: RepoRef<'_>,
     repo: &model::Repo,
-    before: &RepoCursor,
+    from: &PullsFrom<'_>,
     after: &mut RepoCursor,
     sink: &mut (dyn Sink + Send),
     emitted: &mut u64,
 ) -> Result<(), RepoError> {
+    let PullsFrom { before, owed } = *from;
     // Carried first, so every early return below leaves the position it came
     // in with rather than a blank one.
     after.pulls_updated_to = before.pulls_updated_to;
@@ -1403,12 +1436,25 @@ async fn pulls(
     let carried: Vec<u64> = seen.keys().copied().collect();
     let (newest, on_newest) = close_watermark(&walk.examined, watermark, &carried);
     let on_newest = fingerprints_of(on_newest, &walk.fingerprints, &seen);
+    let (below, on_below) = resume_below(&walk.examined, None, &[]);
+    // A walk from the top takes the watermark of the position it replaces
+    // where the budget stopped it above that.
+    if watermark.is_none()
+        && walk.stopped_on.is_some()
+        && let Some(owed) = owed
+        && let Some(mark) = owed.pulls_updated_to
+        && below.is_some_and(|oldest| oldest > mark)
+    {
+        watermark = Some(mark);
+        after.pulls_updated_to = watermark;
+        after
+            .pulls_seen_at_watermark
+            .clone_from(&owed.pulls_seen_at_watermark);
+    }
     match (walk.stopped_on, watermark, newest) {
-        // An incremental walk cut short before its watermark: continue below
-        // the oldest record it examined next time.
-        // The watermark stays where it is.
+        // Cut short before its watermark: continue below the oldest record
+        // it examined next time. The watermark stays where it is.
         (Some(page), Some(_), Some(newest)) => {
-            let (below, on_below) = resume_below(&walk.examined, None, &[]);
             after.pulls_catching_up = Some(PullsCatchUp {
                 below,
                 seen_at_below: fingerprints_of(on_below, &walk.fingerprints, &seen),
@@ -1417,14 +1463,22 @@ async fn pulls(
                 page,
             });
         }
-        // A full sync (the budget bounds the mirror, ADR-0003), or a walk
-        // that reached its watermark.
+        // A full sync that owes nothing (the budget bounds the mirror,
+        // ADR-0003), or a walk that reached its watermark.
         _ => {
             after.pulls_updated_to = newest;
             after.pulls_seen_at_watermark = on_newest;
         }
     }
     Ok(())
+}
+
+/// Where the pull-request walk of one repository starts.
+struct PullsFrom<'a> {
+    /// The position the run resumes from, blank on a full sync.
+    before: &'a RepoCursor,
+    /// The repository's entry in the position a walk from the top replaces.
+    owed: Option<&'a RepoCursor>,
 }
 
 /// The span of a budgeted walk, newest first: from `upper` (inclusive) down to

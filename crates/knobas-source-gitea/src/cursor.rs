@@ -41,6 +41,14 @@ use chrono::{DateTime, Utc};
 /// plan: the first run is a backfill, which rewrites each one it emits. A
 /// pull request beyond `prs_per_repo` keeps its old payload, and its
 /// mentions do not reach the Inbox until it moves.
+///
+/// **The next bump, if it changes only the payload**, also reads the previous
+/// version's `pulls_updated_to` as what the first run owes
+/// (`sync::PullsFrom::owed`, #3153), in the same pull request. A position of
+/// another version is not read, because a bump says a field may mean
+/// something else. So that run forgets the pull requests changed beyond
+/// `prs_per_repo` since the last sync, and one merged there stays open in the
+/// mirror. An update after weeks away is when that happens.
 pub(crate) const CURSOR_VERSION: u32 = 5;
 
 /// Where the next run resumes, per repository.
@@ -112,8 +120,10 @@ pub(crate) struct RepoCursor {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pulls_seen_at_watermark: BTreeMap<u64, String>,
     /// An incremental pull-request walk the budget (or the page cap) stopped
-    /// before it reached its watermark (#1624). Absent in every cursor from
-    /// before #1624 and whenever no walk was cut short, so no version bump.
+    /// before it reached its watermark (#1624), or a walk from the top that
+    /// it stopped above the watermark of the position it replaced (#3153).
+    /// Absent in every cursor from before #1624 and whenever no walk was cut
+    /// short, so no version bump.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pulls_catching_up: Option<PullsCatchUp>,
     /// The newest issue `updated_at` delivered so far (#1206), and the issues
