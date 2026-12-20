@@ -250,7 +250,7 @@ async fn harness(auth: AuthKind, with_secret: bool) -> Harness {
 /// Drive one run the way the ticker will: open the row, execute, settle.
 ///
 /// Returns the row **and** the verdict that produced it, so a test can assert
-/// that the two agree field by field. `finish` binds seven values into one
+/// that the two agree field by field. `finish` binds six values into one
 /// statement; a swapped pair there is invisible to any assertion that only
 /// checks the row against a remembered constant.
 async fn one_run(h: &Harness, trigger: SyncTrigger) -> (run_log::SyncRunRow, run_log::RunResult) {

@@ -930,8 +930,8 @@ mod tests {
         .await
         .unwrap();
 
-        let closed: (String, i64, i64, i64, Option<String>, Option<String>) = sqlx::query_as(
-            "select outcome, upserted, deleted, swept, error, cursor_after
+        let closed: (String, i64, i64, i64, Option<String>) = sqlx::query_as(
+            "select outcome, upserted, deleted, swept, error
                from knobas.sync_run where id = $1 and finished_at is not null",
         )
         .bind(run_id)
@@ -940,14 +940,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             closed,
-            (
-                "unauthorized".to_owned(),
-                3,
-                1,
-                2,
-                Some("401".to_owned()),
-                None
-            )
+            ("unauthorized".to_owned(), 3, 1, 2, Some("401".to_owned()))
         );
     }
 }
