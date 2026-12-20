@@ -187,8 +187,9 @@ pub(crate) struct JiraView {
     pub payload: Value,
 }
 
-/// How many board pages, and key pages per view, a run reads before it
-/// refuses: the same reason as the issue walk's `MAX_PAGES`.
+/// How many board pages, and key pages per view, a run reads before the listing
+/// or the view counts as failed, for the issue walk's reason to stop there
+/// (`MAX_PAGES` in `crate::sync`).
 const MAX_PAGES: u32 = 1_000;
 /// Boards per listing page; Jira's own default.
 const BOARD_PAGE: u32 = 50;
@@ -442,7 +443,10 @@ impl Reading<'_> {
             crate::identity::confirm(self.api, self.cfg).await?;
         }
         self.failed += 1;
-        self.read.unread.push(what);
+        // One listing read once and the statuses both read `the boards`.
+        if !self.read.unread.contains(&what) {
+            self.read.unread.push(what);
+        }
         Ok(())
     }
 
@@ -1921,8 +1925,9 @@ mod tests {
             "filter:121",
             "sprints:21",
             KEYS_OF_21,
+            "keys:project = PAY AND fixVersion is EMPTY ORDER BY updated DESC",
         ] {
-            let (mut api, first) = an_hour_on(seeded(), &cfg()).await;
+            let (mut api, first) = an_hour_on(with_favourites(), &cfg()).await;
             api.fail(&[call], 401);
             let error = try_noted(&api, &cfg(), &first).await.expect_err(call);
             assert_eq!(error.status(), Some(401), "{call}");
@@ -2011,6 +2016,17 @@ mod tests {
         assert_eq!(lines, [not_read("the boards of PAY")]);
     }
 
+    /// Every board is one listing, read once here, and the statuses fail too.
+    #[tokio::test]
+    async fn the_line_says_the_boards_once() {
+        let all = set(json!({ "projects": ["PAY"], "boards": "all" }));
+        let (mut api, first) = an_hour_on(seeded(), &all).await;
+        api.pages_until_500 = Some(api.board_pages.load(Ordering::SeqCst) + 1);
+        api.fail(&["statuses"], 500);
+        let (_, lines, _) = noted(&api, &all, &first).await;
+        assert_eq!(lines, [not_read("the boards")]);
+    }
+
     #[tokio::test]
     async fn a_board_is_not_handed_without_its_status_names() {
         let (mut api, first) = an_hour_on(with_favourites(), &cfg()).await;
@@ -2064,6 +2080,23 @@ mod tests {
         assert_eq!(api.count("boards:"), 0);
         assert_eq!(again, kept, "idle, byte for byte");
         assert_eq!(lines, said);
+    }
+
+    /// The line was that read's. This one leaves the stamp's time alone and has
+    /// its own to say.
+    #[tokio::test]
+    async fn a_refused_listing_drops_the_line_of_the_read_before() {
+        let (mut api, first) = an_hour_on(seeded(), &cfg()).await;
+        api.fail(&["configuration:21"], 500);
+        let (.., kept) = noted(&api, &cfg(), &first).await;
+        assert!(read_stamp(&kept).left_out.is_some());
+        api.fail(&[], 0);
+        api.software_refused = true;
+        api.clock_minutes = 240;
+        let (_, lines, refused) = noted(&api, &cfg(), &kept).await;
+        assert_eq!(lines, [BOARDS_REFUSED]);
+        assert_eq!(read_stamp(&refused).left_out, None);
+        assert_eq!(read_stamp(&refused).at, read_stamp(&kept).at);
     }
 
     #[tokio::test]

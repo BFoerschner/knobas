@@ -107,7 +107,8 @@ pub fn descriptor_template() -> SourceDescriptor {
                 // board that stops coming back is gone in Jira: the run itself
                 // says so (`views::gone`), and a full sync's sweep agrees. A
                 // backfill leaves it to the next run (#3142). One that a failed
-                // call could have given is kept (#3226).
+                // call could have given is kept by a run that has a position
+                // (#3226).
                 full_sync_exhaustive: true,
                 // A view's id is not an issue key, so `refresh` answers it not
                 // offered, and `refresh_under` reads it by its key (#2593).
