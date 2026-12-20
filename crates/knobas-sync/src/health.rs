@@ -4,6 +4,8 @@
 //! as columns (migration 0002), and this is their Rust spelling. Stream F
 //! writes them; stream D's top strip and stream E's launcher board read them.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 
 knobas_core::closed_vocabulary! {
@@ -185,6 +187,27 @@ impl TombstoneHold {
             in_a_sentence(&kinds)
         )
     }
+
+    /// What of this hold a run that read the source from the top did not find
+    /// gone (#3145), for the source's row: `removed` is how many items of each
+    /// kind that run tombstoned. `None` where it found all of it.
+    #[must_use]
+    pub fn not_found_again(&self, removed: &HashMap<String, u64>) -> Option<String> {
+        let missing: Vec<String> = self
+            .kinds()
+            .filter_map(|held| {
+                let found = removed.get(&held.kind).copied().unwrap_or(0);
+                let missing = held.tombstones.saturating_sub(found);
+                (missing > 0).then(|| format!("{missing} of {} {}", held.tombstones, held.plural))
+            })
+            .collect();
+        (!missing.is_empty()).then(|| {
+            format!(
+                "{} the held sync would have removed were not found gone and stay in the mirror",
+                in_a_sentence(&missing)
+            )
+        })
+    }
 }
 
 /// "A", "A and B", "A, B and C".
@@ -233,6 +256,27 @@ mod tests {
             let sentence = hold(kinds).sentence();
             assert!(sentence.contains(words), "{sentence}");
         }
+    }
+
+    /// What a walk from the top did not find gone (#3145), each kind for
+    /// itself: one that found more than was held makes up for no other.
+    #[test]
+    fn what_was_not_found_again_is_named_by_kind() {
+        let held = hold(&[("page", 12), ("space", 15)]);
+        let removed = |kinds: &[(&str, u64)]| {
+            let kinds = kinds.iter().map(|(kind, n)| ((*kind).to_owned(), *n));
+            held.not_found_again(&kinds.collect())
+        };
+        let tail = "the held sync would have removed were not found gone and stay in the mirror";
+        assert_eq!(removed(&[("page", 12), ("space", 15)]), None);
+        assert_eq!(
+            removed(&[("page", 40), ("space", 11)]),
+            Some(format!("4 of 15 spaces {tail}"))
+        );
+        assert_eq!(
+            removed(&[("ticket", 30)]),
+            Some(format!("15 of 15 spaces and 12 of 12 pages {tail}"))
+        );
     }
 
     /// Both lists are sorted by how much goes, so the same kinds can stand in

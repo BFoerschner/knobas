@@ -2664,6 +2664,11 @@ pub trait Source: Send + Sync {
     /// position a run would walk that kind whole from. Otherwise what left the
     /// scope stays in the mirror (#3142).
     ///
+    /// The engine asks it once more, of a run that is no backfill: where a
+    /// tombstone hold stands and [`sync`](Source::sync) said that it cannot go
+    /// on from the stored position ([`Sink::position_refused`], #3145). That
+    /// run sweeps, so an item it did not hand may be retired.
+    ///
     /// The engine runs it as the backfill it stands in for: under the run
     /// lock, no sweep, the position it returns stored. The default asks
     /// `sync(None, sink)` and ignores `discarded`, so an adapter whose
@@ -3908,6 +3913,33 @@ pub trait Sink {
     /// The default does nothing, so a sink that predates it shows no line.
     /// A sink that wraps another forwards it.
     async fn left_out(&mut self, why: &str) {
+        let _ = why;
+    }
+
+    /// Say that the position this [`sync`](Source::sync) was handed is one it
+    /// cannot go on from, and why, in one line for the reader: *the server no
+    /// longer has journal 4711*. Issue #3145.
+    ///
+    /// For a position the server no longer has, one too far behind to catch
+    /// up from, or one this build cannot read and will not walk without. Say
+    /// it and then **return the error you would return without it**, in the
+    /// same fault class. It is a declaration and cannot fail the sync.
+    ///
+    /// With no tombstone hold on the source nothing follows from it: the run
+    /// fails with that error, and the reader's *Backfill* is the way on.
+    /// While a hold stands a backfill is refused, so the engine reads the
+    /// source from the top in the same run: it drops what this walk handed,
+    /// asks [`sync_anew`](Source::sync_anew) with the refused position, sweeps,
+    /// and judges the removal as any run's, so nothing goes that an accept
+    /// does not cover.
+    ///
+    /// It counts only on a run that was handed a position and returns an
+    /// error. The engine ignores it on one that returns `Ok`, in
+    /// `sync(None, ..)` and in `sync_anew`. The last line said wins.
+    ///
+    /// The default does nothing, so a sink that ignores it leaves the run
+    /// failed. A sink that wraps another forwards it.
+    async fn position_refused(&mut self, why: &str) {
         let _ = why;
     }
 }

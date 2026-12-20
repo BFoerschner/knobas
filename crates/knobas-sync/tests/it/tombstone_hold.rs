@@ -43,6 +43,42 @@ struct Next {
     fails: bool,
     /// The pages a refresh under a parent (ADR-0047) hands as deleted.
     walk_gone: Vec<String>,
+    /// The line it leaves out, after its walk.
+    left_out: Option<String>,
+    /// What it does with a position it is handed, where it can't go on from
+    /// one. A walk from the top doesn't meet it.
+    refuses: Option<Refusal>,
+}
+
+/// A position the wiki can't go on from (#3145).
+#[derive(Clone)]
+struct Refusal {
+    /// What it hands before it finds out.
+    handed: Vec<String>,
+    /// The line it says of it (`Sink::position_refused`), if it says one.
+    says: Option<String>,
+    ends: Ends,
+}
+
+/// How a run that met a [`Refusal`] ends.
+#[derive(Clone, Copy)]
+enum Ends {
+    /// It fails, as the adapter's contract asks.
+    Fails,
+    /// It goes on after all, with nothing new.
+    GoesOn,
+    /// It hands an item the sink refuses.
+    AtTheSink,
+}
+
+impl Refusal {
+    fn said() -> Self {
+        Self {
+            handed: Vec::new(),
+            says: Some("the server no longer has journal 4711.".to_owned()),
+            ends: Ends::Fails,
+        }
+    }
 }
 
 /// A wiki of one exhaustive kind, `page`, handing what [`Next`] says.
@@ -52,6 +88,9 @@ struct Wiki {
     next: Arc<Mutex<Next>>,
     /// How many runs asked it.
     asked: Arc<AtomicUsize>,
+    /// The positions it was handed to walk from the top without
+    /// (`sync_anew`), in order.
+    anew: Arc<Mutex<Vec<Cursor>>>,
 }
 
 /// Keep a hold on `id`, as a run or a walk that was held back does.
@@ -151,6 +190,24 @@ impl Source for Wiki {
         if let Some(pool) = &next.hold_mid_run {
             keep(pool, &self.id, "page", 12, false).await;
         }
+        if let (Some(position), Some(refusal)) = (&cursor, &next.refuses) {
+            for key in &refusal.handed {
+                sink.item(page(&self.id, key, false)).await?;
+            }
+            if let Some(why) = &refusal.says {
+                sink.position_refused(why).await;
+            }
+            return match refusal.ends {
+                Ends::Fails => Err(SourceError::protocol("journal 4711: 404")),
+                Ends::GoesOn => Ok(position.clone()),
+                Ends::AtTheSink => {
+                    let mut unknown = page(&self.id, "P-1", false);
+                    unknown.kind = "undeclared".to_owned();
+                    sink.item(unknown).await?;
+                    Ok(position.clone())
+                }
+            };
+        }
         for key in &next.live {
             sink.item(page(&self.id, key, false)).await?;
         }
@@ -159,6 +216,9 @@ impl Source for Wiki {
         }
         if next.whole {
             sink.walked_whole("page").await;
+        }
+        if let Some(why) = &next.left_out {
+            sink.left_out(why).await;
         }
         if next.fails {
             return Err(SourceError::Unreachable("no route".to_owned()));
@@ -171,12 +231,26 @@ impl Source for Wiki {
         Ok(format!("run-{}", run + 1))
     }
 
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        self.sync(None, sink).await?;
+        let next = format!("anew from {discarded}");
+        self.anew.lock().unwrap().push(discarded);
+        Ok(next)
+    }
+
     async fn refresh_under(
         &self,
         _entity: &str,
         _cursor: Option<&str>,
     ) -> Result<UnderAnswer, SourceError> {
         let next = self.next.lock().unwrap().clone();
+        if next.refuses.is_some() {
+            return Err(SourceError::protocol("journal 4711: 404"));
+        }
         Ok(UnderAnswer::Walked {
             items: next
                 .walk_gone
@@ -239,6 +313,7 @@ struct Fixture {
     id: String,
     next: Arc<Mutex<Next>>,
     asked: Arc<AtomicUsize>,
+    anew: Arc<Mutex<Vec<Cursor>>>,
     told: Arc<Told>,
 }
 
@@ -272,10 +347,12 @@ impl Fixture {
             .unwrap();
         let next = Arc::new(Mutex::new(Next::default()));
         let asked = Arc::new(AtomicUsize::new(0));
+        let anew = Arc::new(Mutex::new(Vec::new()));
         let wiki = Wiki {
             id: id.clone(),
             next: Arc::clone(&next),
             asked: Arc::clone(&asked),
+            anew: Arc::clone(&anew),
         };
         let told = Arc::new(Told::default());
         let deps = SchedulerDeps {
@@ -293,6 +370,7 @@ impl Fixture {
             id,
             next,
             asked,
+            anew,
             told,
         }
     }
@@ -302,6 +380,7 @@ impl Fixture {
             id: self.id.clone(),
             next: Arc::clone(&self.next),
             asked: Arc::clone(&self.asked),
+            anew: Arc::clone(&self.anew),
         }
     }
 
@@ -385,6 +464,21 @@ impl Fixture {
             whole: true,
             ..Next::default()
         });
+    }
+
+    /// What a guest sees, where the wiki can't go on from a position either
+    /// (#3145).
+    fn shows_a_guest_and_refuses(&self, n: usize, refusal: Refusal) {
+        self.hands(Next {
+            live: keys("P", n),
+            refuses: Some(refusal),
+            ..Next::default()
+        });
+    }
+
+    /// The positions the wiki was asked to walk from the top without.
+    fn walked_anew(&self) -> Vec<Cursor> {
+        self.anew.lock().unwrap().clone()
     }
 
     /// Accept the hold that stands, as a reader who sees it does.
@@ -943,4 +1037,224 @@ async fn a_walk_and_the_accepts_run_do_not_both_use_the_accept() {
         went <= 31,
         "{went} pages went on an accept for 31: {walked:?}, {ran:?}"
     );
+}
+
+// -- #3145: the adapter can't go on from the position the hold kept -----------
+
+/// What the source's row says of a run that read from the top, up to what it
+/// did not find again.
+const READ_FROM_THE_TOP: &str = "read from the top, the adapter could not go on from the stored \
+     position: the server no longer has journal 4711";
+
+/// Twenty pages, and a held run that would have removed fifteen of them.
+async fn held_at_fifteen() -> Fixture {
+    let wiki = Fixture::seeded(20).await;
+    wiki.shows_a_guest(5);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.standing().await, Some((15, false)));
+    assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+    wiki
+}
+
+/// **An accepted removal is carried out where the adapter refuses the
+/// position**: the accept's one run reads from the top, sweeps, stores the
+/// position it ends on, and the source's row says what it did.
+#[tokio::test]
+async fn an_accepted_removal_is_carried_out_past_a_refused_position() {
+    let wiki = held_at_fifteen().await;
+    wiki.accept().await;
+    wiki.shows_a_guest_and_refuses(5, Refusal::said());
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live().await, 5, "the accepted removal is carried out");
+    assert_eq!(wiki.standing().await, None);
+    assert_eq!(wiki.walked_anew(), ["run-1"], "handed the refused position");
+    assert_eq!(wiki.cursor().await.as_deref(), Some("anew from run-1"));
+    let health = wiki.health().await;
+    assert_eq!(health.state, AuthState::Ok);
+    assert_eq!(health.detail.as_deref(), Some(READ_FROM_THE_TOP));
+}
+
+/// Nothing of the refused walk stays, also what it had written by then.
+#[tokio::test]
+async fn what_a_refused_walk_handed_is_dropped() {
+    let wiki = held_at_fifteen().await;
+    wiki.accept().await;
+    let refusal = Refusal {
+        handed: keys("X", knobas_sync::BATCH + 1),
+        ..Refusal::said()
+    };
+    wiki.shows_a_guest_and_refuses(5, refusal);
+    let report = wiki.engine_run().await.expect("the accepted run commits");
+    assert_eq!((report.upserted, report.swept), (5, 15));
+    let stayed: i64 =
+        sqlx::query_scalar("select count(*) from knobas.entity where id like $1 || ':X-%'")
+            .bind(&wiki.id)
+            .fetch_one(&wiki.pool)
+            .await
+            .unwrap();
+    assert_eq!(stayed, 0, "live or tombstoned");
+}
+
+/// **Nothing goes that no accept covers**: the walk from the top is judged as
+/// any run is. With no accept it is held, with its own numbers.
+#[tokio::test]
+async fn a_walk_from_the_top_that_nobody_accepted_is_held() {
+    let wiki = held_at_fifteen().await;
+    wiki.shows_a_guest_and_refuses(4, Refusal::said());
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.walked_anew(), ["run-1"]);
+    assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
+    assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+    assert_eq!(wiki.standing().await, Some((16, false)));
+}
+
+/// Nor does an accept cover more than the reader was shown, or another kind.
+#[tokio::test]
+async fn an_accept_covers_no_more_from_the_top() {
+    for (shown, sees, held) in [("page", 4, 16), ("space", 5, 15)] {
+        let wiki = held_at_fifteen().await;
+        keep(&wiki.pool, &wiki.id, shown, 15, true).await;
+        wiki.shows_a_guest_and_refuses(sees, Refusal::said());
+        assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+        assert_eq!(wiki.walked_anew(), ["run-1"], "{shown}");
+        assert_eq!(wiki.live().await, 20, "{shown}: nothing is tombstoned");
+        assert_eq!(wiki.standing().await, Some((held, false)), "{shown}");
+    }
+}
+
+/// The reader re-entered the credential instead: the walk from the top finds
+/// every page, so the hold is gone with nobody's accept, and the next guest is
+/// held again.
+#[tokio::test]
+async fn a_walk_from_the_top_that_finds_the_items_ends_the_hold() {
+    let wiki = held_at_fifteen().await;
+    wiki.shows_a_guest_and_refuses(20, Refusal::said());
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live().await, 20);
+    assert_eq!(wiki.standing().await, None);
+    let says = format!(
+        "{READ_FROM_THE_TOP}. 15 of 15 pages the held sync would have removed were not found gone \
+         and stay in the mirror"
+    );
+    assert_eq!(wiki.health().await.detail, Some(says));
+    wiki.shows_a_guest(5);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.live().await, 20, "held again");
+}
+
+/// Where the walk finds less gone than the reader accepted, the row says how
+/// much stays, and then what the adapter left out.
+#[tokio::test]
+async fn the_row_says_what_a_walk_from_the_top_did_not_find_gone() {
+    for (sees, stays, missing) in [(8, 8, 3), (0, 20, 15)] {
+        let wiki = held_at_fifteen().await;
+        wiki.accept().await;
+        wiki.hands(Next {
+            live: keys("P", sees),
+            left_out: Some("boards unavailable (403)".to_owned()),
+            refuses: Some(Refusal::said()),
+            ..Next::default()
+        });
+        assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+        assert_eq!(wiki.live().await, stays, "a kind it handed none of stays");
+        assert_eq!(wiki.standing().await, None);
+        let says = format!(
+            "{READ_FROM_THE_TOP}. {missing} of 15 pages the held sync would have removed were not \
+             found gone and stay in the mirror; boards unavailable (403)"
+        );
+        assert_eq!(wiki.health().await.detail, Some(says));
+    }
+}
+
+/// **With no hold nothing changes**: the run fails with the adapter's error,
+/// and *Backfill*, which is let through then, is the way on.
+#[tokio::test]
+async fn a_refused_position_with_no_hold_fails_the_run() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.shows_a_guest_and_refuses(5, Refusal::said());
+    let failed = wiki.engine_run().await;
+    assert!(
+        matches!(&failed, Err(SyncError::Source(SourceError::Protocol { message, .. }))
+            if message == "journal 4711: 404"),
+        "{failed:?}"
+    );
+    assert_eq!(wiki.walked_anew(), [""; 0]);
+    assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+    assert_eq!(
+        wiki.scheduled_run_in(RunMode::Backfill).await,
+        SyncOutcome::Ok
+    );
+    assert_eq!(wiki.live().await, 20, "a backfill sweeps nothing");
+}
+
+/// Only the adapter's word starts the walk from the top. A run that fails
+/// without it, as any component built before 1.22.0 does, fails as before and
+/// its accept is withdrawn. So does one the sink stopped.
+#[tokio::test]
+async fn a_failure_the_adapter_says_nothing_of_is_a_failure() {
+    let silent = Refusal {
+        says: None,
+        ..Refusal::said()
+    };
+    let at_the_sink = Refusal {
+        ends: Ends::AtTheSink,
+        ..Refusal::said()
+    };
+    for refusal in [silent, at_the_sink] {
+        let wiki = held_at_fifteen().await;
+        wiki.accept().await;
+        wiki.shows_a_guest_and_refuses(5, refusal);
+        assert_eq!(wiki.scheduled_run().await, SyncOutcome::Error);
+        assert_eq!(wiki.walked_anew(), [""; 0]);
+        assert_eq!(wiki.standing().await, Some((15, false)));
+        assert_eq!(wiki.live().await, 20);
+    }
+}
+
+/// An adapter that says it and goes on all the same is believed: its run is
+/// the one walk there is.
+#[tokio::test]
+async fn a_run_that_goes_on_after_all_is_the_only_walk() {
+    let wiki = held_at_fifteen().await;
+    let asked = wiki.asked.load(Ordering::SeqCst);
+    let refusal = Refusal {
+        ends: Ends::GoesOn,
+        ..Refusal::said()
+    };
+    wiki.shows_a_guest_and_refuses(5, refusal);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.asked.load(Ordering::SeqCst), asked + 1);
+    assert_eq!(wiki.walked_anew(), [""; 0]);
+    assert_eq!(wiki.health().await.detail, None);
+}
+
+/// A walk from the top that fails leaves all as it was, and the accept is
+/// withdrawn as after any failed run.
+#[tokio::test]
+async fn a_walk_from_the_top_that_fails_changes_nothing() {
+    let wiki = held_at_fifteen().await;
+    wiki.accept().await;
+    wiki.hands(Next {
+        live: keys("P", 5),
+        fails: true,
+        refuses: Some(Refusal::said()),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unreachable);
+    assert_eq!(wiki.live().await, 20);
+    assert_eq!(wiki.standing().await, Some((15, false)));
+    assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+}
+
+/// A refresh under a parent never reads from the top: it fails, and the hold
+/// and the position stay.
+#[tokio::test]
+async fn a_refresh_under_a_hold_never_reads_from_the_top() {
+    let wiki = held_at_fifteen().await;
+    wiki.shows_a_guest_and_refuses(5, Refusal::said());
+    let failed = wiki.refresh("P-1").await;
+    assert!(matches!(failed, Err(SyncError::Source(_))), "{failed:?}");
+    assert_eq!(wiki.walked_anew(), [""; 0]);
+    assert_eq!(wiki.standing().await, Some((15, false)));
+    assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
 }

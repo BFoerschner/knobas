@@ -562,6 +562,12 @@ impl Sink for Counting<'_> {
         self.inner.left_out(why).await;
     }
 
+    /// Handed on: under a hold the engine reads the source from the top for
+    /// it (#3145).
+    async fn position_refused(&mut self, why: &str) {
+        self.inner.position_refused(why).await;
+    }
+
     /// Handed on: the scheduler keeps the run's code keys from the engine's
     /// sink once the run commits (ADR-0056). The trait's default drops a key,
     /// so a wrapper that forgot this lost every key of every run the app

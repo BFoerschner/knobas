@@ -61,6 +61,13 @@
 //! number of tombstones; an accept is not for it, so it is held whatever is
 //! accepted. A **backfill** does nothing while a hold stands: the
 //! position it would store is one from which the removal is not found again.
+//!
+//! An adapter may refuse that position by then, because the server no longer
+//! has it ([`Sink::position_refused`]). The same run then reads the source
+//! from the top instead (`CursorSource::Anew`, #3145): it sweeps, and it is
+//! judged as every run is, so an accept covers what it covered before. What
+//! such a walk does not find gone stays in the mirror, and the source's row
+//! says how much.
 
 pub mod alerts;
 pub mod analyze;
@@ -546,6 +553,13 @@ enum CursorSource {
     /// no position* and *this run may reconcile*. `Explicit(None)` and
     /// `Stored`-with-nothing-stored are both, a backfill is only the first.
     Backfill,
+    /// The second walk of a run whose adapter said that it cannot go on from
+    /// the position it was handed, while a tombstone hold stands (#3145): from
+    /// the top, that position handed to [`Source::sync_anew`] as the discarded
+    /// one. A backfill's walk, but no backfill: it sweeps, and it settles the
+    /// hold, or the reader could neither carry the removal out nor be rid of
+    /// it. `why` is the adapter's line, for the source's row.
+    Anew { discarded: Cursor, why: String },
 }
 
 impl CursorSource {
@@ -572,13 +586,14 @@ impl CursorSource {
     /// are still three, not one flag: each has its own reason and none implies
     /// another.
     fn discards_the_stored_position(&self) -> bool {
-        matches!(self, CursorSource::Backfill)
+        matches!(self, CursorSource::Backfill | CursorSource::Anew { .. })
     }
 
     /// Whether a run started this way may settle a tombstone hold (#2702): it
     /// walks from the position the held run read, so what that run would have
     /// removed is found again, and judged. A backfill does not, so it reads
-    /// nothing while a hold stands, and drops none (#3137).
+    /// nothing while a hold stands, and drops none (#3137). [`Self::Anew`]
+    /// can't walk from there, and sweeps in its place.
     fn settles_a_hold(&self) -> bool {
         !matches!(self, CursorSource::Backfill)
     }
@@ -599,7 +614,7 @@ async fn run_inner(
     check_source_id(&descriptor.id)?;
     let wanted = kind_count::wanted(&descriptor.roles, &descriptor.payload_paths);
     let readables = item_read::readables(&descriptor.payload_paths);
-    let (source_id, declared) = Declared::of(descriptor);
+    let (source_id, mut declared) = Declared::of(descriptor.clone());
 
     // The kinds' counts a reader asks for (#2830), counted where they are
     // not yet, in a transaction of their own committed before the run's: the
@@ -631,11 +646,6 @@ async fn run_inner(
         }
     }
 
-    let mut tx = match host {
-        Host::Pool(pool) => pool.begin().await?,
-        Host::Dedicated(conn) => conn.begin().await?,
-    };
-
     // Every exit from the locked section goes through here, and the rollback
     // is **explicit**.
     //
@@ -647,21 +657,44 @@ async fn run_inner(
     // connection happened to be used again -- and the next run of the same
     // source would block on it for ever. Found by a test that failed one run
     // and then ran another on the same connection.
-    let locked = run_locked(&mut tx, pool, source, &source_id, declared, from).await;
-    let locked = match locked {
-        Ok(locked) => locked,
-        Err(error) => {
-            if let Err(rollback) = tx.rollback().await {
-                // The lock goes with the connection either way -- closing it
-                // aborts the transaction server-side -- so this is a
-                // diagnostic, not a second failure to report over the first.
-                tracing::warn!(source_id, %rollback, "rolling the failed run back failed");
-            }
-            if let SyncError::Held(hold) = &error {
-                keep_hold(pool, &source_id, hold, HeldBy::Run).await;
-            }
-            return Err(error);
+    //
+    // Twice at most: a walk whose position the adapter refused while a hold
+    // stands is rolled back whole, and the second one reads from the top, which
+    // can't be refused (`CursorSource::Anew`, #3145).
+    let mut from = from;
+    let (locked, mut tx) = loop {
+        let mut tx = match &mut host {
+            Host::Pool(pool) => pool.begin().await?,
+            Host::Dedicated(conn) => conn.begin().await?,
+        };
+        let refused = match run_locked(&mut tx, pool, source, &source_id, declared, from).await {
+            Ok(Walked::Done(locked)) => break (*locked, tx),
+            Ok(Walked::Refused { position, why }) => Ok((position, why)),
+            Err(error) => Err(error),
+        };
+        if let Err(rollback) = tx.rollback().await {
+            // The lock goes with the connection either way -- closing it
+            // aborts the transaction server-side -- so this is a
+            // diagnostic, not a second failure to report over the first.
+            tracing::warn!(source_id, %rollback, "rolling the failed run back failed");
         }
+        let (discarded, why) = match refused {
+            Ok(refused) => refused,
+            Err(error) => {
+                if let SyncError::Held(hold) = &error {
+                    keep_hold(pool, &source_id, hold, HeldBy::Run).await;
+                }
+                return Err(error);
+            }
+        };
+        tracing::info!(
+            source_id,
+            why,
+            "the adapter can't go on from its position while a removal is held back; \
+             reading the source from the top"
+        );
+        declared = Declared::of(descriptor.clone()).1;
+        from = CursorSource::Anew { discarded, why };
     };
     // The run's statistics are flushed as it commits, not up to a second or
     // so later when the backend next goes idle: the analyze pass the
@@ -813,6 +846,17 @@ impl Declared {
     }
 }
 
+/// How one walk of the locked section ended, where it did not fail.
+enum Walked {
+    Done(Box<Locked>),
+    /// The adapter can't go on from `position`, and a hold stands (#3145).
+    /// Nothing of the walk may be committed.
+    Refused {
+        position: Cursor,
+        why: String,
+    },
+}
+
 /// What the locked section produced, before the commit.
 struct Locked {
     cursor: Cursor,
@@ -842,7 +886,7 @@ async fn run_locked(
     source_id: &str,
     declared: Declared,
     from: CursorSource,
-) -> Result<Locked, SyncError> {
+) -> Result<Walked, SyncError> {
     let Declared {
         kinds,
         exhaustive,
@@ -870,6 +914,10 @@ async fn run_locked(
     let may_sweep = from.may_sweep();
     let discards_the_stored_position = from.discards_the_stored_position();
     let settles_a_hold = from.settles_a_hold();
+    let refused_before = match &from {
+        CursorSource::Anew { why, .. } => Some(why.clone()),
+        _ => None,
+    };
     // `cursor` is what the adapter is handed; `previous` is where the source
     // stood before this run. The same value for every run but a backfill,
     // which is the point of separating them: a backfill *has* a position and
@@ -878,6 +926,7 @@ async fn run_locked(
     // had none.
     let (cursor, previous) = match from {
         CursorSource::Explicit(cursor) => (cursor.clone(), cursor),
+        CursorSource::Anew { discarded, .. } => (None, Some(discarded)),
         CursorSource::Stored | CursorSource::Backfill => {
             let row: Option<(Option<Cursor>,)> =
                 sqlx::query_as("select cursor from knobas.source_config where id = $1")
@@ -948,10 +997,26 @@ async fn run_locked(
         // it does not resume from (#2821): the walk is still from the top,
         // and the adapter brings to rest what that position followed and
         // the walk no longer lists. With nothing stored, the walk alone.
-        let cursor = match (discards_the_stored_position, &previous) {
-            (true, Some(discarded)) => source.sync_anew(discarded.clone(), &mut sink).await?,
-            _ => source.sync(cursor, &mut sink).await?,
+        let walked = match (discards_the_stored_position, &previous) {
+            (true, Some(discarded)) => source.sync_anew(discarded.clone(), &mut sink).await,
+            _ => {
+                let handed = standing.as_ref().and(cursor.clone());
+                let walked = source.sync(cursor, &mut sink).await;
+                // The adapter can't go on from the position, and no backfill
+                // is let past the hold: the caller reads from the top (#3145).
+                // With no hold the run fails, and *Backfill* is the way on. A
+                // sink's own failure is no word about the position.
+                if let Err(error) = &walked
+                    && !matches!(error, SourceError::Sink(_))
+                    && let Some(position) = handed
+                    && let Some(why) = sink.position_refused.take()
+                {
+                    return Ok(Walked::Refused { position, why });
+                }
+                walked
+            }
         };
+        let cursor = walked?;
         // The adapter is done, so whatever is still buffered belongs to this
         // run: flush it before the cursor claims to cover it.
         sink.flush().await?;
@@ -1072,10 +1137,25 @@ async fn run_locked(
     // more by now than the reader was shown (#3137).
     if swept + deleted >= HOLD_AT_LEAST
         && let Some(hold) = would_hold(tx, source_id, Before::Committed(pool), &plurals).await?
-        && !standing.is_some_and(|accepted| accepted.covers(&hold))
+        && !standing
+            .as_ref()
+            .is_some_and(|accepted| accepted.covers(&hold))
     {
         return Err(SyncError::Held(hold));
     }
+    // The run read from the top because its position was refused (#3145): its
+    // row says so, and what of the held removal it did not find. Before
+    // anything expires, which the hold never named.
+    let left_out = match refused_before {
+        None => left_out,
+        Some(why) => {
+            let missing = match &standing {
+                Some(hold) => hold.not_found_again(&tombstoned_now(tx, source_id).await?),
+                None => None,
+            };
+            Some(read_anew(&why, missing, left_out))
+        }
+    };
 
     // Expiry (#2751, ADR-0068): after the hold, which an expired item is
     // never counted toward, and before anything is built on the mirror.
@@ -1148,7 +1228,7 @@ async fn run_locked(
     .fetch_optional(&mut **tx)
     .await?;
 
-    Ok(Locked {
+    Ok(Walked::Done(Box::new(Locked {
         cursor,
         upserted,
         deleted,
@@ -1157,7 +1237,27 @@ async fn run_locked(
         left_out,
         otp_keys,
         dropped_hold: dropped_hold.unwrap_or(false),
-    })
+    })))
+}
+
+/// What the source's row says of a run that read from the top because the
+/// adapter refused its position (#3145): `why` is the adapter's line, `missing`
+/// what of the held removal was not found again, `left_out` what the adapter
+/// said of the walk itself.
+fn read_anew(why: &str, missing: Option<String>, left_out: Option<String>) -> String {
+    let why = why.trim().trim_end_matches('.');
+    let mut line =
+        "read from the top, the adapter could not go on from the stored position".to_owned();
+    if !why.is_empty() {
+        line = format!("{line}: {why}");
+    }
+    if let Some(missing) = missing {
+        line = format!("{line}. {missing}");
+    }
+    match left_out {
+        Some(left_out) => format!("{line}; {left_out}"),
+        None => line,
+    }
 }
 
 /// The hold that stands on the source (#2702), accepted or not. A source with
@@ -1209,6 +1309,28 @@ pub(crate) enum Before<'a> {
     Counted(&'a HashMap<String, u64>),
 }
 
+/// How many items of each kind this transaction has tombstoned so far, what
+/// expired aside: the rows stamped with its `now()` ([`would_hold`]).
+async fn tombstoned_now(
+    tx: &mut Transaction<'_, Postgres>,
+    source_id: &str,
+) -> Result<HashMap<String, u64>, SyncError> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "select i.kind, count(*)
+           from sync.item i
+           join knobas.entity e on e.id = i.entity_id
+          where i.source_id = $1 and e.deleted_at = now() and not e.expired
+          group by i.kind",
+    )
+    .bind(source_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(kind, n)| (kind, u64::try_from(n).unwrap_or(0)))
+        .collect())
+}
+
 /// The hold this run earns, if any (#2702): every kind where it would
 /// tombstone at least [`HOLD_AT_LEAST`] items and more than half of those
 /// live before it. All of them, because the reader accepts what they are shown
@@ -1232,19 +1354,9 @@ pub(crate) async fn would_hold(
     before: Before<'_>,
     plurals: &HashMap<String, String>,
 ) -> Result<Option<TombstoneHold>, SyncError> {
-    let rows: Vec<(String, i64)> = sqlx::query_as(
-        "select i.kind, count(*)
-           from sync.item i
-           join knobas.entity e on e.id = i.entity_id
-          where i.source_id = $1 and e.deleted_at = now() and not e.expired
-          group by i.kind",
-    )
-    .bind(source_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    let reached: Vec<(String, u64)> = rows
+    let reached: Vec<(String, u64)> = tombstoned_now(tx, source_id)
+        .await?
         .into_iter()
-        .map(|(kind, n)| (kind, u64::try_from(n).unwrap_or(0)))
         .filter(|(_, tombstones)| *tombstones >= HOLD_AT_LEAST)
         .collect();
     if reached.is_empty() {
@@ -1503,6 +1615,9 @@ struct PgSink<'t, 'c> {
     expired: u64,
     /// The last line the adapter said it left out (`Sink::left_out`, #2374).
     left_out: Option<String>,
+    /// The last line the adapter said of a position it cannot go on from
+    /// (`Sink::position_refused`, #3145).
+    position_refused: Option<String>,
     /// The kinds whose items get an empty title in `knobas.entity`
     /// (`KindInfo::title_stays_in_mirror`, ADR-0056).
     private_titles: HashSet<String>,
@@ -1538,6 +1653,7 @@ impl<'t, 'c> PgSink<'t, 'c> {
             rewritten: 0,
             expired: 0,
             left_out: None,
+            position_refused: None,
             private_titles: HashSet::new(),
             otp_keys: Vec::new(),
             expiry: expiry::Enforce::default(),
@@ -1932,6 +2048,12 @@ impl Sink for PgSink<'_, '_> {
     /// Kept for the source's credential health (#2374): the last line wins.
     async fn left_out(&mut self, why: &str) {
         self.left_out = Some(why.to_owned());
+    }
+
+    /// Kept for `run_locked`, which alone decides what follows from it
+    /// (#3145): nothing with no hold, or on a walk that succeeds.
+    async fn position_refused(&mut self, why: &str) {
+        self.position_refused = Some(why.to_owned());
     }
 
     /// Kept in memory for the run, never written here: the scheduler hands
