@@ -41,7 +41,9 @@ pub struct World {
     pub cap: Option<usize>,
     /// The `Date` `GET /user` answers with; `None` is the real time (#3239).
     pub answered_at: Option<&'static str>,
-    hooks: Vec<(String, u32, Change)>,
+    /// Set through [`World::after`]. `pub` so that another module can build a
+    /// `World` from its default.
+    pub hooks: Vec<(String, u32, Change)>,
 }
 
 impl World {
