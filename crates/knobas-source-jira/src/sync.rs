@@ -22,14 +22,17 @@
 //!    retired. Nor where Jira fails to answer, or where the tickets or the
 //!    projects are more than a run asks for, and then none is asked for (#3206).
 //!    A day later
-//!    the walk is made again and swept, whatever it misses. Where the run was
+//!    the walk is made again and swept, whatever it misses, unless the scope
+//!    changed: then it is the first of that scope and judged as such (#3221). Where the run was
 //!    started by the reader accepting a held removal, the accept is spent on it
-//!    all the same, and the walk a day later is judged anew. Before the run
+//!    all the same, and the walk a day later is judged anew. A failed read fails
+//!    the run only where Jira doesn't say who the account is either (#3220). Before the run
 //!    says the tickets whole, Jira is asked once more who the account is. A
 //!    backfill sweeps nothing, so the position it returns still owes that walk where
 //!    the one it discards did ([`SyncRun::run_anew`], #3142). A run handed no
-//!    cursor has no names to check, and over items a removed source left the
-//!    engine holds it for any ticket it would retire (#3232).
+//!    position has no names to compare, and the engine sweeps after it whatever
+//!    it says. Over items a removed source left, it holds the run for any ticket
+//!    it would retire (#3232).
 //! 4. Query `updated >= watermark − 2 minutes ORDER BY created ASC, id ASC`,
 //!    paging with `startAt` until `total` is reached -- ordered by keys an
 //!    edit cannot move (`id` breaks ties on `created`, #1720), each page
@@ -198,10 +201,12 @@ const WORKLOG_READS_IN_FLIGHT: usize = 8;
 /// The unit of the walk reading: the UI prints "120 of 300 issues".
 const ISSUES: &str = "issues";
 
-/// How long a whole walk is not swept after because the search index lacks a
-/// ticket Jira still has (#3186), or because the walk missed more than a run
-/// asks for (#3206). Then it is made again and swept, so a ticket
-/// the index never lists can't keep what left the scope in the mirror for good.
+/// How long a whole walk of one scope is not swept after because the search
+/// index lacks a ticket Jira still has (#3186), because the walk missed more
+/// than a run asks for (#3206), or because Jira didn't say what became of a
+/// ticket or a project (#3211, #3220). Then it is made again and swept, so a
+/// ticket the index never lists can't keep what left the scope in the mirror for
+/// good.
 const SWEPT_AFTER_HOURS: i64 = 24;
 
 /// How many tickets a whole walk missed a run asks Jira for, one after another
@@ -294,8 +299,9 @@ impl SyncRun<'_> {
             .as_ref()
             .is_some_and(|c| c.scope.as_deref() != Some(scope.as_str()));
         let previous = parsed.map(|c| c.under(&scope));
-        // A whole walk that was not swept after, a day ago (#3186): this run
-        // makes it again.
+        // A whole walk of this scope that was not swept after, a day ago
+        // (#3186): this run makes it again. Never right after the scope changed,
+        // since `under` dropped the day (#3221).
         let overdue = previous.as_ref().is_some_and(|c| self.sweep_is_due(c));
         let previous = match previous {
             Some(position) if overdue => Some(position.rewound()),
@@ -527,6 +533,8 @@ impl SyncRun<'_> {
         let mut unswept_since = stood.and_then(|c| c.unswept_since);
         let mut swept = since.is_none() && walked > 0;
         if swept && !backfill && !overdue && self.missed_a_live_ticket(&tickets, &met).await? {
+            // The first time, kept: without a watermark each run is a whole walk,
+            // and a day begun anew by each would never end.
             unswept_since = unswept_since.or(Some(self.now));
             swept = false;
         }
@@ -590,6 +598,11 @@ impl SyncRun<'_> {
     /// Whether the whole walk `position` was not swept after is to be made
     /// again. A time later than now is a clock that was set back, and holds
     /// nothing.
+    ///
+    /// The day is counted by this machine's clock. A clock that was wrong when the
+    /// time was stored and is right at a later run ends the day early, in either
+    /// direction, and that walk is swept unread. Jira's clock can be wrong the
+    /// same way, so taking it would close nothing.
     fn sweep_is_due(&self, position: &JiraCursor) -> bool {
         position.unswept_since.is_some_and(|at| {
             at > self.now || self.now - at >= chrono::Duration::hours(SWEPT_AFTER_HOURS)
@@ -682,6 +695,11 @@ impl SyncRun<'_> {
     /// scope whatever the list calls it. And where the walk met fewer projects
     /// than the list names, one of those showed no ticket, and it may be this
     /// one (#3206).
+    ///
+    /// The count is no proof. A walk that met one listed project under two keys
+    /// counts two, and a listed project that showed no ticket is then out of
+    /// scope. No run has seen an index answer one project under two keys. A read
+    /// of the project would say (#3209).
     fn may_be_in_scope(&self, project: &str, met: &Tickets) -> bool {
         let listed: std::collections::BTreeSet<&str> =
             self.cfg.projects.iter().map(String::as_str).collect();
@@ -706,11 +724,18 @@ impl SyncRun<'_> {
     ///   nothing of the project it left.
     /// * One that is gone says nothing either, nor does one Jira refuses (403).
     ///   An account that lost a project should not keep it for a day.
-    /// * Any other failure counts as a missed ticket. It may hide one, and a Jira
+    /// * Any other failure counts as a missed ticket, where Jira still says who the
+    ///   account is ([`Self::answered`]). It may hide one, and a Jira
     ///   that fails would be asked for three tickets of every project while the
     ///   run holds the source's lock.
     ///
-    /// Where none says anything the project is out, as it would be unasked.
+    /// Where none says anything the project is out, as it would be unasked. A
+    /// ticket moved by itself to a listed project is noticed only if it is asked
+    /// for before the first answer that settles the project. Another one leaves
+    /// with it, though the index may lack it under its new key. That is accepted.
+    /// The position names the old key alone only while no run has met the new one,
+    /// so the move is recent, and the next ordinary run hands the ticket under its
+    /// new key once the index has it.
     async fn was_renamed_into_scope(
         &self,
         project: &str,
@@ -722,7 +747,7 @@ impl SyncRun<'_> {
             if matches!(&read, Err(error) if error.status() == Some(403)) {
                 continue;
             }
-            let stamp = match answered(&key, read)? {
+            let stamp = match self.answered(&key, read).await? {
                 None => return Ok(OutOfTheList::MissedATicket(key)),
                 Some(None) => continue,
                 Some(Some(stamp)) => stamp,
@@ -759,12 +784,18 @@ impl SyncRun<'_> {
     /// ticket it holds as new as the database does. The scope is asked last,
     /// since the index may have caught up since the walk.
     ///
+    /// As new is to the second, which is all the search reports. A ticket that
+    /// left the filter and came back within one second is left to the sweep while
+    /// the index holds only the first change. The next ordinary run hands it
+    /// again, since that change is inside its window.
+    ///
     /// **A read that neither answers nor says the ticket is gone keeps it**
-    /// ([`answered`]): failed, the run would leave its position where it was and
+    /// ([`Self::answered`]): failed, the run would leave its position where it was and
     /// make the same walk again, so one such ticket would stop the source for
     /// good.
     async fn the_index_lacks(&self, key: &str, met: &Tickets) -> Result<bool, SourceError> {
-        let stamp = match answered(key, self.api.issue_stamp(key).await)? {
+        let read = self.api.issue_stamp(key).await;
+        let stamp = match self.answered(key, read).await? {
             None => return Ok(true),
             Some(None) => return Ok(false),
             Some(Some(stamp)) => stamp,
@@ -779,11 +810,44 @@ impl SyncRun<'_> {
         }
         let held = held_by(&stamp);
         let anywhere = self.indexed(now, Within::Anywhere, held, "updated").await;
-        if answered(now, anywhere)?.flatten().is_none() {
+        if self.answered(now, anywhere).await?.flatten().is_none() {
             return Ok(true);
         }
         let scope = self.indexed(now, Within::Scope, held, "updated").await;
-        Ok(answered(now, scope)?.is_none_or(|record| record.is_some()))
+        let scope = self.answered(now, scope).await?;
+        Ok(scope.is_none_or(|record| record.is_some()))
+    }
+
+    /// What a read of the ticket `key` after a whole walk answered, or `None`
+    /// where Jira refused or failed it (#3186): then the tickets are kept, and no
+    /// other is read.
+    ///
+    /// **A read that got no answer, and a 401, may be about Jira and not about
+    /// the ticket** (#3220). So Jira is asked who the account is. Where it says
+    /// so, the failure was the ticket's, and failing the run for it would stop
+    /// the source: the next run would make the same walk and the same read.
+    /// Where it doesn't, that failure is the run's. It is asked once a run, as
+    /// the first read that fails is the last.
+    async fn answered<T>(
+        &self,
+        key: &str,
+        read: Result<T, SourceError>,
+    ) -> Result<Option<T>, SourceError> {
+        let error = match read {
+            Ok(answer) => return Ok(Some(answer)),
+            Err(error) => error,
+        };
+        if matches!(
+            error,
+            SourceError::Unreachable(_)
+                | SourceError::Unauthorized {
+                    status: None | Some(401)
+                }
+        ) {
+            crate::identity::confirm(self.api, self.cfg).await?;
+        }
+        tracing::warn!(key, %error, "jira: a ticket asked for after a whole walk could not be read");
+        Ok(None)
     }
 
     /// The run-start probe (#1622): the newest `updated` in this source's
@@ -900,25 +964,6 @@ enum OutOfTheList {
     /// Asked for under this key, a ticket is live in scope and was not met, or
     /// Jira failed to say.
     MissedATicket(String),
-}
-
-/// What a read of the ticket `key` after a whole walk answered, or `None` where
-/// Jira refused or failed it (#3186). A credential it rejected and a source that
-/// does not answer are about the source and not the ticket, and stay failures.
-fn answered<T>(key: &str, read: Result<T, SourceError>) -> Result<Option<T>, SourceError> {
-    match read {
-        Ok(answer) => Ok(Some(answer)),
-        Err(
-            error @ (SourceError::Unreachable(_)
-            | SourceError::Unauthorized {
-                status: None | Some(401),
-            }),
-        ) => Err(error),
-        Err(error) => {
-            tracing::warn!(key, %error, "jira: a ticket asked for after a whole walk could not be read");
-            Ok(None)
-        }
-    }
 }
 
 /// Whether a record's worklog container needs reading whole: it carries
@@ -1839,15 +1884,119 @@ mod tests {
         assert!(whole);
     }
 
-    /// Another scope change within the day doesn't start the day anew.
+    /// The day belongs to the scope whose walk missed something. Kept, the
+    /// walk of another would be swept unread when the first one's day ends.
     #[tokio::test]
-    async fn a_second_walk_that_misses_a_ticket_keeps_the_first_one_s_time() {
+    async fn a_changed_scope_starts_the_day_anew() {
         let (mut api, cursor) = synced().await;
         api.indexed_as.insert("PAY-228", None);
         let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
-        let (_, whole, after) = run_at(&api, &cfg(json!({})), 5, &after).await;
+        let every = cfg(json!({}));
+        let (_, whole, after) = run_at(&api, &every, 5, &after).await;
         assert!(!whole);
-        assert_eq!(unswept_since(&after), Some(noon()));
+        let at_five = noon() + chrono::Duration::hours(5);
+        assert_eq!(unswept_since(&after), Some(at_five));
+        let (idle, whole, again) = run_at(&api, &every, 24, &after).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert_eq!(again, after);
+        let (_, whole, _) = run_at(&api, &every, 29, &after).await;
+        assert!(whole);
+    }
+
+    /// No ticket carries a readable `updated`, so the position gets no watermark
+    /// and each run walks whole. Counted from the last one, the day would never
+    /// end and nothing that left the scope would ever be swept.
+    #[tokio::test]
+    async fn the_day_ends_though_each_run_walks_whole() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        for key in ["OPS-77", "PAY-219", "PAY-228", "PAY-231", "PAY-236"] {
+            api.field_of(key)["updated"] = json!(null);
+        }
+        let (_, whole, mut after) = run_at(&api, &pay(), 0, &cursor).await;
+        assert!(!whole);
+        for hours in [1, 23] {
+            let (handed, whole, next) = run_at(&api, &pay(), hours, &after).await;
+            assert_eq!(handed, ["PAY-219", "PAY-231", "PAY-236"], "a whole walk");
+            assert!(!whole);
+            assert_eq!(unswept_since(&next), Some(noon()));
+            after = next;
+        }
+        api.asked_by_key();
+        let (_, whole, after) = run_at(&api, &pay(), 24, &after).await;
+        assert!(whole);
+        assert!(api.asked_by_key().is_empty());
+        assert_eq!(unswept_since(&after), None);
+    }
+
+    /// #3221: the app was closed for three days, and the reader changed the
+    /// scope before the first sync. Nothing has been asked about under it yet.
+    #[tokio::test]
+    async fn a_scope_changed_after_the_day_is_asked_about_before_it_is_swept() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
+        api.asked_by_key();
+        let both = listing(&["PAY", "OPS"]);
+        let (_, whole, after) = run_at(&api, &both, 72, &after).await;
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+        assert_eq!(names(&after), every_name());
+        let at_72 = noon() + chrono::Duration::hours(72);
+        assert_eq!(unswept_since(&after), Some(at_72));
+
+        let (idle, whole, again) = run_at(&api, &both, 73, &after).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert_eq!(again, after);
+        let (_, whole, _) = run_at(&api, &both, 96, &after).await;
+        assert!(whole);
+        assert!(api.asked_by_key().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_changed_scope_whose_walk_misses_nothing_is_swept_at_once() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
+        api.asked_by_key();
+        api.indexed_as.clear();
+        let (_, whole, after) = run_at(&api, &listing(&["PAY", "OPS"]), 72, &after).await;
+        assert!(whole);
+        assert!(api.asked_by_key().is_empty());
+        assert_eq!(unswept_since(&after), None);
+    }
+
+    /// Nor does a backfill carry the day into another scope. The run after it
+    /// still owes that scope's first walk, and asks.
+    #[tokio::test]
+    async fn a_backfill_under_another_scope_leaves_no_day() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
+        let both = listing(&["PAY", "OPS"]);
+        let (_, position) = backfill(&api, &both, &after).await;
+        assert_eq!(unswept_since(&position), None);
+        api.asked_by_key();
+        let (_, whole, _) = run_at(&api, &both, 72, &position).await;
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+    }
+
+    /// What a reader can do for a source whose position names nothing: one
+    /// backfill, and the next change of the scope is asked about.
+    #[tokio::test]
+    async fn a_backfill_over_a_position_without_names_names_every_ticket_it_met() {
+        let (mut api, cursor) = synced().await;
+        let mut nameless: serde_json::Value = serde_json::from_str(&cursor).unwrap();
+        nameless.as_object_mut().unwrap().remove("tickets");
+        let (_, position) = backfill(&api, &cfg(json!({})), &nameless.to_string()).await;
+        assert_eq!(names(&position), every_name());
+        assert!(api.asked_by_key().is_empty());
+
+        api.indexed_as.insert("PAY-228", None);
+        let (_, whole, _) = run_at(&api, &pay(), 0, &position).await;
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:OPS-77", "issue:PAY-228"]);
     }
 
     /// A clock set back holds nothing.
@@ -1981,7 +2130,8 @@ mod tests {
         assert_eq!(api.asked_by_key(), ["issue:OPS-77", "issue:PAY-219"]);
     }
 
-    /// What is about the source and not the ticket fails the run.
+    /// Nor does Jira say who the account is, so it is about the source and not the
+    /// ticket. What the run fails with is that answer.
     #[tokio::test]
     async fn a_failed_issue_read_after_a_whole_walk_fails_the_run() {
         // Where OPS is out of the list its ticket is the first one read, and
@@ -1995,13 +2145,52 @@ mod tests {
             let (mut api, cursor) = synced().await;
             api.indexed_as.insert("PAY-228", None);
             api.issue_status = Some(status);
+            api.named_times = Some(1);
             let mut sink = Walking::default();
             let error = run(&api, &listed, Some(cursor), &mut sink)
                 .await
                 .expect_err("the run fails");
-            assert_eq!(error.status(), Some(status).filter(|s| *s != 0));
+            assert_eq!(error.status(), Some(401), "{status}");
             assert!(sink.whole.is_empty(), "{:?}", sink.whole);
         }
+    }
+
+    /// The read of one ticket never answers, or is refused as if the credential
+    /// were bad, while Jira says who the account is. Failed, the run would meet
+    /// the same ticket every time (#3220).
+    #[tokio::test]
+    async fn a_read_that_fails_alone_is_kept_while_jira_says_who_answers() {
+        let both = listing(&["PAY", "OPS"]);
+        for status in [0, 401] {
+            let (mut api, cursor) = synced().await;
+            for key in ["PAY-228", "PAY-231"] {
+                api.indexed_as.insert(key, None);
+            }
+            api.issue_status = Some(status);
+            let (_, whole, after) = run_at(&api, &both, 0, &cursor).await;
+            assert!(!whole, "{status}");
+            assert_eq!(api.count("myself"), 2, "before the walk, and once after");
+            assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+            assert_eq!(names(&after), every_name());
+            assert_eq!(unswept_since(&after), Some(noon()));
+
+            let (idle, whole, again) = run_at(&api, &both, 1, &after).await;
+            assert!(idle.is_empty() && !whole, "{idle:?}");
+            assert_eq!(again, after);
+            assert!(api.asked_by_key().is_empty());
+            let (_, whole, _) = run_at(&api, &both, 24, &after).await;
+            assert!(whole);
+            assert!(api.asked_by_key().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_key_search_that_never_answers_keeps_the_ticket() {
+        let (mut api, high, cursor) = narrowed_by_a_filter().await;
+        api.key_search_status = Some(0);
+        let (_, whole, after) = run_at(&api, &high, 0, &cursor).await;
+        assert!(!whole);
+        assert_eq!(unswept_since(&after), Some(noon()));
     }
 
     /// One ticket Jira always refuses or fails on must not stop the source: the
@@ -2018,6 +2207,9 @@ mod tests {
             assert!(!whole, "{status}");
             assert_eq!(unswept_since(&after), Some(noon()));
             assert_eq!(names(&after), every_name());
+            // Jira answered, so nobody asks whether it is there. It might fail
+            // that too, and the run would store nothing.
+            assert_eq!(api.count("myself"), 1);
             api.asked_by_key();
             let (idle, whole, again) = run_at(&api, &listed, 1, &after).await;
             assert!(idle.is_empty() && !whole, "{idle:?}");
@@ -2503,7 +2695,7 @@ mod tests {
     /// nothing that the sweep may go by.
     #[tokio::test]
     async fn a_failed_read_of_a_project_out_of_the_list_counts_as_a_missed_ticket() {
-        for status in [500, 503, 429] {
+        for status in [500, 503, 429, 0] {
             let (mut api, cursor) = synced().await;
             rename(&mut api, "PAY", "BANK");
             api.indexed_as.insert("BANK-228", None);
@@ -2530,11 +2722,13 @@ mod tests {
     /// Else a failing Jira would be asked for three tickets of every project.
     #[tokio::test]
     async fn the_first_failed_read_of_a_project_out_of_the_list_ends_the_reads() {
-        let (mut api, cursor) = synced_with_a_project_of(2).await;
-        api.issue_status = Some(503);
-        let (_, whole, _) = run_at(&api, &pay(), 0, &cursor).await;
-        assert!(!whole);
-        assert_eq!(api.asked_by_key(), ["issue:BIG-2"]);
+        for status in [503, 0] {
+            let (mut api, cursor) = synced_with_a_project_of(2).await;
+            api.issue_status = Some(status);
+            let (_, whole, _) = run_at(&api, &pay(), 0, &cursor).await;
+            assert!(!whole, "{status}");
+            assert_eq!(api.asked_by_key(), ["issue:BIG-2"]);
+        }
     }
 
     /// BIG-2 is OPS-78 now and the index lacks it, so the old row is all the

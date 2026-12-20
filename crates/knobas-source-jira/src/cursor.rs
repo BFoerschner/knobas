@@ -83,7 +83,8 @@ use knobas_source::watermark::{self, Advanced, Bounds, Entry, Jql};
 /// names its whole walk is compared with (`crate::sync`, #3186). A position of
 /// another version is not read, because a bump says a field may mean something
 /// else. Without the names, that one walk retires a live ticket the search
-/// index lacks at the moment.
+/// index lacks at the moment. It reads them for the position a backfill
+/// discards too, or the walk after it has none (#3220's ruling).
 pub(crate) const CURSOR_VERSION: u8 = 7;
 
 // The overlap, the daylight-saving widening and the seen cap are
@@ -138,14 +139,17 @@ pub(crate) struct JiraCursor {
     ///
     /// Left out of the JSON when empty, and `CURSOR_VERSION` stayed 7: a
     /// position written before the field names nothing, so its first whole walk
-    /// compares nothing and writes the names. A bump would force that walk on
-    /// every source at once.
+    /// compares only what ordinary runs have met since, and writes the names.
+    /// Until then a whole walk asks only for those names. A backfill names every
+    /// ticket it meets and sweeps nothing, so one backfill closes this for a
+    /// source. An older build drops the names, and a source that ran on one is in
+    /// this state again. A bump would force that walk on every source at once.
     #[serde(default, skip_serializing_if = "Tickets::is_empty")]
     pub tickets: Tickets,
-    /// When a whole walk was first not swept after, because Jira still had a
+    /// When a whole walk under `scope` was first not swept after, because Jira still had a
     /// ticket that its search index lacked (#3186), because the walk missed
     /// more than a run asks for (#3206), or because Jira didn't say what became of
-    /// a ticket or a project (#3211), by knobas' clock. A day
+    /// a ticket or a project (#3211, #3220), by knobas' clock. A day
     /// later the walk is made again and swept, whatever it misses: an index may
     /// never list such a ticket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -326,9 +330,13 @@ impl JiraCursor {
     /// dropped so the run walks the scope in full. The views and the board
     /// stamp stay -- they carry their own setting -- and so do the names of
     /// the tickets, which that walk is compared with (#3186).
+    ///
+    /// The day a walk waits to be made again goes too (#3221): it was a walk of
+    /// the other scope. The first one of this scope is swept unread otherwise.
     pub(crate) fn under(mut self, scope: &str) -> Self {
         if self.scope.as_deref() != Some(scope) {
             self = self.rewound();
+            self.unswept_since = None;
             self.scope = Some(scope.to_owned());
         }
         self
