@@ -566,6 +566,81 @@ async fn a_vacuum_that_fails_is_not_tried_for_ever() {
     holder.rollback().await.unwrap();
 }
 
+/// **The holder is remembered and not a query beside it**, which is as old as the
+/// holder if it started meanwhile. It ends, and the holder is still there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_beside_the_holder_is_not_taken_for_it() {
+    let f = filled("marks-query", 400).await;
+    // Connected before the holder and after it, so that neither order picks it.
+    let mut early = f.connector.connect().await.unwrap();
+    let mut holder = f.connector.connect().await.unwrap();
+    let mut late = f.connector.connect().await.unwrap();
+    sqlx::raw_sql("begin; insert into knobas.entity (id, kind) values ('open:holder', 'run')")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    const READS: &str =
+        "begin isolation level repeatable read; select id from knobas.entity limit 1";
+    for query in [&mut early, &mut late] {
+        sqlx::raw_sql(READS).execute(query).await.unwrap();
+    }
+    stamped(&f, 0, 100).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    a_pass(&rows).await;
+    for query in [&mut early, &mut late] {
+        sqlx::raw_sql("commit").execute(query).await.unwrap();
+    }
+    a_tick(&rows).await;
+    assert_eq!(pages(&f).await.vacuums, 2, "the holder is still open");
+    assert!(rows.held_back());
+    sqlx::raw_sql("commit").execute(&mut holder).await.unwrap();
+    no_longer_held_back(&rows).await;
+    let after = pages(&f).await;
+    assert!(after.whole(), "{after:?}");
+}
+
+/// **What the deletes left is freed though somebody else brought the marks** while
+/// the one that is waited for is still open: it holds nothing any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_deletes_vacuum_is_made_up_for_when_the_marks_come_by_themselves() {
+    let f = filled("marks-made-up", 1_500).await;
+    let mut holder = f.connector.connect().await.unwrap();
+    sqlx::raw_sql("begin; declare c cursor for select id from knobas.entity; fetch 1 from c")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    stamped(&f, 0, 100).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    a_pass(&rows).await;
+    assert!(rows.held_back());
+    execute(
+        &f,
+        "update knobas.entity set deleted_at = now(), expired = true
+          where id in (select 'm:' || g from generate_series(1, 1100) g)",
+    )
+    .await;
+    a_pass(&rows).await;
+    assert!(rows.held_back() && copies(&f).await.1 >= 1_100);
+    // Its transaction stays open, and no snapshot of it.
+    sqlx::raw_sql("close c").execute(&mut holder).await.unwrap();
+    // Until the analyze pass behind the deletes is over as well.
+    tokio::time::timeout(PATIENCE, async {
+        while !pages(&f).await.whole() {
+            execute(&f, "vacuum (analyze, index_cleanup on) sync.item").await;
+            tokio::time::sleep(Wait::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    a_tick(&rows).await;
+    assert!(!rows.held_back());
+    assert_eq!(copies(&f).await.1, 0, "the dead rows are gone");
+    sqlx::raw_sql("rollback")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+}
+
 /// **Somebody who began later may hold the same stamps back**: a backup that starts
 /// while the holder is open counts it as open and is as old as it.
 #[tokio::test(flavor = "multi_thread")]

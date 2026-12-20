@@ -276,6 +276,9 @@ const MARK: &str = "vacuum (analyze) sync.item";
 /// a run is open sees the run as open and takes its age over. One whose snapshot is
 /// newer holds nothing of these stamps.
 ///
+/// Of those as old as each other, the one whose own id it is: every query that
+/// starts while a run is open is as old as the run, and is over long before it.
+///
 /// Nothing else holds one back on the app's own server. A prepared transaction
 /// has no backend to list, but `max_prepared_transactions` is 0 unless somebody
 /// sets it, and knobas makes no replication slot. On a server somebody else runs,
@@ -286,8 +289,14 @@ const OLDEST_OPEN: &str = "select a.pid, a.xact_start from pg_stat_activity a
   where a.datname = current_database() and a.pid <> pg_backend_pid()
     and a.xact_start is not null
     and greatest(age(a.backend_xid), age(a.backend_xmin)) > age($1::bigint::text::xid8::xid)
-  order by greatest(age(a.backend_xid), age(a.backend_xmin)) desc
+  order by greatest(age(a.backend_xid), age(a.backend_xmin)) desc,
+           age(a.backend_xid) desc nulls last
   limit 1";
+
+/// The next transaction id. A snapshot's own upper end is the last finished one's
+/// and one more, which an open transaction may have; the age counts from the next.
+const NEXT_ID: &str = "select x.seen::text::bigint + age(x.seen::xid)
+  from (select pg_snapshot_xmax(pg_current_snapshot()) as seen) x";
 
 /// Whether the transaction [`OLDEST_OPEN`] answered is still open.
 const STILL_OPEN: &str = "select exists(select from pg_stat_activity a
@@ -561,7 +570,14 @@ impl Inner {
         if !in_full && self.waiting().is_none() {
             return Ok(());
         }
-        let mut conn = self.connections.open().await?;
+        let mut conn = match self.connections.open().await {
+            Ok(conn) => conn,
+            Err(error) => {
+                // Still owed to whoever asked.
+                self.in_full.fetch_or(in_full, Ordering::AcqRel);
+                return Err(error);
+            }
+        };
         let (deleted, ended) = if in_full {
             pass(&mut conn, &self.quit, BATCH, LEAST_PAUSE).await
         } else {
@@ -605,6 +621,11 @@ impl Inner {
         }
         if let Err(error) = self.mark_where_due(conn, held, vacuumed).await {
             tracing::warn!(%error, "marking the mirror's pages all visible failed");
+        }
+        // Somebody else brought the marks, so nobody is waited for and no tick asks:
+        // what the deletes left is not to wait for the next run.
+        if held && self.waiting().is_none() {
+            self.vacuum_where_due(conn).await?;
         }
         Ok(())
     }
@@ -739,9 +760,7 @@ impl Inner {
         let before: i64 = match last {
             Some(Waiting::For { before, .. }) => before,
             Some(Waiting::OneMore) | None => {
-                sqlx::query_scalar("select pg_snapshot_xmax(pg_current_snapshot())::text::bigint")
-                    .fetch_one(&mut *conn)
-                    .await?
+                sqlx::query_scalar(NEXT_ID).fetch_one(&mut *conn).await?
             }
         };
         // Before the vacuum: one that ends during it has held it back as well.
