@@ -693,8 +693,11 @@ async fn a_browse_looks_none_of_its_items_up() {
         .expect("a pool on the scratch database");
     testing::seed_sources(&pool).await.unwrap();
     testing::seed_corpus(&pool, 200_000).await.unwrap();
-    // Every other fifteen rows, so each kind of each source expires alike.
+    // Every other fifteen rows, so each kind of each source expires alike. An
+    // author of a hundred live items among them, before anything is withdrawn.
     for statement in [
+        "update sync.item set author = 'rare.person'
+          where entity_id in (select 'bench:' || g * 1980 from generate_series(1, 100) g)",
         "update knobas.entity set deleted_at = timestamptz '2026-12-02 00:00:00+00', expired = true
           where id in (select 'bench:' || g from generate_series(1, 200000) g where (g / 15) % 2 = 1)",
         "vacuum (analyze) sync.item_search, sync.item_initial, sync.item, sync.item_field, knobas.entity",
@@ -720,9 +723,9 @@ async fn a_browse_looks_none_of_its_items_up() {
     let one = one_connection(&pool).await;
     let searcher = Searcher::new(one.clone());
     let mut over = Vec::new();
-    for (raw, source, kind, author, most) in [
-        ("in:tc", Some("teamcity"), None, None, 10_000),
-        ("kind:ticket", None, Some("ticket"), None, 10_000),
+    for (raw, source, kind, author, least, most) in [
+        ("in:tc", Some("teamcity"), None, None, 5_000, 10_000),
+        ("kind:ticket", None, Some("ticket"), None, 5_000, 10_000),
         // Its authors are no part of the index the others are read off, so it
         // reads the items' own rows, a page for nearly each.
         (
@@ -730,8 +733,12 @@ async fn a_browse_looks_none_of_its_items_up() {
             None,
             Some("build"),
             Some("jonas.becker"),
+            5_000,
             15_000,
         ),
+        // Few items: what it reads is the withdrawn entities, once, whatever
+        // the filter admits.
+        ("by:rare.person", None, None, Some("rare.person"), 50, 5_000),
     ] {
         searcher.search(q(raw)).await.unwrap();
         let before = touched(&one).await;
@@ -750,7 +757,7 @@ async fn a_browse_looks_none_of_its_items_up() {
         .await
         .unwrap();
         println!("{raw:<28} {buffers:>7} buffers of {most}, {live} rows");
-        assert!(live > 5_000, "{raw} is of {live} rows: the fixture moved");
+        assert!(live >= least, "{raw} is of {live} rows: the fixture moved");
         assert_eq!(i64::from(found.total), live, "{raw}");
         if buffers > most {
             over.push(format!("{raw}: {buffers} buffers, {most} allowed"));
