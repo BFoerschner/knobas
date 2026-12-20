@@ -168,6 +168,11 @@ const SWEEP_PAGE_SIZE: u32 = 200;
 /// otherwise walk whole on most runs.
 const WALK_AGAIN_AFTER_HOURS: i64 = 24;
 
+/// How many pages gone without a record a run asks for while their walk is
+/// not due ([`SyncRun::missing`], #3152). An account that lost sight of a
+/// whole wiki would otherwise ask for every page of it, twice, on every run.
+const STOP_ASKING_AFTER: usize = 10;
+
 /// One search and every page `_links.next` leads on to, with the
 /// [`MAX_PAGES`] refusal in the one place it lives.
 ///
@@ -520,12 +525,20 @@ impl SyncRun<'_> {
         // Compared with what the walk met, not with the listing it began on:
         // the index may have dropped a page in between. A page that answers
         // neither way is the sweep's to retire.
-        let unmet: Vec<String> = dropped
+        //
+        // A walk that met no page is not followed by a sweep (below), so
+        // there is nothing to protect, and reading every page of a wiki the
+        // account lost sight of would cost as many requests on every run.
+        let mut unmet: Vec<String> = dropped
             .iter()
             .flat_map(|position| position.pages.iter().flatten())
             .filter(|id| !walked_pages.contains(*id))
             .cloned()
             .collect();
+        let lost_everything = dropped.is_some() && walked_pages.is_empty();
+        if lost_everything {
+            delivered.extend(unmet.drain(..));
+        }
         for id in &unmet {
             // Settled here either way: the comment index may still name a
             // page that is gone, and the comment walk would hand one out of
@@ -607,7 +620,14 @@ impl SyncRun<'_> {
         // The pages the position names, and when they were last walked whole
         // (#3152). A backfill is not swept after, so it keeps both of the
         // position it discards: the pages its walk did not list, and the time.
+        // So does a run that lost everything, places included.
+        let before = dropped.filter(|_| lost_everything);
+        let positions = before
+            .as_ref()
+            .and_then(|position| position.positions.clone())
+            .unwrap_or(positions);
         let (pages, walked_at) = match (since, held) {
+            _ if before.is_some() => (delivered, before.and_then(|position| position.walked_at)),
             (None, Some(held)) => {
                 walked_pages.extend(held.pages.into_iter().flatten());
                 (walked_pages, held.walked_at)
@@ -631,7 +651,9 @@ impl SyncRun<'_> {
         // A walk from no watermark read every page in scope, whatever the
         // engine handed us: say so, so it reconciles the pages this walk did
         // not return (#2186) -- a space taken out of the list among them.
-        if since.is_none() {
+        // Not a walk a lost page cost that met no page: one the comment walk
+        // handed would otherwise have the engine sweep all the others.
+        if since.is_none() && !lost_everything {
             sink.walked_whole(crate::KIND_PAGE).await;
         }
 
@@ -729,7 +751,8 @@ impl SyncRun<'_> {
     /// made from the id alone would blank the row. The sweep after a whole
     /// walk only stamps it, so such a page costs that walk, at most once in
     /// [`WALK_AGAIN_AFTER_HOURS`]. Until then it waits in the position, and
-    /// each run asks for it again.
+    /// each run asks for it again. A run that has met [`STOP_ASKING_AFTER`] of
+    /// them asks for no more, and the rest wait with them.
     ///
     /// Any other failure of the first read fails the run.
     async fn missing(
@@ -747,6 +770,10 @@ impl SyncRun<'_> {
             .filter(|id| !listed.contains(id.as_str()))
             .collect();
         for id in lacking {
+            if missing.waiting.len() >= STOP_ASKING_AFTER {
+                missing.waiting.insert(id.clone());
+                continue;
+            }
             match self.api.content(id, EXPAND).await {
                 Ok(raw) if !is_page(&raw) || (is_current(&raw) && self.in_scope(&raw)) => {
                     missing.kept.insert(id.clone());
@@ -1106,7 +1133,8 @@ struct Missing {
     gone: Vec<RawContent>,
     /// Still there.
     kept: Pages,
-    /// Gone without a record, until a whole walk is due.
+    /// Gone without a record, or not asked for after ten of those, until a
+    /// whole walk is due.
     waiting: Pages,
 }
 
@@ -3894,7 +3922,7 @@ mod tests {
         fake.trash = Trash::Hidden;
         let due = noon() + hours(24);
         let (empty, again) = run_at(&fake, &all, &first, due).await;
-        assert!(empty.items.is_empty());
+        assert!(empty.items.is_empty() && empty.whole.is_empty());
         assert_eq!(again, first);
         let another = page("101", "Another", "2026-08-01T00:00:00.000Z", 1);
         fake.pages.lock().unwrap().push(another);
@@ -3904,30 +3932,72 @@ mod tests {
         assert_eq!(pages_of(&after), ["101"]);
     }
 
-    /// Such a walk still reads the pages its position named. One Confluence
-    /// answers is handed, and the watermark stays, so the next run is an
-    /// ordinary one that asks for it by id, not a whole walk with nothing to
-    /// compare.
-    #[tokio::test]
-    async fn a_due_walk_that_meets_no_page_still_hands_what_answers_current() {
-        let mut fake = Fake::new(vec![
-            page("100", "Gone", "2026-07-02T00:00:00.000Z", 1),
-            page("101", "Still here", "2026-08-01T00:00:00.000Z", 1),
-        ]);
-        let all = cfg(json!({}));
-        let (_, first) = run(&fake, &all, None).await.unwrap();
-        purge(&fake, "100");
-        *fake.unlisted.lock().unwrap() = vec!["101"];
+    /// A corpus of `n` pages the account then loses sight of, and the position
+    /// a run left while it saw them.
+    async fn a_wiki_out_of_sight(n: usize) -> (Fake, String) {
+        let corpus: Vec<Value> = (0..n)
+            .map(|i| {
+                let when = format!("2026-08-01T{i:02}:00:00.000Z");
+                page(&(100 + i).to_string(), "Seen once", &when, 1)
+            })
+            .collect();
+        let mut fake = Fake::new(corpus);
+        let (_, first) = run(&fake, &cfg(json!({})), None).await.unwrap();
+        fake.pages.lock().unwrap().clear();
         fake.trash = Trash::Hidden;
+        fake.calls.lock().unwrap().clear();
+        (fake, first)
+    }
+
+    /// Where the walk meets no page the engine sweeps nothing, so there is no
+    /// live page to protect from it. Reading every page the position names
+    /// would be as many requests, on every run for as long as it lasts.
+    #[tokio::test]
+    async fn a_due_walk_that_meets_no_page_reads_none_by_id_after_it() {
+        let (fake, first) = a_wiki_out_of_sight(20).await;
         let due = noon() + hours(24);
-        let (walked, after) = run_at(&fake, &all, &first, due).await;
-        assert_eq!(ids(&walked.items), ["101"]);
-        assert!(!walked.items[0].deleted);
-        assert_eq!(walked.whole, [crate::KIND_PAGE]);
-        assert_eq!(watermark(&after), watermark(&first));
-        let (idle, again) = run_at(&fake, &all, &after, due).await;
-        assert!(idle.items.is_empty() && idle.whole.is_empty());
-        assert_eq!(again, after);
+        for _ in 0..2 {
+            fake.calls.lock().unwrap().clear();
+            let (empty, again) = run_at(&fake, &cfg(json!({})), &first, due).await;
+            assert!(empty.items.is_empty() && empty.whole.is_empty());
+            assert_eq!(again, first);
+            assert_eq!(reads_by_id(&fake), ["content 100", "trashed 100"]);
+        }
+    }
+
+    /// A page only its comment led to is handed on such a run. Said whole,
+    /// that one page would have the engine retire every other.
+    #[tokio::test]
+    async fn a_comment_cannot_make_an_empty_due_walk_whole() {
+        let (fake, first) = a_wiki_out_of_sight(3).await;
+        let new = page("200", "Not listed yet", "2026-08-01T03:00:00.000Z", 1);
+        fake.pages.lock().unwrap().push(new);
+        let note = plain_comment("900", "2026-08-01T04:00:00.000Z", 1, "mara", "New.");
+        a_comment_lands_on(&fake, "200", note);
+        *fake.unlisted.lock().unwrap() = vec!["200"];
+        let due = noon() + hours(24);
+        let (handed, after) = run_at(&fake, &cfg(json!({})), &first, due).await;
+        assert_eq!(ids(&handed.items), ["200"]);
+        assert!(handed.whole.is_empty(), "{:?}", handed.whole);
+        assert_eq!(pages_of(&after), ["100", "101", "102", "200"]);
+        let (before, after): (Value, Value) = (
+            serde_json::from_str(&first).unwrap(),
+            serde_json::from_str(&after).unwrap(),
+        );
+        assert_eq!(after["walked_at"], before["walked_at"]);
+        assert_eq!(after["positions"], before["positions"]);
+    }
+
+    /// While the walk is not due, a run asks for ten pages that answer no
+    /// record and lets the rest wait with them.
+    #[tokio::test]
+    async fn a_run_stops_asking_after_ten_pages_gone_without_a_record() {
+        let (fake, first) = a_wiki_out_of_sight(12).await;
+        let (waits, again) = run_at(&fake, &cfg(json!({})), &first, noon()).await;
+        assert!(waits.items.is_empty() && waits.whole.is_empty());
+        assert_eq!(again, first);
+        assert_eq!(reads_by_id(&fake).len(), 20, "{:?}", reads_by_id(&fake));
+        assert_eq!(pages_of(&again).len(), 12);
     }
 
     #[tokio::test]
