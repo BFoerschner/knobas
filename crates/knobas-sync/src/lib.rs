@@ -454,10 +454,11 @@ pub async fn run_once(
 /// that this crate does not carry a second copy of the activity schema. The
 /// other is a count before the commit, only for a run with at least
 /// [`HOLD_AT_LEAST`] tombstones (#3112), or one where it is held for any item
-/// (#3145, #3232): what was live before it and as what
-/// (#3195), which its own transaction can no longer see. The adapter is done
-/// by then, so the connection waits on no network. A run that gets none fails. (Where a hold
-/// is kept, after the rollback, that goes through `pool` as well.)
+/// (#3145, #3232) or its sweep took one the source never handed (#3249): what was
+/// live before it and as what (#3195), which its own transaction can no longer see.
+/// The adapter is done by then, so the connection waits on no network. A run that
+/// gets none fails. (Where a hold is kept, after the rollback, that goes through
+/// `pool` as well.)
 ///
 /// # Errors
 ///

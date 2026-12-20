@@ -1973,6 +1973,10 @@ async fn an_item_never_handed_that_expires_holds_no_run() {
         ..other
     };
     f.hands(vec![old, gone]);
-    f.run_at(noon() + Duration::days(2)).await.unwrap();
-    assert_eq!(f.live().await, ["lane-north"]);
+    let report = f.run_at(noon() + Duration::days(2)).await.unwrap();
+    assert_eq!(
+        report.swept, 2,
+        "the south lane, and the old run by its age"
+    );
+    assert!(f.live().await.is_empty(), "{:?}", f.live().await);
 }

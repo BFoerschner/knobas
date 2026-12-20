@@ -957,6 +957,7 @@ async fn a_refreshed_item_the_source_lost_leaves_with_the_next_run() {
     f.refreshes("3").await;
     f.has(&["1", "2"]);
     let report = f.runs_whole(&["1", "2"]).await.unwrap();
+    assert_eq!(f.asked(), ["3"]);
     assert_eq!(report.swept, 1);
     assert_eq!(f.live().await, ["1", "2"]);
 }
