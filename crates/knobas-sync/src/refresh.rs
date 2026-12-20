@@ -134,9 +134,16 @@ pub async fn of_entity(
         tracing::debug!(entity_id, %error, "closing the refresh's connection failed");
     }
     // A walk that was held replaced the hold the reader knows of, if one stood
-    // (#3137): they accept what they were shown.
+    // that they had not accepted (#3137): they accept what they were shown. An
+    // accepted one stands as it was, and is its run's to tell of.
     if let Err(SyncError::Held(_)) = &outcome {
-        crate::scheduler::tell_health(deps, &cfg.id).await;
+        match crate::config::health_of(&deps.pool, &cfg.id).await {
+            Ok(Some(health)) if health.hold.as_ref().is_some_and(|hold| !hold.accepted) => {
+                deps.events.source_health(health);
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(entity_id, %error, "reading the health failed"),
+        }
     }
     Ok(outcome?)
 }
@@ -200,8 +207,8 @@ pub async fn refresh_item_under(
             if let Err(rollback) = tx.rollback().await {
                 tracing::warn!(source_id, %rollback, "rolling the failed refresh back failed");
             }
-            // A walk held as a run is (below) keeps its hold as a run's
-            // does, for the health line and the reader's accept.
+            // A walk held as a run is (below) keeps its hold for the health
+            // line and the reader's accept, unless one is accepted already.
             if let SyncError::Held(hold) = &error {
                 keep_hold(&mut *conn, &source_id, hold, HeldBy::Walk).await;
             }
@@ -361,11 +368,12 @@ async fn refresh_locked(
             // The walk may hand any number of tombstones (ADR-0047: a parent
             // the source no longer has, with what stood under it), so it is
             // held as a run is (#2702; the final review of #2638, finding
-            // 1): counted against what was live before it, rolled back past
-            // the threshold, also where the reader accepted a removal (#3137):
-            // that is for the one run it starts, and what went through on it
-            // here as well would go twice. A walk that hands fewer than the hold's floor is
-            // never held, and counts nothing (#3112).
+            // 1): counted against what was live before it, and rolled back
+            // past the threshold. Also where the reader accepted a removal
+            // (#3137): the accept is for the one run it starts, and a walk
+            // that used it too would let as many go again. A walk that hands
+            // fewer than the hold's floor is never held, and counts nothing
+            // (#3112).
             let tombstones = || items.iter().filter(|item| item.deleted);
             let live_before = if tombstones().count() as u64 >= HOLD_AT_LEAST {
                 let mut kinds: Vec<String> = tombstones().map(|item| item.kind.clone()).collect();

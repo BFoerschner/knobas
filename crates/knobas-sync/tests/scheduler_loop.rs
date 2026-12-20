@@ -2055,14 +2055,24 @@ async fn a_second_accept_is_joined_to_the_accepts_own_run() {
     t.done().await;
 }
 
-/// Nothing is held, so there is nothing to accept and nothing to run.
+/// Nothing is held, so there is nothing to accept and nothing to run. The page
+/// that pressed shows a hold, so it is told that there is none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_accept_where_nothing_is_held_starts_nothing() {
-    let t = Reading::idle().await;
-    let nothing = accept(&t.scheduler, &t.id).await.unwrap();
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    let (mut deps, _held) = held_deps(sched_pool).await;
+    let told = Arc::new(HealthTold::default());
+    deps.events = Arc::clone(&told) as Arc<dyn SyncEvents>;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    let nothing = accept(&scheduler, &ids[0]).await.unwrap();
     assert_eq!(nothing, Accepted::NothingHeld);
-    assert!(t.runs().await.is_empty(), "{:?}", t.runs().await);
-    t.done().await;
+    assert_eq!(*told.0.lock().unwrap(), [None]);
+    let runs = run_log::list(&pool, Some(&ids[0]), 10).await.unwrap();
+    assert!(runs.is_empty(), "{runs:?}");
+    scheduler.shutdown().await;
+    retire(&pool, &ids).await;
 }
 
 /// **An accept is for the removal the reader was shown** (#3137). Where a walk
@@ -2198,9 +2208,11 @@ async fn an_accept_whose_run_panics_is_withdrawn() {
     retire(&pool, &ids).await;
 }
 
-/// **The end of an accept is told even where nothing is left to withdraw**: a
-/// walk put another hold in its place, unaccepted, while the accept's run went.
-/// The page was told of the accept, so it must hear that it is over.
+/// **The end of an accept is told even where nothing is left to withdraw.** Its
+/// run was held again, which leaves an unaccepted hold, and no verdict changed
+/// that would tell of it. The hold is put there by hand, since this adapter
+/// hands no tombstones. The page was told of the accept, so it must hear that
+/// it is over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_accept_whose_hold_was_replaced_is_told_to_be_over() {
     let _serial = serially().await;

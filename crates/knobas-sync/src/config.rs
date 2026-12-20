@@ -815,7 +815,7 @@ pub async fn accept_tombstones(
     };
     let mut tx = pool.begin().await?;
     let stored: Option<Option<serde_json::Value>> = sqlx::query_scalar(
-        "select tombstone_hold from knobas.source_config where id = $1 for update",
+        "select tombstone_hold from knobas.source_config where id = $1 for no key update",
     )
     .bind(id)
     .fetch_optional(&mut *tx)

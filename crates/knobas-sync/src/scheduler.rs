@@ -1581,7 +1581,7 @@ async fn purge_again(deps: &SchedulerDeps, source_id: &str) {
 
 /// Tell the source's health as it is stored, for a change of its tombstone
 /// hold that moved no credential verdict.
-pub(crate) async fn tell_health(deps: &SchedulerDeps, source_id: &str) {
+async fn tell_health(deps: &SchedulerDeps, source_id: &str) {
     match config::health_of(&deps.pool, source_id).await {
         Ok(Some(health)) => deps.events.source_health(health),
         Ok(None) => {}
@@ -1999,7 +1999,8 @@ pub enum TriggerError {
 pub enum Accepted {
     /// The run that may carry the removal out, by its id.
     Run(i64),
-    /// Nothing is held back on the source, whose health was told.
+    /// Nothing is held back on the source, whose health was told, or there is
+    /// no such source.
     NothingHeld,
     /// Another removal is held back than the one the reader was shown. The
     /// source's health was told with it, and nothing was accepted.
@@ -3681,9 +3682,10 @@ impl Inner {
             carried_an_accept = entry.carries_accept;
         }
         settle(&self.deps, source_id, run_id, result).await;
-        // The accept was told as this run started. A walk may have replaced
-        // the hold since, accept and all, and then `settle` found nothing to
-        // withdraw and no verdict that changed (#3137).
+        // The accept was told as this run started. Where the run was held
+        // again, its hold is unaccepted already and `settle` withdrew none,
+        // and a verdict in the words the source's health had before is told
+        // to nobody (#3137).
         if carried_an_accept && result.outcome != SyncOutcome::Ok {
             tell_health(&self.deps, source_id).await;
         }

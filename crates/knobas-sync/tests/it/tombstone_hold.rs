@@ -773,6 +773,61 @@ async fn a_walk_that_is_held_tells_the_health() {
     let hold = told.last().and_then(|health| health.hold.clone());
     let hold = hold.expect("the health is told with the hold");
     assert_eq!((hold.kind.as_str(), hold.tombstones), ("page", 11));
+
+    // Beside an accepted hold it has nothing to tell: that one stands, and a
+    // late word of it could follow its run's last one.
+    wiki.accept().await;
+    wiki.told.0.lock().unwrap().clear();
+    let walked = knobas_sync::refresh::of_entity(&wiki.deps, &entity, lock).await;
+    assert!(walked.is_err(), "{walked:?}");
+    assert!(wiki.told.0.lock().unwrap().is_empty());
+}
+
+/// **What is compared is what is accepted** (#3137). A walk replaces the hold
+/// while the press is on its way: the press waits for the row, and then judges
+/// the hold that stands.
+#[tokio::test]
+async fn an_accept_judges_the_hold_that_stands_when_it_writes() {
+    let wiki = Fixture::seeded(20).await;
+    keep(&wiki.pool, &wiki.id, "page", 15, false).await;
+    let shown = wiki.health().await.hold.expect("a hold to show");
+    let mut walk = wiki.pool.begin().await.unwrap();
+    let walks: i32 = sqlx::query_scalar("select pg_backend_pid()")
+        .fetch_one(&mut *walk)
+        .await
+        .unwrap();
+    sqlx::query(
+        "update knobas.source_config
+            set tombstone_hold = tombstone_hold || '{\"tombstones\": 19}' where id = $1",
+    )
+    .bind(&wiki.id)
+    .execute(&mut *walk)
+    .await
+    .unwrap();
+    let press = tokio::spawn({
+        let (pool, id) = (wiki.pool.clone(), wiki.id.clone());
+        async move { config::accept_tombstones(&pool, &id, &shown).await }
+    });
+    // A hang guard, not a measurement.
+    let mut waits = false;
+    for _ in 0..3000 {
+        waits = sqlx::query_scalar(
+            "select exists (select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))",
+        )
+        .bind(walks)
+        .fetch_one(&wiki.pool)
+        .await
+        .unwrap();
+        if waits || press.is_finished() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(waits, "the press did not wait for the row");
+    walk.commit().await.unwrap();
+    let accepted = press.await.unwrap().unwrap();
+    assert!(accepted.is_none(), "accepted unseen: {accepted:?}");
+    assert_eq!(wiki.standing().await, Some((19, false)));
 }
 
 /// A hold with fewer of the same kind than the reader was shown is accepted,
@@ -874,6 +929,10 @@ async fn a_walk_and_the_accepts_run_do_not_both_use_the_accept() {
         ..Next::default()
     });
     let walked = wiki.refresh("P-1").await;
+    assert!(
+        matches!(walked, Err(SyncError::Held(_))),
+        "the walk is held, whatever is accepted: {walked:?}"
+    );
     wiki.hands(Next {
         gone: keys("P", 60)[31..].to_vec(),
         ..Next::default()

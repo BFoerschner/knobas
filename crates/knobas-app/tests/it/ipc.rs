@@ -1228,6 +1228,15 @@ async fn accept_tombstones_takes_the_hold_the_page_showed() {
         );
     }
     assert_eq!(t.newest().await, before, "the refusal started a run");
+    let run = knobas_app::commands::sources::accept_tombstones(
+        t.app.handle().clone(),
+        "mock".to_owned(),
+        serde_json::from_value(shown("page", 15, &[])).unwrap(),
+    )
+    .await
+    .expect("the one that stands is accepted");
+    assert_ne!(Some(run), before);
+    assert_eq!(t.newest().await, Some(run));
     t.done().await;
 }
 
