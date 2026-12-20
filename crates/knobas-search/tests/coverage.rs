@@ -947,15 +947,17 @@ async fn seed_withdrawn_on_top(
 
 /// Whether the source would be read whole, with what `vouchers` holds of it.
 async fn is_read_whole(pool: &sqlx::PgPool, source: &str, vouchers: &Vouchers) -> bool {
-    let left = knobas_search::testing::left_for_the_grouped_read(
+    !knobas_search::testing::left_for_the_grouped_read(
         pool,
         &[source.to_owned()],
         &[],
         &["commit".to_owned()],
         true,
         vouchers,
-    );
-    !left.await.unwrap().is_empty()
+    )
+    .await
+    .unwrap()
+    .is_empty()
 }
 
 /// **What a whole read remembers is read again before it vouches** (#3118). One store
