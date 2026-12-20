@@ -123,9 +123,9 @@ const ESTATE_FILE: &str = include_str!("../../../testenv/estate.json");
 /// Where the canary's asset hangs, and what it is called.
 ///
 /// `asset:notebook` is the development notebook, where `testenv/canary.sh` is
-/// run from: on the local target it binds `127.0.0.1:8299` there, and on the
-/// WSL target (testenv/README.md) it runs itself on the box over ssh and binds
-/// the Docker bridge, reached from the Kuma container through
+/// run from: on a Mac it binds `127.0.0.1:8299` there, and on the WSL target
+/// (testenv/README.md) it runs itself on the box over ssh and binds the Docker
+/// bridge, as it does on a Linux engine of this machine, reached from the Kuma container through
 /// `host.docker.internal` either way. A `service` under a `custom` is not a
 /// pair `AssetType::suggests` records, and that is not a rule: *"a type convention is an **ordering, never a filter** … and
 /// `assets::create` accepts any type under any parent"* (`CONTEXT.md`, **Type
@@ -304,8 +304,8 @@ async fn until_state(source: &dyn Source, wanted: &str) -> Duration {
         assert!(
             Instant::now() < deadline,
             "Kuma never published {wanted:?} for the canary within {LEG_BUDGET:?} \
-             (it reads {state:?}). The port is 127.0.0.1:8299 and \
-             `testenv/canary.sh status` says who holds it"
+             (it reads {state:?}). The port is 8299, and \
+             `testenv/canary.sh status` says where and who holds it"
         );
         tokio::time::sleep(Duration::from_secs(2)).await;
     }

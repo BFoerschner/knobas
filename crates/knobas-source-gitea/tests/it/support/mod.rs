@@ -119,6 +119,13 @@ pub struct State {
     /// repository the listing offered and that was gone by the time the walk
     /// reached it.
     pub missing: BTreeSet<String>,
+    /// `owner/repo` entries the listing leaves out while their own read still
+    /// answers: a row that slid onto a page already read (#1979).
+    pub unlisted: BTreeSet<String>,
+    /// Old `owner/repo` -> the name it has now. The old name's own read
+    /// answers a 301 to the new one, as Gitea 1.27.3 and Forgejo do
+    /// (`services/context/repo.go`, `RedirectToRepo`).
+    pub renamed: BTreeMap<String, String>,
     /// `missing` entries whose **first** `GET /repos/{owner}/{repo}` still
     /// answers the record: a repository deleted after that read, between a
     /// configured `repos[]` entry's selection and its walk (issue #728). Every
@@ -398,6 +405,8 @@ impl State {
             forbidden: BTreeSet::new(),
             revoked: BTreeSet::new(),
             missing: BTreeSet::new(),
+            unlisted: BTreeSet::new(),
+            renamed: BTreeMap::new(),
             read_once: BTreeSet::new(),
             vanished_branches: BTreeSet::new(),
             history_missing: BTreeSet::new(),
@@ -700,7 +709,25 @@ impl Fake {
             ))
             .mount(&self.server)
             .await;
-        for (index, chunk) in pages(&state.repos, page_size) {
+        for (old, new) in &state.renamed {
+            authed(Mock::given(method("GET")).and(path(format!("/api/v1/repos/{old}"))))
+                .respond_with(
+                    ResponseTemplate::new(301)
+                        .insert_header("location", format!("/api/v1/repos/{new}").as_str()),
+                )
+                .mount(&self.server)
+                .await;
+        }
+        let listed: Vec<Value> = state
+            .repos
+            .iter()
+            .filter(|repo| {
+                let name = repo["full_name"].as_str().unwrap_or_default();
+                !state.unlisted.contains(name)
+            })
+            .cloned()
+            .collect();
+        for (index, chunk) in pages(&listed, page_size) {
             authed(
                 Mock::given(method("GET"))
                     .and(path("/api/v1/repos/search"))

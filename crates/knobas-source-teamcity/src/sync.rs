@@ -10,7 +10,7 @@
 //! and never gets a new id for a watermark to find it by, and it opens the run
 //! rather than closing it so that a build which is running when the run starts
 //! and finished when it ends lands in *both* sets rather than in neither; see
-//! [`execute`] steps 1 to 3.
+//! [`walk`] steps 1 to 3.
 //!
 //! Then a **full sync** (`cursor: None`) lists the build configurations in
 //! scope and, for each, the newest `builds_per_config` finished builds. An
@@ -22,7 +22,8 @@
 //! `concurrent_configs` at once (#2176), in the run's own task; see
 //! [`ask_each_config`].
 //!
-//! Those two are the run's **item-producing** queries, and both carry
+//! Those two are the run's **item-producing** queries for finished builds
+//! (the third source of them is a read by id, below), and both carry
 //! `canceled:any,failedToStart:any` (issue #105) and `branch:default:any`
 //! (issue #266). TeamCity's default filter hides canceled, failed-to-start
 //! and personal builds, and narrows a branched configuration to its default
@@ -48,6 +49,13 @@
 //! payload never alternates between a rich and a lean shape. If nothing was
 //! emitted, the cursor handed in comes back byte-identical (contract battery
 //! clause 2).
+//!
+//! A walk from the top that replaces a position -- a **backfill**
+//! ([`execute_anew`]), or a run under another scope -- also reads by id the
+//! builds that position saw in flight and this walk did not meet (#3153).
+//! They may have finished past their configuration's window, and no query
+//! would ever list them again. The old watermark is never carried along: a
+//! backfill is the way out of one too far behind to catch up.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -112,13 +120,53 @@ pub(crate) async fn execute(
     cursor_in: Option<Cursor>,
     sink: &mut (dyn Sink + Send),
 ) -> Result<Cursor, SourceError> {
+    walk(source_id, base_url, cfg, rest, Start::At(cursor_in), sink).await
+}
+
+/// A **backfill**'s walk from the top, handed the position it discards
+/// (`Source::sync_anew`, #3153): what `execute` does with no cursor, and the
+/// builds only `discarded` still knew to be in flight, each read by id.
+pub(crate) async fn execute_anew(
+    source_id: &str,
+    base_url: &str,
+    cfg: &TeamCityConfig,
+    rest: &dyn Rest,
+    discarded: Cursor,
+    sink: &mut (dyn Sink + Send),
+) -> Result<Cursor, SourceError> {
+    walk(source_id, base_url, cfg, rest, Start::Over(discarded), sink).await
+}
+
+/// Where a walk starts.
+enum Start {
+    /// A run: at the cursor it was handed, or from the top with none.
+    At(Option<Cursor>),
+    /// A backfill: from the top, over the position it discards.
+    Over(Cursor),
+}
+
+/// The walk a run and a backfill share.
+async fn walk(
+    source_id: &str,
+    base_url: &str,
+    cfg: &TeamCityConfig,
+    rest: &dyn Rest,
+    start: Start,
+    sink: &mut (dyn Sink + Send),
+) -> Result<Cursor, SourceError> {
     // A cursor taken under another scope is no cursor (#2181): this run reads
-    // the scope as it is now the way a first run does.
+    // the scope as it is now the way a first run does. What was in flight at
+    // the position such a walk replaces is all it takes from it.
     let scope_now = cursor::scope(cfg);
-    let previous = cursor_in
-        .as_deref()
-        .and_then(cursor::parse)
-        .filter(|p| p.scope == scope_now);
+    let (cursor_in, discarded) = match start {
+        Start::At(cursor) => (cursor, None),
+        Start::Over(discarded) => (None, Some(discarded)),
+    };
+    let (previous, replaced) = match cursor_in.as_deref().and_then(cursor::parse) {
+        Some(held) if held.scope == scope_now => (Some(held), None),
+        Some(held) => (None, Some(held)),
+        None => (None, discarded.as_deref().and_then(cursor::parse)),
+    };
     let cursor_in = cursor_in.filter(|_| previous.is_some());
     let before = previous.as_ref().map_or(0, |p| p.since_build_id);
     let mut configs: BTreeMap<String, Rec<BuildType>> = BTreeMap::new();
@@ -248,7 +296,7 @@ pub(crate) async fn execute(
     let mut builds: Vec<SyncItem> = Vec::new();
     let mut touched: BTreeSet<String> = BTreeSet::new();
     let mut max_finished: Option<i64> = None;
-    let mut min_unfinished: Option<i64> = None;
+    let mut unfinished: Vec<i64> = Vec::new();
     // An incremental run walks the builds it listed rather than configurations
     // (#1382), so a run that pushes nothing still moves the bar. A full sync
     // already reported its walk over the configurations above.
@@ -277,7 +325,7 @@ pub(crate) async fn execute(
             // Only in-scope builds clamp, for the mirror image of the reason
             // above: holding the watermark back for a build that will never be
             // emitted buys nothing and costs every later run.
-            min_unfinished = Some(min_unfinished.map_or(b.rec.id, |m: i64| m.min(b.rec.id)));
+            unfinished.push(b.rec.id);
         }
         if !in_scope {
             continue;
@@ -289,6 +337,33 @@ pub(crate) async fn execute(
     }
     if reports_builds {
         sink.walked(builds_of, Some(builds_of), BUILDS).await;
+    }
+
+    // 5a. The builds the replaced position saw in flight and this walk did
+    //     not meet (#3153). They say nothing about the watermark, which is
+    //     the walk's own, and are handed after the builds it did meet.
+    let missed: Vec<i64> = replaced
+        .into_iter()
+        .flat_map(|position| position.in_flight)
+        .filter(|id| !observed.contains_key(id))
+        .collect();
+    if !cfg.project_ids.is_empty() && !missed.is_empty() {
+        read_tree(rest, &mut tree).await?;
+    }
+    for id in missed {
+        let b = match rest.build(id).await {
+            Ok(Some(b)) => b,
+            // TeamCity no longer has it. Its row stays as it stands: a run
+            // of this adapter removes nothing.
+            Ok(None) => continue,
+            // Nor may a build the account can no longer read fail the walk,
+            // or no backfill of the source would succeed again.
+            Err(error) if error.status() == Some(403) => continue,
+            Err(error) => return Err(error),
+        };
+        if in_scope_build(cfg, tree.as_ref().unwrap_or(&no_tree), &b.rec) {
+            builds.push(map::build_item(source_id, base_url, &b.raw, &b.rec));
+        }
     }
 
     // 6. The configurations of the builds that moved. Fetched from the same
@@ -329,17 +404,18 @@ pub(crate) async fn execute(
         // items" as "nothing happened" and writes no activity line.
         return Ok(cursor_in.unwrap_or_else(|| cursor::render(&cursor::new(0, scope_now))));
     }
-    Ok(cursor::render(&cursor::new(
-        cursor::advance(
-            before,
-            cursor::Seen {
-                max_finished,
-                min_unfinished,
-                ceiling,
-            },
-        ),
-        scope_now,
-    )))
+    let since = cursor::advance(
+        before,
+        cursor::Seen {
+            max_finished,
+            // Ascending, as `observed` is.
+            min_unfinished: unfinished.first().copied(),
+            ceiling,
+        },
+    );
+    Ok(cursor::render(
+        &cursor::new(since, scope_now).with_in_flight(unfinished),
+    ))
 }
 
 /// Whether a page just answered is the whole of its query.
@@ -628,7 +704,7 @@ async fn probe(rest: &dyn Rest, watermark: i64) -> Result<Vec<Rec<Build>>, Sourc
 /// `sinceBuild` never offers Q again once it finishes -- and a full sync is a
 /// window rather than the corpus, so not even a cursor reset recovers it. That
 /// is the silent, watermark-advancing loss this crate refuses everywhere else,
-/// reintroduced by the thing meant to close it. [`execute`] step 2 states the
+/// reintroduced by the thing meant to close it. [`walk`] step 2 states the
 /// division of labour the other way round: the poll order saves builds *in
 /// flight at run start*, and the ceiling saves builds *queued after* it.
 ///
@@ -762,7 +838,7 @@ async fn refuse_a_replaced_server(
 /// could not see: in a branched configuration it answers only the **default
 /// branch**, and it does so on every locator whose state set includes
 /// `finished`. Measured on the seeded TeamCity 2026.1.3 in `testenv` on
-/// 2026-09-02: this query and the per-configuration one in [`execute`] step
+/// 2026-09-02: this query and the per-configuration one in [`walk`] step
 /// 4 both answered `count: 0` over a server holding the fixture's failed
 /// build 1187 on `feature/PAY-231-sepa-retry`, and `branch:default:any`
 /// answered it. The vendored swagger says the same in prose. So until #266
@@ -777,14 +853,14 @@ async fn refuse_a_replaced_server(
 ///
 /// TeamCity's default filter hides canceled, failed-to-start and personal
 /// builds, and goes on hiding them when `state:` is set. This query and the
-/// per-configuration one in [`execute`] step 4 are the only two that produce
-/// items, so with the default in force **no canceled build could ever enter
+/// per-configuration one in [`walk`] step 4 are the only two that find
+/// a finished build, so with the default in force **no canceled build could ever enter
 /// the mirror**: `sinceBuild` is exclusive and the watermark advances past it,
 /// so one canceled while the watermark moved over it was missing permanently
 /// rather than late.
 ///
 /// Excluding them is not the tidy alternative it looks like, and this is the
-/// argument the decision rests on: [`execute`] step 5 emits in-flight builds
+/// argument the decision rests on: [`walk`] step 5 emits in-flight builds
 /// too, and [`cursor::advance`] clamps the watermark under them, so a running
 /// build is mirrored **before** anyone knows how it ends. Cancel it and the
 /// finished queries can no longer return it, the in-flight poll stops
@@ -813,7 +889,9 @@ async fn refuse_a_replaced_server(
 /// reaches them. A deliberate full sync after this lands is the healing move
 /// (CONTEXT.md calls it a backfill); anything older than
 /// `builds_per_config` back is gone. That is the permanence issue #105
-/// measured, now bounded instead of ongoing.
+/// measured, now bounded instead of ongoing. A build that ran at the position
+/// a backfill discards is healed past the window too, by its id
+/// ([`execute_anew`], #3153).
 ///
 /// # One configuration, or the whole server
 ///
@@ -1744,7 +1822,10 @@ mod tests {
         assert!(keys.contains(&"build:412".to_owned()));
         // 1188 is still running: the watermark must stay below it, or 1188
         // would be unreachable by `sinceBuild` once it finishes.
-        assert_eq!(cursor, r#"{"v":2,"since_build_id":1187}"#);
+        assert_eq!(
+            cursor,
+            r#"{"v":2,"since_build_id":1187,"in_flight":[1188]}"#
+        );
         // The whole request budget of a full sync, in order: the ceiling,
         // then ONE in-flight poll -- no repeated `state` dimension, and
         // nothing outside the locator grammar -- and only then the
@@ -1848,6 +1929,226 @@ mod tests {
         assert_eq!(second, first);
     }
 
+    /// A backfill that is handed `discarded`: what it handed, none of it as
+    /// gone, and the position it returned.
+    async fn backfill(
+        rest: &FakeRest,
+        cfg: &TeamCityConfig,
+        discarded: &str,
+    ) -> (Vec<SyncItem>, String) {
+        let mut sink = VecSink(Vec::new());
+        let next = execute_anew(
+            "teamcity",
+            TEST_BASE_URL,
+            cfg,
+            rest,
+            discarded.to_owned(),
+            &mut sink,
+        )
+        .await
+        .expect("the backfill succeeds");
+        assert!(sink.0.iter().all(|i| !i.deleted), "{:?}", sink.0);
+        (sink.0, next)
+    }
+
+    /// The builds read by id, as their records.
+    fn read_by_id(rest: &FakeRest) -> Vec<String> {
+        rest.calls()
+            .into_iter()
+            .filter(|call| call.ends_with(" record"))
+            .collect()
+    }
+
+    /// Two builds a configuration, so the third newest is past the window.
+    fn window_of_two(mut scope: serde_json::Value) -> TeamCityConfig {
+        scope["builds_per_config"] = serde_json::json!(2);
+        TeamCityConfig::from_json(&scope).expect("config")
+    }
+
+    fn payout(builds: Vec<serde_json::Value>) -> FakeRest {
+        FakeRest::new(
+            vec![
+                build_type("Payout_Build", "Payout"),
+                build_type("Ledger_Deploy_Staging", "Ledger"),
+            ],
+            builds,
+        )
+    }
+
+    /// Build 100 ran, and since then it and three more finished: past a
+    /// window of two.
+    fn a_hundred_fell_out() -> FakeRest {
+        payout(
+            [100, 101, 102, 103]
+                .map(|id| build(id, "Payout_Build", "Payout", "finished"))
+                .to_vec(),
+        )
+    }
+
+    /// The position a run leaves that handed build 100 running.
+    async fn while_a_hundred_ran(cfg: &TeamCityConfig) -> String {
+        let rest = payout(vec![build(100, "Payout_Build", "Payout", "running")]);
+        let (items, cursor) = run(&rest, cfg, None).await;
+        assert!(keys(&items).contains(&"build:100".to_owned()));
+        cursor
+    }
+
+    /// #3153: a walk from the top reads each configuration's newest builds. A
+    /// build that ran at the last sync and has since fallen out of that window
+    /// is in none of its queries and would stay running in the mirror, so it
+    /// is read by its id. It does not touch the watermark.
+    #[tokio::test]
+    async fn a_backfill_reads_by_id_the_build_that_ran_and_fell_out_of_its_window() {
+        let cfg = window_of_two(serde_json::json!({}));
+        let cursor = while_a_hundred_ran(&cfg).await;
+        let rest = a_hundred_fell_out();
+        let (items, after) = backfill(&rest, &cfg, &cursor).await;
+        let handed = items
+            .iter()
+            .find(|i| i.entity.key == "build:100")
+            .expect("the build that ran is handed");
+        assert_eq!(handed.payload["state"], "finished");
+        assert_eq!(read_by_id(&rest), ["builds/id:100 record"]);
+        assert_eq!(after, r#"{"v":2,"since_build_id":103}"#);
+    }
+
+    /// The source's backfill is the way out of a position too far behind to
+    /// catch up. The old watermark is not carried along, or the source would
+    /// be back in it.
+    #[tokio::test]
+    async fn a_backfill_from_a_position_too_far_behind_starts_from_the_top() {
+        let many: Vec<serde_json::Value> = (1..=1_500)
+            .map(|n| build(n, "Payout_Build", "Payout", "finished"))
+            .collect();
+        let rest = payout(many);
+        let cfg = window_of_two(serde_json::json!({}));
+        let behind = r#"{"v":2,"since_build_id":0,"in_flight":[1]}"#;
+        let refused = execute(
+            "teamcity",
+            TEST_BASE_URL,
+            &cfg,
+            &rest,
+            Some(behind.to_owned()),
+            &mut VecSink(Vec::new()),
+        )
+        .await;
+        assert!(refused.is_err(), "{refused:?}");
+        let (_, after) = backfill(&rest, &cfg, behind).await;
+        assert_eq!(after, r#"{"v":2,"since_build_id":1500}"#);
+    }
+
+    /// An ordinary run finds them without a read of their own: its watermark
+    /// sits below every build that was in flight. Nor does it ask for one
+    /// TeamCity no longer lists, or it would ask on every run.
+    #[tokio::test]
+    async fn an_incremental_run_reads_no_build_by_id() {
+        let cfg = window_of_two(serde_json::json!({}));
+        let cursor = while_a_hundred_ran(&cfg).await;
+        let rest = a_hundred_fell_out();
+        let (items, _) = run(&rest, &cfg, Some(cursor.clone())).await;
+        assert!(keys(&items).contains(&"build:100".to_owned()));
+        assert!(read_by_id(&rest).is_empty(), "{:?}", rest.calls());
+
+        let without = payout(vec![build(101, "Payout_Build", "Payout", "finished")]);
+        let (items, _) = run(&without, &cfg, Some(cursor)).await;
+        assert!(!keys(&items).contains(&"build:100".to_owned()));
+        assert!(read_by_id(&without).is_empty(), "{:?}", without.calls());
+    }
+
+    /// One the walk met itself is not asked for again: still running, or
+    /// finished inside its window.
+    #[tokio::test]
+    async fn a_build_still_running_or_inside_its_window_is_not_read_by_id() {
+        let cfg = window_of_two(serde_json::json!({}));
+        let running = payout(vec![
+            build(100, "Payout_Build", "Payout", "running"),
+            build(101, "Payout_Build", "Payout", "running"),
+        ]);
+        let (_, cursor) = run(&running, &cfg, None).await;
+        let rest = payout(vec![
+            build(100, "Payout_Build", "Payout", "running"),
+            build(101, "Payout_Build", "Payout", "finished"),
+        ]);
+        let (items, _) = backfill(&rest, &cfg, &cursor).await;
+        assert_eq!(
+            items
+                .iter()
+                .filter(|i| i.entity.key.starts_with("build:"))
+                .count(),
+            2
+        );
+        assert!(read_by_id(&rest).is_empty(), "{:?}", rest.calls());
+    }
+
+    #[tokio::test]
+    async fn a_build_no_longer_in_scope_is_not_handed() {
+        let both = window_of_two(serde_json::json!({ "project_ids": ["Payout", "Ledger"] }));
+        let cursor = while_a_hundred_ran(&both).await;
+        let ledger = window_of_two(serde_json::json!({ "project_ids": ["Ledger"] }));
+        let (items, _) = backfill(&a_hundred_fell_out(), &ledger, &cursor).await;
+        assert_eq!(keys(&items), ["buildType:Ledger_Deploy_Staging"]);
+    }
+
+    /// TeamCity no longer has the build: its row stays as the last run left
+    /// it, since a TeamCity run removes nothing.
+    #[tokio::test]
+    async fn a_build_teamcity_no_longer_has_is_left_as_it_stands() {
+        let cfg = window_of_two(serde_json::json!({}));
+        let cursor = while_a_hundred_ran(&cfg).await;
+        let rest = payout(
+            [101, 102, 103]
+                .map(|id| build(id, "Payout_Build", "Payout", "finished"))
+                .to_vec(),
+        );
+        let (items, _) = backfill(&rest, &cfg, &cursor).await;
+        assert!(!keys(&items).contains(&"build:100".to_owned()));
+    }
+
+    /// A build the account may no longer read is left too. Failing on it
+    /// would fail every backfill of the source, and a backfill is the way out
+    /// of other positions.
+    #[tokio::test]
+    async fn a_build_the_account_may_not_read_does_not_stop_the_backfill() {
+        let cfg = window_of_two(serde_json::json!({}));
+        let cursor = while_a_hundred_ran(&cfg).await;
+        let mut rest = a_hundred_fell_out();
+        // As the client classifies TeamCity's 403.
+        rest.fault = Some(|| SourceError::Unauthorized { status: Some(403) });
+        let (items, after) = backfill(&rest, &cfg, &cursor).await;
+        assert!(!keys(&items).contains(&"build:100".to_owned()));
+        assert_eq!(after, r#"{"v":2,"since_build_id":103}"#);
+    }
+
+    /// Another scope makes the run walk from the top as a backfill does.
+    #[tokio::test]
+    async fn a_run_under_another_scope_reads_the_builds_that_were_in_flight() {
+        let before = window_of_two(serde_json::json!({ "build_type_ids": ["Payout_Build"] }));
+        let cursor = while_a_hundred_ran(&before).await;
+        let after = window_of_two(serde_json::json!({
+            "build_type_ids": ["Payout_Build", "Ledger_Deploy_Staging"]
+        }));
+        let rest = a_hundred_fell_out();
+        let (items, _) = run(&rest, &after, Some(cursor)).await;
+        assert!(
+            keys(&items).contains(&"build:100".to_owned()),
+            "{:?}",
+            keys(&items)
+        );
+    }
+
+    /// A position from before the list names no build, and one this version
+    /// can't read is no position.
+    #[tokio::test]
+    async fn a_position_without_its_builds_in_flight_reads_none_by_id() {
+        let cfg = window_of_two(serde_json::json!({}));
+        for discarded in [r#"{"v":2,"since_build_id":99}"#, "not a cursor"] {
+            let rest = a_hundred_fell_out();
+            let (_, after) = backfill(&rest, &cfg, discarded).await;
+            assert!(read_by_id(&rest).is_empty(), "{:?}", rest.calls());
+            assert_eq!(after, r#"{"v":2,"since_build_id":103}"#);
+        }
+    }
+
     /// ...and the other half: the cursor moves exactly when a finished build
     /// was emitted.
     #[tokio::test]
@@ -1889,7 +2190,7 @@ mod tests {
         );
         let cfg = TeamCityConfig::default();
         let (_, first) = run(&rest, &cfg, None).await;
-        assert_eq!(first, r#"{"v":2,"since_build_id":1149}"#);
+        assert_eq!(first, r#"{"v":2,"since_build_id":1149,"in_flight":[1150]}"#);
 
         let rest = FakeRest::new(
             vec![build_type("Payout_Build", "Payout")],
@@ -2410,8 +2711,10 @@ mod tests {
         let rest = FakeRest::new(vec![build_type("Payout_Build", "Payout")], builds);
 
         let (_, cursor) = run(&rest, &TeamCityConfig::default(), None).await;
+        let cursor = cursor::parse(&cursor).expect("the run's own cursor");
+        assert_eq!(cursor.in_flight, (1..=150).collect::<Vec<i64>>());
         assert_eq!(
-            cursor, r#"{"v":2,"since_build_id":0}"#,
+            cursor.since_build_id, 0,
             "build 1 is still running, so the watermark must sit below it -- a poll truncated at \
              100 would see only ids 51..150 and settle at 50"
         );
@@ -3204,7 +3507,7 @@ mod tests {
     /// "running" for ever.
     ///
     /// This is the reason "just exclude canceled builds" is not the clean
-    /// option it looks like. [`execute`] step 5 emits every observed in-scope
+    /// option it looks like. [`walk`] step 5 emits every observed in-scope
     /// build, in-flight ones included, and [`cursor::advance`] holds the
     /// watermark under them -- so a running build is mirrored *before* anyone
     /// knows how it ends. Cancel it, and with the two item-producing queries
@@ -3235,7 +3538,7 @@ mod tests {
             .expect("the running build is mirrored before anyone knows how it ends");
         assert!(running.body_text.contains("running"), "{running:?}");
         assert_eq!(
-            cursor, r#"{"v":2,"since_build_id":400}"#,
+            cursor, r#"{"v":2,"since_build_id":400,"in_flight":[500]}"#,
             "the watermark is clamped under the running build"
         );
 

@@ -917,3 +917,198 @@ async fn a_commit_catch_up_finishes_every_branch_and_then_reads_what_moved() {
     assert!(idle.is_empty(), "{idle:?}");
     assert_eq!(same, cursor);
 }
+
+// -- a walk from the top that the budget cut short (#3153) -------------------
+
+/// Five pull requests synced once, then all five changed, the oldest change a
+/// merge. The budget is two a run. `owners` scopes the second source; the
+/// cursor is the one the first, unscoped one left.
+async fn five_changed(owners: Value) -> (MockServer, Moving, Box<dyn Source>, String) {
+    let world = World {
+        repos: vec![
+            repository(1, "payout-service", &at(0)),
+            support::repo("elsewhere", "unrelated", &at(0)),
+        ],
+        pulls: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            (1..=5u64)
+                .map(|n| support::pull(n, "Work", "", &at(seconds(n)), 0))
+                .collect(),
+        )]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let budget = json!({ "prs_per_repo": 2, "commits_per_repo": 0 });
+    let (_, cursor) = run(&*gitea(&server, budget.clone()), None).await;
+    moving.with(|world| change_pulls(world, 1..=5));
+    let mut scoped = budget;
+    scoped["owners"] = owners;
+    let source = gitea(&server, scoped);
+    (server, moving, source, cursor)
+}
+
+/// Change these pull requests a day on, in the order of their numbers. The
+/// first is merged.
+fn change_pulls(world: &mut World, numbers: std::ops::RangeInclusive<u64>) {
+    let first = *numbers.start();
+    for pull in world.pulls.get_mut(PAYOUT).expect("the fixture has pulls") {
+        let n = pull["number"].as_u64().expect("a number");
+        if numbers.contains(&n) {
+            pull["updated_at"] = json!(at(DAY + seconds(n)));
+        }
+        if n == first {
+            pull["state"] = json!("closed");
+            pull["merged"] = json!(true);
+        }
+    }
+}
+
+/// A backfill that is handed `discarded`: what it handed, and its position.
+async fn backfill(source: &dyn Source, discarded: &str) -> (Vec<SyncItem>, String) {
+    let mut sink = VecSink(Vec::new());
+    let next = source
+        .sync_anew(discarded.to_owned(), &mut sink)
+        .await
+        .expect("the backfill succeeds");
+    assert!(sink.0.iter().all(|i| !i.deleted), "{:?}", sink.0);
+    (sink.0, next)
+}
+
+fn prs(numbers: &[u64]) -> Vec<String> {
+    numbers.iter().copied().map(pr_entity).collect()
+}
+
+/// The runs from `cursor` hand the pull requests 1 to 3, the merge among
+/// them, each once. Then one is idle, on the newest change as its watermark.
+async fn reads_the_other_three(source: &dyn Source, mut cursor: String) {
+    let mut read = Vec::new();
+    for _ in 0..2 {
+        let (items, next) = run(source, Some(&cursor)).await;
+        read.extend(items.into_iter().filter(|i| i.kind == "pr"));
+        cursor = next;
+    }
+    assert_eq!(emitted(&read, "pr"), prs(&[1, 2, 3]));
+    let merged = read
+        .iter()
+        .find(|i| i.entity.to_string() == pr_entity(1))
+        .expect("#1 is read");
+    assert_eq!(merged.payload["merged"], json!(true));
+    let (idle, same) = run(source, Some(&cursor)).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(same, cursor);
+    let settled = position(&cursor, PAYOUT);
+    assert_eq!(
+        instant(&settled["pulls_updated_to"]),
+        instant(&json!(at(DAY + 5)))
+    );
+    assert!(settled.get("pulls_catching_up").is_none(), "{settled}");
+}
+
+/// A backfill reads the newest of the budget and no further. Where that ends
+/// above the watermark of the position it discards, the changes in between
+/// were read by nobody, and a pull request merged there would stay open in
+/// the mirror. So its position keeps that watermark and a catch-up down to
+/// it, as an incremental run the budget stopped leaves one (#1624).
+#[tokio::test]
+async fn a_backfill_cut_short_above_the_old_watermark_leaves_a_catch_up_down_to_it() {
+    let (_server, _moving, source, cursor) = five_changed(json!([])).await;
+    let (handed, after) = backfill(&*source, &cursor).await;
+    assert_eq!(emitted(&handed, "pr"), prs(&[4, 5]));
+    let owed = position(&after, PAYOUT);
+    assert_eq!(
+        owed["pulls_updated_to"],
+        position(&cursor, PAYOUT)["pulls_updated_to"]
+    );
+    assert_eq!(
+        instant(&owed["pulls_catching_up"]["below"]),
+        instant(&json!(at(DAY + 4)))
+    );
+    reads_the_other_three(&*source, after).await;
+}
+
+/// One that got down to the old watermark owes nothing: its position is the
+/// walk's own, and the next run is idle.
+#[tokio::test]
+async fn a_backfill_that_reached_the_old_watermark_leaves_no_catch_up() {
+    let (_server, moving, source, _) = five_changed(json!([])).await;
+    // Synced again from the top, so the old watermark is the fifth's change.
+    let (_, cursor) = run(&*source, None).await;
+    moving.with(|world| {
+        let pulls = world.pulls.get_mut(PAYOUT).expect("the fixture has pulls");
+        pulls
+            .iter_mut()
+            .find(|pull| pull["number"] == json!(3))
+            .expect("#3")["updated_at"] = json!(at(2 * DAY));
+    });
+    let (handed, after) = backfill(&*source, &cursor).await;
+    assert_eq!(emitted(&handed, "pr"), prs(&[3, 5]));
+    let settled = position(&after, PAYOUT);
+    assert!(settled.get("pulls_catching_up").is_none(), "{settled}");
+    assert_eq!(
+        instant(&settled["pulls_updated_to"]),
+        instant(&json!(at(2 * DAY)))
+    );
+    let (idle, same) = run(&*source, Some(&after)).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(same, after);
+}
+
+#[tokio::test]
+async fn a_second_backfill_still_owes_the_window() {
+    let (_server, _moving, source, cursor) = five_changed(json!([])).await;
+    let (_, after) = backfill(&*source, &cursor).await;
+    let (handed, after) = backfill(&*source, &after).await;
+    assert_eq!(emitted(&handed, "pr"), prs(&[4, 5]), "handed again");
+    reads_the_other_three(&*source, after).await;
+}
+
+/// The position a backfill discards may itself be catching up. Its watermark
+/// is the one before the cut, so the new window reaches down to it and
+/// contains the old one.
+#[tokio::test]
+async fn a_backfill_over_an_unfinished_catch_up_owes_down_to_its_watermark() {
+    let (_server, _moving, source, cursor) = five_changed(json!([])).await;
+    let (_, cut) = run(&*source, Some(&cursor)).await;
+    assert!(
+        position(&cut, PAYOUT)["pulls_catching_up"].is_object(),
+        "{cut}"
+    );
+    let (_, after) = backfill(&*source, &cut).await;
+    assert_eq!(
+        position(&after, PAYOUT)["pulls_updated_to"],
+        position(&cursor, PAYOUT)["pulls_updated_to"]
+    );
+    reads_the_other_three(&*source, after).await;
+}
+
+/// A narrowed scope drops the position too, and the run that follows walks
+/// from the top. What it owes of a repository still in scope is the same.
+#[tokio::test]
+async fn a_narrowed_run_cut_short_above_the_old_watermark_leaves_a_catch_up() {
+    let (_server, _moving, source, cursor) = five_changed(json!(["tidewater"])).await;
+    let (handed, after) = run(&*source, Some(&cursor)).await;
+    assert_eq!(emitted(&handed, "pr"), prs(&[4, 5]));
+    assert!(position(&after, "elsewhere/unrelated").is_null(), "{after}");
+    reads_the_other_three(&*source, after).await;
+}
+
+/// A repository the old position does not hold was never synced, so a walk
+/// the budget cut short owes it nothing: the budget bounds what is mirrored
+/// (ADR-0003).
+#[tokio::test]
+async fn a_repository_the_old_position_did_not_hold_owes_nothing() {
+    let (_server, _moving, source, cursor) = five_changed(json!([])).await;
+    let mut without: Value = serde_json::from_str(&cursor).expect("JSON");
+    without["repos"]
+        .as_object_mut()
+        .expect("the repositories")
+        .remove(PAYOUT);
+    let (handed, after) = backfill(&*source, &without.to_string()).await;
+    assert_eq!(emitted(&handed, "pr"), prs(&[4, 5]));
+    let blank = position(&after, PAYOUT);
+    assert!(blank.get("pulls_catching_up").is_none(), "{blank}");
+    assert_eq!(
+        instant(&blank["pulls_updated_to"]),
+        instant(&json!(at(DAY + 5)))
+    );
+}

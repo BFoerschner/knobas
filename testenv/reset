@@ -27,5 +27,5 @@ echo "reset: kuma-api-key and seed-state.json removed. Re-run ./seed after up."
 # fetch-timebomb-keys.sh came to fail on its own success path (its own
 # comment on `--write` says how).
 if ./canary.sh status >/dev/null 2>&1; then
-  echo "reset: the canary is still bound on 127.0.0.1:8299 -- ./canary.sh down to release it"
+  echo "reset: the canary is still bound on port 8299 -- ./canary.sh down to release it"
 fi
