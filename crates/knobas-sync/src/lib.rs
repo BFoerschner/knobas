@@ -1270,7 +1270,9 @@ async fn run_locked(
             ..hold
         })));
     }
-    // What the mirror could not take goes first: nobody else says it (#3231).
+    // What the mirror could not take goes first: nobody else says it (#3231). After
+    // the hold, which keeps the adapter's line alone (#3249): its copy stays, so it
+    // is never among what a hold counts, and a held run stored nothing at all.
     let left_out = not_stored.before(left_out);
     // The run read from the top because its position was refused (#3145): its
     // row says so, and where fewer went than were held back. Before anything

@@ -2504,7 +2504,8 @@ unit?: string, };
  * emits the same entity twice contributes one. `deleted` is a subset of
  * `upserted` -- every item is written to both tables and `deleted` says how
  * many of them ended the run tombstoned -- so after a full sync,
- * `upserted == count(sync.item where source_id = <id>)`.
+ * `upserted == count(sync.item where source_id = <id>)`, but for the old copies
+ * of items the mirror could not take (#3231).
  */
 export type SyncReport = { source_id: string, 
 /**
