@@ -36,7 +36,7 @@
 //! comes by the count of dead rows, and a reader who meets such a page clears
 //! them away and marks nothing, as does the next run: after a few searches
 //! nothing is due, and the marks stay gone. So the pass asks the visibility map
-//! itself ([`UNMARKED`]) and vacuums where too much of it is missing.
+//! itself ([`MARK_LIMIT`]) and vacuums where too much of it is missing.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -78,9 +78,9 @@ const SETTINGS: &str = "set local lock_timeout = '500ms';
 /// The SQLSTATE of a statement its `lock_timeout` ended ([`SETTINGS`]).
 const LOCK_NOT_AVAILABLE: &str = "55P03";
 
-/// The next `$2` expired entities after the id `$1`, read without a lock. A pass
-/// with nothing to do asks no more than this and [`NAMED`], and locks and writes
-/// nothing.
+/// The next `$2` expired entities after the id `$1`, read without a lock. Where
+/// nothing is to go, the deleting asks no more than this and [`NAMED`], and locks
+/// and writes nothing.
 const NEXT: &str = "select e.id from knobas.entity e
   where e.expired and e.id > $1
   order by e.id
@@ -222,7 +222,7 @@ const VACUUM: &str = "vacuum (analyze) sync.item_search, sync.item_initial, sync
 
 /// How much of `sync.item` may stand unmarked before a pass vacuums it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Unmarked {
+pub struct MarkLimit {
     /// So many pages,
     pub at_least: i64,
     /// and so large a share of the file, whose pages the vacuum reads.
@@ -230,7 +230,7 @@ pub struct Unmarked {
 }
 
 /// The app's own limit: 1,000 pages and a fiftieth of the file.
-pub const UNMARKED: Unmarked = Unmarked {
+pub const MARK_LIMIT: MarkLimit = MarkLimit {
     at_least: 1_000,
     share: 0.02,
 };
@@ -257,10 +257,17 @@ const MARKS_MISSING: &str = "select off >= $1 and off >= $2 * pages
 const MARK: &str = "vacuum (analyze) sync.item";
 
 /// The oldest open transaction of somebody else's that a vacuum has to spare old
-/// versions of rows for.
+/// versions of rows for: a run, a backup, an analyze of autovacuum's.
+///
+/// Nothing else holds one back on the app's own server. A prepared transaction
+/// has no backend to list, but `max_prepared_transactions` is 0 unless somebody
+/// sets it, and knobas makes no replication slot. On a server somebody else runs,
+/// either would cost a vacuum behind every run until it is gone. The pages a
+/// vacuum leaves unmarked by itself, with dead rows it keeps for the next one,
+/// are under a fiftieth of the file, so under [`MARK_LIMIT`].
 const OLDEST_OPEN: &str = "select a.pid, a.xact_start from pg_stat_activity a
   where a.datname = current_database() and a.pid <> pg_backend_pid()
-    and a.backend_type = 'client backend' and a.xact_start is not null
+    and a.xact_start is not null
     and (a.backend_xid is not null or a.backend_xmin is not null)
   order by a.xact_start
   limit 1";
@@ -399,8 +406,9 @@ pub async fn pass(
     }
 }
 
-/// The pass that deletes expired items, shared by every caller in the process
-/// and one at a time, as the analyze pass is. Cheap to clone.
+/// The pass that deletes expired items and then marks `sync.item`'s pages all
+/// visible where a run took too many marks away, shared by every caller in the
+/// process and one at a time, as the analyze pass is. Cheap to clone.
 ///
 /// **Not joined at shutdown**, as that one isn't: the quit's token ends it where
 /// it stands, and a batch it had begun rolls back with its connection.
@@ -419,11 +427,11 @@ struct Inner {
     /// next items that expire.
     unvacuumed: AtomicU64,
     /// How much of `sync.item` may stand unmarked.
-    due: Unmarked,
+    limit: MarkLimit,
     /// The transaction the last vacuum for marks could mark nothing beside.
     /// Until it is over another would do no better, and the end of a run asks
     /// for a pass.
-    beside: Mutex<Option<Open>>,
+    held_back_by: Mutex<Option<Open>>,
 }
 
 impl ExpiredRows {
@@ -435,17 +443,17 @@ impl ExpiredRows {
         analyzer: Analyzer,
         quit: CancellationToken,
     ) -> Self {
-        Self::past(connections, analyzer, quit, UNMARKED)
+        Self::with_mark_limit(connections, analyzer, quit, MARK_LIMIT)
     }
 
-    /// [`new`](Self::new), vacuuming `sync.item` past `due` rather than past the
-    /// app's own limit.
+    /// [`new`](Self::new), vacuuming `sync.item` past `limit` rather than past the
+    /// app's own.
     #[must_use]
-    pub fn past(
+    pub fn with_mark_limit(
         connections: Arc<dyn RunConnections>,
         analyzer: Analyzer,
         quit: CancellationToken,
-        due: Unmarked,
+        limit: MarkLimit,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -453,8 +461,8 @@ impl ExpiredRows {
                 analyzer,
                 quit,
                 unvacuumed: AtomicU64::new(0),
-                due,
-                beside: Mutex::new(None),
+                limit,
+                held_back_by: Mutex::new(None),
             }),
             passes: Passes::new(),
         }
@@ -519,8 +527,8 @@ impl Inner {
     }
 
     /// Vacuum what a search reads, once enough was deleted that it shows. Beside
-    /// readers and writers alike: a vacuum locks out neither. Answers whether it
-    /// did.
+    /// readers and writers alike: a vacuum locks out neither. Answers whether one
+    /// was due.
     ///
     /// What another open transaction may still see, it can't free, and a run is
     /// one across its network work. That stays counted, so the next pass
@@ -580,7 +588,10 @@ impl Inner {
         if !self.marks_missing(conn).await? {
             return Ok(());
         }
-        let last = *self.beside.lock().unwrap_or_else(PoisonError::into_inner);
+        let last = *self
+            .held_back_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some((pid, since)) = last
             && sqlx::query_scalar(STILL_OPEN)
                 .bind(pid)
@@ -599,20 +610,23 @@ impl Inner {
             () = self.quit.cancelled() => return Ok(()),
             vacuumed = sqlx::query(MARK).execute(&mut *conn) => vacuumed?,
         };
-        let beside = if self.marks_missing(conn).await? {
+        let held_back_by = if self.marks_missing(conn).await? {
             oldest
         } else {
             None
         };
-        *self.beside.lock().unwrap_or_else(PoisonError::into_inner) = beside;
+        *self
+            .held_back_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = held_back_by;
         Ok(())
     }
 
     /// [`MARKS_MISSING`], past this pass's limit.
     async fn marks_missing(&self, conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(MARKS_MISSING)
-            .bind(self.due.at_least)
-            .bind(self.due.share)
+            .bind(self.limit.at_least)
+            .bind(self.limit.share)
             .fetch_one(conn)
             .await
     }

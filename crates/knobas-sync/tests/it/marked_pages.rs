@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration as Wait;
 
 use knobas_sync::analyze::Analyzer;
-use knobas_sync::expired_rows::{ExpiredRows, UNMARKED, Unmarked};
+use knobas_sync::expired_rows::{ExpiredRows, MARK_LIMIT, MarkLimit};
 use knobas_sync::run_log::SyncTrigger;
 use tokio_util::sync::CancellationToken;
 
@@ -18,9 +18,9 @@ use super::expired_rows::{Conns, PATIENCE, a_pass_of, scheduler};
 use super::expiry::{Fixture, run};
 
 /// Small enough for the small tables here. The share is the app's.
-const FEW: Unmarked = Unmarked {
+const FEW: MarkLimit = MarkLimit {
     at_least: 10,
-    ..UNMARKED
+    ..MARK_LIMIT
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
@@ -87,7 +87,7 @@ async fn filled(label: &str, items: i32) -> Fixture {
 /// to the `to`th hundredth of the file.
 async fn stamped(f: &Fixture, from: i64, to: i64) {
     sqlx::query(
-        "update sync.item set synced_at = clock_timestamp()
+        "update sync.item set synced_at = timestamptz '2026-12-20T12:00:00Z'
           where (ctid::text::point)[0] * 100 >= $1 * $3
             and (ctid::text::point)[0] * 100 < $2 * $3",
     )
@@ -108,14 +108,24 @@ async fn all(f: &Fixture) -> i64 {
     .unwrap()
 }
 
-fn passes(f: &Fixture, due: Unmarked, quit: CancellationToken) -> ExpiredRows {
+/// A transaction that has written, as a run's is from its first batch on.
+async fn open_run(f: &Fixture) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut run = f.pool.begin().await.unwrap();
+    sqlx::query("select pg_current_xact_id()")
+        .execute(&mut *run)
+        .await
+        .unwrap();
+    run
+}
+
+fn passes(f: &Fixture, limit: MarkLimit, quit: CancellationToken) -> ExpiredRows {
     let connections: Arc<dyn knobas_sync::scheduler::RunConnections> =
         Arc::new(Conns(f.connector.clone()));
-    ExpiredRows::past(
+    ExpiredRows::with_mark_limit(
         Arc::clone(&connections),
         Analyzer::new(connections),
         quit,
-        due,
+        limit,
     )
 }
 
@@ -142,9 +152,9 @@ async fn what_small_runs_unmarked_adds_up_to_a_vacuum() {
     let before = copies().await;
     let rows = passes(
         &f,
-        Unmarked {
+        MarkLimit {
             at_least: all(&f).await / 5,
-            ..UNMARKED
+            ..MARK_LIMIT
         },
         CancellationToken::new(),
     );
@@ -261,7 +271,7 @@ async fn too_little_and_a_quit_vacuum_nothing() {
     a_pass(&rows).await;
     stamped(&f, 0, 3).await;
     a_pass(&rows).await;
-    let share = Unmarked {
+    let share = MarkLimit {
         at_least: 1,
         share: 0.05,
     };
@@ -285,11 +295,7 @@ async fn too_little_and_a_quit_vacuum_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn beside_an_open_run_it_vacuums_once_and_marks_after_it() {
     let f = filled("marks-beside", 400).await;
-    let mut other = f.pool.begin().await.unwrap();
-    sqlx::query("select pg_current_xact_id()")
-        .execute(&mut *other)
-        .await
-        .unwrap();
+    let other = open_run(&f).await;
     stamped(&f, 0, 100).await;
     let rows = passes(&f, FEW, CancellationToken::new());
     for pass in 1..=3 {
@@ -318,11 +324,7 @@ async fn it_does_not_vacuum_again_behind_the_deletes_own() {
           where id in (select 'm:' || g from generate_series(1, 1100) g)",
     )
     .await;
-    let mut other = f.pool.begin().await.unwrap();
-    sqlx::query("select pg_current_xact_id()")
-        .execute(&mut *other)
-        .await
-        .unwrap();
+    let other = open_run(&f).await;
     stamped(&f, 0, 100).await;
     let rows = passes(&f, FEW, CancellationToken::new());
     a_pass(&rows).await;

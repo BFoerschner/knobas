@@ -1336,7 +1336,7 @@ pub(crate) const LIVE_ITEM_PICKED: Corpus = Corpus {
 /// No index then answers alone, and the planner reads the whole table, 50,000
 /// buffers for 100,000 items that were 300,000. A pass that deleted expired items
 /// leaves it so until its vacuum, and a full sync, which stamps every row, until the
-/// next one. A browse with a ticket key few items hold reads up to two and a half
+/// pass behind it has marked the pages again (`knobas_sync::expired_rows`, #3172). A browse with a ticket key few items hold reads up to two and a half
 /// times there what it read through [`LIVE_ITEM`].
 ///
 /// Its words ([`Corpus::fts`], [`Corpus::named`]) are [`LIVE_ITEM`]'s and name a
