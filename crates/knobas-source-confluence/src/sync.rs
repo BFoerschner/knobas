@@ -16,6 +16,9 @@
 //!    Taken under another space list ⇒ the same (#2181), and a walk from no
 //!    watermark tells the sink it walked the pages whole, so the engine
 //!    retires what it did not return: a space taken out of the list (#2186).
+//!    That walk reads the search index, so each page the old position names
+//!    and the walk did not meet is first read by its id, and one still there
+//!    is handed (#3171). Pages of a space taken out are told by a search.
 //!    A backfill sweeps nothing, so the position it returns still owes that
 //!    walk where the one it discards did ([`SyncRun::run_anew`], #3142).
 //! 4. **The positions sweep** ([`SyncRun::positions_sweep`], incremental runs
@@ -122,7 +125,7 @@ use knobas_source::watermark::Bounds;
 use knobas_source::{Sink, SourceError};
 
 use crate::ConfluenceConfig;
-use crate::api::{COMMENT_EXPAND, ConfluenceApi, EXPAND, POSITIONS_EXPAND};
+use crate::api::{COMMENT_EXPAND, ConfluenceApi, EXPAND, POSITIONS_EXPAND, SPACE_EXPAND};
 use crate::cql::{Order, build_comment_cql, build_cql, build_ids_cql, build_positions_cql};
 use crate::cursor::{ConfluenceCursor, Pages, Positions, Seen};
 use crate::map;
@@ -322,8 +325,9 @@ impl SyncRun<'_> {
     /// records no space list, which matches none, and the next run walks
     /// whole.
     ///
-    /// Nor does it hand a page as gone. The position keeps the pages its walk
-    /// did not list, and the next run reads them by id (#3152).
+    /// Nor does it hand a page as gone. The position keeps every page the
+    /// discarded one named, whatever list that was taken under, and the next
+    /// run reads by id those it doesn't find (#3152, #3171).
     pub(crate) async fn run_anew(
         &self,
         discarded: &str,
@@ -358,18 +362,28 @@ impl SyncRun<'_> {
         let witnessed = self.run_start().await?;
         let offset = witnessed.offset_secs;
         // A cursor taken under another space list is no cursor (#2181): the
-        // run syncs this list in full, as it does an unreadable one.
+        // run syncs this list in full, as it does an unreadable one, and so it
+        // does from one without a watermark. A position it can read and
+        // doesn't resume from still names the pages the mirror holds, and the
+        // whole walk is compared with it (below, #3171).
         let scope = crate::cql::scope_key(self.cfg);
-        let mut previous = cursor
-            .as_deref()
-            .and_then(|raw| ConfluenceCursor::taken_under(&scope, raw));
-        // The position a backfill discards, where a run could have resumed
-        // from it. The list the returned position records is none where such
-        // a run would have walked whole.
-        let held = discarded.and_then(|raw| ConfluenceCursor::taken_under(&scope, raw));
-        let still_owed =
-            discarded.is_some() && ConfluenceCursor::lower_bound(held.as_ref(), offset).is_none();
-        let recorded = (!still_owed).then_some(scope);
+        let resumes = |position: &ConfluenceCursor| {
+            position.is_under(&scope)
+                && ConfluenceCursor::lower_bound(Some(position), offset).is_some()
+        };
+        let parsed = cursor.as_deref().and_then(ConfluenceCursor::parse);
+        // Another list, none recorded, or a cursor this build cannot read: the
+        // walk is owed until a run has made it and may be swept after.
+        let unresumed = cursor.is_some() && !parsed.as_ref().is_some_and(|p| p.is_under(&scope));
+        let list_changed = unresumed && parsed.is_some();
+        let (mut previous, mut dropped) = match parsed {
+            Some(position) if resumes(&position) => (Some(position), None),
+            other => (None, other),
+        };
+        // The position a backfill discards. The walk is still owed after it
+        // where a run from it would have walked whole.
+        let discards = discarded.and_then(ConfluenceCursor::parse);
+        let still_owed = discarded.is_some() && !discards.as_ref().is_some_and(resumes);
         // The positions sweep goes **before** the walk, so the places the
         // cursor records are never newer than the ones the mirror received.
         // Swept after, a drag made once the walk had delivered a page would be
@@ -384,25 +398,17 @@ impl SyncRun<'_> {
         // walks whole anyway. One that is gone without a record to hand makes
         // this run walk whole too: it drops its position, as after a changed
         // space list, and the sweep takes the page.
-        // The cursor itself stays: should that walk hand nothing, it is what
-        // the run returns, and it still names the page.
-        let cursor = cursor.filter(|_| previous.is_some());
         let looked = match (&previous, &swept) {
-            (Some(held), Some(listing))
-                if ConfluenceCursor::lower_bound(Some(held), offset).is_some() =>
-            {
-                self.missing(held, listing).await?
-            }
+            (Some(held), Some(listing)) => self.missing(held, listing).await?,
             _ => Looked::At(Missing::default()),
         };
         // The rows swept so far, on which the walk reading counts on.
         let swept_rows = swept.as_ref().map_or(0, |s| s.len() as u64);
-        // The position such a walk drops. The walk may not lose sight of the
-        // pages it names, nor of its watermark where no page it meets has one.
-        let mut dropped: Option<ConfluenceCursor> = None;
+        let mut due = false;
         let missing = match looked {
             Looked::At(missing) => missing,
             Looked::OwesTheWholeWalk => {
+                due = true;
                 dropped = previous.take();
                 swept = None;
                 Missing::default()
@@ -518,33 +524,39 @@ impl SyncRun<'_> {
         let (done, shown_of) = reading(walked, of);
         sink.walked(done, shown_of, PAGES).await;
 
-        // The walk a lost page cost read the search index, and the sweep
-        // after it retires every page it did not hand. So each page the
-        // dropped position named and the index lacks is read by its id, and
-        // one Confluence still answers is handed with the rest (#3152).
-        // Compared with what the walk met, not with the listing it began on:
-        // the index may have dropped a page in between. A page that answers
-        // neither way is the sweep's to retire.
-        //
-        // A walk that met no page is not followed by a sweep (below), so
-        // there is nothing to protect, and reading every page of a wiki the
-        // account lost sight of would cost as many requests on every run.
+        // A whole walk read the search index, and the sweep after it retires
+        // every page it did not hand. So each page the dropped position named
+        // and the index lacks is read by its id, and one Confluence still
+        // answers is handed with the rest (#3152, #3171). Compared with what
+        // the walk met, not with the listing the run began on: the index may
+        // have dropped a page in between. A page that answers neither way is
+        // the sweep's to retire.
         let mut unmet: Vec<String> = dropped
             .iter()
             .flat_map(|position| position.pages.iter().flatten())
             .filter(|id| !walked_pages.contains(*id))
             .cloned()
             .collect();
-        let lost_everything = dropped.is_some() && walked_pages.is_empty();
-        if lost_everything {
-            delivered.extend(unmet.drain(..));
+        // Settled here, read or not: the comment index may still name a page
+        // that is gone, and the comment walk would hand one out of scope as
+        // live, or fail the run on a 404.
+        delivered.extend(unmet.iter().cloned());
+        // A walk that met no page is not followed by a sweep (below), so there
+        // is nothing to protect, and reading every page of a wiki the account
+        // lost sight of would cost as many requests on every run. Nor is a
+        // backfill, which compares nothing: what it discards is not dropped.
+        let met_nothing = since.is_none() && walked_pages.is_empty();
+        if met_nothing {
+            unmet.clear();
+        }
+        // Under another list, most unmet pages are those of a space taken
+        // out, and a search says so in groups.
+        if list_changed && !self.cfg.spaces.is_empty() {
+            let elsewhere = self.outside_the_list(&unmet).await?;
+            unmet.retain(|id| !elsewhere.contains(id));
         }
         let mut refused = false;
         for id in &unmet {
-            // Settled here either way: the comment index may still name a
-            // page that is gone, and the comment walk would hand one out of
-            // scope as live, or fail the run on a 404.
-            delivered.insert(id.clone());
             let mut raw = match self.live_page(id).await? {
                 Answer::Live(raw) => *raw,
                 Answer::NotLive => continue,
@@ -570,17 +582,17 @@ impl SyncRun<'_> {
                 "confluence: a page the search index lacks is refused (403), so no page is \
                  retired after this whole walk"
             );
-            // Every page stays named, and settled for the comment walk. The
-            // walk counts as made, so the next try is a day away.
-            delivered.extend(unmet.iter().cloned());
-            walked_pages.extend(unmet);
         }
 
         // A walk a lost page cost may meet only older pages, or none. Its
-        // position never falls below the watermark of the one it dropped:
-        // the next run's window would open years back, and with no watermark
-        // at all it would walk whole too and compare with nothing.
-        let floor = dropped.as_ref().and_then(|position| position.modified_to);
+        // position never falls below the watermark of the one it dropped, or
+        // the next run's window would open years back. Any walk that met no
+        // page keeps it too, so that the comment walk stays bounded. Under
+        // another list the old watermark says nothing of the pages met.
+        let floor = dropped
+            .as_ref()
+            .filter(|_| due || met_nothing)
+            .and_then(|position| position.modified_to);
         let watermark = watermark.max(floor);
 
         // A full sync has just delivered every page with its whole
@@ -637,28 +649,41 @@ impl SyncRun<'_> {
             }
         };
         // The pages the position names, and when they were last walked whole
-        // (#3152). A backfill is not swept after, so it keeps both of the
-        // position it discards: the pages its walk did not list, and the time.
-        // So does a run that lost everything, places included.
-        let before = dropped.filter(|_| lost_everything);
-        let positions = before
+        // (#3152). After a run that is not swept they are all still in the
+        // mirror, so it keeps every name of the position it replaces: a
+        // backfill, a walk that met no page, one after which a page was
+        // refused.
+        let unswept = met_nothing || refused;
+        let replaced = dropped.or(discards);
+        let positions = replaced
             .as_ref()
+            .filter(|_| met_nothing)
             .and_then(|position| position.positions.clone())
             .unwrap_or(positions);
-        let (pages, walked_at) = match (since, held) {
-            _ if before.is_some() => (delivered, before.and_then(|position| position.walked_at)),
-            (None, Some(held)) => {
-                walked_pages.extend(held.pages.into_iter().flatten());
-                (walked_pages, held.walked_at)
+        let (pages, walked_at) = if since.is_some() {
+            listed.extend(delivered);
+            listed.extend(missing.kept);
+            listed.retain(|id| !gone.contains(id));
+            (listed, previous.as_ref().and_then(|c| c.walked_at))
+        } else {
+            let walked_at = match &replaced {
+                // Made, though a page was refused: the next one is a day away.
+                _ if due && refused => Some(self.now),
+                Some(position) if unswept || discarded.is_some() => position.walked_at,
+                _ => discarded.is_none().then_some(self.now),
+            };
+            if unswept || discarded.is_some() {
+                walked_pages.extend(replaced.into_iter().flat_map(|p| p.pages).flatten());
             }
-            (None, None) => (walked_pages, discarded.is_none().then_some(self.now)),
-            (Some(_), _) => {
-                listed.extend(delivered);
-                listed.extend(missing.kept);
-                listed.retain(|id| !gone.contains(id));
-                (listed, previous.as_ref().and_then(|c| c.walked_at))
+            if met_nothing {
+                walked_pages.extend(delivered);
             }
+            (walked_pages, walked_at)
         };
+        // No list is recorded where the walk is still owed, which matches none
+        // (#3142): after such a backfill, and where the position handed was not
+        // one to resume from and nothing is swept.
+        let recorded = (!still_owed && !(unresumed && unswept)).then_some(scope);
         let recording = |cursor: ConfluenceCursor| {
             cursor
                 .with_positions(positions)
@@ -670,10 +695,10 @@ impl SyncRun<'_> {
         // A walk from no watermark read every page in scope, whatever the
         // engine handed us: say so, so it reconciles the pages this walk did
         // not return (#2186) -- a space taken out of the list among them.
-        // Not a walk a lost page cost that met no page: one the comment walk
-        // handed would otherwise have the engine sweep all the others. Nor one
-        // after which Confluence refused a page, which may be live.
-        if since.is_none() && !lost_everything && !refused {
+        // Not a walk that met no page: one the comment walk handed would
+        // otherwise have the engine sweep all the others. Nor one after which
+        // Confluence refused a page, which may be live.
+        if since.is_none() && !unswept {
             sink.walked_whole(crate::KIND_PAGE).await;
         }
 
@@ -684,7 +709,9 @@ impl SyncRun<'_> {
             // deleted since stays in the input's `positions` until the next
             // run that delivers something, at the cost of a few bytes. One
             // still waiting in `pages` is read again by each run
-            // ([`Self::missing`]).
+            // ([`Self::missing`]). A whole walk hands every page it meets, so
+            // one that handed nothing met none, and a cursor it could not
+            // resume from, or not read, comes back too.
             (0, _) => Ok(cursor.unwrap_or_else(|| recording(ConfluenceCursor::empty(offset)))),
             // Items arrived, but neither they nor the previous cursor carry a
             // readable `version.when`; advancing to anything would be a guess.
@@ -828,6 +855,38 @@ impl SyncRun<'_> {
             );
         }
         Ok(Looked::At(missing))
+    }
+
+    /// Which of `ids` a search says are in a space outside the list (#3171).
+    ///
+    /// It saves reads and keeps nothing: a page of a space taken out would
+    /// otherwise cost a read by id each, body and all. Only a record that
+    /// names such a space settles its page. One the search does not answer, as
+    /// a page the index lacks, settles nothing and is read.
+    async fn outside_the_list(&self, ids: &[String]) -> Result<Pages, SourceError> {
+        let mut outside = Pages::new();
+        let size = usize::try_from(self.cfg.page_size).unwrap_or(1).max(1);
+        for group in ids.chunks(size) {
+            let asked: Vec<&str> = group.iter().map(String::as_str).collect();
+            let cql = build_ids_cql(&asked);
+            let mut walk = Walk::new(
+                self.api,
+                &cql,
+                self.cfg.page_size,
+                SPACE_EXPAND,
+                "pages asked for by id",
+            );
+            while let Some(page) = walk.next_page().await? {
+                outside.extend(
+                    page.results
+                        .iter()
+                        .filter(|raw| is_page(raw) && raw.raw["space"]["key"].is_string())
+                        .filter(|raw| !self.in_scope(raw) && group.contains(&raw.content.id))
+                        .map(|raw| raw.content.id.clone()),
+                );
+            }
+        }
+        Ok(outside)
     }
 
     /// Whether Confluence answers the page `id` as current and in scope.
@@ -4122,7 +4181,9 @@ mod tests {
         let corpus: Vec<Value> = (0..n)
             .map(|i| {
                 let when = format!("2026-08-01T{i:02}:00:00.000Z");
-                page(&(100 + i).to_string(), "Seen once", &when, 1)
+                let mut p = page(&(100 + i).to_string(), "Seen once", &when, 1);
+                p["extensions"] = json!({ "position": i });
+                p
             })
             .collect();
         let mut fake = Fake::new(corpus);
@@ -4424,6 +4485,8 @@ mod tests {
         assert_eq!(ids(&walked.items), ["102"]);
         assert_eq!(walked.whole, [crate::KIND_PAGE]);
         assert_eq!(pages_of(&after), ["102"]);
+        // That of the pages met, not the other space's newer one.
+        assert_eq!(watermark(&after), "2026-08-19T10:00:00Z");
     }
 
     /// A page only its comment led to is handed on such a run. Said whole, it

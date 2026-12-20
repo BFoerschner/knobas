@@ -40,6 +40,13 @@ use knobas_source::watermark::{self, Advanced, Bounds, Cql, Entry, MinuteLiteral
 /// whose payload carries the accounts a page mentions (`map`'s `mentions`),
 /// which the Inbox reads in place of a search of the text: one full sync
 /// gives every mirrored page its list.
+///
+/// **The next bump, if it changes only the payload**, also reads the previous
+/// version's `pages`, in the same pull request and nothing else of it, as the
+/// names its whole walk is compared with (`crate::sync`, #3171). A position of
+/// another version is not read, because a bump says a field may mean something
+/// else. Without the names, that one walk retires a live page the search index
+/// lacks at the moment.
 pub(crate) const CURSOR_VERSION: u8 = 5;
 
 // The overlap, the daylight-saving widening and the seen cap are
@@ -92,14 +99,17 @@ pub(crate) struct ConfluenceCursor {
     /// a space added -- is read as no cursor, because the watermark says
     /// nothing about pages the old list never asked for. Optional, so the
     /// version stays 3; an envelope written before the field matches no
-    /// list, so every source syncs in full once after the upgrade. A
-    /// backfill leaves it out where a full sync is still owed (#3142).
+    /// list, so every source syncs in full once after the upgrade. Left out
+    /// where a full sync is still owed: after a backfill (#3142), and after a
+    /// run under another list that may not be swept (#3171).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     /// Every page the mirror holds from this source, for a run to find the
-    /// ones its listing no longer names (#3152): about ten bytes a page. A
-    /// backfill also keeps the ones its walk did not list, and a page that
-    /// answers no record waits here for the next whole walk.
+    /// ones its listing no longer names (#3152), and for a whole walk to find
+    /// the ones the search index lacks (#3171): about ten bytes a page. A run
+    /// that is not swept after keeps the ones its walk did not meet, of a space
+    /// taken out of the list too, and a page that answers no record waits here
+    /// for the next whole walk.
     ///
     /// `None` is a cursor written before #3152, which can't tell a page that
     /// is gone from one it never named. Its next run compares nothing, and
@@ -169,11 +179,11 @@ impl ConfluenceCursor {
         self
     }
 
-    /// The stored position as a run under the space list `scope` starts from
-    /// it. `None`, a full sync, for one it cannot read and for one taken
-    /// under another list (#2181).
-    pub(crate) fn taken_under(scope: &str, raw: &str) -> Option<Self> {
-        Self::parse(raw).filter(|c| c.scope.as_deref() == Some(scope))
+    /// Whether the position was taken under the space list `scope`. A run
+    /// resumes from no other (#2181), and compares its whole walk with the
+    /// pages one under another list names (#3171).
+    pub(crate) fn is_under(&self, scope: &str) -> bool {
+        self.scope.as_deref() == Some(scope)
     }
 
     /// The lower bound of a run from `position`. `None` is a walk of every
