@@ -11,8 +11,8 @@
 //! the message the reader is shown.
 //!
 //! An install compiles its artifact in the static check. In a test process that
-//! happens once for each artifact (`WasmAdapter::from_bytes`, #2954), so a test
-//! that patches the fixture compiles its own.
+//! happens once for each artifact (`WasmAdapter::from_bytes`, #2954), so each
+//! patch of the fixture is compiled the first time a test installs it.
 //!
 //! A successful install writes a row, so each one runs on a scratch database
 //! of its own: the fixture's kind can be installed once per database.

@@ -1,9 +1,11 @@
 //! The components a test process has compiled, by the SHA-256 of their bytes
 //! (#2954, `test-util` alone).
 //!
-//! Compiling the fixture takes seconds in a test build, and over a hundred of
-//! `knobas-app`'s tests install it, each compiling it again before this. What
-//! an install does after the compile still runs each time.
+//! Over a hundred of `knobas-app`'s tests install the fixture, and before this
+//! each compiled it again. What an install does after the compile still runs
+//! each time. [`WasmAdapter::from_bytes`](crate::WasmAdapter::from_bytes) asks
+//! here, and a load that keeps its compiled form
+//! ([`KeptForms`](crate::KeptForms)) doesn't.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -47,8 +49,15 @@ pub(crate) fn component(
     Ok(component)
 }
 
-/// How often this process has compiled `bytes` for
-/// [`WasmAdapter::from_bytes`](crate::WasmAdapter::from_bytes).
+/// Forget what came of `bytes`, so the next load compiles them again: for a run
+/// that times a load.
+pub fn forget_compiled(bytes: &[u8]) {
+    locked(&artifact(&crate::manifest::sha256(bytes))).component = None;
+}
+
+/// How often this process has set out to compile `bytes` for
+/// [`WasmAdapter::from_bytes`](crate::WasmAdapter::from_bytes), a compile that
+/// failed included.
 #[must_use]
 pub fn times_compiled(bytes: &[u8]) -> usize {
     locked(&artifact(&crate::manifest::sha256(bytes))).compiles

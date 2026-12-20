@@ -66,7 +66,7 @@ mod redact;
 mod source;
 
 #[cfg(feature = "test-util")]
-pub use compiled_once::times_compiled;
+pub use compiled_once::{forget_compiled, times_compiled};
 pub use kept::{Compiled, KeptForms};
 pub use source::WasmSource;
 
