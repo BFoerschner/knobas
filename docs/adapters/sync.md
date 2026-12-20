@@ -58,6 +58,18 @@ Read a cursor your adapter cannot parse, or one of an older version, as `None` a
 
 Take the position from **the same clock** the next incremental read filters on. XWiki stamps a page's version in its history up to a second later than the page record's own `modified`. The XWiki adapter's first release took its position from the records and its incremental read from the history, so a page edited at the boundary came back on the next idle run, and clause 2 failed. It now reads the history's newest instant before the walk.
 
+**Never take a position from a record dated after the source's present** (#3227). An import, or a server whose clock was wrong, can date a record in 2099. Taken as the position, every later run asks for what is newer than that, finds nothing and ends fine, and correcting the record doesn't help. So read the source's own clock once at the start of a run: a field of its status call, or the `Date` header of an answer, and your own clock only where it says neither. Hand the record like any other. Take the position from the newest record at or before that present, and the present itself only where there is none, since no record witnesses a clock. Remember the records dated ahead apart from the others, or the newest-first cap on what you recognise drops the real ones. If a stored position is past the present already, walk the source whole, at most once a day: what changed since it jumped is unread.
+
+`knobas_adapter_sdk::spi::watermark` does this arithmetic for a minute-resolution query. Since #3227 `advanced` takes the source's present as its second argument, so a call written before doesn't compile against the new SDK. A component already built keeps working.
+
+```rust
+// Once, at the start of the run.
+let present = server_info.time.unwrap_or(machine_now);
+let resume = !watermark::starts_past::<Jql>(since, offset_secs, present);
+// The ceiling: the newest stamp at or before `present`.
+let next = watermark::advanced::<Jql, _>(bounds, present, newest, offset_secs, &seen_in_window);
+```
+
 Move the position only for changes in scope. A sync of two spaces that advanced its cursor for an edit in a third would hand nothing and return a new cursor: an idle run that looks busy.
 
 ### A backfill and the cursor it discards

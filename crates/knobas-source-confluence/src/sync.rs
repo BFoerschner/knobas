@@ -102,6 +102,12 @@
 //! re-fetch; one too high loses work -- and `now()` is guaranteed too high the
 //! moment the instance's clock and knobas' disagree.
 //!
+//! **A page dated in the future witnesses nothing** (#3227). The `Date` of the
+//! probe's answer says which dates are not believed, and the newest page before
+//! it is asked for ([`SyncRun::run_start`]). A stored position that stands past
+//! that clock already, as an earlier build left it, is not resumed from: the run
+//! walks every page, at most once a day.
+//!
 //! # Why the walk is ordered by `created`
 //!
 //! The walk pages by offset, and offset paging over a field being edited can
@@ -137,7 +143,10 @@ use knobas_source::{Sink, SourceError};
 
 use crate::ConfluenceConfig;
 use crate::api::{COMMENT_EXPAND, ConfluenceApi, EXPAND, POSITIONS_EXPAND, SPACE_EXPAND};
-use crate::cql::{Order, build_comment_cql, build_cql, build_ids_cql, build_positions_cql};
+use crate::cql::{
+    Order, build_comment_cql, build_cql, build_ids_cql, build_newest_before_cql,
+    build_positions_cql,
+};
 use crate::cursor::{ConfluenceCursor, Pages, Positions, Seen};
 use crate::map;
 use crate::model::RawContent;
@@ -313,6 +322,9 @@ struct RunStart {
     /// The UTC offset the instance renders timestamps in -- the zone every CQL
     /// literal will be read back in.
     offset_secs: i32,
+    /// Confluence's own clock when it answered the probe, or this machine's
+    /// where it doesn't say (#3227). A page dated after it is not believed.
+    present: DateTime<Utc>,
 }
 
 /// The band of the corpus a walk reads, and the identity it reads it as.
@@ -412,6 +424,19 @@ impl SyncRun<'_> {
         // where a run from it would have walked whole.
         let discards = discarded.and_then(ConfluenceCursor::parse);
         let still_owed = discarded.is_some() && !discards.as_ref().is_some_and(resumes);
+        // A position some page dated in the future took past Confluence's present
+        // (#3227). A run from it finds nothing, and what changed since is unread
+        // with no bound known. So this one walks whole, at most once a day.
+        let mut due = previous.as_ref().is_some_and(|held| {
+            held.is_ahead(offset, witnessed.present) && self.walk_is_due(held.walked_at)
+        });
+        if due {
+            tracing::warn!(
+                "confluence: the stored position is later than Confluence's own clock, so a run \
+                 from it would find nothing; walking every page once"
+            );
+            dropped = previous.take();
+        }
         // The positions sweep goes **before** the walk, so the places the
         // cursor records are never newer than the ones the mirror received.
         // Swept after, a drag made once the walk had delivered a page would be
@@ -433,7 +458,6 @@ impl SyncRun<'_> {
         };
         // The rows swept so far, on which the walk reading counts on.
         let swept_rows = swept.as_ref().map_or(0, |s| s.len() as u64);
-        let mut due = false;
         let missing = match looked {
             Looked::At(missing) => missing,
             Looked::OwesTheWholeWalk => {
@@ -443,6 +467,15 @@ impl SyncRun<'_> {
                 Missing::default()
             }
         };
+        // The whole walk keeps that position's names and not its watermark: the
+        // next one starts at what this run may believe, and so do its comments.
+        let dropped = dropped.map(|position| {
+            if position.is_ahead(offset, witnessed.present) {
+                position.held_at(witnessed.ceiling.unwrap_or(witnessed.present))
+            } else {
+                position
+            }
+        });
         let since = ConfluenceCursor::lower_bound(previous.as_ref(), offset);
         let cql = build_cql(self.cfg, since, offset, Order::Ascending);
 
@@ -687,7 +720,10 @@ impl SyncRun<'_> {
         // Unbounded, it would read every comment the wiki ever had.
         let comments_since = since.or_else(|| {
             watermark.and_then(|w| {
-                let held = witnessed.ceiling.map_or(w, |ceiling| w.min(ceiling));
+                let held = witnessed
+                    .ceiling
+                    .map_or(w, |ceiling| w.min(ceiling))
+                    .min(witnessed.present);
                 knobas_source::watermark::since(Some(held), offset, offset)
             })
         });
@@ -873,8 +909,21 @@ impl SyncRun<'_> {
                     previous: previous.as_ref().and_then(|c| c.modified_to).or(floor),
                     ceiling: witnessed.ceiling,
                 };
+                let dated_ahead = seen_in_window
+                    .iter()
+                    .chain(&comments_seen)
+                    .filter(|s| s.u > witnessed.present)
+                    .count();
+                if dated_ahead > knobas_source::watermark::AHEAD_CAP {
+                    tracing::warn!(
+                        dated_ahead,
+                        "confluence: more pages and comments are dated after Confluence's own \
+                         clock than a position remembers, so the rest are read again on every run"
+                    );
+                }
                 Ok(recording(ConfluenceCursor::advanced(
                     bounds,
+                    witnessed.present,
                     w,
                     offset,
                     &seen_in_window,
@@ -1400,19 +1449,52 @@ impl SyncRun<'_> {
     /// skips edits permanently, guessing it low only re-reads them. An empty
     /// corpus has nothing to re-read, so the fallback costs nothing at all --
     /// and the moment a page exists, the probe answers.
+    ///
+    /// **A page dated after Confluence's own clock is no witness** (#3227). Taken
+    /// for the ceiling, it would have every later query start there. And its
+    /// date may be rendered in another zone than today's, a summer's in winter,
+    /// which moves every bound an hour forward and skips edits. So the newest page
+    /// before the present is asked for, and gives both. The bound is rendered in
+    /// the zone of the last answer, so a second answer in another zone is asked
+    /// for once more in its own. With no such page the ceiling is the present.
     async fn run_start(&self) -> Result<RunStart, SourceError> {
-        let probe = build_cql(self.cfg, None, 0, Order::Descending);
-        let page = self.api.search(&probe, 0, 1, "version").await?;
-        let when = page
-            .results
-            .first()
-            .and_then(|c| c.content.version.as_ref())
-            .and_then(|v| v.when.as_deref());
+        let newest = build_cql(self.cfg, None, 0, Order::Descending);
+        let (page, answered_at) = self.api.probe(&newest).await?;
+        let present = answered_at.unwrap_or(self.now);
+        let Some((at, zone)) = newest_of(&page) else {
+            return Ok(RunStart {
+                ceiling: None,
+                offset_secs: crate::time::MIN_UTC_OFFSET_SECS,
+                present,
+            });
+        };
+        if at <= present {
+            return Ok(RunStart {
+                ceiling: Some(at),
+                offset_secs: zone,
+                present,
+            });
+        }
+        let mut believed = None;
+        let mut rendered_in = zone;
+        for _ in 0..2 {
+            let before = build_newest_before_cql(self.cfg, present, rendered_in);
+            let (page, _) = self.api.probe(&before).await?;
+            let Some((at, zone)) = newest_of(&page) else {
+                break;
+            };
+            if at <= present {
+                believed = Some((at, zone));
+            }
+            if zone == rendered_in {
+                break;
+            }
+            rendered_in = zone;
+        }
         Ok(RunStart {
-            ceiling: when.and_then(crate::time::parse_time),
-            offset_secs: when
-                .and_then(crate::time::parse_offset_secs)
-                .unwrap_or(crate::time::MIN_UTC_OFFSET_SECS),
+            ceiling: Some(believed.map_or(present, |(at, _)| at)),
+            offset_secs: believed.map_or(crate::time::MIN_UTC_OFFSET_SECS, |(_, zone)| zone),
+            present,
         })
     }
 
@@ -1478,6 +1560,17 @@ fn thread(raw: &RawContent) -> std::collections::BTreeSet<(String, Option<u64>)>
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// When the one row of a probe was last edited, and the UTC offset that date is
+/// rendered in.
+fn newest_of(page: &crate::model::ContentPage) -> Option<(DateTime<Utc>, i32)> {
+    let version = page.results.first()?.content.version.as_ref()?;
+    let when = version.when.as_deref()?;
+    Some((
+        crate::time::parse_time(when)?,
+        crate::time::parse_offset_secs(when)?,
+    ))
 }
 
 /// What reading the pages the listing lacks came to ([`SyncRun::missing`]).
@@ -1742,6 +1835,9 @@ mod tests {
         spaces_unsaid: bool,
         /// The status that search fails with.
         id_search_status: Option<u16>,
+        /// The `Date` of an answer: after every stamp of these tests but the ones
+        /// dated ahead. `None` is a server that sends none.
+        answered_at: Option<DateTime<Utc>>,
     }
 
     /// What a read with `status=trashed` answers (#3152). Which accounts may
@@ -1800,6 +1896,7 @@ mod tests {
                 trash: Trash::Reads,
                 spaces_unsaid: false,
                 id_search_status: None,
+                answered_at: Some("2026-09-05T00:00:00Z".parse().expect("a time")),
             }
         }
 
@@ -1876,6 +1973,10 @@ mod tests {
             let bound = cql
                 .split_once("lastmodified >= \"")
                 .map(|(_, rest)| rest.split('"').next().unwrap_or_default().to_owned());
+            // The probe under a page dated ahead (#3227).
+            let before = cql
+                .split_once("lastmodified <= \"")
+                .map(|(_, rest)| rest.split('"').next().unwrap_or_default().to_owned());
             // The re-read of reordered pages (#1138) names them by id.
             let named: Option<Vec<String>> = cql.split_once("id in (").map(|(_, rest)| {
                 rest.split(')')
@@ -1917,6 +2018,10 @@ mod tests {
                     // The fake reads the literal as UTC, which is the zone
                     // every timestamp in these tests is written in.
                     Some(literal) => when_of(p) >= format!("{literal}:00Z").replace(' ', "T"),
+                    None => true,
+                })
+                .filter(|p| match &before {
+                    Some(literal) => when_of(p) <= format!("{literal}:00Z").replace(' ', "T"),
                     None => true,
                 })
                 .collect();
@@ -2057,6 +2162,13 @@ mod tests {
             // the server echoes them.
             (page.start, page.limit) = (Some(start), Some(limit));
             Ok(page)
+        }
+
+        async fn probe(
+            &self,
+            cql: &str,
+        ) -> Result<(crate::model::ContentPage, Option<DateTime<Utc>>), SourceError> {
+            Ok((self.search(cql, 0, 1, "version").await?, self.answered_at))
         }
 
         async fn follow(
@@ -2428,6 +2540,13 @@ mod tests {
                 _expand: &str,
             ) -> Result<crate::model::ContentPage, SourceError> {
                 Ok(envelope(Vec::new(), Some("/next".to_owned())))
+            }
+            async fn probe(
+                &self,
+                _cql: &str,
+            ) -> Result<(crate::model::ContentPage, Option<DateTime<Utc>>), SourceError>
+            {
+                unimplemented!()
             }
             async fn follow(&self, _p: &str) -> Result<crate::model::ContentPage, SourceError> {
                 Ok(envelope(Vec::new(), Some("/next".to_owned())))
@@ -5864,6 +5983,214 @@ mod tests {
         assert!(idle.items.is_empty());
         assert_eq!(again, position);
         assert_eq!(asked_for_comments(&fake), 1, "{:?}", fake.calls());
+    }
+
+    // -- a page dated in the future (#3227) -----------------------------------
+
+    /// The newest page of [`a_corpus`].
+    const NEWEST_REAL: &str = "2026-08-22T10:40:00Z";
+
+    /// [`a_corpus`] and one page dated in 2099, synced in full at noon.
+    async fn synced_with_one_ahead() -> (Fake, String) {
+        let mut corpus = a_corpus();
+        corpus.push(page("300", "Imported", "2099-01-01T00:00:00.000Z", 1));
+        let fake = Fake::new(corpus);
+        let (handed, first) = run(&fake, &cfg(json!({})), None).await.unwrap();
+        assert_eq!(handed.len(), 6, "the page dated ahead arrives too");
+        (fake, first)
+    }
+
+    /// The position `cursor` with the watermark an earlier build took off a page
+    /// dated in 2099.
+    fn taken_to_2099(cursor: &str) -> String {
+        let mut position: Value = serde_json::from_str(cursor).unwrap();
+        position["modified_to"] = json!("2099-01-01T00:00:00Z");
+        position["seen"] = json!([]);
+        position.to_string()
+    }
+
+    fn second_probes(fake: &Fake) -> Vec<String> {
+        let calls = fake.calls().into_iter();
+        calls.filter(|c| c.contains("lastmodified <=")).collect()
+    }
+
+    /// The fault: the watermark went to 2099, and no later edit was asked for.
+    #[tokio::test]
+    async fn a_page_dated_ahead_does_not_silence_the_source() {
+        let (fake, first) = synced_with_one_ahead().await;
+        edit(&fake, "101", "2026-08-23T11:00:00.000Z");
+        let all = cfg(json!({}));
+        let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["101"]);
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after, "and it settles");
+    }
+
+    /// Not the clock: a page the index lists late is older than that.
+    #[tokio::test]
+    async fn the_ceiling_under_an_item_dated_ahead_is_the_newest_before_the_present() {
+        let (fake, first) = synced_with_one_ahead().await;
+        assert_eq!(watermark(&first), NEWEST_REAL);
+        assert_eq!(second_probes(&fake).len(), 1, "{:?}", fake.calls());
+
+        let fake = Fake::new(a_corpus());
+        run(&fake, &cfg(json!({})), None).await.unwrap();
+        assert!(second_probes(&fake).is_empty(), "nothing is dated ahead");
+    }
+
+    #[tokio::test]
+    async fn a_wiki_with_nothing_before_the_present_ends_at_the_present() {
+        let ahead = page("300", "Imported", "2099-01-01T00:00:00.000Z", 1);
+        let fake = Fake::new(vec![ahead]);
+        let (_, first) = run(&fake, &cfg(json!({})), None).await.unwrap();
+        assert_eq!(watermark(&first), "2026-09-05T00:00:00Z");
+        assert_eq!(
+            field(&first, "tz_offset_secs"),
+            json!(crate::time::MIN_UTC_OFFSET_SECS),
+            "a date ahead says nothing of today's zone"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_item_dated_ahead_is_handed_again_when_it_changes() {
+        let (fake, first) = synced_with_one_ahead().await;
+        let all = cfg(json!({}));
+        edit(&fake, "300", "2099-01-02T00:00:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["300"], "still dated ahead");
+        assert_eq!(watermark(&after), NEWEST_REAL);
+
+        let corrected = page("300", "Imported", "2026-08-23T11:00:00.000Z", 9);
+        fake.pages
+            .lock()
+            .unwrap()
+            .retain(|p| p["id"] != json!("300"));
+        fake.pages.lock().unwrap().push(corrected);
+        let (handed, after) = run_at(&fake, &all, &after, noon()).await;
+        assert_eq!(ids(&handed.items), ["300"], "its date is corrected");
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty());
+        assert_eq!(again, after);
+    }
+
+    /// A position an earlier build left in 2099. The page that took it there is
+    /// gone, and everything that changed since is unread.
+    #[tokio::test]
+    async fn a_position_past_the_present_walks_whole_once() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let a_day_on = noon() + hours(24);
+        let (handed, after) = run_at(&fake, &all, &taken_to_2099(&first), a_day_on).await;
+        assert_eq!(handed.items.len(), 5);
+        assert_eq!(handed.whole, [crate::KIND_PAGE]);
+        assert_eq!(watermark(&after), NEWEST_REAL);
+        let (idle, again) = run_at(&fake, &all, &after, a_day_on + hours(1)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
+    }
+
+    /// The whole walk was made at noon. A clock that goes back and forth costs
+    /// one a day, and the next one reads everything.
+    #[tokio::test]
+    async fn a_position_past_the_present_again_within_a_day_is_left_alone() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let ahead = taken_to_2099(&first);
+        let (idle, again) = run_at(&fake, &all, &ahead, noon() + hours(23)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, ahead);
+    }
+
+    #[tokio::test]
+    async fn the_walk_from_a_position_past_the_present_is_compared_with_its_names() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["102"];
+        let a_day_on = noon() + hours(24);
+        let (handed, _) = run_at(&fake, &all, &taken_to_2099(&first), a_day_on).await;
+        assert!(ids(&handed.items).contains(&"102".to_owned()));
+        assert_eq!(reads_by_id(&fake), ["content 102"]);
+        assert_eq!(handed.whole, [crate::KIND_PAGE]);
+    }
+
+    /// Neither as the floor of the new one nor as the bound of the comments.
+    #[tokio::test]
+    async fn the_watermark_of_a_position_past_the_present_is_not_carried_on() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        forget_calls(&fake);
+        let a_day_on = noon() + hours(24);
+        let (_, after) = run_at(&fake, &all, &taken_to_2099(&first), a_day_on).await;
+        assert_eq!(watermark(&after), NEWEST_REAL);
+        let calls = fake.calls().into_iter();
+        let comments: Vec<String> = calls.filter(|c| is_comment_query(c)).collect();
+        assert_eq!(comments.len(), 1, "{comments:?}");
+        assert!(
+            comments[0].contains(r#"lastmodified >= "2026-08-22 10:38""#),
+            "{comments:?}"
+        );
+    }
+
+    /// Confluence renders a date in the zone of that date. The summer's in winter
+    /// would move each bound an hour forward and skip what was edited in it.
+    #[tokio::test]
+    async fn the_zone_is_read_off_the_newest_page_before_the_present() {
+        let mut fake = Fake::new(vec![
+            page("101", "Winter", "2026-01-10T12:00:00.000+01:00", 1),
+            page("300", "Imported", "2099-07-01T00:00:00.000+02:00", 1),
+        ]);
+        fake.answered_at = Some("2026-01-12T00:00:00Z".parse().expect("a time"));
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        assert_eq!(field(&first, "tz_offset_secs"), json!(3600));
+        assert_eq!(watermark(&first), "2026-01-10T11:00:00Z");
+        let probes = second_probes(&fake);
+        assert_eq!(
+            probes.len(),
+            2,
+            "the second in the zone of the first's answer"
+        );
+        assert!(probes[0].contains(r#"<= "2026-01-12 01:59""#), "{probes:?}");
+        assert!(probes[1].contains(r#"<= "2026-01-12 00:59""#), "{probes:?}");
+
+        forget_calls(&fake);
+        run_at(&fake, &all, &first, noon()).await;
+        let asked = r#"lastmodified >= "2026-01-10 11:58""#;
+        assert!(
+            fake.calls().iter().any(|c| c.contains(asked)),
+            "{:?}",
+            fake.calls()
+        );
+    }
+
+    /// The page is dated after this machine's noon and before the answer's
+    /// `Date`.
+    #[tokio::test]
+    async fn the_present_is_the_answers_date_and_this_machines_clock_without_one() {
+        for (dated, ends_at) in [(true, "2026-08-24T00:00:00Z"), (false, NEWEST_REAL)] {
+            let mut corpus = a_corpus();
+            corpus.push(page("105", "Tomorrow", "2026-08-24T00:00:00.000Z", 1));
+            let mut fake = Fake::new(corpus);
+            if !dated {
+                fake.answered_at = None;
+            }
+            let (_, first) = run(&fake, &cfg(json!({})), None).await.unwrap();
+            assert_eq!(watermark(&first), ends_at, "a Date: {dated}");
+        }
+    }
+
+    /// The reader's way out: before, the walk landed on that date again.
+    #[tokio::test]
+    async fn a_backfill_over_an_item_dated_ahead_ends_before_the_present() {
+        let (fake, first) = synced_with_one_ahead().await;
+        let (handed, position) = backfill(&fake, &cfg(json!({})), &taken_to_2099(&first)).await;
+        assert_eq!(handed.len(), 6);
+        assert_eq!(watermark(&position), NEWEST_REAL);
     }
 
     // -- how many pages a run asks for by id (#3224) --------------------------
