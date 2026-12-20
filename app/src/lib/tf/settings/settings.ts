@@ -223,15 +223,33 @@ const FAILED: Partial<Record<CredentialHealth["state"], (noun: string) => string
   missing_secret: (noun) => `No ${noun} stored`,
 };
 
+/** `a`, `a and b`, `a, b and c`. */
+export function listed(words: string[]): string {
+  return words.length <= 1 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+}
+
+/** A removal a run was held back for (#2702). */
+export type Hold = NonNullable<CredentialHealth["hold"]>;
+
+/**
+ * Every kind a hold names, since *Accept removal* accepts them all (#3137): *15 of 20 tickets and 12 of 15 branches*
+ * while it is asked about, *15 tickets and 12 branches* once it is accepted.
+ */
+function heldItems(hold: Hold): string {
+  return listed(
+    [hold, ...(hold.others ?? [])].map((held) =>
+      hold.accepted ? `${held.tombstones} ${held.plural}` : `${held.tombstones} of ${held.live} ${held.plural}`,
+    ),
+  );
+}
+
 /**
  * A run the tombstone hold held back (#2702), in a row's or the status bar's
  * words: what it would have removed, or that the removal is accepted. It is
  * logged `unauthorized`, but no sign-in failed, so neither says so.
  */
-export function holdWords(hold: NonNullable<CredentialHealth["hold"]>): string {
-  return hold.accepted
-    ? `removal of ${hold.tombstones} ${hold.plural} accepted`
-    : `sync held, would remove ${hold.tombstones} of ${hold.live} ${hold.plural}`;
+export function holdWords(hold: Hold): string {
+  return hold.accepted ? `removal of ${heldItems(hold)} accepted` : `sync held, would remove ${heldItems(hold)}`;
 }
 
 /**
@@ -468,10 +486,10 @@ export function credentialAlert(
   // `unauthorized`, but the credential was not refused: say what was held.
   const hold = health?.hold;
   if (hold?.accepted) {
-    return `Removal accepted. The next sync of ${name} removes the ${hold.tombstones} ${hold.plural} it no longer finds.`;
+    return `Removal accepted. The next sync of ${name} removes the ${heldItems(hold)} it no longer finds.`;
   }
   if (hold) {
-    return `A sync of ${name} would have removed ${hold.tombstones} of ${hold.live} ${hold.plural}, so nothing changed. If the ${word.toLowerCase()} changed or stopped working, re-enter it; if they were removed in ${name}, accept the removal.`;
+    return `A sync of ${name} would have removed ${heldItems(hold)}, so nothing changed. If the ${word.toLowerCase()} changed or stopped working, re-enter it; if they were removed in ${name}, accept the removal.`;
   }
   if (health?.state === "unauthorized") {
     const at = status?.last_outcome === "unauthorized" ? status.last_finished_at : health.checked_at;

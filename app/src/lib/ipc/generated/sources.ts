@@ -399,9 +399,9 @@ detail: string | null,
  */
 secret_expires_at: string | null, 
 /**
- * The run the engine held back because it would have tombstoned most
- * of a kind (#2702), until the reader accepts it once or a run commits.
- * Absent when no run is held.
+ * The removal the engine held back because it would have tombstoned most
+ * of a kind (#2702), until a run settles it: the one the reader's accept
+ * starts, or an ordinary one that commits. Absent when nothing is held.
  */
 hold?: TombstoneHold, };
 
@@ -452,6 +452,23 @@ reason: string, };
  * type's and a field's doc but not a variant's (#1325).
  */
 export type Frame = "pipeline" | "run" | "saved_view";
+
+/**
+ * One kind of a [`TombstoneHold`]: most of it would have been tombstoned.
+ */
+export type HeldKind = { kind: string, 
+/**
+ * The kind's plural as its descriptor spells it: "pages".
+ */
+plural: string, 
+/**
+ * How many of the kind's live items the run would have tombstoned.
+ */
+tombstones: number, 
+/**
+ * How many of the kind's items were live before the run.
+ */
+live: number, };
 
 /**
  * One permission an installed adapter asks for, as Settings lists it
@@ -2576,13 +2593,14 @@ export type SyncTrigger = "schedule" | "manual" | "first_run" | "backfill";
  * product as an anonymous guest with a `200` and a smaller listing. Nothing
  * is tombstoned and the cursor does not move; the source's health line says
  * what the run would have done, and the reader either fixes the credential
- * or accepts the removal once (`accept_tombstones`), which lets the next
- * run through. Stored as `knobas.source_config.tombstone_hold` (`0108`).
+ * or accepts the removal once (`Scheduler::accept_tombstones`), which starts
+ * the one run that may carry it out. Stored as `knobas.source_config.tombstone_hold` (`0108`).
  */
 export type TombstoneHold = { 
 /**
  * The kind most of which the run would have tombstoned: of the kinds
- * past the threshold, the one with the most.
+ * past the threshold, the one with the most, and the first by name of two
+ * with as many. The rest are in [`others`](Self::others).
  */
 kind: string, 
 /**
@@ -2599,10 +2617,16 @@ tombstones: number,
  */
 live: number, 
 /**
- * The reader accepted it: the next run commits whatever it tombstones,
- * and the run after that is guarded again.
+ * The reader accepted it, and the run started for that is in flight: it
+ * may commit what this hold [`covers`](Self::covers). Gone when that run
+ * is over, however it ended (#3137).
  */
-accepted: boolean, };
+accepted: boolean, 
+/**
+ * Every other kind past the threshold, in the same order (#3137). Absent
+ * when there is none, and in a hold stored before the list was kept.
+ */
+others?: Array<HeldKind>, };
 
 /**
  * What a reader picks for one state word: one of the five tones, or *No

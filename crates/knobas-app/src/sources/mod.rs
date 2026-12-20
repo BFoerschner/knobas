@@ -634,6 +634,9 @@ pub fn to_ipc(error: &SourcesError, source_id: Option<&str>) -> crate::IpcError 
         SourcesError::Sync(knobas_sync::SyncError::NotConfigured { .. }) => Code::NotFound,
         SourcesError::Sync(_) => Code::Internal,
         SourcesError::Trigger(Te::ShuttingDown) => Code::NotReady,
+        // What a held run answers with (#2702). Not `conflict`, which the page
+        // reads as "a sync is running" (#3135).
+        SourcesError::Trigger(Te::HoldStands) => Code::Unauthorized,
         SourcesError::Trigger(Te::Db(_)) | SourcesError::Db(_) | SourcesError::Bringup(_) => {
             Code::Internal
         }
@@ -644,6 +647,11 @@ pub fn to_ipc(error: &SourcesError, source_id: Option<&str>) -> crate::IpcError 
         SourcesError::Trigger(Te::RunInFlight) => crate::IpcError::new(
             code,
             "a sync is running. Press Backfill again when it has ended.",
+        ),
+        SourcesError::Trigger(Te::HoldStands) => crate::IpcError::new(
+            code,
+            "a removal on this source waits for your answer. Accept it, or re-enter the \
+             credential and press Sync now. When that sync has ended, press Backfill again.",
         ),
         _ => crate::IpcError::new(code, error),
     };
