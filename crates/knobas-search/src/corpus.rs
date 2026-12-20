@@ -1303,16 +1303,20 @@ pub(crate) const LIVE_ITEM_PICKED: Corpus = Corpus {
 };
 
 /// The mirror for **a browse**, a filter and no word (#3150): a row of `sync.item`,
-/// joined to nothing. It is live when it is not one of the withdrawn entities and
-/// its source is not switched off (`knobas_core::live_by_exclusion!`), and found
-/// when its source does not keep its kind out of search. Each of the three is a set
-/// read once a statement. Every filter is asked of the row as [`LIVE_ITEM`] asks it.
+/// with no join the planner could choose. Every filter is asked of the row as
+/// [`LIVE_ITEM`] asks it. Its scope is four conditions:
 ///
-/// **The kinds kept out are named here because nothing else leaves them out.** An
-/// item of one has no search copy (migration `0116`), so a relation that joins the
-/// copy never holds it. A source removed with its items kept has no configuration
-/// and so no kinds kept out, and its items have no copy still: those alone are
-/// asked for one. Under an `or` the planner can't make a join of it.
+/// * It is not one of the withdrawn entities, and its source is not switched off
+///   (`knobas_core::live_by_exclusion!`).
+/// * Its source does not keep its kind out of search. Nothing else would leave it
+///   out: such an item has no search copy (migration `0116`), so a relation that
+///   joins the copy never holds it.
+/// * Its source has a configuration, or it has a copy. A source removed with its
+///   items kept has no declaration that names it any more, and the items it kept
+///   out have no copy still. They alone are asked for one, and under an `or` the
+///   planner can't make a join of it.
+///
+/// The first three and the configured sources are sets read once a statement.
 ///
 /// Through [`LIVE_ITEM`]'s relation each item was joined to its copy and to its
 /// entity. The planner chose both joins by the size of their files, and on a mirror
