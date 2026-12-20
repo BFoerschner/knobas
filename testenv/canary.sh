@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The canary: a host socket on 127.0.0.1:8299 that answers `canary` with a 200,
+# The canary: a host socket on port 8299 that answers `canary` with a 200,
 # and the two commands that bind and release it.
 #
 #   ./canary.sh up       bind the port (idempotent; waits until it answers)
@@ -46,6 +46,8 @@ set -euo pipefail
 # bridge (docker-compose.yml's comment on `extra_hosts`), and a container
 # cannot reach a loopback-only socket. The bridge is not a LAN interface, so
 # the canary is still off the network. Only the three words below cross.
+#
+# A plain Linux engine on THIS machine is the same case without the ssh (#3160).
 if [ -z "${KNOBAS_CANARY_REMOTE_SIDE:-}" ]; then
   here=$(cd "$(dirname "$0")" && pwd)
   # shellcheck source=testenv/live-lib.sh disable=SC1091
@@ -60,12 +62,15 @@ if [ -z "${KNOBAS_CANARY_REMOTE_SIDE:-}" ]; then
 fi
 
 PORT=8299
-# Where the responder binds: 127.0.0.1 here, the Docker bridge on a remote
-# target's machine (above).
-BIND=127.0.0.1
-if [ -n "${KNOBAS_CANARY_REMOTE_SIDE:-}" ]; then
-  BIND=$(ip -4 -o addr show docker0 2>/dev/null | awk '{ print $4 }' | cut -d/ -f1 | head -1)
-  [ -n "$BIND" ] || { echo "canary: no docker0 address on $(hostname) -- is dockerd running?" >&2; exit 1; }
+# Where the responder binds: the Docker bridge on a plain Linux engine's
+# machine, a remote target's or this one, and 127.0.0.1 on a Mac (above).
+BIND=""
+if [ "$(uname -s)" = Linux ]; then
+  BIND=$(ip -4 -o addr show docker0 2>/dev/null | awk '{ print $4 }' | cut -d/ -f1 | head -1) || true
+fi
+if [ -z "$BIND" ]; then
+  [ -z "${KNOBAS_CANARY_REMOTE_SIDE:-}" ] || { echo "canary: no docker0 address on $(hostname) -- is dockerd running?" >&2; exit 1; }
+  BIND=127.0.0.1
 fi
 PIDFILE="$HOME/.knobas-canary-$PORT.pid"
 # The guard on `up`'s wait for the responder to answer (#1961), whole seconds.
