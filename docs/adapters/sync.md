@@ -92,7 +92,7 @@ There are two ways a deleted record leaves the mirror.
 
 The engine starts a run without a cursor for a source's first run, when there is nothing to sweep, for a backfill, which deliberately sweeps nothing (`knobas_sync::run_backfill`; it is handed the cursor it discards, [above](#a-backfill-and-the-cursor-it-discards)), and for the first run after a backup is restored, which clears every source's cursor. Otherwise the sweep runs for an established source in two cases: the adapter says it walked a kind whole, or it refused its cursor while a removal was held back, and the run then read the source from the top ([below](#a-cursor-you-cannot-go-on-from)).
 
-**An item a refresh brought in is spared for a day** (#3183). After a write lands, knobas reads the new item by its id, and your next run may not meet it yet if your listing lags. Your cursor can't name it either, since a refresh moves no cursor. So knobas keeps it in mind until a run hands it. For a day the sweep leaves it alone, and each run asks for it again ([Refresh](#refresh)).
+**An item a refresh brought in is spared for a day** (#3183). After a write lands, knobas reads the new item by its id, and your next run may not meet it yet if your listing lags. Your cursor can't name it either, since a refresh moves no cursor. So knobas keeps it in mind until a run hands it, or until it is a day old and you have answered for it, or a week old. For a day the sweep leaves it alone. Until it is forgotten, a run asks for such items again, at most eight of them and a backfill for none ([Refresh](#refresh)).
 
 ### Saying you walked a kind whole
 
