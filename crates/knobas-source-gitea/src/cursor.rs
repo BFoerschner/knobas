@@ -158,6 +158,30 @@ pub(crate) struct RepoCursor {
     /// changes every branch is re-emitted, though no head moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
+    /// The pull requests dated after the forge's clock when they were delivered,
+    /// as [`Self::pulls_seen_at_watermark`] keeps its own (#3239). Their dates are
+    /// no position, so nothing else would recognise one on the next run. Rebuilt
+    /// by each walk from the top, at most
+    /// [`AHEAD_CAP`](knobas_source::watermark::AHEAD_CAP) of them.
+    ///
+    /// This and the three fields below are left out where nothing is dated ahead,
+    /// so the version stayed 5. An older build drops them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pulls_seen_ahead: BTreeMap<u64, String>,
+    /// The same of the issues, rebuilt by each run that reads them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub issues_seen_ahead: BTreeMap<u64, String>,
+    /// The commits dated ahead, by object id, each with its date. Carried from run
+    /// to run, because a run walks only the branches that moved. One leaves once
+    /// its date has passed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub commits_seen_ahead: BTreeMap<String, DateTime<Utc>>,
+    /// When a run last read a kind of this repository again because its position
+    /// stood past the forge's clock (#3239), by knobas' clock. None does for a
+    /// day, or two proxies whose clocks differ would start the walk over before
+    /// it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead_walked_at: Option<DateTime<Utc>>,
 }
 
 /// Where an incremental pull-request walk the budget stopped picks up
@@ -182,6 +206,10 @@ pub(crate) struct RepoCursor {
 /// that run does not re-read every page above it (see `sync::walk_pulls`).
 /// `below` is `None` only where the cut walk examined nothing, and then the
 /// window has no top.
+///
+/// One may stand beside no [`RepoCursor::pulls_updated_to`] (#3239): the position
+/// was past the forge's clock, so what changed since is unread with no bound
+/// known, and the window reaches to the end of the listing.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PullsCatchUp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -333,6 +361,13 @@ mod tests {
                     "1111111111111111111111111111111111111111".to_owned(),
                 )]),
                 default_branch: Some("trunk".to_owned()),
+                pulls_seen_ahead: BTreeMap::from([(160, "00000000000000ff".to_owned())]),
+                issues_seen_ahead: BTreeMap::from([(9, "0000000000000011".to_owned())]),
+                commits_seen_ahead: BTreeMap::from([(
+                    "4444444444444444444444444444444444444444".to_owned(),
+                    at("2099-01-01T00:00:00Z"),
+                )]),
+                ahead_walked_at: Some(at("2026-08-22T15:00:00Z")),
             },
         );
         cursor
@@ -390,6 +425,26 @@ mod tests {
         assert_eq!(commits.seen_at_newest[0].as_bytes()[0], b'3');
         assert_eq!(commits.branches, vec!["main", "release/1.4"]);
         assert_eq!(commits.page, Some(7));
+        // #3239's, likewise.
+        assert_eq!(repo.pulls_seen_ahead.keys().collect::<Vec<_>>(), [&160]);
+        assert_eq!(repo.issues_seen_ahead.keys().collect::<Vec<_>>(), [&9]);
+        let ahead: Vec<_> = repo.commits_seen_ahead.into_values().collect();
+        assert_eq!(ahead, [at("2099-01-01T00:00:00Z")]);
+        assert_eq!(repo.ahead_walked_at, Some(at("2026-08-22T15:00:00Z")));
+    }
+
+    /// Nothing is dated ahead, so a stored position is the bytes it was (#3239).
+    #[test]
+    fn a_position_with_nothing_dated_ahead_encodes_as_it_did() {
+        let raw = concat!(
+            r#"{"v":5,"repos":{"tidewater/payout-service":{"#,
+            r#""pulls_updated_to":"2026-08-22T13:50:00Z","#,
+            r#""issues_updated_to":"2026-08-22T12:00:00Z","#,
+            r#""commits_since":"2026-08-22T11:42:00Z","#,
+            r#""branches":{"main":"1111111111111111111111111111111111111111"}}}}"#
+        );
+        let cursor = GiteaCursor::parse(Some(raw)).expect("a version-5 cursor is usable");
+        assert_eq!(cursor.to_json(), raw);
     }
 
     /// A commit catch-up written before #2039 carries no `page`. It still

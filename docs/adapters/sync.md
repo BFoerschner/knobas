@@ -79,6 +79,8 @@ let bounds = Bounds { previous: stored.filter(|_| resumes), ceiling };
 let next = watermark::advanced::<Jql, _>(bounds, present, newest, offset_secs, &seen_in_window);
 ```
 
+Where the source's query is bounded to the second and has no overlap, as the built-in Gitea adapter's is, keep the records dated ahead in a set of their own beside the ones on the watermark's second. And where a budget stops a walk, reading the source again means reading on over as many runs as it takes: leave a position without a lower end, and take the newest believable date only once the walk got there (#3239).
+
 Move the position only for changes in scope. A sync of two spaces that advanced its cursor for an edit in a third would hand nothing and return a new cursor: an idle run that looks busy.
 
 ### A backfill and the cursor it discards

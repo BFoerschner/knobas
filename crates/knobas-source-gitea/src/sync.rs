@@ -418,7 +418,9 @@ pub(crate) async fn run(
 ///   it stood (#3152). The next run reads it by name, and hands it and its
 ///   branches as gone on a 404.
 /// * **Pull requests changed beyond the budget.** The walk takes the watermark
-///   `discarded` held and a catch-up down to it ([`pulls`], #3153).
+///   `discarded` held and a catch-up down to it ([`pulls`], #3153). Where that
+///   stood past the forge's clock, the catch-up reaches to the end of the listing
+///   (#3239).
 pub(crate) async fn run_anew(
     source: &crate::GiteaSource,
     discarded: &str,
@@ -441,7 +443,7 @@ async fn walk_all(
     // this instance serves anonymously, and it is what lets a later
     // per-repository 403 be read as a fact about that repository rather than
     // about the credential.
-    source.client.current_user().await?;
+    let clock = Clock::read(source).await?;
 
     // **A full sync is a run holding no position, not a run handed no cursor.**
     // `cursor.is_none()` is only one of the ways to arrive with nothing: an
@@ -537,6 +539,7 @@ async fn walk_all(
                     .as_ref()
                     .and_then(|position| position.repos.get(&selected.full_name)),
                 full_sync,
+                clock,
             ));
         }
         let Some((selected, outcome)) = in_flight.next().await else {
@@ -661,7 +664,7 @@ pub(crate) async fn walk_one(
     {
         return Ok(UnderAnswer::NotOffered);
     }
-    source.client.current_user().await?;
+    let clock = Clock::read(source).await?;
     let raw = match source.client.get_repo(owner, name).await {
         Ok(raw) => raw,
         Err(error) if error.status() == Some(404) => {
@@ -698,8 +701,11 @@ pub(crate) async fn walk_one(
     if let Err(RepoError::Fatal(error) | RepoError::Skip(error)) = sync_repo(
         source,
         &selected,
-        &before,
-        None,
+        &Start {
+            before: &before,
+            owed: None,
+            clock,
+        },
         &mut after,
         &mut buffer,
         &mut emitted,
@@ -761,6 +767,7 @@ async fn walk_repo<'a>(
     before: RepoCursor,
     owed: Option<&RepoCursor>,
     full_sync: bool,
+    clock: Clock,
 ) -> (&'a Selected, Outcome) {
     let mut after = before.clone();
     let mut buffer = Buffered(Vec::new());
@@ -769,8 +776,11 @@ async fn walk_repo<'a>(
     let outcome = match sync_repo(
         source,
         selected,
-        &before,
-        owed,
+        &Start {
+            before: &before,
+            owed,
+            clock,
+        },
         &mut after,
         &mut buffer,
         &mut emitted,
@@ -1075,12 +1085,17 @@ fn in_scope(config: &crate::config::GiteaConfig, full_name: &str) -> bool {
 async fn sync_repo(
     source: &crate::GiteaSource,
     selected: &Selected,
-    before: &RepoCursor,
-    owed: Option<&RepoCursor>,
+    start: &Start<'_>,
     after: &mut RepoCursor,
     sink: &mut (dyn Sink + Send),
     emitted: &mut u64,
 ) -> Result<(), RepoError> {
+    let Start {
+        before,
+        owed,
+        clock,
+    } = *start;
+    let present = clock.present;
     let (owner, name) = selected
         .repo
         .owner_repo()
@@ -1125,17 +1140,53 @@ async fn sync_repo(
 
     // 2. Branches, and the ones that vanished. Step 4 walks commits for
     //    exactly the branches this reports as moved.
-    let moved = branches(source, at, before, after, sink, emitted).await?;
+    let mut moved = branches(source, at, before, after, sink, emitted).await?;
+
+    // 2a. A position past the forge's clock is not resumed from (#3239): that
+    //     kind is read again from the top. The rest of the entry stays.
+    let again = Again::of(before, clock);
+    let resumed = again.resumed(before);
+    if again.any() {
+        tracing::warn!(
+            repository = %at.full_name,
+            pulls = again.pulls,
+            issues = again.issues,
+            commits = again.commits,
+            "gitea: this repository's position is later than the forge's own clock, so a run from \
+             it would find nothing; reading these kinds again"
+        );
+        after.ahead_walked_at = Some(clock.now);
+    }
+    if again.commits {
+        // Each head is where it was, and what was committed since is unread.
+        moved = after.branches.keys().cloned().collect();
+    }
+    let before = &resumed;
 
     // 3. Pull requests, newest-updated first, down to the watermark.
     //    Not where the record says Gitea would answer 404 (a mirror, an empty
     //    repository, the unit switched off), which a cursor-less run would
     //    otherwise read as a hole and fail on.
-    let from = PullsFrom { before, owed };
+    let from = PullsFrom {
+        before,
+        owed,
+        to_the_end: again.pulls || owed.is_some_and(|owed| owes_every_pull(owed, present)),
+        present,
+    };
     pulls(source, at, &selected.repo, &from, after, sink, emitted).await?;
 
     // 3a. Issues, as tickets (#1206), down to their own watermark.
-    issues(source, at, &selected.repo, before, after, sink, emitted).await?;
+    issues(
+        source,
+        at,
+        &selected.repo,
+        before,
+        after,
+        present,
+        sink,
+        emitted,
+    )
+    .await?;
 
     // 4. Commits, only where a head moved. On a first sync every branch counts
     //    as moved, so this is the full walk the budget bounds.
@@ -1146,11 +1197,162 @@ async fn sync_repo(
         before,
         after,
         &moved,
+        present,
         sink,
         emitted,
     )
     .await?;
     Ok(())
+}
+
+/// What one repository's walk starts from.
+struct Start<'a> {
+    /// Its entry in the position the run resumes from, blank on a full sync.
+    before: &'a RepoCursor,
+    /// Its entry in the position a walk from the top replaces ([`PullsFrom`]).
+    owed: Option<&'a RepoCursor>,
+    clock: Clock,
+}
+
+/// The two clocks of a run, read once at its start (#3239).
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    /// The forge's own, or this machine's where it doesn't say. **A stamp after it
+    /// is never a position.** One pull request, issue or commit dated in 2099
+    /// would take the watermark of its kind there, and every later run would find
+    /// nothing and end fine. A commit's date is written by the machine of the
+    /// person who committed, so one wrong clock is enough. The present decides
+    /// only which stamps are not believed, and never becomes a watermark.
+    present: DateTime<Utc>,
+    /// This machine's, for [`RepoCursor::ahead_walked_at`] alone.
+    now: DateTime<Utc>,
+}
+
+impl Clock {
+    /// The identity check every run and every walk of one repository begins
+    /// with, and the clock its answer carries.
+    async fn read(source: &crate::GiteaSource) -> Result<Self, SourceError> {
+        let (_, answered_at) = source.client.current_user_dated().await?;
+        Ok(Self::of(answered_at, Utc::now()))
+    }
+
+    fn of(answered_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Self {
+        Self {
+            present: answered_at.unwrap_or(now),
+            now,
+        }
+    }
+}
+
+/// How long after a kind was read again from the top it is resumed from a
+/// position past the forge's clock all the same ([`RepoCursor::ahead_walked_at`]).
+const READ_AGAIN_AFTER_HOURS: i64 = 24;
+
+/// The kinds of one repository whose position stands past the forge's clock, as
+/// an earlier build left it (#3239). Everything that changed since it went there
+/// is unread, and the position doesn't say since when, so each is read again from
+/// the top: the issues whole, the commits as a first sync reads them, the pull
+/// requests to the end of the listing, over as many runs as the budget needs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Again {
+    pulls: bool,
+    issues: bool,
+    commits: bool,
+}
+
+impl Again {
+    fn of(before: &RepoCursor, clock: Clock) -> Self {
+        let is_a_day_ago = before.ahead_walked_at.is_none_or(|at| {
+            at > clock.now || clock.now - at >= chrono::Duration::hours(READ_AGAIN_AFTER_HOURS)
+        });
+        if !is_a_day_ago {
+            return Self::default();
+        }
+        let commits_newest = before.commits_catching_up.as_ref().map(|c| c.newest);
+        Self {
+            pulls: pulls_are_ahead(before, clock.present),
+            issues: is_ahead(before.issues_updated_to, clock.present),
+            commits: is_ahead(before.commits_since, clock.present)
+                || is_ahead(commits_newest, clock.present),
+        }
+    }
+
+    fn any(self) -> bool {
+        self != Self::default()
+    }
+
+    /// `before` without the watermark, the boundary and the catch-up of these
+    /// kinds. The records dated ahead stay known, and so do the branches.
+    fn resumed(self, before: &RepoCursor) -> RepoCursor {
+        let mut resumed = before.clone();
+        if self.pulls {
+            resumed.pulls_updated_to = None;
+            resumed.pulls_seen_at_watermark.clear();
+            resumed.pulls_catching_up = None;
+        }
+        if self.issues {
+            resumed.issues_updated_to = None;
+            resumed.issues_seen_at_watermark.clear();
+        }
+        if self.commits {
+            resumed.commits_since = None;
+            resumed.commits_at_watermark.clear();
+            resumed.commits_catching_up = None;
+        }
+        resumed
+    }
+}
+
+fn is_ahead(mark: Option<DateTime<Utc>>, present: DateTime<Utc>) -> bool {
+    mark.is_some_and(|mark| mark > present)
+}
+
+fn pulls_are_ahead(entry: &RepoCursor, present: DateTime<Utc>) -> bool {
+    is_ahead(entry.pulls_updated_to, present)
+        || is_ahead(entry.pulls_catching_up.as_ref().map(|c| c.newest), present)
+}
+
+/// Whether a walk from the top that replaces `entry` owes every pull request:
+/// the entry stood past the forge's clock, or a walk for that reason had not
+/// reached the end of the listing.
+fn owes_every_pull(entry: &RepoCursor, present: DateTime<Utc>) -> bool {
+    pulls_are_ahead(entry, present)
+        || (entry.pulls_updated_to.is_none() && entry.pulls_catching_up.is_some())
+}
+
+/// The records dated after the forge's clock that the next run is to recognise,
+/// those dated furthest ahead where they are more than
+/// [`AHEAD_CAP`](knobas_source::watermark::AHEAD_CAP). `met` is what this walk
+/// looked at, and `carried` what it knew and did not get to, all dated nearer
+/// than what it met, as the listings are read newest first.
+fn seen_ahead<K: Ord + Clone>(
+    full_name: &str,
+    met: &[(K, Option<DateTime<Utc>>)],
+    present: DateTime<Utc>,
+    carried: impl IntoIterator<Item = K>,
+) -> Vec<K> {
+    let mut ahead: Vec<(DateTime<Utc>, K)> = met
+        .iter()
+        .filter_map(|(key, when)| Some(((*when)?, key.clone())))
+        .filter(|(when, _)| *when > present)
+        .collect();
+    ahead.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut keys: Vec<K> = Vec::new();
+    for key in ahead.into_iter().map(|(_, key)| key).chain(carried) {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    if keys.len() > knobas_source::watermark::AHEAD_CAP {
+        tracing::warn!(
+            repository = %full_name,
+            dated_ahead = keys.len(),
+            "gitea: more records are dated after the forge's own clock than a position remembers, \
+             so the rest are read again on every run"
+        );
+        keys.truncate(knobas_source::watermark::AHEAD_CAP);
+    }
+    keys
 }
 
 /// Emit every branch whose head moved, tombstone every name that disappeared,
@@ -1364,12 +1566,18 @@ async fn pulls(
     sink: &mut (dyn Sink + Send),
     emitted: &mut u64,
 ) -> Result<(), RepoError> {
-    let PullsFrom { before, owed } = *from;
+    let PullsFrom {
+        before,
+        owed,
+        to_the_end,
+        present,
+    } = *from;
     // Carried first, so every early return below leaves the position it came
     // in with rather than a blank one.
     after.pulls_updated_to = before.pulls_updated_to;
     after.pulls_seen_at_watermark = before.pulls_seen_at_watermark.clone();
     after.pulls_catching_up = before.pulls_catching_up.clone();
+    after.pulls_seen_ahead = before.pulls_seen_ahead.clone();
     if source.config.prs_per_repo == 0 || !repo.can_have_pulls() {
         return Ok(());
     }
@@ -1383,6 +1591,7 @@ async fn pulls(
             lower_seen: &before.pulls_seen_at_watermark,
             upper: catch_up.below,
             upper_seen: &catch_up.seen_at_below,
+            ahead: &before.pulls_seen_ahead,
         };
         let walk = walk_pulls(
             source,
@@ -1431,15 +1640,30 @@ async fn pulls(
         lower_seen: &seen,
         upper: None,
         upper_seen: &none,
+        ahead: &before.pulls_seen_ahead,
     };
     let walk = walk_pulls(source, at, &window, 1, &mut budget, sink, emitted).await?;
     let carried: Vec<u64> = seen.keys().copied().collect();
-    let (newest, on_newest) = close_watermark(&walk.examined, watermark, &carried);
+    let (newest, on_newest) = close_watermark(&walk.examined, watermark, &carried, present);
     let on_newest = fingerprints_of(on_newest, &walk.fingerprints, &seen);
+    // This walk starts where the ones dated ahead are listed. One cut short may
+    // not have got to all of them.
+    let unmet = before
+        .pulls_seen_ahead
+        .keys()
+        .filter(|_| walk.stopped_on.is_some())
+        .filter(|number| !walk.fingerprints.contains_key(number))
+        .copied();
+    after.pulls_seen_ahead = fingerprints_of(
+        seen_ahead(at.full_name, &walk.examined, present, unmet),
+        &walk.fingerprints,
+        &before.pulls_seen_ahead,
+    );
     let (below, on_below) = resume_below(&walk.examined, None, &[]);
     // A walk from the top takes the watermark of the position it replaces
     // where the budget stopped it above that.
     if watermark.is_none()
+        && !to_the_end
         && walk.stopped_on.is_some()
         && let Some(owed) = owed
         && let Some(mark) = owed.pulls_updated_to
@@ -1454,11 +1678,14 @@ async fn pulls(
     match (walk.stopped_on, watermark, newest) {
         // Cut short before its watermark: continue below the oldest record
         // it examined next time. The watermark stays where it is.
-        (Some(page), Some(_), Some(newest)) => {
+        // Where every pull request is owed there is none, and the window has no
+        // lower end (#3239). Where all it examined is dated ahead, the newest
+        // change it can vouch for is the present.
+        (Some(page), mark, newest) if mark.is_some() || to_the_end => {
             after.pulls_catching_up = Some(PullsCatchUp {
                 below,
                 seen_at_below: fingerprints_of(on_below, &walk.fingerprints, &seen),
-                newest,
+                newest: newest.unwrap_or(present),
                 seen_at_newest: on_newest,
                 page,
             });
@@ -1479,6 +1706,11 @@ struct PullsFrom<'a> {
     before: &'a RepoCursor,
     /// The repository's entry in the position a walk from the top replaces.
     owed: Option<&'a RepoCursor>,
+    /// Whether a walk from the top has to reach the end of the listing, over as
+    /// many runs as it takes (#3239).
+    to_the_end: bool,
+    /// The forge's clock ([`Clock`]).
+    present: DateTime<Utc>,
 }
 
 /// The span of a budgeted walk, newest first: from `upper` (inclusive) down to
@@ -1489,6 +1721,9 @@ struct Window<'a, S> {
     lower_seen: &'a S,
     upper: Option<DateTime<Utc>>,
     upper_seen: &'a S,
+    /// The records delivered while they were dated after the forge's clock
+    /// (#3239). One of them is recognised wherever in the span it is met.
+    ahead: &'a S,
 }
 
 /// What one pull-request walk read.
@@ -1604,6 +1839,11 @@ async fn walk_pulls(
                         continue;
                     }
                 }
+                if window.ahead.get(&pr.number) == Some(&fingerprint) {
+                    out.examined.push((pr.number, updated));
+                    out.fingerprints.insert(pr.number, fingerprint);
+                    continue;
+                }
                 let Some(comments) = fetch_comments(source, at, &pr).await? else {
                     // Deleted since the listing (#724): nothing to mirror, and
                     // nothing to hold the watermark open either.
@@ -1661,17 +1901,28 @@ fn fingerprints_of(
 /// worked before #1206 must not start failing on issues it never read. That
 /// is why `ticket` is not exhaustive (`crate::entity_kinds`). A 401 is the
 /// run's, as everywhere.
+///
+/// **An issue dated after `present`, the forge's clock, moves no watermark**
+/// (#3239). `since` goes on admitting it, and `issues_seen_ahead` keeps it from
+/// being delivered again. So is one edited while the walk reads: another edited
+/// before it, on a page read already, is still above the next `since`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "as `commits`: the per-repository walk state, threaded explicitly"
+)]
 async fn issues(
     source: &crate::GiteaSource,
     at: RepoRef<'_>,
     repo: &model::Repo,
     before: &RepoCursor,
     after: &mut RepoCursor,
+    present: DateTime<Utc>,
     sink: &mut (dyn Sink + Send),
     emitted: &mut u64,
 ) -> Result<(), RepoError> {
     after.issues_updated_to = before.issues_updated_to;
     after.issues_seen_at_watermark = before.issues_seen_at_watermark.clone();
+    after.issues_seen_ahead = before.issues_seen_ahead.clone();
     if !repo.has_issues {
         return Ok(());
     }
@@ -1717,10 +1968,10 @@ async fn issues(
             let updated =
                 map::real_time(issue.updated_at).or_else(|| map::real_time(issue.created_at));
             let fingerprint = knobas_source::fingerprint::of(&raw);
-            if watermark.is_some()
+            let on_the_mark = watermark.is_some()
                 && updated == watermark
-                && before.issues_seen_at_watermark.get(&issue.number) == Some(&fingerprint)
-            {
+                && before.issues_seen_at_watermark.get(&issue.number) == Some(&fingerprint);
+            if on_the_mark || before.issues_seen_ahead.get(&issue.number) == Some(&fingerprint) {
                 examined.push((issue.number, updated));
                 fingerprints.insert(issue.number, fingerprint);
                 continue;
@@ -1742,7 +1993,12 @@ async fn issues(
     }
 
     let carried: Vec<u64> = before.issues_seen_at_watermark.keys().copied().collect();
-    let (mark, on_mark) = close_watermark(&examined, watermark, &carried);
+    let (mark, on_mark) = close_watermark(&examined, watermark, &carried, present);
+    after.issues_seen_ahead = fingerprints_of(
+        seen_ahead(at.full_name, &examined, present, []),
+        &fingerprints,
+        &before.issues_seen_ahead,
+    );
     after.issues_updated_to = mark;
     after.issues_seen_at_watermark = on_mark
         .into_iter()
@@ -1777,14 +2033,20 @@ async fn issues(
 /// bug to find. When the position does move, the carried keys are strictly
 /// below the new mark and each walk's own `<` test already stops at them, so
 /// carrying them would only grow the cursor.
+///
+/// `present` is the forge's clock ([`Clock`]). What is dated after it moves no
+/// watermark (#3239): the newest record at or before it does, and where there is
+/// none the position stays where it was.
 fn close_watermark<K: Ord + Clone>(
     examined: &[(K, Option<DateTime<Utc>>)],
     incoming: Option<DateTime<Utc>>,
     carried: &[K],
+    present: DateTime<Utc>,
 ) -> (Option<DateTime<Utc>>, Vec<K>) {
     let mark = examined
         .iter()
         .filter_map(|(_, when)| *when)
+        .filter(|when| *when <= present)
         .max()
         .or(incoming);
     let Some(at) = mark else {
@@ -2085,9 +2347,17 @@ async fn issue_is_gone(source: &crate::GiteaSource, at: RepoRef<'_>, number: u64
 /// *head* did not change is never noticed, and nothing here goes looking for
 /// one.
 ///
-/// **Known limitation:** a branch that appears with history older than
-/// `commits_since` -- a long-lived branch pushed for the first time -- has that
-/// older history filtered out by `since=`. It arrives with the next full sync
+/// **A commit dated after `present`, the forge's clock, moves no watermark**
+/// (#3239). Its date is written by the machine of the person who committed. It is
+/// delivered like any other, and `commits_seen_ahead` keeps it from being
+/// delivered again: on Forgejo it heads every walk of its branch.
+///
+/// **Known limitation (#3250):** a commit made before `commits_since` and pushed
+/// after it -- a branch worked on for some days, or a long-lived one pushed for
+/// the first time -- is older than the bound. The walk doesn't deliver it. On
+/// Gitea `since=` also stops a line of history at the first such commit, so new
+/// ones behind it are not listed, and on Forgejo a page that ends on one ends
+/// the branch's walk. It arrives with the next full sync
 /// (`cursor: None`). Fetching it eagerly would mean walking every new branch to
 /// its root, which is exactly the cost `commits_per_repo` exists to bound.
 ///
@@ -2120,12 +2390,40 @@ async fn commits(
     before: &RepoCursor,
     after: &mut RepoCursor,
     moved: &[String],
+    present: DateTime<Utc>,
     sink: &mut (dyn Sink + Send),
     emitted: &mut u64,
 ) -> Result<(), RepoError> {
     after.commits_since = before.commits_since;
     after.commits_at_watermark = before.commits_at_watermark.clone();
     after.commits_catching_up = before.commits_catching_up.clone();
+    // The commits dated ahead this run knows, and the ones the next is to know:
+    // those still ahead of the forge's clock, with what this run meets (#3239).
+    let known: Vec<String> = before.commits_seen_ahead.keys().cloned().collect();
+    let remember = |examined: &[(String, Option<DateTime<Utc>>)]| {
+        let dated: BTreeMap<&String, DateTime<Utc>> = before
+            .commits_seen_ahead
+            .iter()
+            .map(|(sha, when)| (sha, *when))
+            .chain(
+                examined
+                    .iter()
+                    .filter_map(|(sha, when)| Some((sha, (*when)?))),
+            )
+            .collect();
+        let all: Vec<(String, Option<DateTime<Utc>>)> = dated
+            .iter()
+            .map(|(sha, when)| ((*sha).clone(), Some(*when)))
+            .collect();
+        seen_ahead(at.full_name, &all, present, [])
+            .into_iter()
+            .map(|sha| {
+                let when = dated[&sha];
+                (sha, when)
+            })
+            .collect::<BTreeMap<String, DateTime<Utc>>>()
+    };
+    after.commits_seen_ahead = remember(&[]);
     // `repo.empty` is the one that saves a request rather than a mistake:
     // Gitea answers `/commits` on a repository with no commits at all with a
     // 409, which `client::commits` already reads as "none".
@@ -2168,17 +2466,20 @@ async fn commits(
                         lower_seen: &before.commits_at_watermark,
                         upper,
                         upper_seen,
+                        ahead: &known,
                     },
                     hint,
                 }
             })
             .collect();
         let walk = walk_commits(source, at, &legs, &mut budget, &mut seen, sink, emitted).await?;
+        after.commits_seen_ahead = remember(&walk.examined);
         if let Some(stop) = walk.stopped {
             let (newest, seen_at_newest) = close_watermark(
                 &walk.examined,
                 Some(catch_up.newest),
                 &catch_up.seen_at_newest,
+                present,
             );
             let leg = &legs[stop.leg];
             let (below, seen_at_below) =
@@ -2232,13 +2533,15 @@ async fn commits(
                 lower_seen: &at_mark,
                 upper: None,
                 upper_seen: &none,
+                ahead: &known,
             },
             hint: None,
         })
         .collect();
     let walk = walk_commits(source, at, &legs, &mut budget, &mut seen, sink, emitted).await?;
     examined.extend(walk.examined);
-    let (newest, on_newest) = close_watermark(&examined, since, &at_mark);
+    let (newest, on_newest) = close_watermark(&examined, since, &at_mark, present);
+    after.commits_seen_ahead = remember(&examined);
     after.commits_catching_up = None;
     match (walk.stopped, since, newest) {
         // An incremental walk cut short before its watermark: continue below
@@ -2447,6 +2750,14 @@ async fn walk_commits(
                 if !seen.insert(commit.sha.clone()) {
                     continue;
                 }
+                if window.ahead.contains(&commit.sha) {
+                    out.examined.push((commit.sha.clone(), happened));
+                    on_leg.push((commit.sha.clone(), happened));
+                    // Its date says nothing of where the branch's new history
+                    // ends, so a page that holds it is not the last.
+                    fresh += 1;
+                    continue;
+                }
                 out.examined.push((commit.sha.clone(), happened));
                 on_leg.push((commit.sha.clone(), happened));
                 push(
@@ -2628,13 +2939,105 @@ mod tests {
         Some(t.parse().expect("a timestamp"))
     }
 
+    /// [`close_watermark`] with nothing dated ahead.
+    fn close<K: Ord + Clone>(
+        examined: &[(K, Option<DateTime<Utc>>)],
+        incoming: Option<DateTime<Utc>>,
+        carried: &[K],
+    ) -> (Option<DateTime<Utc>>, Vec<K>) {
+        close_watermark(examined, incoming, carried, DateTime::<Utc>::MAX_UTC)
+    }
+
+    /// #3239: a record dated ahead is examined and moves nothing.
+    #[test]
+    fn the_watermark_stops_at_the_newest_stamp_before_the_present() {
+        let present = at("2026-08-22T15:00:00Z").expect("a time");
+        let ahead = (9, at("2099-01-01T00:00:00Z"));
+        let real = (8, at("2026-08-22T13:50:00Z"));
+        assert_eq!(
+            close_watermark(&[ahead, real], None, &[], present),
+            (at("2026-08-22T13:50:00Z"), vec![8])
+        );
+        // One on the present itself is believed.
+        assert_eq!(
+            close_watermark(&[ahead, (7, Some(present))], None, &[], present),
+            (Some(present), vec![7])
+        );
+        // Nothing before it: the position stays, or there is none.
+        let stood = at("2026-08-20T00:00:00Z");
+        assert_eq!(
+            close_watermark(&[ahead], stood, &[3], present),
+            (stood, vec![3])
+        );
+        assert_eq!(
+            close_watermark(&[ahead], None, &[], present),
+            (None, Vec::new())
+        );
+    }
+
+    #[test]
+    fn records_dated_ahead_past_the_cap_keep_the_furthest() {
+        let cap = knobas_source::watermark::AHEAD_CAP;
+        let present = at("2026-08-22T15:00:00Z").expect("a time");
+        let met: Vec<(usize, Option<DateTime<Utc>>)> = (1..=cap + 1)
+            .map(|n| (n, Some(present + chrono::Duration::seconds(n as i64))))
+            .chain([(0, Some(present))])
+            .collect();
+        let kept = seen_ahead("tidewater/payout-service", &met, present, []);
+        assert_eq!(kept.len(), cap);
+        assert_eq!(kept[0], cap + 1, "the one dated furthest ahead");
+        assert!(!kept.contains(&1), "the nearest");
+        // What a cut walk did not get to is dated nearer than what it met.
+        let kept = seen_ahead("tidewater/payout-service", &met[..2], present, [2, 7]);
+        assert_eq!(kept, [2, 1, 7]);
+    }
+
+    #[test]
+    fn the_present_is_the_answers_date_and_this_machines_clock_without_one() {
+        let now = at("2026-08-22T15:00:00Z").expect("a time");
+        let answered = at("2026-08-22T14:00:00Z");
+        assert_eq!(Clock::of(answered, now).present, answered.expect("a time"));
+        assert_eq!(Clock::of(None, now).present, now);
+    }
+
+    /// Which kinds are read again, and that the same position is left alone for
+    /// the rest of the day.
+    #[test]
+    fn each_kind_is_judged_by_its_own_position() {
+        let now = at("2026-08-22T15:00:00Z").expect("a time");
+        let clock = Clock::of(None, now);
+        let far = at("2099-01-01T00:00:00Z");
+        let entry = RepoCursor {
+            pulls_updated_to: Some(now),
+            issues_updated_to: far,
+            commits_since: at("2026-08-22T11:42:00Z"),
+            ..RepoCursor::default()
+        };
+        let issues_alone = Again {
+            issues: true,
+            ..Again::default()
+        };
+        assert_eq!(Again::of(&entry, clock), issues_alone);
+        let walked = |hours: i64| RepoCursor {
+            ahead_walked_at: Some(now - chrono::Duration::hours(hours)),
+            ..entry.clone()
+        };
+        assert_eq!(Again::of(&walked(23), clock), Again::default());
+        assert_eq!(Again::of(&walked(24), clock), issues_alone);
+        assert_eq!(
+            Again::of(&walked(-1), clock),
+            issues_alone,
+            "a clock that was set back holds nothing"
+        );
+    }
+
     /// The boundary second, closed. Each case is a run the budget ended
     /// somewhere different.
     #[test]
     fn the_watermark_keeps_every_key_on_the_instant_it_stands_on() {
         // Nothing known and nothing seen: no position to write.
         assert_eq!(
-            close_watermark::<u64>(&[], None, &[]),
+            close::<u64>(&[], None, &[]),
             (None, Vec::new()),
             "a walk that saw nothing invents no position"
         );
@@ -2642,7 +3045,7 @@ mod tests {
         // A first sync: the mark is the newest examined, and only the keys on
         // it are the boundary.
         assert_eq!(
-            close_watermark(
+            close(
                 &[
                     (144, at("2026-08-22T13:50:00Z")),
                     (143, at("2026-08-22T13:50:00Z")),
@@ -2658,7 +3061,7 @@ mod tests {
         // below the new mark, so carrying them would only grow the cursor --
         // each walk's own `<` test is what stops at them now.
         assert_eq!(
-            close_watermark(
+            close(
                 &[(146, at("2026-08-22T14:00:00Z"))],
                 at("2026-08-22T13:50:00Z"),
                 &[142, 144],
@@ -2671,7 +3074,7 @@ mod tests {
         // delivered are still delivered; dropping them re-delivers them on the
         // next poll, which is the bug this carry exists to stop.
         assert_eq!(
-            close_watermark(
+            close(
                 &[(146, at("2026-08-22T13:50:00Z"))],
                 at("2026-08-22T13:50:00Z"),
                 &[142, 144],
@@ -2682,7 +3085,7 @@ mod tests {
         // An idle run examines the boundary again; re-observing a carried key
         // must not record it twice.
         assert_eq!(
-            close_watermark(
+            close(
                 &[(144, at("2026-08-22T13:50:00Z"))],
                 at("2026-08-22T13:50:00Z"),
                 &[142, 144],
@@ -2693,7 +3096,7 @@ mod tests {
         // A run that examined nothing at all keeps the position it was handed,
         // boundary and all.
         assert_eq!(
-            close_watermark(
+            close(
                 &[],
                 at("2026-08-22T13:50:00Z"),
                 &["c90d11".to_owned(), "a41f2c".to_owned()],

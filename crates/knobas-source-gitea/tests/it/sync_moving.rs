@@ -39,6 +39,8 @@ pub struct World {
     /// a Gitea with a lowered `MAX_RESPONSE_ITEMS` answers (issue #81). Keeps
     /// a three-page listing small enough to walk under the rate limiter.
     pub cap: Option<usize>,
+    /// The `Date` `GET /user` answers with; `None` is the real time (#3239).
+    pub answered_at: Option<&'static str>,
     hooks: Vec<(String, u32, Change)>,
 }
 
@@ -125,7 +127,13 @@ impl wiremock::Respond for Moving {
             .collect::<Vec<_>>()
             .as_slice()
         {
-            ["user"] => ok(json!({ "login": "mara", "id": 7 })),
+            ["user"] => {
+                let user = ok(json!({ "login": "mara", "id": 7 }));
+                match world.answered_at {
+                    Some(date) => user.insert_header("Date", date),
+                    None => user,
+                }
+            }
             ["repos", "search"] => {
                 let mut repos = world.repos.clone();
                 let key = query.get("sort").map_or("alpha", String::as_str).to_owned();
