@@ -326,9 +326,9 @@ impl JiraCursor {
     }
 
     pub(crate) fn encode(&self) -> String {
-        // The one sanctioned `expect` in this crate: a cursor is four plain
-        // fields with no map keys and no non-finite numbers, so the only way
-        // `to_string` fails is a `Serialize` impl that cannot exist here.
+        // The one sanctioned `expect` in this crate: a cursor is plain
+        // fields whose one map is keyed by strings, with no non-finite numbers,
+        // so the only way `to_string` fails is a `Serialize` impl that cannot exist here.
         serde_json::to_string(self).expect("a cursor is plain data and always serializes")
     }
 

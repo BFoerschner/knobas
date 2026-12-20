@@ -1574,6 +1574,27 @@ mod tests {
         assert_eq!(unswept_since(&later), None);
     }
 
+    /// The day is over and the walk meets no ticket. The engine sweeps nothing
+    /// after such a run, so the walk stays owed.
+    #[tokio::test]
+    async fn an_overdue_walk_that_met_no_ticket_stays_owed() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
+        for key in ["PAY-219", "PAY-231", "PAY-236"] {
+            api.indexed_as.insert(key, None);
+        }
+        let (handed, whole, later) = run_at(&api, &pay(), 24, &after).await;
+        assert!(handed.is_empty() && !whole, "{handed:?}");
+        assert_eq!(unswept_since(&later), Some(noon()));
+        assert_eq!(names(&later), every_name());
+
+        api.indexed_as.clear();
+        let (handed, whole, _) = run_at(&api, &pay(), 25, &later).await;
+        assert_eq!(handed, PAY_ISSUES);
+        assert!(whole);
+    }
+
     /// Another scope change within the day doesn't start the day anew.
     #[tokio::test]
     async fn a_second_walk_that_misses_a_ticket_keeps_the_first_one_s_time() {
@@ -1617,7 +1638,11 @@ mod tests {
         let (handed, whole, after) = run_at(&api, &both, 0, &cursor).await;
         assert!(handed.contains(&"OPS-78".to_owned()), "{handed:?}");
         assert!(whole);
-        assert_eq!(names(&after)["OPS"], json!([[77, 78]]));
+        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+        assert_eq!(
+            names(&after),
+            json!({ "OPS": [[77, 78]], "PAY": [[219, 219], [231, 231], [236, 236]] })
+        );
     }
 
     /// The index holds the two others as new as the database does, and the
