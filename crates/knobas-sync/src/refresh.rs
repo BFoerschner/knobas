@@ -28,11 +28,11 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 use crate::scheduler::SchedulerDeps;
 use crate::{
-    Before, Declared, HOLD_AT_LEAST, PerItem, PgSink, SyncError, check_source_id,
+    Before, Declared, HOLD_AT_LEAST, HeldBy, PerItem, PgSink, SyncError, check_source_id,
     item_read::{self, Compare},
     keep_hold,
     kind_count::Shares,
-    live_per_kind, per_item_work, role_check, standing_hold, would_hold,
+    live_per_kind, per_item_work, role_check, would_hold,
 };
 
 /// What a refresh did.
@@ -203,7 +203,7 @@ pub async fn refresh_item_under(
             // A walk held as a run is (below) keeps its hold as a run's
             // does, for the health line and the reader's accept.
             if let SyncError::Held(hold) = &error {
-                keep_hold(&mut *conn, &source_id, hold).await;
+                keep_hold(&mut *conn, &source_id, hold, HeldBy::Walk).await;
             }
             Err(error)
         }
@@ -362,9 +362,9 @@ async fn refresh_locked(
             // the source no longer has, with what stood under it), so it is
             // held as a run is (#2702; the final review of #2638, finding
             // 1): counted against what was live before it, rolled back past
-            // the threshold unless the reader accepted as many of that kind
-            // (#3137). Only a run spends the accept, so the hold is still
-            // there for the run's own tombstones. A walk that hands fewer than the hold's floor is
+            // the threshold, also where the reader accepted a removal (#3137):
+            // that is for the one run it starts, and what went through on it
+            // here as well would go twice. A walk that hands fewer than the hold's floor is
             // never held, and counts nothing (#3112).
             let tombstones = || items.iter().filter(|item| item.deleted);
             let live_before = if tombstones().count() as u64 >= HOLD_AT_LEAST {
@@ -388,9 +388,6 @@ async fn refresh_locked(
             if let Some(live_before) = live_before
                 && let Some(hold) =
                     would_hold(tx, source_id, Before::Counted(&live_before), &plurals).await?
-                && !standing_hold(tx, source_id)
-                    .await?
-                    .is_some_and(|accepted| accepted.covers(&hold))
             {
                 return Err(SyncError::Held(hold));
             }

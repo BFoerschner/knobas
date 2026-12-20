@@ -390,7 +390,7 @@ impl Fixture {
     /// Accept the hold that stands, as a reader who sees it does.
     async fn accept(&self) {
         let shown = self.health().await.hold.expect("a hold to show");
-        config::accept_tombstones(&self.pool, &self.id, &shown.kind, shown.tombstones)
+        config::accept_tombstones(&self.pool, &self.id, &shown)
             .await
             .unwrap()
             .expect("a hold to accept");
@@ -733,16 +733,20 @@ async fn a_refresh_under_a_parent_that_would_retire_most_of_a_kind_is_held() {
         (verdict.state, verdict.checked_at, verdict.detail)
     );
 
-    // Accepted, the same walk commits; the accept is the next run's to spend.
+    // An accept is for the one run it starts (#3137). The same walk is held
+    // again beside it, or as many could go twice, and leaves the accept to that
+    // run, which carries the removal out.
     wiki.accept().await;
-    assert_eq!(
-        wiki.refresh("P-1")
-            .await
-            .expect("the accepted walk commits"),
-        knobas_sync::refresh::RefreshOutcome::Refreshed
-    );
+    assert!(matches!(wiki.refresh("P-1").await, Err(SyncError::Held(_))));
+    assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
+    assert_eq!(wiki.standing().await, Some((11, true)));
+    wiki.hands(Next {
+        gone: keys("P", 20)[1..12].to_vec(),
+        ..Next::default()
+    });
+    assert_eq!(wiki.engine_run().await.expect("accepted").deleted, 11);
     assert_eq!(wiki.live().await, 9);
-    assert!(wiki.health().await.hold.is_some_and(|h| h.accepted));
+    assert_eq!(wiki.standing().await, None);
 }
 
 /// **The hold a walk keeps is told**, or the page goes on showing the one
@@ -778,7 +782,9 @@ async fn a_walk_that_is_held_tells_the_health() {
 async fn an_accept_takes_a_smaller_hold_of_its_kind_as_stored() {
     let wiki = Fixture::seeded(20).await;
     keep(&wiki.pool, &wiki.id, "page", 12, false).await;
-    let health = config::accept_tombstones(&wiki.pool, &wiki.id, "page", 15)
+    let mut shown = wiki.health().await.hold.expect("a hold to show");
+    (shown.tombstones, shown.live) = (15, 23);
+    let health = config::accept_tombstones(&wiki.pool, &wiki.id, &shown)
         .await
         .unwrap();
     assert!(health.is_some_and(|health| health.hold.is_some_and(|hold| hold.accepted)));
@@ -788,23 +794,23 @@ async fn an_accept_takes_a_smaller_hold_of_its_kind_as_stored() {
     assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
 }
 
-/// A walk under a parent is let through by an accept only as a run is: where
-/// the reader was shown as many pages (#3137).
+/// **A held walk leaves an accepted hold as it is**, also one for another
+/// removal: its run is on its way. One nobody accepted it replaces (#3137).
 #[tokio::test]
-async fn a_walk_is_not_let_through_by_an_accept_for_another_removal() {
+async fn a_held_walk_leaves_an_accepted_hold_as_it_is() {
     let wiki = Fixture::seeded(20).await;
     wiki.hands(Next {
         walk_gone: keys("P", 20)[1..12].to_vec(),
         ..Next::default()
     });
-    for (kind, tombstones) in [("page", 10), ("space", 19)] {
-        keep(&wiki.pool, &wiki.id, kind, tombstones, true).await;
+    for (accepted, after) in [(true, (15, true)), (false, (11, false))] {
+        keep(&wiki.pool, &wiki.id, "space", 15, accepted).await;
         match wiki.refresh("P-1").await {
             Err(SyncError::Held(hold)) => assert_eq!(hold.tombstones, 11),
-            other => panic!("{kind}: the walk went through: {other:?}"),
+            other => panic!("the walk went through: {other:?}"),
         }
-        assert_eq!(wiki.live().await, 20, "{kind}: nothing is tombstoned");
-        assert_eq!(wiki.standing().await, Some((11, false)), "{kind}");
+        assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
+        assert_eq!(wiki.standing().await, Some(after));
     }
 }
 

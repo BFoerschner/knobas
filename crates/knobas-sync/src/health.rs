@@ -91,7 +91,8 @@ pub struct CredentialHealth {
 #[ts(export_to = "sources.ts")]
 pub struct TombstoneHold {
     /// The kind most of which the run would have tombstoned: of the kinds
-    /// past the threshold, the one with the most.
+    /// past the threshold, the one with the most, and the first by name of two
+    /// with as many. The rest are in [`others`](Self::others).
     pub kind: String,
     /// The kind's plural as its descriptor spells it, for the health line:
     /// "pages".
@@ -105,27 +106,156 @@ pub struct TombstoneHold {
     /// is over, however it ended (#3137).
     #[serde(default)]
     pub accepted: bool,
+    /// Every other kind past the threshold, in the same order (#3137). Absent
+    /// when there is none, and in a hold stored before the list was kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<HeldKind>>", optional)]
+    pub others: Vec<HeldKind>,
+}
+
+/// One kind of a [`TombstoneHold`]: most of it would have been tombstoned.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "sources.ts")]
+pub struct HeldKind {
+    pub kind: String,
+    /// The kind's plural as its descriptor spells it: "pages".
+    pub plural: String,
+    /// How many of the kind's live items the run would have tombstoned.
+    pub tombstones: u64,
+    /// How many of the kind's items were live before the run.
+    pub live: u64,
 }
 
 impl TombstoneHold {
-    /// Whether the reader's accept of this hold lets `now` through, the hold a
-    /// run would earn: no more of the same kind than they were shown (#3137).
-    /// They accept a count, so fewer is covered and other items, where they
-    /// are more or of another kind, are not.
+    /// The unaccepted hold of `kinds`, all of them past the threshold; `None`
+    /// for none. Most tombstones first, then by name, so that a run that finds
+    /// the same again says the same.
     #[must_use]
-    pub fn covers(&self, now: &TombstoneHold) -> bool {
-        self.accepted && self.kind == now.kind && now.tombstones <= self.tombstones
+    pub fn of(mut kinds: Vec<HeldKind>) -> Option<TombstoneHold> {
+        kinds.sort_by(|a, b| (b.tombstones, &a.kind).cmp(&(a.tombstones, &b.kind)));
+        let mut kinds = kinds.into_iter();
+        let first = kinds.next()?;
+        Some(TombstoneHold {
+            kind: first.kind,
+            plural: first.plural,
+            tombstones: first.tombstones,
+            live: first.live,
+            accepted: false,
+            others: kinds.collect(),
+        })
     }
 
-    /// The source's health line for it: the count, the kind, and the two
+    /// Every kind of the hold, as the reader is shown them.
+    pub fn kinds(&self) -> impl Iterator<Item = HeldKind> + '_ {
+        std::iter::once(HeldKind {
+            kind: self.kind.clone(),
+            plural: self.plural.clone(),
+            tombstones: self.tombstones,
+            live: self.live,
+        })
+        .chain(self.others.iter().cloned())
+    }
+
+    /// Whether the reader's accept of this hold lets `now` through, the hold a
+    /// run would earn: every kind in it was shown to them, with no fewer items
+    /// than would go now (#3137). Kinds are matched by name. They accept
+    /// counts, so fewer is covered, and a kind that no longer goes is no
+    /// matter. How many are live is not compared: every write moves that.
+    #[must_use]
+    pub fn covers(&self, now: &TombstoneHold) -> bool {
+        self.accepted
+            && now.kinds().all(|goes| {
+                self.kinds()
+                    .any(|shown| shown.kind == goes.kind && goes.tombstones <= shown.tombstones)
+            })
+    }
+
+    /// The source's health line for it: the counts, the kinds, and the two
     /// ways on.
     #[must_use]
     pub fn sentence(&self) -> String {
+        let kinds: Vec<String> = self
+            .kinds()
+            .map(|held| format!("{} of {} {}", held.tombstones, held.live, held.plural))
+            .collect();
         format!(
-            "this run would have removed {} of {} {} from the mirror, so nothing was changed. \
+            "this run would have removed {} from the mirror, so nothing was changed. \
              If the source's credential changed or stopped working, re-enter it; if they \
              were removed at the source, accept the removal once",
-            self.tombstones, self.live, self.plural
+            in_a_sentence(&kinds)
         )
+    }
+}
+
+/// "A", "A and B", "A, B and C".
+fn in_a_sentence(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [only] => only.clone(),
+        [before @ .., last] => format!("{} and {last}", before.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hold(kinds: &[(&str, u64)]) -> TombstoneHold {
+        let kinds = kinds.iter().map(|(kind, tombstones)| HeldKind {
+            kind: (*kind).to_owned(),
+            plural: format!("{kind}s"),
+            tombstones: *tombstones,
+            live: 20,
+        });
+        TombstoneHold::of(kinds.collect()).expect("a kind")
+    }
+
+    fn accepted(kinds: &[(&str, u64)]) -> TombstoneHold {
+        TombstoneHold {
+            accepted: true,
+            ..hold(kinds)
+        }
+    }
+
+    #[test]
+    fn the_sentence_names_every_kind_that_was_held() {
+        for (kinds, words) in [
+            (&[("page", 15)][..], "removed 15 of 20 pages from"),
+            (
+                &[("page", 12), ("space", 15)],
+                "removed 15 of 20 spaces and 12 of 20 pages from",
+            ),
+            (
+                &[("a", 11), ("b", 12), ("c", 11)],
+                "removed 12 of 20 bs, 11 of 20 as and 11 of 20 cs from",
+            ),
+        ] {
+            let sentence = hold(kinds).sentence();
+            assert!(sentence.contains(words), "{sentence}");
+        }
+    }
+
+    /// Both lists are sorted by how much goes, so the same kinds can stand in
+    /// another order in the two.
+    #[test]
+    fn an_accept_covers_the_same_kinds_in_another_order() {
+        let shown = accepted(&[("ticket", 15), ("branch", 12)]);
+        assert!(shown.covers(&hold(&[("ticket", 11), ("branch", 12)])));
+        assert!(shown.covers(&hold(&[("branch", 12)])), "one went no more");
+        assert!(!shown.covers(&hold(&[("ticket", 12), ("branch", 13)])));
+        assert!(!shown.covers(&hold(&[("ticket", 15), ("repo", 10)])));
+        assert!(!hold(&[("ticket", 15)]).covers(&hold(&[("ticket", 15)])));
+    }
+
+    /// A hold stored before the list was kept names its one kind.
+    #[test]
+    fn a_hold_without_the_list_covers_its_one_kind() {
+        let stored = serde_json::json!({
+            "kind": "ticket", "plural": "tickets", "tombstones": 15, "live": 20, "accepted": true,
+        });
+        let shown: TombstoneHold = serde_json::from_value(stored.clone()).unwrap();
+        assert!(shown.covers(&hold(&[("ticket", 15)])));
+        assert!(!shown.covers(&hold(&[("ticket", 15), ("branch", 12)])));
+        assert_eq!(serde_json::to_value(&shown).unwrap(), stored);
     }
 }

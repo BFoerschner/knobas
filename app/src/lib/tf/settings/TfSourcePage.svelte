@@ -553,7 +553,7 @@
       syncStatus: ports.syncStatus,
       listen: ports.listen,
       syncNow: async (id) => {
-        const started = await ports.acceptTombstones(id, hold.kind, hold.tombstones).catch((cause: unknown) => {
+        const started = await ports.acceptTombstones(id, hold).catch((cause: unknown) => {
           syncing = meetsASync(cause);
           throw cause;
         });

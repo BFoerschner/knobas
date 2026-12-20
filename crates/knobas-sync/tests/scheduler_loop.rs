@@ -1950,7 +1950,11 @@ async fn keep_a_hold(pool: &PgPool, id: &str, accepted: bool) {
 
 /// Press *Accept removal* on a page that shows what [`keep_a_hold`] keeps.
 async fn accept(scheduler: &Scheduler, id: &str) -> Result<Accepted, TriggerError> {
-    scheduler.accept_tombstones(id, "ticket", 15).await
+    let shown = serde_json::json!({
+        "kind": "ticket", "plural": "tickets", "tombstones": 15, "live": 20, "accepted": false,
+    });
+    let shown = serde_json::from_value(shown).unwrap();
+    scheduler.accept_tombstones(id, &shown).await
 }
 
 /// [`accept`], where it starts a run. Answers that run.
@@ -2062,8 +2066,9 @@ async fn an_accept_where_nothing_is_held_starts_nothing() {
 }
 
 /// **An accept is for the removal the reader was shown** (#3137). Where a walk
-/// put another one in its place since, one of another kind or of more, nothing
-/// is accepted and nothing starts, and the page is told what stands now.
+/// put another one in its place since, of another kind, of more, or with a
+/// second kind beside it, nothing is accepted and nothing starts, and the page
+/// is told what stands now.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_accept_for_a_hold_that_was_replaced_starts_nothing() {
     let _serial = serially().await;
@@ -2073,26 +2078,36 @@ async fn an_accept_for_a_hold_that_was_replaced_starts_nothing() {
     let told = Arc::new(HealthTold::default());
     deps.events = Arc::clone(&told) as Arc<dyn SyncEvents>;
     let scheduler = Scheduler::start(deps).await.unwrap();
-    for (kind, tombstones) in [("branch", 40), ("ticket", 40), ("branch", 3)] {
+    let branches = serde_json::json!([
+        { "kind": "branch", "plural": "branches", "tombstones": 12, "live": 15 },
+    ]);
+    for (kind, tombstones, others) in [
+        ("branch", 40, serde_json::json!([])),
+        ("ticket", 40, serde_json::json!([])),
+        ("branch", 12, serde_json::json!([])),
+        ("ticket", 15, branches),
+    ] {
         keep_a_hold(&pool, &ids[0], false).await;
         sqlx::query(
             "update knobas.source_config
                 set tombstone_hold = tombstone_hold
-                    || jsonb_build_object('kind', $2::text, 'tombstones', $3::int)
+                    || jsonb_build_object(
+                        'kind', $2::text, 'tombstones', $3::int, 'others', $4::jsonb)
               where id = $1",
         )
         .bind(&ids[0])
         .bind(kind)
         .bind(tombstones)
+        .bind(&others)
         .execute(&pool)
         .await
         .unwrap();
         let before = stored(&pool, &ids[0]).await;
         let answer = accept(&scheduler, &ids[0]).await.unwrap();
-        assert_eq!(answer, Accepted::Another, "{tombstones} of {kind}");
+        assert_eq!(answer, Accepted::Another, "{kind} {tombstones} {others}");
         assert_eq!(stored(&pool, &ids[0]).await, before);
         let told = std::mem::take(&mut *told.0.lock().unwrap());
-        assert_eq!(told, [Some(false)], "{tombstones} of {kind}");
+        assert_eq!(told, [Some(false)], "{kind} {tombstones} {others}");
     }
     let runs = run_log::list(&pool, Some(&ids[0]), 10).await.unwrap();
     assert!(runs.is_empty(), "{runs:?}");

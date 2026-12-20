@@ -22,6 +22,7 @@ import type {
 import { GITEA_SCHEMA, JIRA_SCHEMA } from "../../sources/fixtures";
 import { createLayers } from "../layers.svelte";
 import type { SettingsPorts } from "./ports";
+import type { Hold } from "./settings";
 import TfSettings from "./TfSettings.svelte";
 import { createHealth, type Health } from "../../shell/health.svelte";
 
@@ -597,11 +598,11 @@ test.each(["not_ready", "unauthorized"])("a Backfill that fails with %s is marke
   expect(off("Backfill")).toBe(false);
 });
 
-const HOLD = { kind: "build", plural: "builds", tombstones: 16, live: 20, accepted: false };
+const HOLD: Hold = { kind: "build", plural: "builds", tombstones: 16, live: 20, accepted: false };
 
 /** TeamCity's page with a removal held back (#2702), and the accept answered by `accept`, which also tells the health. */
-async function heldPage(accept: (tell: (hold: typeof HOLD | null) => void) => Promise<number>) {
-  const held = summary("teamcity", "TeamCity", "unauthorized", { health: { ...healthOf("teamcity", "unauthorized"), hold: HOLD } });
+async function heldPage(accept: (tell: (hold: Hold | null) => void) => Promise<number>, standing: Hold = HOLD) {
+  const held = summary("teamcity", "TeamCity", "unauthorized", { health: { ...healthOf("teamcity", "unauthorized"), hold: standing } });
   const health = createHealthStub();
   const heard: ((event: { payload: unknown }) => void)[] = [];
   const p = ports({
@@ -638,7 +639,7 @@ test("a run held back for removing most of a kind says so on top, and Accept rem
   await settle();
 
   expect(p.acceptTombstones).toHaveBeenCalledTimes(1);
-  expect(p.acceptTombstones).toHaveBeenCalledWith("teamcity", "build", 16);
+  expect(p.acceptTombstones).toHaveBeenCalledWith("teamcity", HOLD);
   expect(p.syncNow).not.toHaveBeenCalled();
   expect(alert()).toContain("Removal accepted. The next sync of TeamCity removes the 16 builds it no longer finds.");
   expect([...target.querySelectorAll("button")].some((el) => el.textContent?.trim() === "Accept removal")).toBe(false);
@@ -655,6 +656,23 @@ test("an accept whose run failed at once is asked for again", async () => {
   await settle();
   expect(alert()).toContain("accept the removal");
   expect(button("Accept removal")).toBeTruthy();
+});
+
+test("the alert names every kind it accepts (#3137)", async () => {
+  const others = [
+    { kind: "branch", plural: "branches", tombstones: 12, live: 15 },
+    { kind: "repo", plural: "repositories", tombstones: 11, live: 12 },
+  ];
+  const several = { ...HOLD, others };
+  const { p, alert } = await heldPage((tell) => {
+    tell({ ...several, accepted: true });
+    return Promise.resolve(43);
+  }, several);
+  expect(alert()).toContain("would have removed 16 of 20 builds, 12 of 15 branches and 11 of 12 repositories, so nothing changed.");
+  button("Accept removal").click();
+  await settle();
+  expect(p.acceptTombstones).toHaveBeenCalledWith("teamcity", several);
+  expect(alert()).toContain("removes the 16 builds, 12 branches and 11 repositories it no longer finds.");
 });
 
 test("a refused accept for a changed removal shows the new one (#3137)", async () => {

@@ -40,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::background::Background;
 use crate::config::{self, AuthState, CredentialHealth};
+use crate::health::TombstoneHold;
 use crate::progress::{Attach, Observed, ProgressSink, SyncPhase, SyncProgress, Watchers};
 use crate::run_log::{self, LandedWrite, RunResult, SyncOutcome, SyncTrigger};
 use crate::{SyncError, run_backfill, run_from_stored_cursor};
@@ -2687,17 +2688,16 @@ impl Scheduler {
     /// and start the one run that may carry it out, from the position the held
     /// run read. Answers that run's id at once (P3).
     ///
-    /// `kind` and `tombstones` are the removal the reader was shown. One of
-    /// another kind, or of more, may stand by the time they press: a refresh
-    /// under a parent keeps one too. That one is not accepted
-    /// ([`Accepted::Another`]).
+    /// `shown` is the hold the reader was shown. Another may stand by the time
+    /// they press, of other kinds or of more: a refresh under a parent keeps
+    /// one too. That one is not accepted ([`Accepted::Another`]).
     ///
     /// The accept and the run are one step under the claims (#3137). An accept
     /// stored beside a run that is already reading is that run's to ignore, and
     /// then belongs to whatever run comes next, hours later perhaps. So it is
     /// refused while one reads. It ends with its run: spent by the commit,
     /// replaced when the run is held again for more than the reader was shown
-    /// ([`TombstoneHold::covers`](crate::health::TombstoneHold::covers)), and
+    /// ([`TombstoneHold::covers`]), and
     /// withdrawn at any other ending. A second press while its run reads is
     /// answered with that run.
     ///
@@ -2707,12 +2707,9 @@ impl Scheduler {
     pub async fn accept_tombstones(
         &self,
         source_id: &str,
-        kind: &str,
-        tombstones: u64,
+        shown: &TombstoneHold,
     ) -> Result<Accepted, TriggerError> {
-        self.inner
-            .accept_tombstones(source_id, kind, tombstones)
-            .await
+        self.inner.accept_tombstones(source_id, shown).await
     }
 
     /// Enrol `progress` in the source's run in flight, and answer that run's
@@ -3359,8 +3356,7 @@ impl Inner {
     async fn accept_tombstones(
         self: &Arc<Self>,
         source_id: &str,
-        kind: &str,
-        tombstones: u64,
+        shown: &TombstoneHold,
     ) -> Result<Accepted, TriggerError> {
         let (at, _) = self
             .at_the_door(source_id, SyncTrigger::Manual, false)
@@ -3375,8 +3371,7 @@ impl Inner {
             };
         }
         let pool = &self.deps.pool;
-        let Some(health) = config::accept_tombstones(pool, source_id, kind, tombstones).await?
-        else {
+        let Some(health) = config::accept_tombstones(pool, source_id, shown).await? else {
             // Told either way: the page that pressed showed something else.
             let Some(health) = config::health_of(pool, source_id).await? else {
                 return Ok(Accepted::NothingHeld);

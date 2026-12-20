@@ -1672,12 +1672,12 @@ pub async fn backfill_source<R: tauri::Runtime>(
 /// out on `source:health` before that run starts, and what the run makes of
 /// the hold after it ([`Scheduler::accept_tombstones`], #3137).
 ///
-/// `kind` and `tombstones` are the removal the page showed: another one may
-/// stand by the time of the press, and is not accepted unseen.
+/// `shown` is the hold the page showed, every kind of it: another one may stand
+/// by the time of the press, and is not accepted unseen.
 ///
 /// # Errors
 /// [`IpcErrorCode::NotFound`](crate::IpcErrorCode::NotFound) for a source
-/// with no held run, and for one whose held removal is of another kind or of
+/// with no held run, and for one whose held removal is of other kinds or of
 /// more than the page showed, which then goes out on `source:health`;
 /// [`Conflict`](crate::IpcErrorCode::Conflict) while another
 /// run of it is reading, and then nothing is accepted;
@@ -1689,16 +1689,11 @@ pub async fn backfill_source<R: tauri::Runtime>(
 pub async fn accept_tombstones<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
-    kind: String,
-    tombstones: u64,
+    shown: knobas_sync::TombstoneHold,
 ) -> Result<i64, IpcError> {
     use knobas_sync::scheduler::{Accepted, TriggerError};
     let state = crate::sources::state(&app)?;
-    let accepted = state
-        .scheduler
-        .accept_tombstones(&source_id, &kind, tombstones)
-        .await;
-    match accepted {
+    match state.scheduler.accept_tombstones(&source_id, &shown).await {
         Ok(Accepted::Run(run_id)) => Ok(run_id),
         Ok(Accepted::NothingHeld) => Err(IpcError::new(
             crate::IpcErrorCode::NotFound,

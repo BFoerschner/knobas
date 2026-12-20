@@ -1287,7 +1287,10 @@ export function handlers(): Handlers {
       const source = FIXTURE_SOURCES.find((row) => row.id === id);
       const hold = source?.health.hold;
       if (!source || !hold) throw { code: "not_found", message: `source ${id} has no held run to accept`, source_id: id };
-      if (args["kind"] !== hold.kind || hold.tombstones > Number(args["tombstones"])) {
+      const { others = [], ...first } = args["shown"] as typeof hold;
+      const covered = (held: { kind: string; tombstones: number }) =>
+        [first, ...others].some((seen) => seen.kind === held.kind && held.tombstones <= seen.tombstones);
+      if (![hold, ...(hold.others ?? [])].every(covered)) {
         throw {
           code: "not_found",
           message: "what would be removed has changed since this page showed it. Look at the new numbers and press Accept removal again.",

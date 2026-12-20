@@ -10,18 +10,13 @@
  */
 import type { AdapterLimits, AdapterPermission, AdapterPreview, RoleClaim } from "../../ipc/sources";
 import { secondsLabel } from "../../time/format";
-import { roleWord } from "./settings";
+import { listed, roleWord } from "./settings";
 
 /** One manifest host in words: a fixed host as written, a template by the setting it is read from. */
 function hostWord(host: string): string {
   const key = /^\{(.+)\}$/.exec(host)?.[1];
   if (key === undefined) return host;
   return key === "base_url" ? "this source's address" : `the host in its ${key} setting`;
-}
-
-/** `a`, `a and b`, `a, b and c`. */
-function listed(words: string[]): string {
-  return words.length <= 1 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
 }
 
 /** The manifest's hosts as a sentence: what the adapter may reach, and only that. */

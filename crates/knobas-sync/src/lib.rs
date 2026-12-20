@@ -54,11 +54,11 @@
 //! cannot be held, and counts nothing, #3112), and a run past it and more than
 //! half of a kind's live items is rolled back as [`SyncError::Held`]. The
 //! reader accepts it once (`Scheduler::accept_tombstones`), which starts the
-//! one run that may carry it out, from the position the held run read: up to
-//! the number the reader was shown, of that kind (#3137). A refresh under a
+//! one run that may carry it out, from the position the held run read: of every
+//! kind the reader was shown, up to the number shown (#3137). A refresh under a
 //! parent (ADR-0047) is judged the same way, since its walk may hand any
-//! number of tombstones; it honours an accept that covers it but leaves it for
-//! the run to spend. A **backfill** does nothing while a hold stands: the
+//! number of tombstones; an accept is not for it, so it is held whatever is
+//! accepted. A **backfill** does nothing while a hold stands: the
 //! position it would store is one from which the removal is not found again.
 
 pub mod alerts;
@@ -86,7 +86,7 @@ pub mod stats;
 pub mod stored_trees;
 pub mod write_queue;
 
-pub use health::{AuthState, CredentialHealth, TombstoneHold};
+pub use health::{AuthState, CredentialHealth, HeldKind, TombstoneHold};
 pub use progress::{ProgressSink, SyncPhase, SyncProgress};
 pub use run_log::{RunCounts, RunResult, SourceSyncStatus, SyncOutcome, SyncTrigger};
 
@@ -649,7 +649,7 @@ async fn run_inner(
                 tracing::warn!(source_id, %rollback, "rolling the failed run back failed");
             }
             if let SyncError::Held(hold) = &error {
-                keep_hold(pool, &source_id, hold).await;
+                keep_hold(pool, &source_id, hold, HeldBy::Run).await;
             }
             return Err(error);
         }
@@ -1200,10 +1200,10 @@ pub(crate) enum Before<'a> {
     Counted(&'a HashMap<String, u64>),
 }
 
-/// The hold this run earns, if any (#2702): of the kinds where it would
+/// The hold this run earns, if any (#2702): every kind where it would
 /// tombstone at least [`HOLD_AT_LEAST`] items and more than half of those
-/// live before it, the one with the most, and of two with as many the first by
-/// name, so that a run that finds the same again names the same.
+/// live before it. All of them, because the reader accepts what they are shown
+/// (#3137).
 ///
 /// "Would tombstone" is every row of the source whose tombstone is stamped
 /// with this transaction's `now()`: `SWEEP` stamps `now()`, and
@@ -1250,19 +1250,16 @@ pub(crate) async fn would_hold(
             &committed
         }
     };
-    Ok(reached
-        .into_iter()
-        .filter_map(|(kind, tombstones)| {
-            let live = live_before.get(&kind).copied().unwrap_or(0);
-            past_threshold(tombstones, live).then(|| TombstoneHold {
-                plural: plurals.get(&kind).cloned().unwrap_or_else(|| kind.clone()),
-                kind,
-                tombstones,
-                live,
-                accepted: false,
-            })
+    let held = reached.into_iter().filter_map(|(kind, tombstones)| {
+        let live = live_before.get(&kind).copied().unwrap_or(0);
+        past_threshold(tombstones, live).then(|| HeldKind {
+            plural: plurals.get(&kind).cloned().unwrap_or_else(|| kind.clone()),
+            kind,
+            tombstones,
+            live,
         })
-        .max_by(|a, b| (a.tombstones, &b.kind).cmp(&(b.tombstones, &a.kind))))
+    });
+    Ok(TombstoneHold::of(held.collect()))
 }
 
 /// The threshold itself, ruled on #2702: at least [`HOLD_AT_LEAST`], and
@@ -1272,29 +1269,44 @@ fn past_threshold(tombstones: u64, live: u64) -> bool {
     live > 0 && tombstones >= HOLD_AT_LEAST && tombstones.saturating_mul(2) > live
 }
 
+/// What was held back, for [`keep_hold`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldBy {
+    Run,
+    /// A refresh under a parent (ADR-0047).
+    Walk,
+}
+
 /// Keep a held run's hold on the source for its health line (#2702), after
 /// the run rolled back. Warned about, never raised: the run's own failure
 /// is what the caller reports, and a hold that was not kept only loses the
 /// accept button, never a tombstone.
 ///
 /// Kept **unaccepted** (#3137): an accept was for the hold before this one, and
-/// the run or the walk that got here was not let through by it.
+/// the run that got here was not let through by it. A **walk** under a parent
+/// leaves an accepted hold as it is: that one's run is on its way, and finds
+/// from the same position what the walk found.
 pub(crate) async fn keep_hold<'c>(
     db: impl sqlx::PgExecutor<'c>,
     source_id: &str,
     hold: &TombstoneHold,
+    by: HeldBy,
 ) {
     let hold = TombstoneHold {
         accepted: false,
         ..hold.clone()
     };
     let value = serde_json::to_value(hold).expect("a TombstoneHold serializes");
-    if let Err(error) =
-        sqlx::query("update knobas.source_config set tombstone_hold = $2 where id = $1")
-            .bind(source_id)
-            .bind(value)
-            .execute(db)
-            .await
+    if let Err(error) = sqlx::query(
+        "update knobas.source_config set tombstone_hold = $2
+          where id = $1
+            and ($3 or not coalesce((tombstone_hold->>'accepted')::boolean, false))",
+    )
+    .bind(source_id)
+    .bind(value)
+    .bind(by == HeldBy::Run)
+    .execute(db)
+    .await
     {
         tracing::warn!(source_id, %error, "the held run's hold could not be kept");
     }

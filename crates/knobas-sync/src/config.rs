@@ -795,34 +795,46 @@ pub async fn health_all(pool: &PgPool) -> Result<Vec<CredentialHealth>, sqlx::Er
 /// under the same lock: an accept with no run of its own would wait for
 /// whatever run comes next (#3137).
 ///
-/// `kind` and `tombstones` are the removal the reader was shown. A walk or a
-/// run can put another hold in its place before they press, so the statement
-/// itself accepts only one of that kind with no more tombstones. Answers the
-/// source's health with the accepted hold, or `None` when none such stands (or
-/// there is no such source), and then changes nothing.
+/// `shown` is the hold the reader was shown. A walk can put another in its
+/// place before they press, so the stored one is accepted only where `shown`
+/// [covers](TombstoneHold::covers) it, compared and written under one lock on
+/// the row, and as it is stored. Answers the source's health with the accepted
+/// hold, or `None` when none such stands (or there is no such source), and
+/// then changes nothing.
 ///
 /// # Errors
-/// [`sqlx::Error`] if the statement fails.
+/// [`sqlx::Error`] if a statement fails.
 pub async fn accept_tombstones(
     pool: &PgPool,
     id: &str,
-    kind: &str,
-    tombstones: u64,
+    shown: &TombstoneHold,
 ) -> Result<Option<CredentialHealth>, sqlx::Error> {
+    let shown = TombstoneHold {
+        accepted: true,
+        ..shown.clone()
+    };
+    let mut tx = pool.begin().await?;
+    let stored: Option<Option<serde_json::Value>> = sqlx::query_scalar(
+        "select tombstone_hold from knobas.source_config where id = $1 for update",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if !hold_from_db(stored.flatten()).is_some_and(|stored| shown.covers(&stored)) {
+        tx.rollback().await?;
+        return Ok(None);
+    }
     let row: Option<HealthRow> = sqlx::query_as(
         "update knobas.source_config
             set tombstone_hold = jsonb_set(tombstone_hold, '{accepted}', 'true')
           where id = $1
-            and tombstone_hold->>'kind' = $2
-            and (tombstone_hold->>'tombstones')::bigint <= $3
       returning auth_state, auth_checked_at, auth_detail, secret_expires_at, tombstone_hold,
                 true as changed",
     )
     .bind(id)
-    .bind(kind)
-    .bind(i64::try_from(tombstones).unwrap_or(i64::MAX))
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(row.map(|r| r.into_health(id).0))
 }
 

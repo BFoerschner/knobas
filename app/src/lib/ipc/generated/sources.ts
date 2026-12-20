@@ -454,6 +454,23 @@ reason: string, };
 export type Frame = "pipeline" | "run" | "saved_view";
 
 /**
+ * One kind of a [`TombstoneHold`]: most of it would have been tombstoned.
+ */
+export type HeldKind = { kind: string, 
+/**
+ * The kind's plural as its descriptor spells it: "pages".
+ */
+plural: string, 
+/**
+ * How many of the kind's live items the run would have tombstoned.
+ */
+tombstones: number, 
+/**
+ * How many of the kind's items were live before the run.
+ */
+live: number, };
+
+/**
  * One permission an installed adapter asks for, as Settings lists it
  * (#2661): the manifest's ask, and whether the adapter holds it.
  */
@@ -2582,7 +2599,8 @@ export type SyncTrigger = "schedule" | "manual" | "first_run" | "backfill";
 export type TombstoneHold = { 
 /**
  * The kind most of which the run would have tombstoned: of the kinds
- * past the threshold, the one with the most.
+ * past the threshold, the one with the most, and the first by name of two
+ * with as many. The rest are in [`others`](Self::others).
  */
 kind: string, 
 /**
@@ -2603,7 +2621,12 @@ live: number,
  * may commit what this hold [`covers`](Self::covers). Gone when that run
  * is over, however it ended (#3137).
  */
-accepted: boolean, };
+accepted: boolean, 
+/**
+ * Every other kind past the threshold, in the same order (#3137). Absent
+ * when there is none, and in a hold stored before the list was kept.
+ */
+others?: Array<HeldKind>, };
 
 /**
  * What a reader picks for one state word: one of the five tones, or *No
