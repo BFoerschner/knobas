@@ -1956,10 +1956,13 @@ pub const SAVED_LIST: Corpus = Corpus {
 /// **One hit per pipeline.** A pipeline whose own row matches is
 /// [`LIVE_ITEM`]'s, and this corpus leaves it out (`unless`); its excerpts
 /// are still the log's, because [`LIVE_ITEM`]'s `excerpt` reads the stored
-/// log first. **Never under *Titles*:** the log is lexed with no weight, so
+/// log first. **Never of a kind its source keeps out of search** (#3166): such a
+/// pipeline has no search copy (migration `0116`), which the relation joins for
+/// that alone. **Never under *Titles*:** the log is lexed with no weight, so
 /// the weight-A filter matches nothing here.
 pub const PIPELINE_LOG: Corpus = Corpus {
-    relation: "sync.pipeline_log pl join sync.live_item i on i.entity_id = pl.pipeline_id",
+    relation: "sync.pipeline_log pl join sync.live_item i on i.entity_id = pl.pipeline_id \
+               join sync.item_search sx on sx.entity_id = pl.pipeline_id",
     entity_id: "i.entity_id",
     kind: "i.kind",
     source_id: "i.source_id",
