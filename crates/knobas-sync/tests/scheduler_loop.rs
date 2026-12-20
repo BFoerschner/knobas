@@ -1591,11 +1591,12 @@ async fn a_backfill_pressed_while_a_sync_reads_is_refused_and_starts_nothing() {
     t.done().await;
 }
 
-/// **Whatever is pressed while a backfill reads is joined to it.** A second
+/// **A sync asked for while a backfill reads is joined to it.** A second
 /// *Backfill* is the double-click that must not start two full re-reads, and a
-/// *Sync now* asks for nothing a backfill doesn't read.
+/// *Sync now* asks for nothing a backfill doesn't read. An accept is not a
+/// sync: `an_accept_pressed_while_a_sync_reads_is_refused_and_stores_nothing`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn whatever_is_pressed_while_a_backfill_reads_is_joined_to_it() {
+async fn a_sync_asked_for_while_a_backfill_reads_is_joined_to_it() {
     let t = Reading::idle().await;
     let backfill = t.scheduler.backfill(&t.id).await.unwrap();
     await_inside(&t.held.inside).await;
@@ -2075,6 +2076,55 @@ async fn an_accept_is_told_before_what_its_run_makes_of_it() {
     retire(&pool, &ids).await;
 }
 
+/// **An accept ends with its run where the quit ends that run**: nothing else
+/// of the source's health moves then, so the withdrawal can't hang on that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_whose_run_the_quit_ends_is_withdrawn() {
+    let t = Reading::idle().await;
+    keep_a_hold(&t.pool, &t.id, false).await;
+    let before = stored(&t.pool, &t.id).await;
+    let own = t.scheduler.accept_tombstones(&t.id).await.unwrap();
+    await_inside(&t.held.inside).await;
+    t.scheduler.shutdown().await;
+    let row = run_log::get(&t.pool, own.expect("a hold stands")).await;
+    let row = row.unwrap().expect("the run");
+    assert!(row.finished_at.is_some(), "ended by the quit: {row:?}");
+    assert_eq!(stored(&t.pool, &t.id).await, before);
+    retire(&t.pool, std::slice::from_ref(&t.id)).await;
+}
+
+/// **Or where the adapter panics**, and the page is told last that the removal
+/// waits again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_whose_run_panics_is_withdrawn() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    keep_a_hold(&pool, &ids[0], false).await;
+    let before = stored(&pool, &ids[0]).await;
+    let (mut deps, held) = held_deps(sched_pool).await;
+    held.door.open();
+    deps.registry = Arc::new(SlowRegistry {
+        inside: Arc::clone(&held.inside),
+        peak: Arc::new(AtomicUsize::new(0)),
+        door: None,
+        dwell: Duration::ZERO,
+        fault: Some(|| panic!("the adapter blew up")),
+    });
+    let told = Arc::new(HealthTold::default());
+    deps.events = Arc::clone(&told) as Arc<dyn SyncEvents>;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    let run = scheduler.accept_tombstones(&ids[0]).await.unwrap();
+    await_finish(&pool, run.expect("a hold stands")).await;
+    // The quit waits for the rest of the run's ending.
+    scheduler.shutdown().await;
+    assert_eq!(stored(&pool, &ids[0]).await, before);
+    let told = told.0.lock().unwrap().clone();
+    assert_eq!(told.first(), Some(&Some(true)), "{told:?}");
+    assert_eq!(told.last(), Some(&Some(false)), "{told:?}");
+    retire(&pool, &ids).await;
+}
+
 /// **An accept left by a process that is gone is withdrawn at the start**: no
 /// run is in flight then, so it would be given to whatever run comes first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2141,6 +2191,17 @@ async fn accept_and_backfill_pressed_while_a_run_is_being_closed() {
             (own, SyncTrigger::Manual),
             "{runs:?}"
         );
+        // Now that no press is left to race, each refusal has one answer.
+        await_inside(&t.held.inside).await;
+        let refused = t.scheduler.backfill(&t.id).await;
+        assert!(
+            matches!(refused, Err(TriggerError::RunInFlight)),
+            "{refused:?}"
+        );
+        t.held.door.open();
+        await_finish(&t.pool, own).await;
+        let hold = stored(&t.pool, &t.id).await.2;
+        assert_eq!(hold, None, "the accept's run settled it");
         t.done().await;
     }
 }

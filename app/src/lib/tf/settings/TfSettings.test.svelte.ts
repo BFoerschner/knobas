@@ -550,7 +550,7 @@ test("Remove asks whether to keep what the source synced, and keeps it unless to
   expect(second.p.deleteSource).toHaveBeenLastCalledWith("jira", true);
 });
 
-/** Whether a button is off, and still holds the focus of whoever pressed it. */
+/** Whether a button is off, the way one that keeps its focus is: by `aria-disabled`. */
 const off = (text: string) => button(text).getAttribute("aria-disabled") === "true";
 
 /** Opens Jira's page with a *Backfill* that is refused once `meanwhile` events have reached the window. */

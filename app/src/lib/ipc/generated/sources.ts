@@ -399,9 +399,9 @@ detail: string | null,
  */
 secret_expires_at: string | null, 
 /**
- * The run the engine held back because it would have tombstoned most
- * of a kind (#2702), until the reader accepts it once or a run commits.
- * Absent when no run is held.
+ * The removal the engine held back because it would have tombstoned most
+ * of a kind (#2702), until a run settles it: the one the reader's accept
+ * starts, or an ordinary one that commits. Absent when nothing is held.
  */
 hold?: TombstoneHold, };
 
@@ -2576,8 +2576,8 @@ export type SyncTrigger = "schedule" | "manual" | "first_run" | "backfill";
  * product as an anonymous guest with a `200` and a smaller listing. Nothing
  * is tombstoned and the cursor does not move; the source's health line says
  * what the run would have done, and the reader either fixes the credential
- * or accepts the removal once (`accept_tombstones`), which lets the next
- * run through. Stored as `knobas.source_config.tombstone_hold` (`0108`).
+ * or accepts the removal once (`Scheduler::accept_tombstones`), which starts
+ * the one run that may carry it out. Stored as `knobas.source_config.tombstone_hold` (`0108`).
  */
 export type TombstoneHold = { 
 /**
@@ -2599,8 +2599,9 @@ tombstones: number,
  */
 live: number, 
 /**
- * The reader accepted it: the next run commits whatever it tombstones,
- * and the run after that is guarded again.
+ * The reader accepted it, and the run started for that is in flight: it
+ * may commit what this hold [`covers`](Self::covers). Gone when that run
+ * is over, however it ended (#3137).
  */
 accepted: boolean, };
 

@@ -1042,19 +1042,19 @@ async fn unlinking_announces_its_line_and_an_already_withdrawn_link_announces_no
     assert_eq!(lines_written, 1, "the second unlink wrote a second line");
 }
 
-/// The mock source behind a managed app, its runs held before they read: by
+/// The mock source behind a managed app, its runs stalled before they read: by
 /// the source's lock, the way
-/// [`watch_sync_joins_the_run_in_flight_and_hears_its_ending`] holds its run.
-struct Held {
+/// [`watch_sync_joins_the_run_in_flight_and_hears_its_ending`] stalls its run.
+struct Stalled {
     app: tauri::App<MockRuntime>,
     pool: sqlx::PgPool,
     scheduler: knobas_sync::scheduler::Scheduler,
     holder: sqlx::Transaction<'static, sqlx::Postgres>,
 }
 
-impl Held {
+impl Stalled {
     /// `hold`: a removal was held back and waits for the reader (#2702).
-    async fn new(label: &str, hold: bool) -> Held {
+    async fn new(label: &str, hold: bool) -> Stalled {
         let db = knobas_db::test_util::scratch_database(label).await;
         let pool = db
             .pool(5)
@@ -1089,7 +1089,7 @@ impl Held {
             .execute(&mut *holder)
             .await
             .unwrap();
-        Held {
+        Stalled {
             app,
             pool,
             scheduler,
@@ -1133,7 +1133,7 @@ fn refused(answer: Result<i64, knobas_app::IpcError>, code: &str, message: &str)
 /// with the sync's id, the page said that everything is read again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backfill_pressed_while_a_sync_reads_is_a_conflict() {
-    let t = Held::new("backfill_conflict", false).await;
+    let t = Stalled::new("backfill_conflict", false).await;
     let sync = t.sync().await;
     refused(
         knobas_app::commands::sources::backfill_source(t.app.handle().clone(), "mock".to_owned())
@@ -1150,7 +1150,7 @@ async fn a_backfill_pressed_while_a_sync_reads_is_a_conflict() {
 /// running" (#3137).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backfill_of_a_held_source_is_unauthorized() {
-    let t = Held::new("backfill_held", true).await;
+    let t = Stalled::new("backfill_held", true).await;
     let before = t.newest().await;
     refused(
         knobas_app::commands::sources::backfill_source(t.app.handle().clone(), "mock".to_owned())
@@ -1167,7 +1167,7 @@ async fn a_backfill_of_a_held_source_is_unauthorized() {
 /// nothing is accepted (#3137).
 #[tokio::test(flavor = "multi_thread")]
 async fn an_accept_pressed_while_a_sync_reads_is_a_conflict() {
-    let t = Held::new("accept_conflict", true).await;
+    let t = Stalled::new("accept_conflict", true).await;
     let sync = t.sync().await;
     refused(
         knobas_app::commands::sources::accept_tombstones(t.app.handle().clone(), "mock".to_owned())

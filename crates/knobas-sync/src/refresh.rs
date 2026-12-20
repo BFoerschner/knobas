@@ -133,6 +133,11 @@ pub async fn of_entity(
     if let Err(error) = Connection::close(conn).await {
         tracing::debug!(entity_id, %error, "closing the refresh's connection failed");
     }
+    // A walk that was held replaced the hold the reader knows of, if one stood
+    // (#3137): they accept what they were shown.
+    if let Err(SyncError::Held(_)) = &outcome {
+        crate::scheduler::tell_health(deps, &cfg.id).await;
+    }
     Ok(outcome?)
 }
 

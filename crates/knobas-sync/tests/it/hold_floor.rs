@@ -719,3 +719,20 @@ async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
     library.run().await.expect("accepted");
     assert_eq!(sent.counts_of_items(), 2, "an accepted run");
 }
+
+/// Of two kinds that would lose as many, the hold names the first by name: a
+/// run that finds the same again names the same kind, and an accept is for
+/// the kind it names (#3137).
+#[tokio::test]
+async fn of_two_kinds_with_as_many_the_hold_names_the_first_by_name() {
+    let mut items = some("film", "f", 20, false);
+    items.extend(some("book", "b", 20, false));
+    let library = Fixture::holding("hold_floor_tie", items).await;
+    for first in ["film", "book"] {
+        let second = if first == "film" { "book" } else { "film" };
+        let mut gone = some(first, &first[..1], 12, true);
+        gone.extend(some(second, &second[..1], 12, true));
+        library.hands(gone);
+        assert_eq!(held(library.run().await), ("book".to_owned(), 12, 20));
+    }
+}

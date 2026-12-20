@@ -1578,6 +1578,16 @@ async fn purge_again(deps: &SchedulerDeps, source_id: &str) {
     }
 }
 
+/// Tell the source's health as it is stored, for a change of its tombstone
+/// hold that moved no credential verdict.
+pub(crate) async fn tell_health(deps: &SchedulerDeps, source_id: &str) {
+    match config::health_of(&deps.pool, source_id).await {
+        Ok(Some(health)) => deps.events.source_health(health),
+        Ok(None) => {}
+        Err(error) => tracing::warn!(source_id, %error, "reading the health failed"),
+    }
+}
+
 async fn apply_health_and_backoff(deps: &SchedulerDeps, source_id: &str, result: &RunResult) {
     // A run the quit cancelled (#1629, spec #1618 ruling A8) is the reader's
     // act, not the source's fault: no verdict on the credential, no clearing
@@ -1629,11 +1639,7 @@ async fn apply_health_and_backoff(deps: &SchedulerDeps, source_id: &str, result:
     // tell it (a hold a refresh kept moves no state). Nothing is dropped here:
     // a hold that stands by now was kept after that commit (#3137).
     if result.dropped_hold && !told {
-        match config::health_of(&deps.pool, source_id).await {
-            Ok(Some(health)) => deps.events.source_health(health),
-            Ok(None) => {}
-            Err(error) => tracing::warn!(source_id, %error, "reading the health failed"),
-        }
+        tell_health(deps, source_id).await;
     }
 
     let backoff = if result.outcome == SyncOutcome::Ok {
@@ -2154,8 +2160,9 @@ struct Claims {
     /// existing*, which is what keeps the log honest and the UI showing one
     /// progress bar. A second trigger is enrolled in the run it found instead
     /// of being handed an id and then silence (ADR-0005), unless the run is
-    /// over or stopped ([`RunEntry::must_wait_out`]) or the trigger is a
-    /// backfill and the run is none (#3135).
+    /// over or stopped ([`RunEntry::must_wait_out`]), the trigger is a
+    /// backfill and the run is none (#3135), or it accepts a removal and the
+    /// run is not the accept's own (#3137).
     ///
     /// **The entry outlives the run**, and that is the other half of ADR-0005:
     /// once the watchers are closed the entry is what lets the next trigger
@@ -3629,6 +3636,7 @@ impl Inner {
         // a press waits for the ending below and gets a run of its own. By
         // the run's id, because a source deleted and added again has another
         // run under this id.
+        let mut carried_an_accept = false;
         if let Some(entry) = self
             .claims
             .lock()
@@ -3638,8 +3646,15 @@ impl Inner {
             .filter(|entry| entry.watchers.run_id() == run_id)
         {
             entry.verdict_in = true;
+            carried_an_accept = entry.carries_accept;
         }
         settle(&self.deps, source_id, run_id, result).await;
+        // The accept was told as this run started. A walk may have replaced
+        // the hold since, accept and all, and then `settle` found nothing to
+        // withdraw and no verdict that changed (#3137).
+        if carried_an_accept && result.outcome != SyncOutcome::Ok {
+            tell_health(&self.deps, source_id).await;
+        }
         // Only a run that committed changed the mirror. Not awaited: the
         // pass is a background task, and the run's ending must not wait on it.
         if result.outcome == SyncOutcome::Ok {

@@ -755,6 +755,26 @@ async fn a_refresh_under_a_parent_that_would_retire_most_of_a_kind_is_held() {
     assert!(wiki.health().await.hold.is_some_and(|h| h.accepted));
 }
 
+/// **The hold a walk keeps is told**, or the page goes on showing the one
+/// before it, and the reader accepts another removal than they read (#3137).
+#[tokio::test]
+async fn a_walk_that_is_held_tells_the_health() {
+    let wiki = Fixture::seeded(20).await;
+    keep(&wiki.pool, &wiki.id, "space", 15, false).await;
+    wiki.hands(Next {
+        walk_gone: keys("P", 20)[1..12].to_vec(),
+        ..Next::default()
+    });
+    let entity = knobas_core::entity::EntityRef::new(&wiki.id, "P-1").to_string();
+    let lock = knobas_sync::refresh::Lock::Wait;
+    let walked = knobas_sync::refresh::of_entity(&wiki.deps, &entity, lock).await;
+    assert!(walked.is_err(), "{walked:?}");
+    let told = wiki.told.0.lock().unwrap().clone();
+    let hold = told.last().and_then(|health| health.hold.clone());
+    let hold = hold.expect("the health is told with the hold");
+    assert_eq!((hold.kind.as_str(), hold.tombstones), ("page", 11));
+}
+
 /// A walk under a parent is let through by an accept only as a run is: where
 /// the reader was shown as many pages (#3137).
 #[tokio::test]
@@ -777,8 +797,8 @@ async fn a_walk_is_not_let_through_by_an_accept_for_another_removal() {
 
 /// The accepted run's own commit drops the hold it spent (the final
 /// whole-branch review of #2638, finding 12), so nothing offers *Accept
-/// removal* again for a hold that no longer stands, whether or not the
-/// scheduler's release after it ran.
+/// removal* again for a hold that no longer stands, whatever becomes of the
+/// scheduler's part after it.
 #[tokio::test]
 async fn an_accepted_run_drops_its_hold_in_its_own_commit() {
     let wiki = Fixture::seeded(20).await;

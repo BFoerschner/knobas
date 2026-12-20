@@ -558,11 +558,20 @@ impl CursorSource {
     /// resumed from.
     ///
     /// A method beside [`Self::may_sweep`] rather than a `matches!` inlined in
-    /// `run_locked`, because the two are the whole of what a backfill *is* and
-    /// a reader should find them together. They are still two, not one flag:
-    /// each has its own reason and neither implies the other.
+    /// `run_locked`, because these and [`Self::settles_a_hold`] are the whole
+    /// of what a backfill *is* and a reader should find them together. They
+    /// are still three, not one flag: each has its own reason and none implies
+    /// another.
     fn discards_the_stored_position(&self) -> bool {
         matches!(self, CursorSource::Backfill)
+    }
+
+    /// Whether a run started this way may settle a tombstone hold (#2702): it
+    /// walks from the position the held run read, so what that run would have
+    /// removed is found again, and judged. A backfill does not, so it reads
+    /// nothing while a hold stands, and drops none (#3137).
+    fn settles_a_hold(&self) -> bool {
+        !matches!(self, CursorSource::Backfill)
     }
 }
 
@@ -851,6 +860,7 @@ async fn run_locked(
     // backfill answers them differently (see `CursorSource::may_sweep`).
     let may_sweep = from.may_sweep();
     let discards_the_stored_position = from.discards_the_stored_position();
+    let settles_a_hold = from.settles_a_hold();
     // `cursor` is what the adapter is handed; `previous` is where the source
     // stood before this run. The same value for every run but a backfill,
     // which is the point of separating them: a backfill *has* a position and
@@ -892,7 +902,7 @@ async fn run_locked(
     // can't carry the removal out, and the position it would store is one from
     // which the removal may never be found again. The press is refused before
     // it gets here (`Scheduler::trigger`); this is for what does.
-    if !may_sweep && let Some(hold) = standing {
+    if !settles_a_hold && let Some(hold) = standing {
         return Err(SyncError::Held(hold));
     }
 
@@ -1125,7 +1135,7 @@ async fn run_locked(
     )
     .bind(&cursor)
     .bind(source_id)
-    .bind(may_sweep)
+    .bind(settles_a_hold)
     .fetch_optional(&mut **tx)
     .await?;
 
@@ -1267,9 +1277,9 @@ fn past_threshold(tombstones: u64, live: u64) -> bool {
 /// is what the caller reports, and a hold that was not kept only loses the
 /// accept button, never a tombstone.
 ///
-/// Kept **unaccepted**, whatever the one before it was: an accept is given to
-/// one run, and this run's end is its end (#3137). What it would have let
-/// through was not this hold, or the run would have committed.
+/// Kept **unaccepted**, whatever the one before it was (#3137): the reader
+/// accepted that one, and this one was not covered by it, or was met by a
+/// backfill, which carries none out.
 pub(crate) async fn keep_hold<'c>(
     db: impl sqlx::PgExecutor<'c>,
     source_id: &str,

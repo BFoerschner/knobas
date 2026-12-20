@@ -111,7 +111,7 @@ export interface SettingsPorts {
   listSyncRuns: (sourceId: string, limit: number) => Promise<SyncRunRow[]>;
   updateSource: (id: string, patch: SourcePatch) => Promise<SourceSummary>;
   backfillSource: (sourceId: string) => Promise<number>;
-  /** *Accept removal* on a run the tombstone hold held back (#2702): accepts it once and starts the next run. */
+  /** *Accept removal* on a run the tombstone hold held back (#2702): accepts it and starts the one run that may carry it out. */
   acceptTombstones: (sourceId: string) => Promise<number>;
   deleteSource: (id: string, purgeItems: boolean) => Promise<void>;
   setSourceSecret: (id: string, secret: SecretInput) => Promise<CredentialHealth>;

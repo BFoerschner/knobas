@@ -69,9 +69,9 @@ pub struct CredentialHealth {
     /// When the credential expires, if the source says. Feeds §3's credential
     /// expiry countdown.
     pub secret_expires_at: Option<DateTime<Utc>>,
-    /// The run the engine held back because it would have tombstoned most
-    /// of a kind (#2702), until the reader accepts it once or a run commits.
-    /// Absent when no run is held.
+    /// The removal the engine held back because it would have tombstoned most
+    /// of a kind (#2702), until a run settles it: the one the reader's accept
+    /// starts, or an ordinary one that commits. Absent when nothing is held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub hold: Option<TombstoneHold>,
