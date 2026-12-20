@@ -575,12 +575,25 @@
     }
   }
 
+  /**
+   * What a press in an open dialog is refused for (#3157): a toast, which stands above the dialog, where the panel's line
+   * is under it. The line is for what is refused with no dialog open.
+   */
+  function refusedInDialog(what: string, reason: string) {
+    push({ text: `Could not ${what}: ${reason}`, tone: "err" });
+  }
+
+  /** Publish under `chosen`, the page picked in the dialog, or under the stored target, pressed on the page. */
   async function send(chosen: PublishTarget | undefined) {
     publishing = true;
     try {
       // Save first and stop if it did not land: the page is made from the body
       // the backend holds, and a page cannot be taken back.
-      if (!(await save())) return;
+      if (!(await save())) {
+        // The save's own line stays too: the note is still unsaved once the dialog has gone.
+        if (chosen !== undefined && failure !== null) refusedInDialog("publish the protocol", failure);
+        return;
+      }
       reads += 1;
       take(await io.publishStandupProtocol(day, chosen));
       dialog = null;
@@ -591,7 +604,8 @@
       if (chosen) void readTarget();
       followPublication();
     } catch (cause) {
-      failure = ipcErrorMessage(cause);
+      if (chosen === undefined) failure = ipcErrorMessage(cause);
+      else refusedInDialog("publish the protocol", ipcErrorMessage(cause));
     } finally {
       publishing = false;
     }
@@ -728,7 +742,7 @@
     try {
       projects = await io.listProjects();
     } catch (cause) {
-      failure = ipcErrorMessage(cause);
+      refusedInDialog("read the projects", ipcErrorMessage(cause));
     }
   }
 
@@ -750,7 +764,7 @@
       if (made.ticket_entity_id !== null) void landed(current.note_id, made.write_id, made.ticket_entity_id);
       return true;
     } catch (cause) {
-      failure = ipcErrorMessage(cause);
+      refusedInDialog("queue the ticket", ipcErrorMessage(cause));
       return false;
     }
   }
