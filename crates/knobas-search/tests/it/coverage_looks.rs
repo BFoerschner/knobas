@@ -20,8 +20,11 @@ const ONE_SOURCE: i64 = 150;
 /// What one kind's 64 withdrawn named rows may add to it.
 const WITHDRAWN_KIND: i64 = 500;
 
-/// What asking for the item a source is vouched for by may add to the looks (#3118).
-const VOUCHED: i64 = 50;
+/// What asking for the item a source is vouched for by may add to the looks (#3118):
+/// twice the most it was measured at, which is 20 at 40,000 items and 18 at 4,000
+/// (<https://github.com/BFoerschner/knobas/actions/runs/50615268106>). Half of those
+/// are the plan's own, where the tables have statistics.
+const VOUCHED: i64 = 40;
 
 /// An Orchestra's kinds by how many of a thousand items are of them
 /// (`testing::seed_orchestra`).
@@ -363,11 +366,15 @@ async fn withdraw_the_newest_processes(pool: &PgPool, source: &str, named: bool)
 /// named processes are withdrawn under live ones that name nobody, and one that
 /// names nobody whose newest processes are all withdrawn. By `under:` alone the first is
 /// settled by its live ones, and asks for nothing more.
+///
+/// The sources are larger than the others here, because what it must not do is walk an
+/// index over one of them: that was 27 buffers for a source of 4,000 and 200 for one of
+/// 40,000.
 #[tokio::test]
 async fn a_live_item_behind_the_withdrawn_spares_the_source_the_next_read() {
     let pool = pool("coverage-vouched").await;
-    seed(&pool, "named", 4_000, 2_000).await;
-    seed(&pool, "nobody", 4_000, 0).await;
+    seed(&pool, "named", 20_000, 10_000).await;
+    seed(&pool, "nobody", 20_000, 0).await;
     let named = withdraw_the_newest_processes(&pool, "named", true).await;
     let nobody = withdraw_the_newest_processes(&pool, "nobody", false).await;
     let vouchers = Vouchers::default();

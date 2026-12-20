@@ -79,8 +79,8 @@
 //! The looks cost some buffers for each kind a source holds, however many items it
 //! has and however old the one that answers. Withdrawn items at the head of a kind
 //! cost about five each, 64 at most. `tests/it/coverage_looks.rs` holds a source to 150,
-//! to 500 more for a kind with a run of withdrawn named items, and to 50 more for the
-//! item it is vouched for by. Until #3115 the looks were at each source's newest 64 items and
+//! to 500 more for a kind with a run of withdrawn named items, and to 40 more for the
+//! item it is vouched for by, at any size of the source. Until #3115 the looks were at each source's newest 64 items and
 //! each kind's, where an absence proves nothing, so a source that names nobody was
 //! read whole on every `author:` keystroke: 55,869 buffers for 302,000 items of an
 //! Orchestra server.
@@ -312,20 +312,20 @@ pub(crate) const KEPT_SQL: &str =
 /// **`kept` and `named` are one live item each**, any and one that names somebody,
 /// for [`Vouchers`].
 macro_rules! coverage_sql {
-    ($only:literal) => {
+    ($items:literal) => {
         concat!(
             r"
 select i.source_id                            as source_id,
        count(nullif(i.author, '')) > 0        as authored,
        min(i.entity_id)                       as kept,
        min(i.entity_id) filter (where nullif(i.author, '') is not null) as named
-  from sync.live_item i
+  from ",
+            $items,
+            r" i
  where i.source_id = any($1)
    and (cardinality($2::text[]) = 0 or i.kind = any($2))
    and i.kind <> all($3::text[])
-   and (i.source_id <> all($4::text[]) or nullif(i.author, '') is not null)",
-            $only,
-            r"
+   and (i.source_id <> all($4::text[]) or nullif(i.author, '') is not null)
  group by i.source_id
 "
         )
@@ -334,16 +334,27 @@ select i.source_id                            as source_id,
 
 /// The grouped read over every item of the sources, for those still open after
 /// [`VOUCHED_SQL`].
-const AUTHOR_COVERAGE_SQL: &str = coverage_sql!("");
+const AUTHOR_COVERAGE_SQL: &str = coverage_sql!("sync.live_item");
 
-/// The same read over the items `$5` alone, the ones [`Vouchers`] holds. It is the same
-/// text, so a row of it says what the whole read would say of those items: none for one
-/// that was withdrawn, deleted or moved out of the kinds asked for, and for one that was
-/// blanked a row that names nobody, or none where `$4` names its source. `entity_id` is
-/// `sync.item`'s key, so it costs a probe for each item.
+/// The same read over the items `$5` alone, the ones [`Vouchers`] holds. Its conditions
+/// are the same text, so a row of it says what the whole read would say of those items:
+/// none for one that was withdrawn, deleted or moved out of the kinds asked for, and for
+/// one that was blanked a row that names nobody, or none where `$4` names its source.
+///
+/// **Each item is looked up by its key, by itself**, before any condition is asked of it.
+/// With `entity_id = any($5)` beside the conditions on the source, the planner may walk
+/// `item_kind_newest_idx` over the whole source and look for the id on the way: 51
+/// buffers for one item of a source of 4,000, and 200 of one of 40,000 (#3118,
+/// [run](https://github.com/BFoerschner/knobas/actions/runs/50615268106)). `offset 0`
+/// keeps the lookup from being read through to them. It costs 8 to 20 at either size.
 pub(crate) const VOUCHED_SQL: &str = coverage_sql!(
-    "
-   and i.entity_id = any($5)"
+    "(select kept.source_id, kept.kind, kept.author, kept.entity_id
+          from unnest($5::text[]) vouched(id)
+         cross join lateral (
+               select l.source_id, l.kind, l.author, l.entity_id
+                 from sync.live_item l
+                where l.entity_id = vouched.id
+               offset 0) kept)"
 );
 
 /// A few live items of each source that a search had to read whole (#3118): what the
