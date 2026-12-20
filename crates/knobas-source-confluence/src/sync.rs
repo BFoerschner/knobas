@@ -400,8 +400,9 @@ impl SyncRun<'_> {
     /// can't be read is skipped. Where the discarded position named it, it keeps
     /// that name and is owed, and the next run that can read it hands it (#3204).
     ///
-    /// Over a position past Confluence's present that names no page it owes the whole
-    /// walk a day later, and where it met no page it returns that position (#3227).
+    /// Over a position past Confluence's present that does not name the pages under
+    /// this list it owes the whole walk a day later, and where it met no page it
+    /// returns that position (#3227).
     ///
     /// One change can be missed: an edit of a page the index lacks at that
     /// moment, or a comment on it, made since the discarded position. The
@@ -1944,7 +1945,7 @@ fn got_no_answer(error: &SourceError) -> bool {
             .is_some_and(knobas_http::retry::status_is_transient)
 }
 
-/// What a run fails with when too many pages do, the last of them with `error`.
+/// What a run fails with when too many pages do, one of them with `error`.
 ///
 /// Not `error` itself (#3204). A 403 would have the app ask for the password again
 /// and the scheduler stop the source, though the credential is fine, and the words

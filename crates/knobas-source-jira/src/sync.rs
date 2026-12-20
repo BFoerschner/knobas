@@ -350,9 +350,9 @@ impl SyncRun<'_> {
         let left_alone = stands_ahead && within_the_day;
         if ahead {
             tracing::warn!(
-                "jira: the stored position is later than Jira's own clock, or was on a run that \
-                 left it alone, so a run from it would miss what changed; walking the whole scope \
-                 once"
+                "jira: the stored position is later than Jira's own clock, or a whole walk is \
+                 still owed because one was, so a run from it could miss something; walking the \
+                 whole scope once"
             );
         }
         if left_alone && !is_owed && !overdue {

@@ -136,8 +136,8 @@ pub(crate) struct ConfluenceCursor {
     /// asks for, [`Self::unswept`] (#3224), and a watermark past Confluence's
     /// present (#3227). A backfill and a walk that met no page keep the one they
     /// found. Any other whole walk is stamped, swept after or not, so that the next is
-    /// a day away, and so is a backfill over a position past that present that names
-    /// no page.
+    /// a day away, and so is a backfill over a position past that present that
+    /// names no page or records no list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walked_at: Option<DateTime<Utc>>,
     /// The pages with a comment the mirror doesn't have: a run's comment walk
