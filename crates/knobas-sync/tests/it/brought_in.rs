@@ -444,7 +444,8 @@ async fn a_backfill_leaves_an_old_brought_in_item_to_the_next_run() {
     let f = Fixture::synced().await;
     f.refreshes("2").await;
     f.has(&["1"]);
-    f.hours_pass(72).await;
+    // Past the week after which an ordinary run forgets it unanswered.
+    f.hours_pass(8 * 24).await;
     let mut conn = f.connection().await;
     knobas_sync::run_backfill(&mut conn, &f.pool, &f.wiki)
         .await
@@ -625,4 +626,61 @@ async fn the_item_whose_read_failed_is_asked_last_by_the_next_run() {
     f.asked();
     f.runs_on().await;
     assert_eq!(f.asked(), ["2", "4", "3"]);
+}
+
+/// What *Remove source and its items* holds while it waits for the source's
+/// row: the item and its entity (`config::delete`'s purge).
+async fn a_delete_takes(f: &Fixture, key: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut delete = f.pool.begin().await.unwrap();
+    sqlx::query("delete from sync.item where entity_id = $1")
+        .bind(f.id(key))
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    sqlx::query("update knobas.entity set deleted_at = now() where id = $1")
+        .bind(f.id(key))
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    delete
+}
+
+/// Nor for its entity, where the source says the item is gone. A run that
+/// judged a role holds the source's row by then, and the delete waits for it.
+#[tokio::test]
+async fn a_run_does_not_wait_for_a_delete_to_tombstone_a_brought_in_item() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.has(&["1"]);
+    let delete = a_delete_takes(&f, "2").await;
+    let run = tokio::time::timeout(std::time::Duration::from_secs(10), f.runs_on())
+        .await
+        .expect("the run waited for the delete");
+    assert_eq!(f.asked(), ["2"]);
+    assert_eq!(run.swept, 0, "the delete removes it");
+    delete.commit().await.unwrap();
+    assert_eq!(f.live().await, ["1"]);
+}
+
+/// The delete fails after all. The run could not act on the answer, so it is
+/// no reason to forget the item.
+#[tokio::test]
+async fn a_brought_in_item_a_delete_held_is_asked_for_again() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.has(&["1"]);
+    f.hours_pass(25).await;
+    let mut held = f.pool.begin().await.unwrap();
+    sqlx::query("update knobas.entity set deleted_at = now() where id = $1")
+        .bind(f.id("2"))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), f.runs_on())
+        .await
+        .expect("the run waited for the delete");
+    held.rollback().await.unwrap();
+    assert_eq!(f.live().await, ["1", "2"]);
+    assert_eq!(f.runs_on().await.swept, 1);
+    assert_eq!(f.live().await, ["1"]);
 }

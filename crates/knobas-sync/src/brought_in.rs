@@ -6,8 +6,9 @@
 //! the next run doesn't meet it, and no position an adapter stores names it:
 //! a refresh of one item moves none. To a whole walk it looks deleted.
 //!
-//! So the engine keeps it in mind until a run hands it. For a day the sweep
-//! spares it ([`crate::SWEEP`]). Each run asks the source for it by its id
+//! So the engine keeps it in mind, until a run hands it at the latest. For a
+//! day the sweep spares it ([`crate::SWEEP`]). A run asks the source for such
+//! items by their id, at most eight of them and a backfill for none
 //! ([`ask_again`]), which is also how one deleted before any run met it leaves
 //! the mirror. After that day one answer is enough to forget it, and after
 //! seven it is forgotten without ([`settle`]).
@@ -104,7 +105,24 @@ pub(crate) async fn ask_again(
         asked.answered.push(entity);
     }
     if !gone.is_empty() {
-        asked.removed = crate::refresh::tombstone(tx, source_id, &gone).await?;
+        // Only those nobody holds. A source being deleted takes its items and
+        // their entities first (`crate::config`'s purge) and then waits for the
+        // source's row, which this run may hold since it recorded a role's
+        // verdict. Waiting for an entity here would be a deadlock, and an item
+        // somebody deletes needs no tombstone. One skipped for another reason
+        // counts as not answered, so a later run asks for it again.
+        let free: Vec<String> = sqlx::query_scalar(
+            "select id from knobas.entity where id = any($1) for no key update skip locked",
+        )
+        .bind(&gone)
+        .fetch_all(&mut **tx)
+        .await?;
+        asked
+            .answered
+            .retain(|id| !gone.contains(id) || free.contains(id));
+        if !free.is_empty() {
+            asked.removed = crate::refresh::tombstone(tx, source_id, &free).await?;
+        }
     }
     Ok(asked)
 }
