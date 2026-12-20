@@ -129,7 +129,8 @@ pub(crate) struct ConfluenceCursor {
     /// met it, and the run had counted the page as handed without reading it
     /// (#3184). `seen` holds the comment, so no later run hands the page for
     /// it. The first run that can read the page does. It leaves once a run
-    /// handed it, or `pages` no longer names it.
+    /// handed it, or `pages` no longer names it. One that `pages` never named is
+    /// not owed (#3199).
     ///
     /// Left out of the JSON when empty, as it nearly always is, so it came
     /// without a version bump.
