@@ -214,7 +214,9 @@ const WALK_AGAIN_AFTER_HOURS: i64 = 24;
 /// that lost sight of a whole wiki would otherwise ask for every page of it,
 /// twice, on every run. The owed pages and the others have one each: ten owed that
 /// fail for good keep the owed behind them waiting, until the index lists them or
-/// one of the ten answers, and no other.
+/// one of the ten answers, and no other. A failed read and a whole walk make other
+/// pages owed. One of those that is deleted while it waits is never listed again,
+/// and stays in the mirror (#3260).
 ///
 /// Also how many listed pages a whole walk may meet whose comments can't be read
 /// before it fails, and how many searches of one re-read may get no answer before
@@ -1372,7 +1374,8 @@ impl SyncRun<'_> {
     /// render is owed, so it would stop the source here. Each page of its group not
     /// read yet is then asked for alone, or the group would fail the same way on
     /// every run and the others never arrive. [`STOP_ASKING_AFTER`] searches
-    /// without an answer end the re-read.
+    /// without an answer end the re-read. The next run starts with the same pages,
+    /// so the ones behind those that never answer stay unread (#3260).
     async fn reread(
         &self,
         moved: &[&str],
