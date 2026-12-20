@@ -1069,3 +1069,125 @@ async fn after_kuma_syncs_the_estate_files_monitor_names_become_links() {
         "the deep link is the adapter's own, not one this read built"
     );
 }
+
+// -- a backfill before the first sync under a narrowed scope (#3142) ---------
+
+/// The keys of a source's live items, sorted.
+async fn live(pool: &PgPool, source_id: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "select substr(entity_id, length(source_id) + 2) from sync.live_item
+          where source_id = $1 order by 1",
+    )
+    .bind(source_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn of_projects(id: &str, base_url: &str, projects: &[&str]) -> Box<dyn Source> {
+    configured(id, base_url, serde_json::json!({ "projects": projects }))
+}
+
+/// A backfill sweeps nothing and stores the position it ends on. Taken under
+/// the narrowed scope, that position used to leave the next sync nothing to
+/// compare, and the project taken out stayed in the mirror. It leaves with
+/// the next sync, as it does where nobody pressed *Backfill* in between.
+#[tokio::test]
+async fn a_project_taken_out_before_a_backfill_leaves_with_the_next_sync() {
+    let jira = spawn_mock_jira().await;
+    let url = jira.base_url();
+    let pool = pool().await;
+    let mut conn = dedicated().await;
+    let mut left = Vec::new();
+    for backfilled in [false, true] {
+        let id = unique_id();
+        configure(&pool, &id, "jira", &url).await;
+        let both = of_projects(&id, &url, &["PAY", "OPS"]);
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, both.as_ref())
+            .await
+            .unwrap();
+        let before = live(&pool, &id).await;
+        assert_eq!(before.len(), FIXTURE_ISSUES);
+        assert!(before.contains(&"OPS-77".to_owned()), "{before:?}");
+
+        let pay = of_projects(&id, &url, &["PAY"]);
+        if backfilled {
+            let backfill = knobas_sync::run_backfill(&mut conn, &pool, pay.as_ref())
+                .await
+                .unwrap();
+            assert_eq!((backfill.swept, backfill.deleted), (0, 0));
+            assert_eq!(live(&pool, &id).await, before, "a backfill removes nothing");
+        }
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, pay.as_ref())
+            .await
+            .unwrap();
+        left.push(live(&pool, &id).await);
+
+        let settled = knobas_sync::run_from_stored_cursor(&mut conn, &pool, pay.as_ref())
+            .await
+            .unwrap();
+        assert_eq!((settled.upserted, settled.swept), (0, 0), "owed once");
+    }
+    assert!(
+        !left[0].is_empty() && left[0].iter().all(|key| key.starts_with("PAY-")),
+        "{left:?}"
+    );
+    assert_eq!(left[1], left[0], "with a backfill in between, and without");
+    jira.assert_no_violations();
+}
+
+/// What a backfill left owed is judged like any other removal (#2702): most
+/// of the tickets would go, so the run is held and removes nothing. Its
+/// rollback keeps the position, so the walk is still owed, and the reader's
+/// accept carries the removal out.
+#[tokio::test]
+async fn a_removal_owed_after_a_backfill_is_held_like_any_other() {
+    const FILED: usize = 12;
+    let jira = spawn_mock_jira().await;
+    for n in 0..FILED {
+        jira.state()
+            .create_issue("OPS", &format!("Filed {n}"), None, "Task", "mara.lindqvist")
+            .expect("OPS is a project of the fixture");
+    }
+    let url = jira.base_url();
+    let pool = pool().await;
+    let id = unique_id();
+    configure(&pool, &id, "jira", &url).await;
+    let mut conn = dedicated().await;
+    let both = of_projects(&id, &url, &["PAY", "OPS"]);
+    knobas_sync::run_from_stored_cursor(&mut conn, &pool, both.as_ref())
+        .await
+        .unwrap();
+    let before = live(&pool, &id).await;
+    assert_eq!(before.len(), FIXTURE_ISSUES + FILED);
+
+    let pay = of_projects(&id, &url, &["PAY"]);
+    knobas_sync::run_backfill(&mut conn, &pool, pay.as_ref())
+        .await
+        .unwrap();
+    let mut holds = Vec::new();
+    for _ in 0..2 {
+        match knobas_sync::run_from_stored_cursor(&mut conn, &pool, pay.as_ref()).await {
+            Err(knobas_sync::SyncError::Held(hold)) => holds.push(hold),
+            other => panic!("the removal must be held: {other:?}"),
+        }
+        assert_eq!(live(&pool, &id).await, before, "a held run removes nothing");
+    }
+    // OPS-77 and the twelve filed beside it, of nineteen.
+    assert_eq!(holds[0].kind, "ticket");
+    assert_eq!((holds[0].tombstones, holds[0].live), (13, 19));
+    assert_eq!(holds[1], holds[0], "the rollback kept the debt");
+
+    knobas_sync::config::accept_tombstones(&pool, &id, &holds[1])
+        .await
+        .unwrap()
+        .expect("the hold that stands");
+    let accepted = knobas_sync::run_from_stored_cursor(&mut conn, &pool, pay.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(accepted.swept, 13);
+    let left = live(&pool, &id).await;
+    assert_eq!(left.len(), FIXTURE_ISSUES - 1);
+    assert!(left.iter().all(|key| key.starts_with("PAY-")), "{left:?}");
+    jira.assert_no_violations();
+}

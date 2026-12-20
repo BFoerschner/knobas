@@ -431,10 +431,10 @@ async fn boards(
 /// page into a read one leaves the unread pages; either way one live board is
 /// on no page of that listing. The listing offers no keyset, and since a
 /// rename moves a row, no order the issue walk's anchoring (`walk.rs`) could
-/// stand on. Every board read is followed by [`gone`] for each view the
-/// previous cursor held that this read did not, so a board missed here would
-/// be delivered as gone. Reading
-/// the listing a second time and keeping the union is what Gitea's
+/// stand on. Every board read of a run is followed by [`gone`] for each view
+/// the previous cursor held that this read did not, and a backfill's leaves
+/// them to the next run (#3142), so a board missed here would be delivered as
+/// gone. Reading the listing a second time and keeping the union is what Gitea's
 /// repository listing does (#1979): a board one listing missed is in the
 /// other unless a second change lands on the same row in the second.
 ///
@@ -1236,6 +1236,105 @@ mod tests {
         api.software_refused = false;
         let (again, _) = sync(&api, Some(second)).await;
         assert!(again.is_empty(), "{again:?}");
+    }
+
+    /// A backfill that is handed `discarded`, as `Source::sync_anew` asks it:
+    /// the views it handed, none of them as gone, and the position it returned.
+    async fn backfill(api: &Agile, discarded: &str) -> (Vec<String>, String) {
+        let mut sink = VecSink(Vec::new());
+        let next = crate::sync::SyncRun {
+            api,
+            cfg: &cfg(),
+            source_id: "jira",
+            base_url: "https://jira.example/",
+        }
+        .run_anew(discarded, &mut sink)
+        .await
+        .expect("the backfill succeeds");
+        assert!(sink.0.iter().all(|i| !i.deleted), "{:?}", sink.0);
+        (sink.0.into_iter().map(|i| i.entity.key).collect(), next)
+    }
+
+    /// #3142: a board gone from Jira is found only by what the position
+    /// holds, so a backfill keeps it there for the next run to hand gone. The
+    /// clock stands still, so that run reads the boards inside the hour. It
+    /// does so again from the same position, which is where a run starts that
+    /// was held and accepted (#2702).
+    #[tokio::test]
+    async fn a_backfill_keeps_in_its_position_the_boards_the_read_no_longer_lists() {
+        let mut api = seeded();
+        let (_, first) = sync(&api, None).await;
+        api.boards.remove(0);
+        let (handed, position) = backfill(&api, &first).await;
+        assert_eq!(handed, ["board-22"], "sent again though unchanged");
+
+        let (held, _) = sync(&api, Some(position.clone())).await;
+        assert_eq!(keys_of(&held), [("board-21", true)]);
+        let (accepted, after) = sync(&api, Some(position)).await;
+        assert_eq!(keys_of(&accepted), [("board-21", true)]);
+
+        let (idle, again) = sync(&api, Some(after.clone())).await;
+        assert!(idle.is_empty(), "gone once: {idle:?}");
+        assert_eq!(again, after);
+    }
+
+    #[tokio::test]
+    async fn a_second_backfill_still_keeps_the_board() {
+        let mut api = seeded();
+        let (_, first) = sync(&api, None).await;
+        api.boards.remove(0);
+        let (_, position) = backfill(&api, &first).await;
+        let (_, position) = backfill(&api, &position).await;
+        let (items, _) = sync(&api, Some(position)).await;
+        assert_eq!(keys_of(&items), [("board-21", true)]);
+    }
+
+    /// A backfill that found every view it knew read the boards like any run,
+    /// so the hour starts with it and the next run leaves them unread.
+    #[tokio::test]
+    async fn a_backfill_that_found_every_view_owes_no_board_read() {
+        let api = seeded();
+        let (_, first) = sync(&api, None).await;
+        let (handed, position) = backfill(&api, &first).await;
+        assert_eq!(handed, ["board-21", "board-22"]);
+        let read = api.board_pages.load(Ordering::SeqCst);
+        let (idle, _) = sync(&api, Some(position)).await;
+        assert!(idle.is_empty(), "{idle:?}");
+        assert_eq!(api.board_pages.load(Ordering::SeqCst), read);
+    }
+
+    /// A walk of one view would take a board kept for the next run out by
+    /// itself, below what the hold counts (#2702), so it waits for that run.
+    #[tokio::test]
+    async fn a_view_is_not_walked_from_a_position_that_keeps_one_gone() {
+        let mut api = seeded();
+        let (_, first) = sync(&api, None).await;
+        api.boards.remove(0);
+        let (_, position) = backfill(&api, &first).await;
+        for key in ["board-21", "board-22"] {
+            let answer = walk_of(&api, &cfg(), key, Some(&position)).await;
+            assert!(
+                matches!(answer, knobas_source::UnderAnswer::NotOffered),
+                "{key}"
+            );
+        }
+    }
+
+    /// Boards Jira Software would not list (#2374) are not gone, for a
+    /// backfill as for a run, and its position goes on holding them: one
+    /// deleted meanwhile is handed gone when a listing answers again.
+    #[tokio::test]
+    async fn a_backfill_whose_board_listing_is_refused_hands_no_board_gone() {
+        let mut api = seeded();
+        let (_, first) = sync(&api, None).await;
+        api.software_refused = true;
+        let (handed, next) = backfill(&api, &first).await;
+        assert!(handed.is_empty(), "{handed:?}");
+
+        api.software_refused = false;
+        api.boards.remove(0);
+        let (items, _) = sync(&api, Some(next)).await;
+        assert_eq!(keys_of(&items), [("board-21", true)]);
     }
 
     /// The upgrade: a cursor written before the views (no `views` field, the
