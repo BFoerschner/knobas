@@ -126,10 +126,14 @@ pub(crate) struct ConfluenceCursor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walked_at: Option<DateTime<Utc>>,
     /// The pages with a comment the mirror doesn't have: a run's comment walk
-    /// met it, and the run had counted the page as handed without reading it
+    /// met it, and the run could not read the page or had not asked for it
     /// (#3184). `seen` holds the comment, so no later run hands the page for
     /// it. The first run that can read the page does. It leaves once a run
-    /// handed it, or `pages` no longer names it.
+    /// handed it, or `pages` no longer names it. One that `pages` never named is
+    /// not owed (#3199).
+    ///
+    /// Also a page whose edit or new place the mirror doesn't have, because its
+    /// comments were refused when it was to be handed (#3199).
     ///
     /// Left out of the JSON when empty, as it nearly always is, so it came
     /// without a version bump.
