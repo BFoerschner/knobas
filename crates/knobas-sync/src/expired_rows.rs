@@ -39,7 +39,7 @@
 //! itself ([`MARK_LIMIT`]) and vacuums where too much of it is missing.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -271,20 +271,21 @@ const MARK: &str = "vacuum (analyze) sync.item";
 /// transaction ids and not by when it began: a run takes its id at its first
 /// write, which may be long after.
 ///
-/// Only one that began before `$1`, the first vacuum that marked too little. A
-/// later one can't hold the same stamps back, so the vacuums for them are at most
-/// one for each transaction open at that moment, and the first.
+/// Only one older than the transaction id `$1`, the next one at the first vacuum
+/// that marked too little. It may have begun after that: a backup that starts while
+/// a run is open sees the run as open and takes its age over. One whose snapshot is
+/// newer holds nothing of these stamps.
 ///
 /// Nothing else holds one back on the app's own server. A prepared transaction
 /// has no backend to list, but `max_prepared_transactions` is 0 unless somebody
 /// sets it, and knobas makes no replication slot. On a server somebody else runs,
-/// either would cost a vacuum behind every run until it is gone. The pages a
+/// either would cost two vacuums behind every run until it is gone. The pages a
 /// vacuum leaves unmarked by itself, with dead rows it keeps for the next one,
 /// are under a fiftieth of the file, so under [`MARK_LIMIT`].
 const OLDEST_OPEN: &str = "select a.pid, a.xact_start from pg_stat_activity a
   where a.datname = current_database() and a.pid <> pg_backend_pid()
-    and a.xact_start < $1
-    and (a.backend_xid is not null or a.backend_xmin is not null)
+    and a.xact_start is not null
+    and greatest(age(a.backend_xid), age(a.backend_xmin)) > age($1::bigint::text::xid8::xid)
   order by greatest(age(a.backend_xid), age(a.backend_xmin)) desc
   limit 1";
 
@@ -301,8 +302,8 @@ enum Waiting {
     /// Somebody's transaction, beside which the last vacuum could mark too little.
     For {
         by: Open,
-        /// When the first such vacuum began, by the server's clock.
-        since: DateTime<Utc>,
+        /// The next transaction id at the first such vacuum ([`OLDEST_OPEN`]).
+        before: i64,
     },
     /// Nothing but the next look. Marks were missing and nobody was open, so what
     /// kept them away may be over by then. Once: a file that can't be marked is
@@ -459,6 +460,9 @@ struct Inner {
     unvacuumed: AtomicU64,
     /// How much of `sync.item` may stand unmarked.
     limit: MarkLimit,
+    /// Whether the next pass was asked for by more than the tick: it deletes what
+    /// expired, and looks at the marks whether or not anything is waited for.
+    in_full: AtomicBool,
     /// What the next vacuum for marks waits for. As long as something is here the
     /// scheduler's tick asks for passes: whoever holds the marks back need not be a
     /// run, whose end asks.
@@ -493,6 +497,7 @@ impl ExpiredRows {
                 quit,
                 unvacuumed: AtomicU64::new(0),
                 limit,
+                in_full: AtomicBool::new(false),
                 waiting: Mutex::new(None),
             }),
             passes: Passes::new(),
@@ -502,6 +507,18 @@ impl ExpiredRows {
     /// Ask for a pass, and do not wait for it. A request during one is one
     /// more pass after it.
     pub fn request(&self) {
+        self.inner.in_full.store(true, Ordering::Release);
+        self.pass_soon();
+    }
+
+    /// Ask for what is waited for ([`held_back`](Self::held_back)) alone, as the
+    /// scheduler's tick does: a pass that walks no expired items, and that does
+    /// nothing where nothing is waited for any more once it starts.
+    pub fn request_held_back(&self) {
+        self.pass_soon();
+    }
+
+    fn pass_soon(&self) {
         let inner = Arc::clone(&self.inner);
         self.passes.request(move || {
             let inner = Arc::clone(&inner);
@@ -538,21 +555,24 @@ impl Inner {
         if self.quit.is_cancelled() {
             return Ok(());
         }
+        // A tick during the pass before may have asked for what that one settled.
+        // Starting over then would owe one more try again, and so for ever.
+        let in_full = self.in_full.swap(false, Ordering::AcqRel);
+        if !in_full && self.waiting().is_none() {
+            return Ok(());
+        }
         let mut conn = self.connections.open().await?;
-        let (deleted, ended) = pass(&mut conn, &self.quit, BATCH, LEAST_PAUSE).await;
+        let (deleted, ended) = if in_full {
+            pass(&mut conn, &self.quit, BATCH, LEAST_PAUSE).await
+        } else {
+            (0, Ok(()))
+        };
         if let Err(error) = ended {
             tracing::warn!(deleted, %error, "deleting expired items stopped early");
         }
         self.unvacuumed.fetch_add(deleted, Ordering::Relaxed);
-        let vacuumed = match self.vacuum_where_due(&mut conn).await {
-            Ok(vacuumed) => vacuumed,
-            Err(error) => {
-                tracing::warn!(%error, "vacuuming what the expired items left failed");
-                false
-            }
-        };
-        if let Err(error) = self.mark_where_due(&mut conn, vacuumed).await {
-            tracing::warn!(%error, "marking the mirror's pages all visible failed");
+        if let Err(error) = self.vacuum(&mut conn).await {
+            tracing::warn!(%error, "looking whether the mirror wants a vacuum failed");
         }
         if deleted > 0 {
             tracing::info!(deleted, "deleted expired items");
@@ -562,6 +582,46 @@ impl Inner {
             tracing::debug!(%error, "closing the connection that deleted expired items failed");
         }
         Ok(())
+    }
+
+    /// The pass's vacuum, for what it deleted or for the marks.
+    ///
+    /// **None while the transaction that is waited for is open.** It could free
+    /// nothing and mark nothing, what it left would be due again, and the tick asks
+    /// for a pass every few seconds meanwhile. What was deleted stays counted.
+    async fn vacuum(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        let held = self.still_held_back(conn).await?;
+        let vacuumed = !held
+            && match self.vacuum_where_due(conn).await {
+                Ok(vacuumed) => vacuumed,
+                Err(error) => {
+                    tracing::warn!(%error, "vacuuming what the expired items left failed");
+                    false
+                }
+            };
+        // It may have cut that vacuum, whose connection would only wait for it.
+        if self.quit.is_cancelled() {
+            return Ok(());
+        }
+        if let Err(error) = self.mark_where_due(conn, held, vacuumed).await {
+            tracing::warn!(%error, "marking the mirror's pages all visible failed");
+        }
+        Ok(())
+    }
+
+    /// Whether the transaction that is waited for is still open.
+    async fn still_held_back(&self, conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+        let Some(Waiting::For {
+            by: (pid, began), ..
+        }) = self.waiting()
+        else {
+            return Ok(false);
+        };
+        sqlx::query_scalar(STILL_OPEN)
+            .bind(pid)
+            .bind(began)
+            .fetch_one(conn)
+            .await
     }
 
     /// Vacuum what a search reads, once enough was deleted that it shows. Beside
@@ -616,6 +676,8 @@ impl Inner {
     /// the planner then stops counting on marks that are gone. After that the
     /// transaction is remembered and waited out, and after it there is one more.
     ///
+    /// `held` is whether the transaction that is waited for is still open
+    /// ([`still_held_back`](Self::still_held_back)).
     /// `vacuumed` is whether this pass has just vacuumed for what it deleted
     /// ([`VACUUM`]), which is of `sync.item` too and counts as this pass's vacuum.
     ///
@@ -625,9 +687,10 @@ impl Inner {
     async fn mark_where_due(
         &self,
         conn: &mut PgConnection,
+        held: bool,
         vacuumed: bool,
     ) -> Result<(), sqlx::Error> {
-        let waiting = self.mark(conn, vacuumed).await?;
+        let waiting = self.mark(conn, held, vacuumed).await?;
         *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = waiting;
         Ok(())
     }
@@ -635,11 +698,12 @@ impl Inner {
     /// [`mark_where_due`](Self::mark_where_due)'s work. Answers what is waited for
     /// now, `None` where the marks are there or no later pass would bring them.
     ///
-    /// So a run's stamps cost one vacuum, one for each transaction that was open at
-    /// it, and one more.
+    /// So a run's stamps cost one vacuum, one for each transaction that held them
+    /// back, and one more.
     async fn mark(
         &self,
         conn: &mut PgConnection,
+        held: bool,
         vacuumed: bool,
     ) -> Result<Option<Waiting>, sqlx::Error> {
         let (large, askable): (bool, bool) = sqlx::query_as(ASKABLE)
@@ -669,34 +733,26 @@ impl Inner {
             Err(error) => return Err(error),
         }
         let last = self.waiting();
-        if let Some(Waiting::For {
-            by: (pid, began), ..
-        }) = last
-            && sqlx::query_scalar(STILL_OPEN)
-                .bind(pid)
-                .bind(began)
-                .fetch_one(&mut *conn)
-                .await?
-        {
+        if held {
             return Ok(last);
         }
-        let since = match last {
-            Some(Waiting::For { since, .. }) => since,
+        let before: i64 = match last {
+            Some(Waiting::For { before, .. }) => before,
             Some(Waiting::OneMore) | None => {
-                sqlx::query_scalar("select clock_timestamp()")
+                sqlx::query_scalar("select pg_snapshot_xmax(pg_current_snapshot())::text::bigint")
                     .fetch_one(&mut *conn)
                     .await?
             }
         };
         // Before the vacuum: one that ends during it has held it back as well.
         let oldest: Option<Open> = sqlx::query_as(OLDEST_OPEN)
-            .bind(since)
+            .bind(before)
             .fetch_optional(&mut *conn)
             .await?;
         // Where marks are still missing after this pass's vacuum.
         let next = match last {
             Some(Waiting::OneMore) => None,
-            _ => Some(oldest.map_or(Waiting::OneMore, |by| Waiting::For { by, since })),
+            _ => Some(oldest.map_or(Waiting::OneMore, |by| Waiting::For { by, before })),
         };
         if vacuumed {
             return Ok(next);
@@ -704,7 +760,13 @@ impl Inner {
         tokio::select! {
             biased;
             () = self.quit.cancelled() => return Ok(last),
-            vacuumed = sqlx::query(MARK).execute(&mut *conn) => vacuumed?,
+            vacuumed = sqlx::query(MARK).execute(&mut *conn) => {
+                // It counts as the try it was, or the tick would repeat it for good.
+                if let Err(error) = vacuumed {
+                    tracing::warn!(%error, "marking the mirror's pages all visible failed");
+                    return Ok(next);
+                }
+            }
         };
         Ok(if self.marks_missing(conn).await? {
             next

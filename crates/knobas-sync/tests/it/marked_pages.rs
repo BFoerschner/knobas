@@ -199,11 +199,30 @@ const QUICK: SchedulerTiming = SchedulerTiming {
     shutdown_grace: Wait::from_secs(10),
 };
 
-/// Passes until nothing is waited for, as the scheduler's tick asks for them.
+/// How often the search copies were vacuumed, and how many dead rows they hold.
+async fn copies(f: &Fixture) -> (i64, i64) {
+    sqlx::query_as(
+        "select vacuum_count, n_dead_tup from pg_stat_user_tables
+          where relid = 'sync.item_search'::regclass",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap()
+}
+
+/// What the scheduler's tick asks for, over and done.
+async fn a_tick(rows: &ExpiredRows) {
+    rows.request_held_back();
+    tokio::time::timeout(PATIENCE, rows.idle())
+        .await
+        .expect("a pass ends");
+}
+
+/// Ticks until nothing is waited for.
 async fn no_longer_held_back(rows: &ExpiredRows) {
     tokio::time::timeout(PATIENCE, async {
         while rows.held_back() {
-            a_pass(rows).await;
+            a_tick(rows).await;
             tokio::time::sleep(Wait::from_millis(10)).await;
         }
     })
@@ -216,15 +235,7 @@ async fn no_longer_held_back(rows: &ExpiredRows) {
 #[tokio::test(flavor = "multi_thread")]
 async fn what_small_runs_unmarked_adds_up_to_a_vacuum() {
     let f = filled("marks-add-up", 400).await;
-    let copies = async || -> i64 {
-        sqlx::query_scalar(
-            "select vacuum_count from pg_stat_user_tables where relid = 'sync.item_search'::regclass",
-        )
-        .fetch_one(&f.pool)
-        .await
-        .unwrap()
-    };
-    let before = copies().await;
+    let before = copies(&f).await.0;
     let rows = passes(
         &f,
         MarkLimit {
@@ -245,7 +256,11 @@ async fn what_small_runs_unmarked_adds_up_to_a_vacuum() {
     no_longer_held_back(&rows).await;
     let both = pages(&f).await;
     assert!(both.whole(), "{both:?}");
-    assert_eq!(copies().await, before, "the stamp leaves the copies alone");
+    assert_eq!(
+        copies(&f).await.0,
+        before,
+        "the stamp leaves the copies alone"
+    );
 }
 
 /// **Reading the table doesn't hide it.** A reader clears the dead rows away, and
@@ -511,6 +526,76 @@ async fn a_file_that_can_not_be_marked_costs_one_more_vacuum() {
     later.rollback().await.unwrap();
 }
 
+/// **A tick during the one more try starts nothing over.** It finds something
+/// waited for and asks, and the try settles it before that pass begins.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tick_during_the_one_more_try_owes_no_other() {
+    let f = filled("marks-during", 400).await;
+    let rows = passes(&f, ANY, CancellationToken::new());
+    a_pass(&rows).await;
+    assert!(rows.held_back());
+    let holder = held(&f).await;
+    rows.request_held_back();
+    answers(&f, 1, VACUUM_WAITS).await;
+    assert!(rows.held_back(), "so the tick asks again");
+    rows.request_held_back();
+    holder.rollback().await.unwrap();
+    tokio::time::timeout(PATIENCE, rows.idle()).await.unwrap();
+    assert_eq!(pages(&f).await.vacuums, 3);
+    assert!(!rows.held_back());
+}
+
+/// **A vacuum that fails is the try it was**, so the tick doesn't repeat it for
+/// good: here one that may not wait for the table, which somebody holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vacuum_that_fails_is_not_tried_for_ever() {
+    let f = filled("marks-fails", 400).await;
+    stamped(&f, 0, 100).await;
+    execute(
+        &f,
+        "do $$ begin execute format('alter database %I set lock_timeout = 50', current_database()); end $$",
+    )
+    .await;
+    let holder = held(&f).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    a_pass(&rows).await;
+    assert!(rows.held_back(), "one more is owed");
+    a_tick(&rows).await;
+    assert!(!rows.held_back(), "and no other");
+    assert_eq!(pages(&f).await.vacuums, 1);
+    holder.rollback().await.unwrap();
+}
+
+/// **Somebody who began later may hold the same stamps back**: a backup that starts
+/// while the holder is open counts it as open and is as old as it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_one_as_old_as_the_holder_is_waited_for() {
+    let f = filled("marks-backup", 400).await;
+    let holder = open_run(&f).await;
+    stamped(&f, 0, 100).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    a_pass(&rows).await;
+    let mut backup = f.connector.connect().await.unwrap();
+    sqlx::raw_sql("begin isolation level repeatable read; select id from knobas.entity limit 1")
+        .execute(&mut backup)
+        .await
+        .unwrap();
+    holder.commit().await.unwrap();
+    for tick in 1..=3 {
+        a_tick(&rows).await;
+        let beside = pages(&f).await;
+        assert_eq!((beside.marked, beside.vacuums), (0, 3), "tick {tick}");
+        assert!(rows.held_back(), "the backup is waited for");
+    }
+    // Newer than the stamps, so it holds none of them and is waited for by nobody.
+    let newer = open_run(&f).await;
+    sqlx::raw_sql("commit").execute(&mut backup).await.unwrap();
+    no_longer_held_back(&rows).await;
+    let after = pages(&f).await;
+    assert!(after.whole(), "{after:?}");
+    newer.rollback().await.unwrap();
+}
+
 /// **The deletes' own vacuum is the pass's vacuum**: one more is owed after it, and
 /// not made at once.
 #[tokio::test(flavor = "multi_thread")]
@@ -597,6 +682,9 @@ async fn the_tick_makes_the_one_more_try_and_rests() {
     scheduler.expired_rows().idle().await;
     let after = pages(&f).await;
     assert!(after.whole() && after.vacuums == 3, "{after:?}");
+    // The tick may have asked once more just before it saw that nothing is waited for.
+    tokio::time::sleep(QUICK.tick * 3).await;
+    scheduler.expired_rows().idle().await;
     let passes = scheduler.expired_rows().passes();
     // Ten ticks. A slow machine sees fewer, and that can only pass.
     tokio::time::sleep(QUICK.tick * 10).await;
@@ -686,29 +774,68 @@ async fn a_quit_ends_a_pass_that_is_vacuuming() {
     holder.rollback().await.unwrap();
 }
 
-/// **Not a second time behind the deletes' own vacuum** (`VACUUM`), which is of
-/// `sync.item` as well. Here that one could mark nothing, beside an open run.
+/// **No vacuum at all while the remembered one is open**, the deletes' own
+/// included: it could free nothing, stays due, and the tick asks every few seconds.
+/// What expires meanwhile is deleted all the same. Once the holder is over the
+/// marks come and the dead rows go.
 #[tokio::test(flavor = "multi_thread")]
-async fn it_does_not_vacuum_again_behind_the_deletes_own() {
+async fn beside_the_holder_the_deletes_do_not_vacuum_at_every_pass() {
     let f = filled("marks-deleted", 1_500).await;
+    let expire = "update knobas.entity set deleted_at = now(), expired = true
+          where id in (select 'm:' || g from generate_series($1::int, $2::int) g)";
+    written(&f, sqlx::query(expire).bind(1).bind(1_100)).await;
+    let other = open_run(&f).await;
+    stamped(&f, 0, 100).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    for pass in 1..=5 {
+        if pass == 3 {
+            written(&f, sqlx::query(expire).bind(1_101).bind(1_110)).await;
+        }
+        a_pass(&rows).await;
+        let beside = pages(&f).await;
+        let copies = copies(&f).await;
+        assert_eq!(
+            (beside.marked, beside.vacuums, copies.0),
+            (0, 2, 1),
+            "pass {pass}"
+        );
+        assert!(copies.1 >= 1_100, "pass {pass}: {} dead", copies.1);
+        assert!(rows.held_back(), "it is waited for all the same");
+    }
+    let expired: i64 = sqlx::query_scalar("select count(*) from knobas.entity where expired")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(expired, 0, "they are deleted beside it");
+
+    other.commit().await.unwrap();
+    // The analyze pass the deletes asked for may still be open, and hold it back.
+    no_longer_held_back(&rows).await;
+    let after = pages(&f).await;
+    assert!(after.marked == after.all, "{after:?}");
+    assert_eq!(copies(&f).await.1, 0, "what the deletes left is freed");
+}
+
+/// **The quit cuts the deletes' own vacuum short as well.**
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quit_ends_the_deletes_vacuum_too() {
+    let f = filled("marks-quit-too", 1_500).await;
     execute(
         &f,
         "update knobas.entity set deleted_at = now(), expired = true
           where id in (select 'm:' || g from generate_series(1, 1100) g)",
     )
     .await;
-    let other = open_run(&f).await;
-    stamped(&f, 0, 100).await;
-    let rows = passes(&f, FEW, CancellationToken::new());
-    a_pass(&rows).await;
-    let beside = pages(&f).await;
-    assert_eq!((beside.marked, beside.vacuums), (0, 2), "{beside:?}");
-    assert!(rows.held_back(), "it is waited for all the same");
-    other.commit().await.unwrap();
-    // The analyze pass the deletes asked for may still be open, and hold it back.
-    no_longer_held_back(&rows).await;
-    let after = pages(&f).await;
-    assert!(after.marked == after.all, "{after:?}");
+    let holder = held(&f).await;
+    let quit = CancellationToken::new();
+    let rows = passes(&f, FEW, quit.clone());
+    rows.request();
+    answers(&f, 1, VACUUM_WAITS).await;
+    quit.cancel();
+    tokio::time::timeout(PATIENCE, rows.idle())
+        .await
+        .expect("the quit ends it while the table is still held");
+    holder.rollback().await.unwrap();
 }
 
 /// **No run waits for it.** Somebody holds the table's vacuum off. The run ends

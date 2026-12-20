@@ -2276,8 +2276,9 @@ struct Inner {
     /// seconds of its first sync rather than whenever autovacuum gets there.
     analyzer: crate::analyze::Analyzer,
     /// Asked for a pass once after the start and after every run (#3138): it
-    /// deletes what expired, on a connection of its own,
-    /// and marks the mirror's pages all visible again (#3172).
+    /// deletes what expired, on a connection of its own, and marks the mirror's
+    /// pages all visible again (#3172). And by the tick, for the marks alone, while
+    /// a later pass may bring some that are missing.
     expired_rows: crate::expired_rows::ExpiredRows,
 }
 
@@ -3909,7 +3910,7 @@ async fn tick_loop(inner: Arc<Inner>) {
         // end would ask, such as a backup or somebody's long read, or for one more
         // try (#3172).
         if inner.expired_rows.held_back() {
-            inner.expired_rows.request();
+            inner.expired_rows.request_held_back();
         }
 
         tokio::select! {
