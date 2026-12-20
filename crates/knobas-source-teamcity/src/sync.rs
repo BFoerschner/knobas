@@ -1848,6 +1848,213 @@ mod tests {
         assert_eq!(second, first);
     }
 
+    /// A backfill that is handed `discarded`: what it handed, none of it as
+    /// gone, and the position it returned.
+    async fn backfill(
+        rest: &FakeRest,
+        cfg: &TeamCityConfig,
+        discarded: &str,
+    ) -> (Vec<SyncItem>, String) {
+        let _ = discarded;
+        let (items, next) = run(rest, cfg, None).await;
+        assert!(items.iter().all(|i| !i.deleted), "{items:?}");
+        (items, next)
+    }
+
+    /// The builds read by id, as their records.
+    fn read_by_id(rest: &FakeRest) -> Vec<String> {
+        rest.calls()
+            .into_iter()
+            .filter(|call| call.ends_with(" record"))
+            .collect()
+    }
+
+    /// Two builds a configuration, so the third newest is past the window.
+    fn window_of_two(mut scope: serde_json::Value) -> TeamCityConfig {
+        scope["builds_per_config"] = serde_json::json!(2);
+        TeamCityConfig::from_json(&scope).expect("config")
+    }
+
+    fn payout(builds: Vec<serde_json::Value>) -> FakeRest {
+        FakeRest::new(
+            vec![
+                build_type("Payout_Build", "Payout"),
+                build_type("Ledger_Deploy_Staging", "Ledger"),
+            ],
+            builds,
+        )
+    }
+
+    /// Build 100 ran, and since then it and three more finished: past a
+    /// window of two.
+    fn a_hundred_fell_out() -> FakeRest {
+        payout(
+            [100, 101, 102, 103]
+                .map(|id| build(id, "Payout_Build", "Payout", "finished"))
+                .to_vec(),
+        )
+    }
+
+    /// The position a run leaves that handed build 100 running.
+    async fn while_a_hundred_ran(cfg: &TeamCityConfig) -> String {
+        let rest = payout(vec![build(100, "Payout_Build", "Payout", "running")]);
+        let (items, cursor) = run(&rest, cfg, None).await;
+        assert!(keys(&items).contains(&"build:100".to_owned()));
+        cursor
+    }
+
+    /// #3153: a walk from the top reads each configuration's newest builds. A
+    /// build that ran at the last sync and has since fallen out of that window
+    /// is in none of its queries and would stay running in the mirror, so it
+    /// is read by its id. It does not touch the watermark.
+    #[tokio::test]
+    async fn a_backfill_reads_by_id_the_build_that_ran_and_fell_out_of_its_window() {
+        let cfg = window_of_two(serde_json::json!({}));
+        let cursor = while_a_hundred_ran(&cfg).await;
+        let rest = a_hundred_fell_out();
+        let (items, after) = backfill(&rest, &cfg, &cursor).await;
+        let handed = items
+            .iter()
+            .find(|i| i.entity.key == "build:100")
+            .expect("the build that ran is handed");
+        assert_eq!(handed.payload["state"], "finished");
+        assert_eq!(read_by_id(&rest), ["builds/id:100 record"]);
+        assert_eq!(after, r#"{"v":2,"since_build_id":103}"#);
+    }
+
+    /// The source's backfill is the way out of a position too far behind to
+    /// catch up. The old watermark is not carried along, or the source would
+    /// be back in it.
+    #[tokio::test]
+    async fn a_backfill_from_a_position_too_far_behind_starts_from_the_top() {
+        let many: Vec<serde_json::Value> = (1..=1_500)
+            .map(|n| build(n, "Payout_Build", "Payout", "finished"))
+            .collect();
+        let rest = payout(many);
+        let cfg = window_of_two(serde_json::json!({}));
+        let behind = r#"{"v":2,"since_build_id":0,"in_flight":[1]}"#;
+        let refused = execute(
+            "teamcity",
+            TEST_BASE_URL,
+            &cfg,
+            &rest,
+            Some(behind.to_owned()),
+            &mut VecSink(Vec::new()),
+        )
+        .await;
+        assert!(refused.is_err(), "{refused:?}");
+        let (_, after) = backfill(&rest, &cfg, behind).await;
+        assert_eq!(after, r#"{"v":2,"since_build_id":1500}"#);
+    }
+
+    /// An ordinary run finds them without a read of their own: its watermark
+    /// sits below every build that was in flight.
+    #[tokio::test]
+    async fn an_incremental_run_reads_no_build_by_id() {
+        let cfg = window_of_two(serde_json::json!({}));
+        let cursor = while_a_hundred_ran(&cfg).await;
+        let rest = a_hundred_fell_out();
+        let (items, _) = run(&rest, &cfg, Some(cursor)).await;
+        assert!(keys(&items).contains(&"build:100".to_owned()));
+        assert!(read_by_id(&rest).is_empty(), "{:?}", rest.calls());
+    }
+
+    /// One the walk met itself is not asked for again: still running, or
+    /// finished inside its window.
+    #[tokio::test]
+    async fn a_build_still_running_or_inside_its_window_is_not_read_by_id() {
+        let cfg = window_of_two(serde_json::json!({}));
+        let running = payout(vec![
+            build(100, "Payout_Build", "Payout", "running"),
+            build(101, "Payout_Build", "Payout", "running"),
+        ]);
+        let (_, cursor) = run(&running, &cfg, None).await;
+        let rest = payout(vec![
+            build(100, "Payout_Build", "Payout", "running"),
+            build(101, "Payout_Build", "Payout", "finished"),
+        ]);
+        let (items, _) = backfill(&rest, &cfg, &cursor).await;
+        assert_eq!(
+            items
+                .iter()
+                .filter(|i| i.entity.key.starts_with("build:"))
+                .count(),
+            2
+        );
+        assert!(read_by_id(&rest).is_empty(), "{:?}", rest.calls());
+    }
+
+    #[tokio::test]
+    async fn a_build_no_longer_in_scope_is_not_handed() {
+        let both = window_of_two(serde_json::json!({ "project_ids": ["Payout", "Ledger"] }));
+        let cursor = while_a_hundred_ran(&both).await;
+        let ledger = window_of_two(serde_json::json!({ "project_ids": ["Ledger"] }));
+        let (items, _) = backfill(&a_hundred_fell_out(), &ledger, &cursor).await;
+        assert_eq!(keys(&items), ["buildType:Ledger_Deploy_Staging"]);
+    }
+
+    /// TeamCity no longer has the build: its row stays as the last run left
+    /// it, since a TeamCity run removes nothing.
+    #[tokio::test]
+    async fn a_build_teamcity_no_longer_has_is_left_as_it_stands() {
+        let cfg = window_of_two(serde_json::json!({}));
+        let cursor = while_a_hundred_ran(&cfg).await;
+        let rest = payout(
+            [101, 102, 103]
+                .map(|id| build(id, "Payout_Build", "Payout", "finished"))
+                .to_vec(),
+        );
+        let (items, _) = backfill(&rest, &cfg, &cursor).await;
+        assert!(!keys(&items).contains(&"build:100".to_owned()));
+    }
+
+    /// A build the account may no longer read is left too. Failing on it
+    /// would fail every backfill of the source, and a backfill is the way out
+    /// of other positions.
+    #[tokio::test]
+    async fn a_build_the_account_may_not_read_does_not_stop_the_backfill() {
+        let cfg = window_of_two(serde_json::json!({}));
+        let cursor = while_a_hundred_ran(&cfg).await;
+        let mut rest = a_hundred_fell_out();
+        rest.fault = Some(|| SourceError::Protocol {
+            status: Some(403),
+            message: "no permission to view the build".to_owned(),
+        });
+        let (items, after) = backfill(&rest, &cfg, &cursor).await;
+        assert!(!keys(&items).contains(&"build:100".to_owned()));
+        assert_eq!(after, r#"{"v":2,"since_build_id":103}"#);
+    }
+
+    /// Another scope makes the run walk from the top as a backfill does.
+    #[tokio::test]
+    async fn a_run_under_another_scope_reads_the_builds_that_were_in_flight() {
+        let before = window_of_two(serde_json::json!({ "build_type_ids": ["Payout_Build"] }));
+        let cursor = while_a_hundred_ran(&before).await;
+        let after = window_of_two(serde_json::json!({
+            "build_type_ids": ["Payout_Build", "Ledger_Deploy_Staging"]
+        }));
+        let rest = a_hundred_fell_out();
+        let (items, _) = run(&rest, &after, Some(cursor)).await;
+        assert!(
+            keys(&items).contains(&"build:100".to_owned()),
+            "{:?}",
+            keys(&items)
+        );
+    }
+
+    /// A position from before the list names no build, and one this version
+    /// can't read is no position.
+    #[tokio::test]
+    async fn a_position_without_its_builds_in_flight_reads_none_by_id() {
+        let cfg = window_of_two(serde_json::json!({}));
+        for discarded in [r#"{"v":2,"since_build_id":99}"#, "not a cursor"] {
+            let rest = a_hundred_fell_out();
+            let (_, after) = backfill(&rest, &cfg, discarded).await;
+            assert!(read_by_id(&rest).is_empty(), "{:?}", rest.calls());
+            assert_eq!(after, r#"{"v":2,"since_build_id":103}"#);
+        }
+    }
+
     /// ...and the other half: the cursor moves exactly when a finished build
     /// was emitted.
     #[tokio::test]
