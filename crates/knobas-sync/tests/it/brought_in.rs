@@ -29,6 +29,8 @@ struct Wiki {
     has: Mutex<Vec<&'static str>>,
     /// The pages a read by id fails on.
     failing: Mutex<Vec<&'static str>>,
+    /// What a read by id answers for every page, whatever was asked.
+    answers: Mutex<Option<SyncItem>>,
     /// The pages asked for by id, in order.
     asked: Mutex<Vec<String>>,
 }
@@ -105,6 +107,9 @@ impl Source for Wiki {
         if self.failing.lock().unwrap().contains(&key) {
             return Err(SourceError::Unreachable("the wiki timed out".to_owned()));
         }
+        if let Some(item) = self.answers.lock().unwrap().clone() {
+            return Ok(RefreshAnswer::Item(item));
+        }
         if self.has.lock().unwrap().contains(&key) {
             return Ok(RefreshAnswer::Item(self.page(key)));
         }
@@ -155,6 +160,7 @@ impl Fixture {
                 listed: Mutex::new(vec!["1"]),
                 has: Mutex::new(vec!["1", "2"]),
                 failing: Mutex::new(Vec::new()),
+                answers: Mutex::new(None),
                 asked: Mutex::new(Vec::new()),
             },
         };
@@ -429,4 +435,55 @@ async fn a_backfill_asks_for_no_brought_in_item() {
     assert_eq!(f.live().await, ["1", "2"]);
     f.runs_on().await;
     assert_eq!(f.live().await, ["1"], "the next ordinary run finds it gone");
+}
+
+/// Nor does it forget one nobody asked about, however long ago it came in.
+#[tokio::test]
+async fn a_backfill_leaves_an_old_brought_in_item_to_the_next_run() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.has(&["1"]);
+    f.hours_pass(72).await;
+    let mut conn = f.connection().await;
+    knobas_sync::run_backfill(&mut conn, &f.pool, &f.wiki)
+        .await
+        .unwrap();
+    assert_eq!(f.live().await, ["1", "2"]);
+    f.runs_on().await;
+    assert_eq!(f.asked(), ["2"]);
+    assert_eq!(f.live().await, ["1"]);
+}
+
+/// An adapter may say *gone* with an item marked deleted. The row keeps what
+/// the mirror last held, as with any other *gone*.
+#[tokio::test]
+async fn an_item_answered_as_deleted_is_gone() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    let mut deleted = f.wiki.page("2");
+    deleted.deleted = true;
+    deleted.title = "Removed".to_owned();
+    *f.wiki.answers.lock().unwrap() = Some(deleted);
+    let run = f.runs_on().await;
+    assert_eq!((run.swept, run.deleted), (1, 0));
+    assert_eq!(f.live().await, ["1"]);
+    let title: String = sqlx::query_scalar("select title from sync.item where entity_id = $1")
+        .bind(f.id("2"))
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(title, "Page 2");
+}
+
+/// An answer about another item says nothing of the one asked for.
+#[tokio::test]
+async fn an_answer_about_another_item_removes_nothing() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    let mut other = f.wiki.page("1");
+    other.deleted = true;
+    *f.wiki.answers.lock().unwrap() = Some(other);
+    assert_eq!(f.runs_on().await.swept, 0);
+    assert_eq!(f.asked(), ["2"]);
+    assert_eq!(f.live().await, ["1", "2"]);
 }

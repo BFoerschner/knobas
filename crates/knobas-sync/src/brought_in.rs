@@ -41,7 +41,8 @@ pub(crate) async fn note(
 /// Ask `source` for the brought-in items this run did not hand, as a refresh
 /// asks, and tombstone those it says are gone. Answers how many those were.
 ///
-/// Only *gone* changes anything. An item that is still there is the next run's
+/// Only *gone* changes anything, or an item answered as deleted, which is the
+/// same. An item that is still there is the next run's
 /// to hand, and writing it here would count as handed what the walk missed. A
 /// read that failed says nothing of the item and doesn't fail the run.
 pub(crate) async fn still_there(
@@ -67,6 +68,9 @@ pub(crate) async fn still_there(
     for (entity, payload) in unmet {
         match source.refresh_with_payload(&entity, &payload).await {
             Ok(RefreshAnswer::Gone) => gone.push(entity),
+            Ok(RefreshAnswer::Item(item)) if item.entity.to_string() != entity => {
+                tracing::warn!(entity, answered = %item.entity, "the source answered another item");
+            }
             Ok(RefreshAnswer::Item(item)) if item.deleted => gone.push(entity),
             Ok(_) => {}
             Err(error) => {
@@ -90,20 +94,27 @@ pub(crate) async fn still_there(
     Ok(tombstoned)
 }
 
-/// Forget the items this run handed, and those brought in more than a day ago.
+/// Forget the items this run handed, and where it `asked` ([`still_there`]),
+/// those brought in more than a day ago. A backfill asks nothing. An old one it
+/// forgot would stay in the mirror for good where the source no longer has it.
 ///
 /// **After the run's closing update of the source's row.** A source being
 /// deleted holds that row and takes its items, and with them these rows. A run
 /// that held one of these first would wait for the source's row, and the delete
 /// for the run.
-pub(crate) async fn forget(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
+pub(crate) async fn forget(
+    conn: &mut PgConnection,
+    source_id: &str,
+    asked: bool,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "delete from sync.item_brought_in b
           using sync.item i
           where i.entity_id = b.entity_id and b.source_id = $1
-            and (i.synced_at = now() or b.at <= now() - interval '24 hours')",
+            and (i.synced_at = now() or ($2 and b.at <= now() - interval '24 hours'))",
     )
     .bind(source_id)
+    .bind(asked)
     .execute(conn)
     .await?;
     Ok(())
