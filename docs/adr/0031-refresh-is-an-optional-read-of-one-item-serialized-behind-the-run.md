@@ -77,7 +77,8 @@ Spec #2719, #2746, [ADR-0067](0067-a-shown-page-is-watched-and-a-watch-may-write
 
 - **The engine keeps it in mind** (`sync.item_brought_in`, migration `0125`) from the refresh that brought it into the mirror, new or back from a tombstone, until a run hands it. After a day one answer of the source is enough to forget it, and after a week it is forgotten without one.
 - **The sweep spares it for a day**, and for another if it left the mirror and a refresh brought it back.
-- **Each run but a backfill asks for it again** by its id, after the hold has judged the run: at most eight, those never asked for first, and none after the first read that fails. *Gone* tombstones it and counts as removed by that run. Any other answer writes nothing. So a refresh is now also asked inside a run, under the same lock.
+- **Each run asks for it again** by its id, after the hold has judged the run: at most eight, those never asked for first, and none after the first read that fails. *Gone* tombstones it and counts as removed by that run. Any other answer writes nothing. So a refresh is now also asked inside a run, under the same lock.
+- **Two runs ask for none**: a backfill, which removes nothing, and a walk from the top after a refused position, which removes nothing that no accept covers ([ADR-0074](0074-an-adapter-says-when-it-cannot-go-on-from-its-position.md), #3205). Either forgets only the items it handed and leaves the rest, however old, to the next run.
 
 ## Rejected
 

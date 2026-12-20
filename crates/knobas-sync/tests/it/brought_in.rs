@@ -3,8 +3,8 @@
 //!
 //! No position names such an item, so a whole walk that misses it looks the
 //! same as one that found it deleted. The engine spares it from the sweep for
-//! a day, and asks the source for it again on each run, so one that was
-//! deleted before any run met it leaves too.
+//! a day, and a run asks the source for it again, so one that was deleted
+//! before any run met it leaves too.
 
 use std::sync::Mutex;
 
@@ -33,6 +33,10 @@ struct Wiki {
     answers: Mutex<Option<SyncItem>>,
     /// The pages asked for by id, in order.
     asked: Mutex<Vec<String>>,
+    /// Whether it can't go on from a position it is handed (#3145).
+    refuses: Mutex<bool>,
+    /// Drops the source's hold through this pool while it refuses one.
+    drops_the_hold: Mutex<Option<PgPool>>,
 }
 
 impl Wiki {
@@ -91,6 +95,14 @@ impl Source for Wiki {
         cursor: Option<Cursor>,
         sink: &mut (dyn Sink + Send),
     ) -> Result<Cursor, SourceError> {
+        if cursor.is_some() && *self.refuses.lock().unwrap() {
+            let pool = self.drops_the_hold.lock().unwrap().clone();
+            if let Some(pool) = pool {
+                keep(&pool, &self.id, None).await;
+            }
+            sink.position_refused("the index was rebuilt").await;
+            return Err(SourceError::protocol("410"));
+        }
         let listed = self.listed.lock().unwrap().clone();
         for key in &listed {
             sink.item(self.page(key)).await?;
@@ -123,6 +135,22 @@ impl Source for Wiki {
     async fn reachable_transitions(&self, entity: &str) -> Result<Vec<String>, SourceError> {
         Err(SourceError::protocol(format!("no workflow for {entity:?}")))
     }
+}
+
+/// Keep a hold on `goes` pages of the source `id`, accepted or not, or none.
+async fn keep(pool: &PgPool, id: &str, hold: Option<(u64, bool)>) {
+    let hold = hold.map(|(goes, accepted)| {
+        json!({
+            "kind": "page", "plural": "pages", "tombstones": goes, "live": 20,
+            "accepted": accepted,
+        })
+    });
+    sqlx::query("update knobas.source_config set tombstone_hold = $2 where id = $1")
+        .bind(id)
+        .bind(hold)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 struct Fixture {
@@ -162,6 +190,8 @@ impl Fixture {
                 failing: Mutex::new(Vec::new()),
                 answers: Mutex::new(None),
                 asked: Mutex::new(Vec::new()),
+                refuses: Mutex::new(false),
+                drops_the_hold: Mutex::new(None),
             },
         };
         f.walks_whole().await;
@@ -192,6 +222,32 @@ impl Fixture {
         knobas_sync::run_once(&self.pool, &self.wiki, Some("synced".to_owned()))
             .await
             .unwrap()
+    }
+
+    /// A removal of `goes` pages waits for the reader, or has their accept.
+    async fn holds(&self, goes: u64, accepted: bool) {
+        keep(&self.pool, &self.wiki.id, Some((goes, accepted))).await;
+    }
+
+    async fn is_held(&self) -> bool {
+        sqlx::query_scalar(
+            "select tombstone_hold is not null from knobas.source_config where id = $1",
+        )
+        .bind(&self.wiki.id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// A run whose position the wiki refuses, so that it reads from the top
+    /// where a removal is held back (#3145).
+    async fn runs_from_the_top(&self) -> SyncReport {
+        *self.wiki.refuses.lock().unwrap() = true;
+        let report = self.runs_on().await;
+        *self.wiki.refuses.lock().unwrap() = false;
+        let says = report.left_out.as_deref().unwrap_or_default();
+        assert!(says.starts_with("read from the top"), "{says:?}");
+        report
     }
 
     async fn connection(&self) -> sqlx::PgConnection {
@@ -682,5 +738,120 @@ async fn a_brought_in_item_a_delete_held_is_asked_for_again() {
     held.rollback().await.unwrap();
     assert_eq!(f.live().await, ["1", "2"]);
     assert_eq!(f.runs_on().await.swept, 1);
+    assert_eq!(f.live().await, ["1"]);
+}
+
+// -- #3205: the walk from the top asks for none -------------------------------
+
+/// **A walk from the top removes nothing that no accept covers** (#3145), and what
+/// a run asks for by id is judged by nobody. So it doesn't ask, and the next run
+/// does.
+#[tokio::test]
+async fn a_walk_from_the_top_asks_for_no_brought_in_item_and_the_next_run_does() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.has(&["1"]);
+    f.holds(15, false).await;
+    let report = f.runs_from_the_top().await;
+    assert!(f.asked().is_empty());
+    assert_eq!(report.swept, 0);
+    assert_eq!(f.live().await, ["1", "2"]);
+    assert!(!f.is_held().await);
+    let says = report.left_out.unwrap();
+    assert!(
+        says.ends_with("than were held back: 0 of 15 pages"),
+        "{says}"
+    );
+
+    assert_eq!(f.runs_on().await.swept, 1);
+    assert_eq!(f.asked(), ["2"]);
+    assert_eq!(f.live().await, ["1"]);
+}
+
+/// An accept is for what the reader was shown, and the row counts all that went.
+#[tokio::test]
+async fn an_accepted_walk_from_the_top_removes_what_was_accepted_and_no_brought_in_item() {
+    let f = Fixture::synced().await;
+    f.lists(&["1", "2", "3", "4"]);
+    f.walks_whole().await;
+    f.has(&["1", "2", "3", "4", "9"]);
+    f.refreshes("9").await;
+    f.lists(&["1", "2"]);
+    f.has(&["1", "2"]);
+    f.holds(3, true).await;
+    let report = f.runs_from_the_top().await;
+    assert!(f.asked().is_empty());
+    assert_eq!(report.swept, 2);
+    assert_eq!(f.live().await, ["1", "2", "9"]);
+    let says = report.left_out.unwrap();
+    assert!(
+        says.ends_with("than were held back: 2 of 3 pages"),
+        "{says}"
+    );
+
+    f.runs_on().await;
+    assert_eq!(f.live().await, ["1", "2"]);
+}
+
+/// It asked nobody, so it forgets none by its age: forgotten, a page the wiki
+/// lost would stay for good.
+#[tokio::test]
+async fn a_walk_from_the_top_forgets_no_brought_in_item_by_its_age() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.has(&["1"]);
+    f.hours_pass(8 * 24).await;
+    // A walk that hands no page sweeps none.
+    f.lists(&[]);
+    f.holds(15, false).await;
+    f.runs_from_the_top().await;
+    assert!(f.asked().is_empty());
+    assert_eq!(f.live().await, ["1", "2"]);
+    f.runs_on().await;
+    assert_eq!(f.asked(), ["2"]);
+    assert_eq!(f.live().await, ["1"]);
+}
+
+/// A run that goes on from its position asks under a hold as without one.
+#[tokio::test]
+async fn a_run_from_its_position_under_a_hold_asks_as_before() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.has(&["1"]);
+    f.holds(15, false).await;
+    assert_eq!(f.runs_on().await.swept, 1);
+    assert_eq!(f.asked(), ["2"]);
+    assert_eq!(f.live().await, ["1"]);
+    assert!(!f.is_held().await);
+}
+
+/// It is the walk that doesn't ask, whatever became of the hold it was started
+/// under.
+#[tokio::test]
+async fn a_walk_from_the_top_asks_for_none_with_the_hold_gone() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.has(&["1"]);
+    f.holds(15, false).await;
+    *f.wiki.drops_the_hold.lock().unwrap() = Some(f.pool.clone());
+    let says = f.runs_from_the_top().await.left_out.unwrap();
+    // The counts are of a hold that still stands.
+    assert!(!says.contains("were held back"), "{says}");
+    assert!(f.asked().is_empty());
+    assert_eq!(f.live().await, ["1", "2"]);
+}
+
+/// What it hands is handed: the next whole walk that misses it sweeps it, in
+/// its first day too.
+#[tokio::test]
+async fn a_walk_from_the_top_that_hands_a_brought_in_item_forgets_it() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.lists(&["1", "2"]);
+    f.holds(15, false).await;
+    f.runs_from_the_top().await;
+    f.lists(&["1"]);
+    f.walks_whole().await;
+    assert!(f.asked().is_empty());
     assert_eq!(f.live().await, ["1"]);
 }

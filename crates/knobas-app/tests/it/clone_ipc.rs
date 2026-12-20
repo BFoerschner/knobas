@@ -1,11 +1,10 @@
 //! *Clone* over a scratch database and a real `git` (#823, ADR-0023).
 //!
 //! The network half is `tests/clone_live.rs` against the testenv Gitea. What is
-//! here needs no Docker: the refusals, the adoption, a clone from a local
-//! repository (admitted as `file` through `start_admitting`, the test-only
-//! door), a failure, and a stop against a server that never answers. And one
-//! test that runs git with the production flags to show git itself refuses
-//! what the protocol rule keeps out.
+//! here needs no Docker: the refusals, a clone from a local repository (admitted
+//! as `file` through `start_admitting`, the test-only door), and a stop that
+//! comes after the clone ended. And one test that runs git with the production
+//! flags to show git itself refuses what the protocol rule keeps out.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -13,7 +12,7 @@ use std::time::Duration;
 
 use knobas_app::IpcErrorCode;
 use knobas_app::checkout::clone::{
-    CloneAnswer, CloneEvent, CloneEvents, CloneState, Clones, start, start_admitting,
+    CloneAnswer, CloneEvent, CloneEvents, CloneState, Clones, start, start_admitting, stop,
 };
 use knobas_app::checkout::set_clones_root;
 use knobas_app::sources::Registry;
@@ -235,6 +234,37 @@ async fn a_clone_lands_in_the_root_under_the_repository_name() {
         .collect();
     assert!(!progress.is_empty(), "no progress: {:?}", seen.all());
     assert!(progress.iter().all(|p| *p <= 100));
+}
+
+/// **A stop that comes after the clone ended stops nothing**, says so, and leaves
+/// the finished clone alone (#3212).
+#[tokio::test]
+async fn a_stop_after_the_clone_ended_answers_not_cloning_and_keeps_it() {
+    let pool = pool().await;
+    let (_server, base) = upstream("tidewater", "payout-service");
+    let id = repo(&pool, "gitea", &base, "tidewater/payout-service").await;
+    let (_dir, root) = root(&pool).await;
+    let seen = Arc::new(Seen::default());
+    let clones = Clones::global();
+    start_admitting(
+        &pool,
+        &Registry::for_process(),
+        &clones,
+        seen.clone(),
+        &id,
+        &["file"],
+    )
+    .await
+    .unwrap();
+    assert_eq!(seen.end().await.state, CloneState::Done, "{:?}", seen.all());
+    let events = seen.all();
+
+    assert_eq!(
+        stop(&pool, &clones, &id).await.unwrap(),
+        CloneAnswer::NotCloning
+    );
+    assert!(root.join("payout-service").join("f1").is_file());
+    assert_eq!(seen.all(), events, "and tells nobody anything");
 }
 
 #[tokio::test]
