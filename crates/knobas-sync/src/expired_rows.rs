@@ -23,7 +23,7 @@
 //! **It waits for nobody.** Each batch is a transaction of its own and takes
 //! the rows nobody holds (`skip locked`). What a run holds, the pass after that
 //! run takes. A batch that has to wait all the same, for a row the cascade
-//! reaches, gives up after [`LOCK_TIMEOUT`], rolls back and ends the pass. A
+//! reaches, gives up after half a second, rolls back and ends the pass. A
 //! quit in the middle loses at most the batch it cut, which the next start's
 //! pass takes again.
 //!
@@ -51,12 +51,22 @@ pub const BATCH: i64 = 1_000;
 /// than half of the time.
 pub const LEAST_PAUSE: Duration = Duration::from_millis(200);
 
-/// How long a batch waits for a row somebody else holds before it gives up.
-/// Under PostgreSQL's own `deadlock_timeout` (1 s), so where a batch and a run
-/// wait for each other, the batch is the one that ends.
-const LOCK_TIMEOUT: &str = "set local lock_timeout = '500ms'";
+/// What a batch's transaction runs under.
+///
+/// * **How long it waits** for a row somebody else holds before it gives up.
+///   Under PostgreSQL's own `deadlock_timeout` (1 s), so where a batch and a run
+///   wait for each other, the batch is the one that ends.
+/// * **By index and by nested loop alone.** Every statement here asks for at most
+///   [`BATCH`] ids. The planner can't know that next to nothing names them, and
+///   it plans from statistics that a pass before this one, or a sync that has
+///   just committed, has made wrong. Left to choose it read whole tables for each
+///   batch: 209,751 blocks to find that 500 items are still needed.
+const SETTINGS: &str = "set local lock_timeout = '500ms';
+  set local enable_seqscan = off;
+  set local enable_hashjoin = off;
+  set local enable_mergejoin = off";
 
-/// The SQLSTATE of a statement [`LOCK_TIMEOUT`] ended.
+/// The SQLSTATE of a statement its `lock_timeout` ended ([`SETTINGS`]).
 const LOCK_NOT_AVAILABLE: &str = "55P03";
 
 /// The next `$2` expired entities after the id `$1`, held by nobody's lock. A
@@ -75,17 +85,15 @@ const TAKE: &str = "select e.id from knobas.entity e
   order by e.id
     for update skip locked";
 
-/// The items among `$1` whose mirror row somebody else holds. A run stamps an
-/// item it was handed again without touching its entity, so holding the entity
-/// isn't enough. Locks the others.
-const BUSY: &str = "with free as materialized (
-     select i.entity_id from sync.item i
-      where i.entity_id = any($1)
-        for update skip locked
-   )
-   select i.entity_id from sync.item i
-    where i.entity_id = any($1)
-      and not exists (select 1 from free where free.entity_id = i.entity_id)";
+/// Those of `$1` that have a mirror row.
+const MIRRORED: &str = "select i.entity_id from sync.item i where i.entity_id = any($1)";
+
+/// Lock the mirror rows of `$1`, but those somebody holds. A run stamps an item
+/// it was handed again without touching its entity, so holding the entity isn't
+/// enough.
+const TAKE_MIRRORED: &str = "select i.entity_id from sync.item i
+  where i.entity_id = any($1)
+    for update skip locked";
 
 /// Those of `$1` that something still needs, each as often as it is named.
 ///
@@ -153,11 +161,9 @@ const NAMED: &str = "select l.from_id from knobas.link l
  union all
  select h.entity_id from knobas.monitor_hidden h where h.entity_id = any($1)
  union all
- select p.id from unnest($1::text[]) as p (id)
-  where exists (select 1 from sync.item_leaves_with w
-                  join knobas.entity child on child.id = w.entity_id
-                                          and child.deleted_at is null
-                 where w.parent_id = p.id)";
+ select w.parent_id from sync.item_leaves_with w
+   join knobas.entity child on child.id = w.entity_id and child.deleted_at is null
+  where w.parent_id = any($1)";
 
 /// What goes before the entities `$1`: the proposals nobody answered, which
 /// are knobas's own and whose key would refuse the delete, and what the engine
@@ -215,7 +221,7 @@ pub async fn delete_batch(
     at_most: i64,
 ) -> Result<Batch, sqlx::Error> {
     let mut tx = conn.begin().await?;
-    sqlx::query(LOCK_TIMEOUT).execute(&mut *tx).await?;
+    sqlx::raw_sql(SETTINGS).execute(&mut *tx).await?;
     let ids: Vec<String> = sqlx::query_scalar(NEXT)
         .bind(after)
         .bind(at_most)
@@ -234,13 +240,9 @@ pub async fn delete_batch(
             .bind(&gone)
             .fetch_all(&mut *tx)
             .await?;
-        let busy: HashSet<String> = sqlx::query_scalar(BUSY)
-            .bind(&gone)
-            .fetch_all(&mut *tx)
-            .await?
-            .into_iter()
-            .collect();
-        gone.retain(|id| !busy.contains(id));
+        let mirrored: HashSet<String> = named_by(&mut tx, MIRRORED, &gone).await?;
+        let free: HashSet<String> = named_by(&mut tx, TAKE_MIRRORED, &gone).await?;
+        gone.retain(|id| !mirrored.contains(id) || free.contains(id));
         gone = unnamed(&mut tx, gone).await?;
     }
     let mut deleted = 0;
@@ -266,14 +268,19 @@ async fn unnamed(
     conn: &mut PgConnection,
     mut ids: Vec<String>,
 ) -> Result<Vec<String>, sqlx::Error> {
-    let named: HashSet<String> = sqlx::query_scalar(NAMED)
-        .bind(&ids)
-        .fetch_all(conn)
-        .await?
-        .into_iter()
-        .collect();
+    let named = named_by(conn, NAMED, &ids).await?;
     ids.retain(|id| !named.contains(id));
     Ok(ids)
+}
+
+/// The ids `sql` answers for `ids`, each once.
+async fn named_by(
+    conn: &mut PgConnection,
+    sql: &'static str,
+    ids: &[String],
+) -> Result<HashSet<String>, sqlx::Error> {
+    let found: Vec<String> = sqlx::query_scalar(sql).bind(ids).fetch_all(conn).await?;
+    Ok(found.into_iter().collect())
 }
 
 /// Walk every expired item once, batch after batch, and delete what nothing
