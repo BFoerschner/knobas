@@ -1672,9 +1672,14 @@ pub async fn backfill_source<R: tauri::Runtime>(
 /// out on `source:health` before that run starts, and what the run makes of
 /// the hold after it ([`Scheduler::accept_tombstones`], #3137).
 ///
+/// `kind` and `tombstones` are the removal the page showed: another one may
+/// stand by the time of the press, and is not accepted unseen.
+///
 /// # Errors
 /// [`IpcErrorCode::NotFound`](crate::IpcErrorCode::NotFound) for a source
-/// with no held run, [`Conflict`](crate::IpcErrorCode::Conflict) while another
+/// with no held run, and for one whose held removal is of another kind or of
+/// more than the page showed, which then goes out on `source:health`;
+/// [`Conflict`](crate::IpcErrorCode::Conflict) while another
 /// run of it is reading, and then nothing is accepted;
 /// [`NotReady`](crate::IpcErrorCode::NotReady) while the engine is starting or
 /// stopping.
@@ -1684,15 +1689,28 @@ pub async fn backfill_source<R: tauri::Runtime>(
 pub async fn accept_tombstones<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
+    kind: String,
+    tombstones: u64,
 ) -> Result<i64, IpcError> {
+    use knobas_sync::scheduler::{Accepted, TriggerError};
     let state = crate::sources::state(&app)?;
-    match state.scheduler.accept_tombstones(&source_id).await {
-        Ok(Some(run_id)) => Ok(run_id),
-        Ok(None) => Err(IpcError::new(
+    let accepted = state
+        .scheduler
+        .accept_tombstones(&source_id, &kind, tombstones)
+        .await;
+    match accepted {
+        Ok(Accepted::Run(run_id)) => Ok(run_id),
+        Ok(Accepted::NothingHeld) => Err(IpcError::new(
             crate::IpcErrorCode::NotFound,
             format!("source {source_id:?} has no held run to accept"),
         )),
-        Err(knobas_sync::scheduler::TriggerError::RunInFlight) => Err(IpcError::new(
+        Ok(Accepted::Another) => Err(IpcError::new(
+            crate::IpcErrorCode::NotFound,
+            "what would be removed has changed since this page showed it. Look at the new \
+             numbers and press Accept removal again.",
+        )
+        .with_source(source_id)),
+        Err(TriggerError::RunInFlight) => Err(IpcError::new(
             crate::IpcErrorCode::Conflict,
             "a sync is running. Press Accept removal again when it has ended.",
         )

@@ -474,7 +474,7 @@ async fn a_count_that_cannot_be_read_fails_the_run_and_nine_tombstones_never_ask
     let eleven: Vec<_> = some("book", "b", 20, true).split_off(9);
     library.hands(eleven);
     assert_eq!(held(library.run().await), ("book".to_owned(), 11, 21));
-    config::accept_tombstones(&library.pool, "library")
+    config::accept_tombstones(&library.pool, "library", "book", 11)
         .await
         .unwrap()
         .expect("a hold to accept");
@@ -711,7 +711,7 @@ async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
     // 62 are left: 32 more is past half, held, accepted, and judged again.
     library.hands(some("book", "b", 70, true).split_off(38));
     assert_eq!(held(library.run().await), ("book".to_owned(), 32, 62));
-    config::accept_tombstones(&library.pool, "library")
+    config::accept_tombstones(&library.pool, "library", "book", 32)
         .await
         .unwrap()
         .expect("a hold to accept");

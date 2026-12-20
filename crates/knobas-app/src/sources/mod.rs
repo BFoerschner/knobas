@@ -650,8 +650,8 @@ pub fn to_ipc(error: &SourcesError, source_id: Option<&str>) -> crate::IpcError 
         ),
         SourcesError::Trigger(Te::HoldStands) => crate::IpcError::new(
             code,
-            "a removal on this source waits for your answer. Accept it or re-enter the \
-             credential, then press Backfill again.",
+            "a removal on this source waits for your answer. Accept it, or re-enter the \
+             credential and press Sync now. When that sync has ended, press Backfill again.",
         ),
         _ => crate::IpcError::new(code, error),
     };

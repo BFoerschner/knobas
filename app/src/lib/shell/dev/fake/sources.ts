@@ -1272,7 +1272,7 @@ export function handlers(): Handlers {
       if (FIXTURE_SOURCES.find((row) => row.id === id)?.health.hold) {
         throw {
           code: "unauthorized",
-          message: "a removal on this source waits for your answer. Accept it or re-enter the credential, then press Backfill again.",
+          message: "a removal on this source waits for your answer. Accept it, or re-enter the credential and press Sync now. When that sync has ended, press Backfill again.",
           source_id: id,
         };
       }
@@ -1287,6 +1287,13 @@ export function handlers(): Handlers {
       const source = FIXTURE_SOURCES.find((row) => row.id === id);
       const hold = source?.health.hold;
       if (!source || !hold) throw { code: "not_found", message: `source ${id} has no held run to accept`, source_id: id };
+      if (args["kind"] !== hold.kind || hold.tombstones > Number(args["tombstones"])) {
+        throw {
+          code: "not_found",
+          message: "what would be removed has changed since this page showed it. Look at the new numbers and press Accept removal again.",
+          source_id: id,
+        };
+      }
       source.health = { ...source.health, hold: { ...hold, accepted: true } };
       bridge?.emit("source:health", source.health);
       bridge?.emit("sync:state", { ...fakeStatus(source), running: true, run_id: 95 });

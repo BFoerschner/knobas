@@ -19,7 +19,7 @@ use knobas_sync::config::{self, AuthKind, InsertConfig};
 use knobas_sync::progress::{ProgressSink, SyncPhase, SyncProgress};
 use knobas_sync::run_log::{self, SyncTrigger};
 use knobas_sync::scheduler::{
-    AdapterRegistry, Purge, RunConnections, SYNC_CONCURRENCY, Scheduler, SchedulerDeps,
+    Accepted, AdapterRegistry, Purge, RunConnections, SYNC_CONCURRENCY, Scheduler, SchedulerDeps,
     SchedulerTiming, SourceSyncStatus, SyncEvents, TriggerError,
 };
 use sqlx::PgPool;
@@ -1947,6 +1947,19 @@ async fn keep_a_hold(pool: &PgPool, id: &str, accepted: bool) {
     .unwrap();
 }
 
+/// Press *Accept removal* on a page that shows what [`keep_a_hold`] keeps.
+async fn accept(scheduler: &Scheduler, id: &str) -> Result<Accepted, TriggerError> {
+    scheduler.accept_tombstones(id, "ticket", 15).await
+}
+
+/// [`accept`], where it starts a run. Answers that run.
+async fn accept_runs(scheduler: &Scheduler, id: &str) -> i64 {
+    match accept(scheduler, id).await {
+        Ok(Accepted::Run(run)) => run,
+        other => panic!("the accept started no run: {other:?}"),
+    }
+}
+
 /// What is stored of the source that a refusal must leave as it was.
 async fn stored(pool: &PgPool, id: &str) -> (Option<String>, String, Option<serde_json::Value>) {
     sqlx::query_as(
@@ -2004,7 +2017,7 @@ async fn an_accept_pressed_while_a_sync_reads_is_refused_and_stores_nothing() {
         await_inside(&t.held.inside).await;
         keep_a_hold(&t.pool, &t.id, false).await;
         let before = stored(&t.pool, &t.id).await;
-        let refused = t.scheduler.accept_tombstones(&t.id).await;
+        let refused = accept(&t.scheduler, &t.id).await;
         assert!(
             matches!(refused, Err(TriggerError::RunInFlight)),
             "{trigger:?}: {refused:?}"
@@ -2021,13 +2034,9 @@ async fn an_accept_pressed_while_a_sync_reads_is_refused_and_stores_nothing() {
 async fn a_second_accept_is_joined_to_the_accepts_own_run() {
     let t = Reading::idle().await;
     keep_a_hold(&t.pool, &t.id, false).await;
-    let own = t.scheduler.accept_tombstones(&t.id).await.unwrap();
-    let own = own.expect("a hold stands");
+    let own = accept_runs(&t.scheduler, &t.id).await;
     await_inside(&t.held.inside).await;
-    assert_eq!(
-        t.scheduler.accept_tombstones(&t.id).await.unwrap(),
-        Some(own)
-    );
+    assert_eq!(accept_runs(&t.scheduler, &t.id).await, own);
     let sync = t.scheduler.trigger(&t.id, SyncTrigger::Manual, None).await;
     assert_eq!(sync.unwrap(), own);
     let backfill = t.scheduler.backfill(&t.id).await;
@@ -2045,9 +2054,49 @@ async fn a_second_accept_is_joined_to_the_accepts_own_run() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_accept_where_nothing_is_held_starts_nothing() {
     let t = Reading::idle().await;
-    assert_eq!(t.scheduler.accept_tombstones(&t.id).await.unwrap(), None);
+    let nothing = accept(&t.scheduler, &t.id).await.unwrap();
+    assert_eq!(nothing, Accepted::NothingHeld);
     assert!(t.runs().await.is_empty(), "{:?}", t.runs().await);
     t.done().await;
+}
+
+/// **An accept is for the removal the reader was shown** (#3137). Where a walk
+/// put another one in its place since, one of another kind or of more, nothing
+/// is accepted and nothing starts, and the page is told what stands now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_for_a_hold_that_was_replaced_starts_nothing() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    let (mut deps, _held) = held_deps(sched_pool).await;
+    let told = Arc::new(HealthTold::default());
+    deps.events = Arc::clone(&told) as Arc<dyn SyncEvents>;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    for (kind, tombstones) in [("branch", 40), ("ticket", 40), ("branch", 3)] {
+        keep_a_hold(&pool, &ids[0], false).await;
+        sqlx::query(
+            "update knobas.source_config
+                set tombstone_hold = tombstone_hold
+                    || jsonb_build_object('kind', $2::text, 'tombstones', $3::int)
+              where id = $1",
+        )
+        .bind(&ids[0])
+        .bind(kind)
+        .bind(tombstones)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let before = stored(&pool, &ids[0]).await;
+        let answer = accept(&scheduler, &ids[0]).await.unwrap();
+        assert_eq!(answer, Accepted::Another, "{tombstones} of {kind}");
+        assert_eq!(stored(&pool, &ids[0]).await, before);
+        let told = std::mem::take(&mut *told.0.lock().unwrap());
+        assert_eq!(told, [Some(false)], "{tombstones} of {kind}");
+    }
+    let runs = run_log::list(&pool, Some(&ids[0]), 10).await.unwrap();
+    assert!(runs.is_empty(), "{runs:?}");
+    scheduler.shutdown().await;
+    retire(&pool, &ids).await;
 }
 
 /// **The accept is told before what its run makes of it**: the other way
@@ -2063,8 +2112,8 @@ async fn an_accept_is_told_before_what_its_run_makes_of_it() {
     let told = Arc::new(HealthTold::default());
     deps.events = Arc::clone(&told) as Arc<dyn SyncEvents>;
     let scheduler = Scheduler::start(deps).await.unwrap();
-    let run = scheduler.accept_tombstones(&ids[0]).await.unwrap();
-    await_finish(&pool, run.expect("a hold stands")).await;
+    let run = accept_runs(&scheduler, &ids[0]).await;
+    await_finish(&pool, run).await;
     // The quit waits for the rest of the run's ending.
     scheduler.shutdown().await;
     assert_eq!(*told.0.lock().unwrap(), [Some(true), None]);
@@ -2083,10 +2132,10 @@ async fn an_accept_whose_run_the_quit_ends_is_withdrawn() {
     let t = Reading::idle().await;
     keep_a_hold(&t.pool, &t.id, false).await;
     let before = stored(&t.pool, &t.id).await;
-    let own = t.scheduler.accept_tombstones(&t.id).await.unwrap();
+    let own = accept_runs(&t.scheduler, &t.id).await;
     await_inside(&t.held.inside).await;
     t.scheduler.shutdown().await;
-    let row = run_log::get(&t.pool, own.expect("a hold stands")).await;
+    let row = run_log::get(&t.pool, own).await;
     let row = row.unwrap().expect("the run");
     assert!(row.finished_at.is_some(), "ended by the quit: {row:?}");
     assert_eq!(stored(&t.pool, &t.id).await, before);
@@ -2114,8 +2163,8 @@ async fn an_accept_whose_run_panics_is_withdrawn() {
     let told = Arc::new(HealthTold::default());
     deps.events = Arc::clone(&told) as Arc<dyn SyncEvents>;
     let scheduler = Scheduler::start(deps).await.unwrap();
-    let run = scheduler.accept_tombstones(&ids[0]).await.unwrap();
-    await_finish(&pool, run.expect("a hold stands")).await;
+    let run = accept_runs(&scheduler, &ids[0]).await;
+    await_finish(&pool, run).await;
     // The quit waits for the rest of the run's ending.
     scheduler.shutdown().await;
     assert_eq!(stored(&pool, &ids[0]).await, before);
@@ -2152,7 +2201,7 @@ async fn accept_and_backfill_pressed_while_a_run_is_being_closed() {
         keep_a_hold(&t.pool, &t.id, false).await;
         let accept = || {
             let (scheduler, id) = (t.scheduler.clone(), t.id.clone());
-            tokio::spawn(async move { scheduler.accept_tombstones(&id).await })
+            tokio::spawn(async move { accept_runs(&scheduler, &id).await })
         };
         let backfill = || {
             let (scheduler, id) = (t.scheduler.clone(), t.id.clone());
@@ -2172,9 +2221,7 @@ async fn accept_and_backfill_pressed_while_a_run_is_being_closed() {
         let own = tokio::time::timeout(HANG_GUARD, accepted)
             .await
             .expect("the accept answers")
-            .unwrap()
-            .unwrap()
-            .expect("a hold stands");
+            .unwrap();
         assert_ne!(own, t.over);
         let refused = answer(backfilled).await;
         assert!(

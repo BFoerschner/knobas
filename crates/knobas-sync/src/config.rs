@@ -793,24 +793,34 @@ pub async fn health_all(pool: &PgPool) -> Result<Vec<CredentialHealth>, sqlx::Er
 /// Accept the source's held run (#2702) for the one run that is about to
 /// start. `Scheduler::accept_tombstones` is its caller, which starts that run
 /// under the same lock: an accept with no run of its own would wait for
-/// whatever run comes next (#3137). Answers the source's health with the
-/// accepted hold, or `None` when no run is held (or there is no such source),
-/// and then changes nothing.
+/// whatever run comes next (#3137).
+///
+/// `kind` and `tombstones` are the removal the reader was shown. A walk or a
+/// run can put another hold in its place before they press, so the statement
+/// itself accepts only one of that kind with no more tombstones. Answers the
+/// source's health with the accepted hold, or `None` when none such stands (or
+/// there is no such source), and then changes nothing.
 ///
 /// # Errors
 /// [`sqlx::Error`] if the statement fails.
 pub async fn accept_tombstones(
     pool: &PgPool,
     id: &str,
+    kind: &str,
+    tombstones: u64,
 ) -> Result<Option<CredentialHealth>, sqlx::Error> {
     let row: Option<HealthRow> = sqlx::query_as(
         "update knobas.source_config
             set tombstone_hold = jsonb_set(tombstone_hold, '{accepted}', 'true')
-          where id = $1 and tombstone_hold is not null
+          where id = $1
+            and tombstone_hold->>'kind' = $2
+            and (tombstone_hold->>'tombstones')::bigint <= $3
       returning auth_state, auth_checked_at, auth_detail, secret_expires_at, tombstone_hold,
                 true as changed",
     )
     .bind(id)
+    .bind(kind)
+    .bind(i64::try_from(tombstones).unwrap_or(i64::MAX))
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|r| r.into_health(id).0))

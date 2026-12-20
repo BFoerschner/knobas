@@ -1993,6 +1993,18 @@ pub enum TriggerError {
     HoldStands,
 }
 
+/// What became of an accept ([`Scheduler::accept_tombstones`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accepted {
+    /// The run that may carry the removal out, by its id.
+    Run(i64),
+    /// Nothing is held back on the source.
+    NothingHeld,
+    /// Another removal is held back than the one the reader was shown. The
+    /// source's health was told with it, and nothing was accepted.
+    Another,
+}
+
 /// The running scheduler.
 ///
 /// Held once, by `knobas-app`'s `SourcesState`. `Clone` is a second handle
@@ -2673,8 +2685,12 @@ impl Scheduler {
 
     /// **Accept the removal a run of the source was held back for** (#2702),
     /// and start the one run that may carry it out, from the position the held
-    /// run read. Answers that run's id at once (P3); `None` when nothing is
-    /// held, and then nothing happened.
+    /// run read. Answers that run's id at once (P3).
+    ///
+    /// `kind` and `tombstones` are the removal the reader was shown. One of
+    /// another kind, or of more, may stand by the time they press: a refresh
+    /// under a parent keeps one too. That one is not accepted
+    /// ([`Accepted::Another`]).
     ///
     /// The accept and the run are one step under the claims (#3137). An accept
     /// stored beside a run that is already reading is that run's to ignore, and
@@ -2688,8 +2704,15 @@ impl Scheduler {
     /// # Errors
     /// [`TriggerError`]: [`RunInFlight`](TriggerError::RunInFlight) while a run
     /// the accept did not start is reading.
-    pub async fn accept_tombstones(&self, source_id: &str) -> Result<Option<i64>, TriggerError> {
-        self.inner.accept_tombstones(source_id).await
+    pub async fn accept_tombstones(
+        &self,
+        source_id: &str,
+        kind: &str,
+        tombstones: u64,
+    ) -> Result<Accepted, TriggerError> {
+        self.inner
+            .accept_tombstones(source_id, kind, tombstones)
+            .await
     }
 
     /// Enrol `progress` in the source's run in flight, and answer that run's
@@ -3336,7 +3359,9 @@ impl Inner {
     async fn accept_tombstones(
         self: &Arc<Self>,
         source_id: &str,
-    ) -> Result<Option<i64>, TriggerError> {
+        kind: &str,
+        tombstones: u64,
+    ) -> Result<Accepted, TriggerError> {
         let (at, _) = self
             .at_the_door(source_id, SyncTrigger::Manual, false)
             .await?;
@@ -3344,13 +3369,20 @@ impl Inner {
             && entry.watchers.attach(None) == Attach::Joined
         {
             return if entry.carries_accept {
-                Ok(Some(entry.watchers.run_id()))
+                Ok(Accepted::Run(entry.watchers.run_id()))
             } else {
                 Err(TriggerError::RunInFlight)
             };
         }
-        let Some(health) = config::accept_tombstones(&self.deps.pool, source_id).await? else {
-            return Ok(None);
+        let pool = &self.deps.pool;
+        let Some(health) = config::accept_tombstones(pool, source_id, kind, tombstones).await?
+        else {
+            let standing = config::health_of(pool, source_id).await?;
+            let Some(health) = standing.filter(|health| health.hold.is_some()) else {
+                return Ok(Accepted::NothingHeld);
+            };
+            self.deps.events.source_health(health);
+            return Ok(Accepted::Another);
         };
         self.start_run(
             at,
@@ -3361,7 +3393,7 @@ impl Inner {
             Some(health),
         )
         .await
-        .map(|started| Some(started.run_id()))
+        .map(|started| Accepted::Run(started.run_id()))
     }
 
     /// Start a run of `source_id`, which has none in flight: its row, its claim

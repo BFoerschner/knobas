@@ -386,8 +386,10 @@ impl Fixture {
         });
     }
 
+    /// Accept the hold that stands, as a reader who sees it does.
     async fn accept(&self) {
-        config::accept_tombstones(&self.pool, &self.id)
+        let shown = self.health().await.hold.expect("a hold to show");
+        config::accept_tombstones(&self.pool, &self.id, &shown.kind, shown.tombstones)
             .await
             .unwrap()
             .expect("a hold to accept");
@@ -502,12 +504,7 @@ async fn accepting_once_lets_the_next_run_commit_and_the_one_after_is_guarded_ag
         ..Next::default()
     });
     held(wiki.engine_run().await);
-    assert!(
-        config::accept_tombstones(&wiki.pool, &wiki.id)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    wiki.accept().await;
 
     let report = wiki.engine_run().await.expect("the accepted run commits");
     assert_eq!(report.swept, 15);
@@ -687,12 +684,7 @@ async fn a_held_run_shows_on_the_source_s_health_line_until_a_run_commits() {
     );
     assert_eq!(wiki.live().await, 20);
 
-    assert!(
-        config::accept_tombstones(&wiki.pool, &wiki.id)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    wiki.accept().await;
     assert!(wiki.health().await.hold.is_some_and(|h| h.accepted));
     assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
     let health = wiki.health().await;
@@ -741,10 +733,7 @@ async fn a_refresh_under_a_parent_that_would_retire_most_of_a_kind_is_held() {
     );
 
     // Accepted, the same walk commits; the accept is the next run's to spend.
-    config::accept_tombstones(&wiki.pool, &wiki.id)
-        .await
-        .unwrap()
-        .expect("a hold to accept");
+    wiki.accept().await;
     assert_eq!(
         wiki.refresh("P-1")
             .await
@@ -773,6 +762,23 @@ async fn a_walk_that_is_held_tells_the_health() {
     let hold = told.last().and_then(|health| health.hold.clone());
     let hold = hold.expect("the health is told with the hold");
     assert_eq!((hold.kind.as_str(), hold.tombstones), ("page", 11));
+}
+
+/// A hold with fewer of the same kind than the reader was shown is accepted,
+/// and as it is stored: the run may remove no more than that one says. How many
+/// are live is not compared, since every write moves it.
+#[tokio::test]
+async fn an_accept_takes_a_smaller_hold_of_its_kind_as_stored() {
+    let wiki = Fixture::seeded(20).await;
+    keep(&wiki.pool, &wiki.id, "page", 12, false).await;
+    let health = config::accept_tombstones(&wiki.pool, &wiki.id, "page", 15)
+        .await
+        .unwrap();
+    assert!(health.is_some_and(|health| health.hold.is_some_and(|hold| hold.accepted)));
+    assert_eq!(wiki.standing().await, Some((12, true)));
+    wiki.shows_a_guest(7);
+    assert_eq!(held(wiki.engine_run().await).tombstones, 13);
+    assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
 }
 
 /// A walk under a parent is let through by an accept only as a run is: where
@@ -808,10 +814,7 @@ async fn an_accepted_run_drops_its_hold_in_its_own_commit() {
         ..Next::default()
     });
     held(wiki.engine_run().await);
-    config::accept_tombstones(&wiki.pool, &wiki.id)
-        .await
-        .unwrap()
-        .expect("a hold to accept");
+    wiki.accept().await;
     wiki.engine_run().await.expect("the accepted run commits");
     assert!(
         wiki.health().await.hold.is_none(),
@@ -832,10 +835,7 @@ async fn the_accepted_run_tells_the_health_without_the_hold_it_spent() {
         ..Next::default()
     });
     assert!(matches!(wiki.refresh("P-1").await, Err(SyncError::Held(_))));
-    config::accept_tombstones(&wiki.pool, &wiki.id)
-        .await
-        .unwrap()
-        .expect("a hold to accept");
+    wiki.accept().await;
     wiki.told.0.lock().unwrap().clear();
     wiki.hands(Next {
         live: keys("P", 20),

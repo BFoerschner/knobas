@@ -304,7 +304,7 @@ fn every_sources_command_is_registered_and_reachable() {
         ("backfill_source", serde_json::json!({ "sourceId": "mock" })),
         (
             "accept_tombstones",
-            serde_json::json!({ "sourceId": "mock" }),
+            serde_json::json!({ "sourceId": "mock", "kind": "page", "tombstones": 15 }),
         ),
         ("sync_all", serde_json::json!({})),
         ("sync_status", serde_json::json!({})),
@@ -1156,9 +1156,34 @@ async fn a_backfill_of_a_held_source_is_unauthorized() {
         knobas_app::commands::sources::backfill_source(t.app.handle().clone(), "mock".to_owned())
             .await,
         "unauthorized",
-        "a removal on this source waits for your answer. Accept it or re-enter the credential, \
-         then press Backfill again.",
+        "a removal on this source waits for your answer. Accept it, or re-enter the credential \
+         and press Sync now. When that sync has ended, press Backfill again.",
     );
+    assert_eq!(t.newest().await, before, "the refusal started a run");
+    t.done().await;
+}
+
+/// *Accept removal* names the removal the page showed, and another one is not
+/// accepted unseen (#3137). That the three arguments decode by their wire names
+/// is [`every_sources_command_is_registered_and_reachable`]'s.
+#[tokio::test(flavor = "multi_thread")]
+async fn accept_tombstones_names_the_removal_it_accepts() {
+    let t = Stalled::new("accept_another", true).await;
+    let before = t.newest().await;
+    for (kind, tombstones) in [("page", 14), ("ticket", 15)] {
+        refused(
+            knobas_app::commands::sources::accept_tombstones(
+                t.app.handle().clone(),
+                "mock".to_owned(),
+                kind.to_owned(),
+                tombstones,
+            )
+            .await,
+            "not_found",
+            "what would be removed has changed since this page showed it. Look at the new \
+             numbers and press Accept removal again.",
+        );
+    }
     assert_eq!(t.newest().await, before, "the refusal started a run");
     t.done().await;
 }
@@ -1170,8 +1195,13 @@ async fn an_accept_pressed_while_a_sync_reads_is_a_conflict() {
     let t = Stalled::new("accept_conflict", true).await;
     let sync = t.sync().await;
     refused(
-        knobas_app::commands::sources::accept_tombstones(t.app.handle().clone(), "mock".to_owned())
-            .await,
+        knobas_app::commands::sources::accept_tombstones(
+            t.app.handle().clone(),
+            "mock".to_owned(),
+            "page".to_owned(),
+            15,
+        )
+        .await,
         "conflict",
         "a sync is running. Press Accept removal again when it has ended.",
     );

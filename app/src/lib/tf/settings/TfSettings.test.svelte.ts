@@ -638,7 +638,7 @@ test("a run held back for removing most of a kind says so on top, and Accept rem
   await settle();
 
   expect(p.acceptTombstones).toHaveBeenCalledTimes(1);
-  expect(p.acceptTombstones).toHaveBeenCalledWith("teamcity");
+  expect(p.acceptTombstones).toHaveBeenCalledWith("teamcity", "build", 16);
   expect(p.syncNow).not.toHaveBeenCalled();
   expect(alert()).toContain("Removal accepted. The next sync of TeamCity removes the 16 builds it no longer finds.");
   expect([...target.querySelectorAll("button")].some((el) => el.textContent?.trim() === "Accept removal")).toBe(false);
@@ -655,6 +655,18 @@ test("an accept whose run failed at once is asked for again", async () => {
   await settle();
   expect(alert()).toContain("accept the removal");
   expect(button("Accept removal")).toBeTruthy();
+});
+
+test("a refused accept for a changed removal shows the new one (#3137)", async () => {
+  const { alert } = await heldPage((tell) => {
+    tell({ ...HOLD, kind: "branch", plural: "branches", tombstones: 40, live: 50 });
+    return Promise.reject({ code: "not_found", message: "what would be removed has changed", source_id: "teamcity" });
+  });
+  button("Accept removal").click();
+  await settle();
+  expect(alert()).toContain("would have removed 40 of 50 branches");
+  expect(off("Accept removal")).toBe(false);
+  expect(off("Sync now")).toBe(false);
 });
 
 test("a refused Accept removal leaves the running sync shown, until that sync ends (#3137)", async () => {
