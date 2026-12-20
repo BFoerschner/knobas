@@ -389,7 +389,7 @@ impl Fixture {
         Self::on(connector.pool(5).await.unwrap(), connector).await
     }
 
-    async fn on(pool: PgPool, connector: Connector) -> Self {
+    pub(super) async fn on(pool: PgPool, connector: Connector) -> Self {
         knobas_db::migrate::run(&pool).await.unwrap();
         let id = format!("exp-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         config::insert(

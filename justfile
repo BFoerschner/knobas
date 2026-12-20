@@ -889,8 +889,8 @@ clippy-libs *PKGS:
 # is taken before this recipe does anything else, a gate that finds them all
 # held prints one line naming the holders and polls up to
 # `KNOBAS_GATE_SLOT_WAIT` seconds, and the slot is released by the same EXIT,
-# INT and TERM traps that close the pipe. SysV shared memory would allow two
-# (one gate peaks at 13 of macOS's 32 segments); the cores allow one, and the
+# INT and TERM traps that close the pipe. SysV shared memory no longer allows two
+# for certain (one gate can hold 17 of macOS's 32 segments); the cores allow one, and the
 # test threads per binary below bound what that one costs (#1892).
 #
 # Portability: plain bash 3.2, jq, xargs with `-P`/`-I` (both BSD and GNU),
