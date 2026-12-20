@@ -2657,10 +2657,18 @@ pub trait Source: Send + Sync {
     /// the way out of a position the adapter refuses to sync on from
     /// (`CONTEXT.md` *Backfill*), so walk without it.
     ///
+    /// For an adapter that walks a kind whole from some positions too, as one
+    /// whose position records the scope it was taken under does once the scope
+    /// changed: a backfill does not sweep, so where a run from `discarded`
+    /// would have walked a kind whole ([`Sink::walked_whole`]), return a
+    /// position a run would walk that kind whole from. Otherwise what left the
+    /// scope stays in the mirror (#3142).
+    ///
     /// The engine runs it as the backfill it stands in for: under the run
     /// lock, no sweep, the position it returns stored. The default asks
     /// `sync(None, sink)` and ignores `discarded`, so an adapter whose
-    /// position follows nothing walks as before. [`contract::battery`]
+    /// position follows nothing and never owes a whole walk walks as before.
+    /// [`contract::battery`]
     /// clause 40 asks it, handed the position the full sync returned.
     async fn sync_anew(
         &self,

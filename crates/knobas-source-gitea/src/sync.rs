@@ -140,6 +140,10 @@
 //! incomplete walk -- a repository *skipped* rather than deselected -- cannot
 //! reach the sweep at all, because a skip during a cursor-less run is fatal
 //! (above).
+//!
+//! A **backfill** sweeps nothing, so the full sync a position owes is still
+//! owed after one: [`run_anew`] returns a position the next run reads as the
+//! same full sync (#3142).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::OnceLock;
@@ -349,12 +353,60 @@ fn carry_skipped_forward(previous: &GiteaCursor, skipped: &[String], next: &mut 
     }
 }
 
+/// Leave in `next`, a backfill's position, the full sync that `discarded`
+/// owed ([`run_anew`]).
+fn keep_owed(config: &crate::config::GiteaConfig, discarded: &str, next: &mut GiteaCursor) {
+    let held = GiteaCursor::parse(Some(discarded)).unwrap_or_else(GiteaCursor::empty);
+    if held.repos.is_empty() {
+        next.repos.clear();
+        return;
+    }
+    let mut out_of_scope = held.repos;
+    out_of_scope.retain(|name, _| !in_scope(config, name));
+    next.repos.extend(out_of_scope);
+}
+
 /// The unit of the walk reading: the UI prints "120 of 300 repositories".
 const REPOSITORIES: &str = "repositories";
 
 pub(crate) async fn run(
     source: &crate::GiteaSource,
     cursor: Option<Cursor>,
+    sink: &mut (dyn Sink + Send),
+) -> Result<Cursor, SourceError> {
+    walk_all(source, cursor, None, sink).await
+}
+
+/// A **backfill**'s walk from the top, handed the position it discards
+/// (`Source::sync_anew`): what `run(None)` does, but for the position it
+/// returns (#3142).
+///
+/// A run from `discarded` may owe a full sync, after which the engine
+/// retires what the run did not return. A backfill sweeps nothing, so its
+/// position must owe the same:
+///
+/// * **A narrowed scope.** The repositories `owners[]` or `repos[]` no longer
+///   admits stay in the position as they stood, unread, so the next run finds
+///   it narrowed.
+/// * **An unreadable position, or one naming no repository.** The position
+///   returned names none either, which every run reads as a full sync.
+///
+/// A branch or a repository in scope that only `discarded` still remembers
+/// is not handed as gone here (#3144).
+pub(crate) async fn run_anew(
+    source: &crate::GiteaSource,
+    discarded: &str,
+    sink: &mut (dyn Sink + Send),
+) -> Result<Cursor, SourceError> {
+    walk_all(source, None, Some(discarded), sink).await
+}
+
+/// The walk both share. `discarded` is a backfill's, whose `cursor` is
+/// `None`.
+async fn walk_all(
+    source: &crate::GiteaSource,
+    cursor: Option<Cursor>,
+    discarded: Option<&str>,
     sink: &mut (dyn Sink + Send),
 ) -> Result<Cursor, SourceError> {
     // Identity first, one request. Three things depend on it: a 401 here is the
@@ -376,7 +428,8 @@ pub(crate) async fn run(
     //
     // **A narrowed scope is a full sync too (#2186).** A position holding a
     // repository that `owners[]` or `repos[]` no longer admits was taken
-    // under a wider scope, and only a run that walks the narrowed one whole
+    // under a wider scope, or by a backfill that kept it from one
+    // ([`run_anew`]), and only a run that walks the narrowed one whole
     // can tell the engine to retire what fell out of it. Its positions are
     // dropped, so every repository and branch left is emitted again.
     let recovered = GiteaCursor::parse(cursor.as_deref());
@@ -508,6 +561,9 @@ pub(crate) async fn run(
         && let Some(unchanged) = cursor
     {
         return Ok(unchanged);
+    }
+    if let Some(discarded) = discarded {
+        keep_owed(&source.config, discarded, &mut next);
     }
     Ok(next.to_json())
 }

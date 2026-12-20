@@ -349,6 +349,16 @@ impl Source for GiteaSource {
         crate::sync::run(self, cursor, sink).await
     }
 
+    /// A backfill's walk from the top: the position it returns still owes
+    /// the full sync `discarded` owed (`crate::sync::run_anew`, #3142).
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        crate::sync::run_anew(self, &discarded, sink).await
+    }
+
     /// A pull request or an issue read by number, as a run emits it;
     /// `NotOffered` for the other kinds (`crate::refresh`, #2098).
     async fn refresh(&self, entity: &str) -> Result<RefreshAnswer, SourceError> {
