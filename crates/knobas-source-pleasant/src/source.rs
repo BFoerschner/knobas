@@ -674,7 +674,8 @@ impl Source for PleasantSource {
     /// One request for the whole tree. A tree whose fingerprint is the
     /// cursor's emits nothing and hands the cursor back; any other emits
     /// everything, its code keys to the sink's side channel, and says both
-    /// kinds were walked whole so the engine sweeps what is gone.
+    /// kinds were walked whole so the engine sweeps what is gone. `tree:`
+    /// alone, which a backfill may leave ([`Self::sync_anew`]), is no tree's.
     async fn sync(
         &self,
         cursor: Option<Cursor>,

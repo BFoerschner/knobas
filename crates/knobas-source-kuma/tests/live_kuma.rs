@@ -447,9 +447,9 @@ async fn an_idle_poll_emits_nothing_and_keeps_its_cursor() {
 /// deleted, through the same socket.io channel the seed uses, and what the
 /// adapter reports is a real absence rather than a body somebody edited.
 ///
-/// The tombstone is the adapter's own, not the engine's sweep: the sweep fires
-/// only on a cursor-less run and a scheduled poll always resumes from a stored
-/// position, so this is the path a running installation actually takes.
+/// The tombstone is the adapter's own, not the engine's sweep: the stored
+/// position names the monitor, so this is the path a running installation
+/// actually takes.
 #[tokio::test]
 #[ignore = "needs the seeded Uptime Kuma; run with `just kuma-live`"]
 async fn a_monitor_deleted_through_the_seeds_helper_is_swept() {

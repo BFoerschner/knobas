@@ -679,6 +679,22 @@ async fn serve_metrics(kuma: &wiremock::MockServer, body: &str) {
         .await;
 }
 
+/// The real Uptime Kuma adapter, through the registry, with a key alone.
+fn kuma_adapter(id: &str, base_url: &str) -> Box<dyn Source> {
+    Registry::for_process()
+        .build(SourceInstance {
+            id: id.to_owned(),
+            kind: knobas_source_kuma::ADAPTER_KIND.to_owned(),
+            display_name: "Uptime Kuma".to_owned(),
+            base_url: base_url.to_owned(),
+            auth: Some(AuthMethod::ApiToken),
+            secret: Some(KUMA_KEY.to_owned()),
+            account: None,
+            config: serde_json::json!({}),
+        })
+        .unwrap_or_else(|e| panic!("the registry must build a kuma instance: {e:?}"))
+}
+
 /// **A monitor, from `/metrics` to the timeseries** (issue #443).
 ///
 /// The other join this recording can answer, and the one no seam answers
@@ -708,19 +724,7 @@ async fn a_kuma_poll_leaves_one_sample_per_monitor_and_derives_warn_from_the_thr
         .expect("a pool on the scratch database");
     let id = unique_id();
 
-    let instance = SourceInstance {
-        id: id.clone(),
-        kind: knobas_source_kuma::ADAPTER_KIND.to_owned(),
-        display_name: "Uptime Kuma".to_owned(),
-        base_url: kuma.uri(),
-        auth: Some(AuthMethod::ApiToken),
-        secret: Some(KUMA_KEY.to_owned()),
-        account: None,
-        config: serde_json::json!({}),
-    };
-    let real = Registry::for_process()
-        .build(instance)
-        .expect("the registry must build a kuma instance");
+    let real = kuma_adapter(&id, &kuma.uri());
 
     let first = knobas_sync::run_once(&pool, real.as_ref(), None)
         .await
@@ -848,20 +852,7 @@ async fn a_kuma_monitor_reaches_the_mirror_and_the_launcher_finds_it_by_name() {
     let id = unique_id();
     configure(&pool, &id, "kuma", &kuma.uri()).await;
 
-    let instance = SourceInstance {
-        id: id.clone(),
-        kind: knobas_source_kuma::ADAPTER_KIND.to_owned(),
-        display_name: "Uptime Kuma".to_owned(),
-        base_url: kuma.uri(),
-        auth: Some(AuthMethod::ApiToken),
-        secret: Some(KUMA_KEY.to_owned()),
-        account: None,
-        config: serde_json::json!({}),
-    };
-    let real = match Registry::for_process().build(instance) {
-        Ok(source) => source,
-        Err(e) => panic!("the registry must build a kuma instance: {e:?}"),
-    };
+    let real = kuma_adapter(&id, &kuma.uri());
 
     let mut conn = dedicated().await;
     let run = knobas_sync::run_from_stored_cursor(&mut conn, &pool, real.as_ref())
@@ -993,18 +984,7 @@ async fn after_kuma_syncs_the_estate_files_monitor_names_become_links() {
     let id = unique_id();
     configure(&pool, &id, "kuma", &kuma.uri()).await;
 
-    let real = Registry::for_process()
-        .build(SourceInstance {
-            id: id.clone(),
-            kind: knobas_source_kuma::ADAPTER_KIND.to_owned(),
-            display_name: "Uptime Kuma".to_owned(),
-            base_url: kuma.uri(),
-            auth: Some(AuthMethod::ApiToken),
-            secret: Some(KUMA_KEY.to_owned()),
-            account: None,
-            config: serde_json::json!({}),
-        })
-        .expect("the registry must build a kuma instance");
+    let real = kuma_adapter(&id, &kuma.uri());
 
     let mut conn = scratch
         .connect()
@@ -1203,22 +1183,6 @@ async fn a_removal_owed_after_a_backfill_is_held_like_any_other() {
 /// The canary in the recording.
 const CANARY: &str = "8";
 
-/// The real Uptime Kuma adapter, through the registry, with a key alone.
-fn kuma_adapter(id: &str, base_url: &str) -> Box<dyn Source> {
-    Registry::for_process()
-        .build(SourceInstance {
-            id: id.to_owned(),
-            kind: knobas_source_kuma::ADAPTER_KIND.to_owned(),
-            display_name: "Uptime Kuma".to_owned(),
-            base_url: base_url.to_owned(),
-            auth: Some(AuthMethod::ApiToken),
-            secret: Some(KUMA_KEY.to_owned()),
-            account: None,
-            config: serde_json::json!({}),
-        })
-        .unwrap_or_else(|e| panic!("the registry must build a kuma instance: {e:?}"))
-}
-
 /// The recording without the canary's series: deleted in Kuma, or paused.
 fn metrics_without_the_canary() -> String {
     let named = format!("monitor_id=\"{CANARY}\"");
@@ -1313,9 +1277,10 @@ async fn a_monitor_no_position_names_leaves_at_the_next_changed_poll() {
 #[tokio::test]
 async fn monitors_kept_by_a_backfill_are_held_like_any_other_removal() {
     const MORE: usize = 12;
+    let named = format!("monitor_id=\"{CANARY}\"");
     let canary: Vec<&str> = KUMA_METRICS
         .lines()
-        .filter(|line| line.contains("monitor_id=\"8\""))
+        .filter(|line| line.contains(&named))
         .collect();
     let mut many = KUMA_METRICS.trim_end().to_owned();
     for n in 0..MORE {
@@ -1323,7 +1288,7 @@ async fn monitors_kept_by_a_backfill_are_held_like_any_other_removal() {
             many.push('\n');
             many.push_str(
                 &line
-                    .replace("monitor_id=\"8\"", &format!("monitor_id=\"{}\"", 900 + n))
+                    .replace(&named, &format!("monitor_id=\"{}\"", 900 + n))
                     .replace("\"canary\"", &format!("\"canary-{n}\"")),
             );
         }

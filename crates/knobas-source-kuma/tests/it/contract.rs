@@ -114,8 +114,7 @@ fn without_monitors() -> String {
 /// **The deleted monitor, at the seam a scheduled poll actually uses.**
 ///
 /// Spec #427's story 54 -- *a monitor deleted in Kuma disappears from the
-/// mirror on the next run, so the roster never shows ghosts* -- cannot rest on
-/// the engine's sweep, which only fires on a cursor-less run. So the adapter
+/// mirror on the next run, so the roster never shows ghosts*. The adapter
 /// reports the deletion itself, and this is where that is pinned: a second run
 /// over a corpus one monitor shorter emits a tombstone carrying the name the
 /// first run recorded.
@@ -210,6 +209,7 @@ async fn a_backfill_keeps_in_its_position_the_monitor_the_document_no_longer_nam
         let (found, next) = run(&*source, Some(&position)).await;
         assert_eq!(gone(&found.items), [("kuma:8".to_owned(), "canary")]);
         assert_eq!(found.items.len(), 6, "the five left, and the tombstone");
+        assert_eq!(found.whole, ["monitor"]);
         after = next;
     }
     let (idle, again) = run(&*source, Some(&after)).await;
