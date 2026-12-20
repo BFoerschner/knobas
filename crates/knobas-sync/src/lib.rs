@@ -2060,6 +2060,8 @@ impl<'t, 'c> PgSink<'t, 'c> {
     /// batch is halved until the item stands alone, and that one is left out
     /// (#3231): one of 500 costs some nine refused attempts, and a batch that was
     /// too large only together is written in two. Any other failure is the run's.
+    /// A run of more than 64 batches has more savepoints than PostgreSQL shows to
+    /// readers: ADR-0075 has what that costs them.
     async fn write_batch(&mut self) -> Result<(), sqlx::Error> {
         if self.buf.is_empty() {
             return Ok(());

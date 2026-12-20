@@ -20,6 +20,10 @@ A run writes everything in one transaction. One item the database refused failed
 - **An id is never changed.** Without its NUL it would name another item.
 - **The item is tried each time it is handed**: when it changes, on a walk from the top and on a refresh.
 
+## What it costs
+
+Measured on #3231 with 100,000 small items, so 200 batches, against the code before. The first sync took as long. A run that changed nothing took 4.1 s where it took 3.7 s. PostgreSQL shows other sessions 64 subtransactions of a transaction and no more, and a batch's savepoint is one once the batch has written. So from its 65th batch until it commits, a run of more than 32,000 items makes every reader look up the writer of each row the run touched. A count over all 100,000 items beside a run that rewrote them took 71 ms where it took 64 ms at the median, and the same at the 95th percentile. A read of 50 items by id took the same. Ruled acceptable.
+
 ## Still open
 
 The row's line lasts until the next run that doesn't meet the item, and the position has moved past it by then. The item is still not stored, and only the activity line says so. Closing that needs a list of such items, and so a table (#3243).
@@ -31,4 +35,7 @@ Two more, read from the code and not measured. For a kind that leaves with its p
 - **Guessing the sizes before the write.** They depend on the words' stems and on how the index compresses a value, so a guess would also leave out items the database takes.
 - **Cutting a text to fit.** The mirror would hold something else than the source, and nobody could see it. PostgreSQL names the index and not the value, so the engine doesn't know what to cut either.
 - **Writing item by item after a refusal.** It costs 500 attempts where halving costs about nine.
+- **A savepoint only where a look at the lengths finds a long value.** The look would have to know every index, and where it is wrong the run fails as it did before.
+- **A savepoint over several batches.** The items of all of them would wait in memory, and a refusal would undo batches whose counts have moved.
+- **Larger batches.** They move the 32,000 and don't remove it.
 - **Changing the indexes.** Some fifteen of them have the limit, and the next one would bring it back.
