@@ -54,9 +54,10 @@
 //!    `type = comment` over the same window, whose results are resolved to
 //!    the pages they are on and pushed too (#2073). Then the
 //!    pages whose swept place differs from the cursor's record, less those
-//!    already pushed, are read again whole and pushed. A page a comment leads
-//!    to that answers 404 or 403 is skipped for the run (#3199). A run handed
-//!    no cursor whose page walk met no page skips this walk (#3182).
+//!    already pushed, are read again whole and pushed, and so are the owed ones
+//!    it lists. One whose comments can't be read is skipped and owed (#3224). A
+//!    page a comment leads to that answers 404 or 403 is skipped for the run
+//!    (#3199). A run handed no cursor whose page walk met no page skips this walk (#3182).
 //! 8. If nothing was pushed, hand back the cursor byte-identically. Otherwise
 //!    advance the watermark to `max(previous, min(newest emitted, ceiling))`.
 //!
@@ -1681,7 +1682,8 @@ fn about_one_page(error: &SourceError) -> bool {
     matches!(error.status(), Some(403 | 404))
 }
 
-/// The pages a run skipped for such a failure, for one line in the log.
+/// The pages a run skipped because they or their comments could not be read, for
+/// one line in the log.
 #[derive(Default)]
 struct Skipped {
     gone: usize,
@@ -6917,8 +6919,8 @@ mod tests {
         assert_eq!(owed_by(&after), json!(["101"]));
     }
 
-    /// 104 was edited last years ago for all the run knows, and no ordinary run
-    /// meets it. The whole walk does, on every run until it is made.
+    /// A whole walk meets pages no ordinary run does, and it is due on every run
+    /// until it is made.
     #[tokio::test]
     async fn a_listed_page_whose_thread_fails_does_not_stop_a_whole_walk() {
         for status in [403, 500] {
@@ -6996,6 +6998,34 @@ mod tests {
         cut_and_refuse(&mut fake, "102", 500);
         edit(&fake, "102", "2026-08-22T11:00:00.000Z");
         let error = run(&fake, &all, Some(first)).await.expect_err("it fails");
+        assert_eq!(error.status(), Some(500));
+    }
+
+    /// A backfill is never swept after, and the position it replaces may be one
+    /// this build can't read. Neither skips the page (#3204).
+    #[tokio::test]
+    async fn a_thread_that_fails_in_a_backfill_or_from_an_unreadable_position_fails_the_run() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        cut_and_refuse(&mut fake, "102", 500);
+        let mut sink = VecSink(Vec::new());
+        let backfill = SyncRun {
+            api: &fake,
+            cfg: &all,
+            source_id: "confluence",
+            base_url: "http://127.0.0.1:8090",
+            now: noon(),
+        }
+        .run_anew(&first, &mut sink)
+        .await;
+        assert_eq!(backfill.expect_err("it fails").status(), Some(500));
+
+        let mut unreadable: Value = serde_json::from_str(&first).unwrap();
+        unreadable["v"] = json!(4);
+        let error = run(&fake, &all, Some(unreadable.to_string()))
+            .await
+            .expect_err("it fails");
         assert_eq!(error.status(), Some(500));
     }
 
