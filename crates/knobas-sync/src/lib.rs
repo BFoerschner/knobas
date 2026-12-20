@@ -50,11 +50,12 @@
 //! answer sweeps what the guest cannot see, and an adapter that diffs a
 //! listing tombstones the rest. The engine's other guards do not see it,
 //! because a guest usually sees *something*. So before it commits, a run with
-//! at least [`HOLD_AT_LEAST`] tombstones counts per kind what it would retire,
-//! the sweep's rows and the adapter's own new tombstones alike (one with fewer
-//! cannot be held, and counts nothing, #3112), and a run past it and more than
-//! half of a kind's live items is rolled back as [`SyncError::Held`]. The
-//! reader accepts it once (`Scheduler::accept_tombstones`), which starts the
+//! at least [`HOLD_AT_LEAST`] tombstones counts what it would retire, for the
+//! kind each item was live in before the run: the sweep's rows and the
+//! adapter's own tombstones alike, whatever kind a tombstone is handed under
+//! (#3195; a run with fewer cannot be held, and counts nothing, #3112). A run
+//! past it and more than half of a kind's live items is rolled back as
+//! [`SyncError::Held`]. The reader accepts it once (`Scheduler::accept_tombstones`), which starts the
 //! one run that may carry it out, from the position the held run read: of every
 //! kind the reader was shown, up to the number shown (#3137). A refresh under a
 //! parent (ADR-0047) is judged the same way, since its walk may hand any
@@ -417,11 +418,11 @@ pub async fn run_once(
 /// the commit, when nothing is held. It is a single insert on a connection
 /// borrowed for microseconds, and it goes through `knobas_core::activity` so
 /// that this crate does not carry a second copy of the activity schema. The
-/// other is one count before the commit, only for a run with at least
+/// other is a count before the commit, only for a run with at least
 /// [`HOLD_AT_LEAST`] tombstones (#3112), or one where it read the source from
-/// the top under a hold (#3145): what was live before it, which its
-/// own transaction can no longer see. The adapter is done by then, so the
-/// connection waits on no network. A run that gets none fails. (Where a hold
+/// the top under a hold (#3145): what was live before it and as what
+/// (#3195), which its own transaction can no longer see. The adapter is done
+/// by then, so the connection waits on no network. A run that gets none fails. (Where a hold
 /// is kept, after the rollback, that goes through `pool` as well.)
 ///
 /// # Errors
@@ -1151,7 +1152,8 @@ async fn run_locked(
     // as committed. The run holds the source's lock to its commit, and
     // whatever else moves an item of the source takes that lock first, so
     // that is the mirror as the run found it. Only the purge of a removed
-    // source takes none, and it leaves nothing to guard.
+    // source takes none, and it leaves nothing to guard. The kind of each item
+    // that goes is read there too (#3195).
     //
     // An accepted run is judged like any other, since the source may have lost
     // more by now than the reader was shown (#3137).
@@ -1171,7 +1173,9 @@ async fn run_locked(
         None => left_out,
         Some(why) => {
             let fewer = match &standing {
-                Some(hold) => hold.fewer_went(&tombstoned_now(tx, source_id).await?),
+                Some(hold) => {
+                    hold.fewer_went(&retired_now(tx, source_id, Before::Committed(pool)).await?)
+                }
                 None => None,
             };
             Some(read_anew(&why, fewer, left_out))
@@ -1350,35 +1354,100 @@ impl HoldAt {
     }
 }
 
+/// The kind each of `ids` is live in, as `db` sees the mirror. An id that is
+/// not live there, or that it does not hold, is absent.
+async fn live_kinds<'c>(
+    db: impl sqlx::PgExecutor<'c>,
+    ids: &[String],
+) -> Result<HashMap<String, String>, SyncError> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "select i.entity_id, i.kind
+           from sync.item i
+           join knobas.entity e on e.id = i.entity_id
+          where i.entity_id = any($1) and e.deleted_at is null",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Where [`would_hold`] finds what was live before anything was written.
+#[derive(Clone, Copy)]
 pub(crate) enum Before<'a> {
     /// In the mirror as committed, read on a connection that is not the
     /// run's: a run, which holds the source's lock meanwhile.
     Committed(&'a PgPool),
-    /// Counted already: a refresh's walk, which knows what it will write.
-    Counted(&'a HashMap<String, u64>),
+    /// Read already: a refresh's walk, on its own transaction before it wrote.
+    Read(&'a LiveBefore),
 }
 
-/// How many items of each kind this transaction has tombstoned so far, what
-/// expired aside: the rows stamped with its `now()` ([`would_hold`]).
+/// What a walk hands as deleted, as the mirror held it before the walk wrote.
+pub(crate) struct LiveBefore {
+    /// The kind each of those items was live in.
+    kind_of: HashMap<String, String>,
+    /// How many items of each of those kinds were live.
+    per_kind: HashMap<String, u64>,
+}
+
+impl LiveBefore {
+    /// Of the items `handed` as deleted, before any of them is written.
+    pub(crate) async fn read(
+        conn: &mut PgConnection,
+        source_id: &str,
+        handed: &[String],
+    ) -> Result<LiveBefore, SyncError> {
+        let kind_of = live_kinds(&mut *conn, handed).await?;
+        let mut kinds: Vec<String> = kind_of.values().cloned().collect();
+        kinds.sort();
+        kinds.dedup();
+        let per_kind = live_per_kind(conn, source_id, &kinds).await?;
+        Ok(LiveBefore { kind_of, per_kind })
+    }
+}
+
+/// The ids of the items this transaction has tombstoned so far, what expired
+/// aside: the rows stamped with its `now()` ([`would_hold`]).
 async fn tombstoned_now(
     tx: &mut Transaction<'_, Postgres>,
     source_id: &str,
-) -> Result<HashMap<String, u64>, SyncError> {
-    let rows: Vec<(String, i64)> = sqlx::query_as(
-        "select i.kind, count(*)
+) -> Result<Vec<String>, SyncError> {
+    Ok(sqlx::query_scalar(
+        "select e.id
            from sync.item i
            join knobas.entity e on e.id = i.entity_id
-          where i.source_id = $1 and e.deleted_at = now() and not e.expired
-          group by i.kind",
+          where i.source_id = $1 and e.deleted_at = now() and not e.expired",
     )
     .bind(source_id)
     .fetch_all(&mut **tx)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(kind, n)| (kind, u64::try_from(n).unwrap_or(0)))
-        .collect())
+    .await?)
+}
+
+/// How many items of each kind this transaction has taken out of the live ones
+/// so far, each for the kind it was live in `before` ([`would_hold`], #3195).
+async fn retired_now(
+    tx: &mut Transaction<'_, Postgres>,
+    source_id: &str,
+    before: Before<'_>,
+) -> Result<HashMap<String, u64>, SyncError> {
+    let ids = tombstoned_now(tx, source_id).await?;
+    let mut retired = HashMap::new();
+    // A saved round trip and no safety check: no id has no kind either.
+    if ids.is_empty() {
+        return Ok(retired);
+    }
+    let committed;
+    let kind_of = match before {
+        Before::Read(live) => &live.kind_of,
+        Before::Committed(pool) => {
+            committed = live_kinds(pool, &ids).await?;
+            &committed
+        }
+    };
+    for kind in ids.iter().filter_map(|id| kind_of.get(id)) {
+        *retired.entry(kind.clone()).or_insert(0) += 1;
+    }
+    Ok(retired)
 }
 
 /// The hold this run earns, if any (#2702): every kind where it would
@@ -1389,13 +1458,15 @@ async fn tombstoned_now(
 /// with this transaction's `now()`: `SWEEP` stamps `now()`, and
 /// `ENTITY_UPSERT` stamps it on a row that was live and keeps the first
 /// stamp of one that was not, so a tombstone handed again for a row already
-/// dead does not count. A tombstone handed for an item the mirror never held
-/// counts too; it is measured against the kind's live items, which it was
-/// not among, so it can only make the hold more careful.
+/// dead does not count. Each counts for the kind it was live in before the
+/// run or the walk wrote, read from the mirror as it was then, because the
+/// upserts write the kind a tombstone is handed under (#3195). A tombstone for
+/// an item that was not live then counts for nothing: it removes nothing.
 ///
 /// Asked only where the floor of `at` was handed or swept (#3112). A run
-/// counts the live items of the kinds that reached it and of no other, and a
-/// count that cannot be read fails the run: nothing goes through unjudged.
+/// reads the kinds of what it tombstoned, and counts the live items of the
+/// kinds that reached the floor and of no other, and a count that cannot be
+/// read fails the run: nothing goes through unjudged.
 pub(crate) async fn would_hold(
     tx: &mut Transaction<'_, Postgres>,
     source_id: &str,
@@ -1403,7 +1474,7 @@ pub(crate) async fn would_hold(
     plurals: &HashMap<String, String>,
     at: HoldAt,
 ) -> Result<Option<TombstoneHold>, SyncError> {
-    let reached: Vec<(String, u64)> = tombstoned_now(tx, source_id)
+    let reached: Vec<(String, u64)> = retired_now(tx, source_id, before)
         .await?
         .into_iter()
         .filter(|(_, tombstones)| *tombstones >= at.floor())
@@ -1413,7 +1484,7 @@ pub(crate) async fn would_hold(
     }
     let committed;
     let live_before = match before {
-        Before::Counted(live) => live,
+        Before::Read(live) => &live.per_kind,
         Before::Committed(pool) => {
             let kinds: Vec<String> = reached.iter().map(|(kind, _)| kind.clone()).collect();
             committed = live_per_kind(pool, source_id, &kinds).await?;
@@ -2108,6 +2179,13 @@ impl Sink for PgSink<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing can leave a kind that had nothing live, at either threshold.
+    #[test]
+    fn a_kind_with_nothing_live_is_never_held() {
+        assert!(!HoldAt::AnyItem.holds(1, 0));
+        assert!(!HoldAt::MostOfAKind.holds(12, 0));
+    }
 
     #[test]
     fn a_source_id_must_be_usable_as_a_namespace() {
