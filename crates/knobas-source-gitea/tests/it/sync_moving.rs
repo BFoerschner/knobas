@@ -1081,6 +1081,51 @@ async fn a_backfill_over_an_unfinished_catch_up_owes_down_to_its_watermark() {
     reads_the_other_three(&*source, after).await;
 }
 
+/// The cut one of the two catch-ups names other pull requests than the
+/// backfill left unread, once something changed in between. The backfill
+/// reads the newest two, so the window it leaves starts right below those and
+/// holds what the cut run had read as well. The old window would skip them,
+/// and a backfill is there to hand them again.
+#[tokio::test]
+async fn a_backfill_over_an_unfinished_catch_up_opens_a_window_of_its_own() {
+    let (_server, moving, source, cursor) = five_changed(json!([])).await;
+    let (first, cut) = run(&*source, Some(&cursor)).await;
+    assert_eq!(emitted(&first, "pr"), prs(&[4, 5]));
+    moving.with(|world| {
+        for pull in world.pulls.get_mut(PAYOUT).expect("the fixture has pulls") {
+            let n = pull["number"].as_u64().expect("a number");
+            if (2..=3).contains(&n) {
+                pull["updated_at"] = json!(at(2 * DAY + seconds(n)));
+            }
+        }
+    });
+
+    let (handed, after) = backfill(&*source, &cut).await;
+    assert_eq!(emitted(&handed, "pr"), prs(&[2, 3]));
+    let owed = position(&after, PAYOUT);
+    assert_eq!(
+        owed["pulls_updated_to"],
+        position(&cursor, PAYOUT)["pulls_updated_to"],
+        "the watermark from before the cut"
+    );
+    assert_eq!(
+        instant(&owed["pulls_catching_up"]["below"]),
+        instant(&json!(at(2 * DAY + 2)))
+    );
+
+    let mut read = Vec::new();
+    let mut next = after;
+    for _ in 0..2 {
+        let (items, moved) = run(&*source, Some(&next)).await;
+        read.extend(items);
+        next = moved;
+    }
+    assert_eq!(emitted(&read, "pr"), prs(&[1, 4, 5]));
+    let (idle, same) = run(&*source, Some(&next)).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(same, next);
+}
+
 /// A narrowed scope drops the position too, and the run that follows walks
 /// from the top. What it owes of a repository still in scope is the same.
 #[tokio::test]
@@ -1109,6 +1154,43 @@ async fn a_repository_the_old_position_did_not_hold_owes_nothing() {
     assert!(blank.get("pulls_catching_up").is_none(), "{blank}");
     assert_eq!(
         instant(&blank["pulls_updated_to"]),
+        instant(&json!(at(DAY + 5)))
+    );
+}
+
+/// The same beside a repository the position does hold. What that one was
+/// synced up to says nothing about the new one.
+#[tokio::test]
+async fn a_new_repository_owes_nothing_of_another_ones_watermark() {
+    const ELSEWHERE: &str = "elsewhere/unrelated";
+    let world = World {
+        repos: vec![support::repo("elsewhere", "unrelated", &at(0))],
+        pulls: BTreeMap::from([(
+            ELSEWHERE.to_owned(),
+            vec![support::pull(9, "Old work", "", &at(5), 0)],
+        )]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(&server, json!({ "prs_per_repo": 2, "commits_per_repo": 0 }));
+    let (_, cursor) = run(&*source, None).await;
+    assert_eq!(
+        instant(&position(&cursor, ELSEWHERE)["pulls_updated_to"]),
+        instant(&json!(at(5)))
+    );
+    moving.with(|world| {
+        world.repos.push(repository(2, "payout-service", &at(DAY)));
+        let pulls = (1..=5u64)
+            .map(|n| support::pull(n, "Work", "", &at(DAY + seconds(n)), 0))
+            .collect();
+        world.pulls.insert(PAYOUT.to_owned(), pulls);
+    });
+
+    let (_, after) = backfill(&*source, &cursor).await;
+    let new = position(&after, PAYOUT);
+    assert!(new.get("pulls_catching_up").is_none(), "{new}");
+    assert_eq!(
+        instant(&new["pulls_updated_to"]),
         instant(&json!(at(DAY + 5)))
     );
 }

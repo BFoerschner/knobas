@@ -2037,6 +2037,41 @@ mod tests {
         assert_eq!(after, r#"{"v":2,"since_build_id":1500}"#);
     }
 
+    /// Nor may the new watermark stay as high as the old one. A build that
+    /// runs outside the scope holds no watermark down, so once the scope
+    /// takes it in, the walk meets it below the old one. Carried along, the
+    /// old watermark would put that build out of `sinceBuild`'s reach, and it
+    /// would stay running in the mirror.
+    #[tokio::test]
+    async fn a_build_running_below_the_old_watermark_pulls_the_new_one_under_it() {
+        let payout_alone = window_of_two(serde_json::json!({ "project_ids": ["Payout"] }));
+        let both = window_of_two(serde_json::json!({ "project_ids": ["Payout", "Ledger"] }));
+        let with_the_ledger = |state: &str| {
+            payout(vec![
+                build(1150, "Ledger_Deploy_Staging", "Ledger", state),
+                build(1200, "Payout_Build", "Payout", "finished"),
+            ])
+        };
+        let rest = with_the_ledger("running");
+        let (_, before) = run(&rest, &payout_alone, None).await;
+        let held = cursor::parse(&before).expect("the run's own cursor");
+        assert_eq!((held.since_build_id, held.in_flight), (1200, vec![]));
+
+        let widened = run(&rest, &both, Some(before.clone())).await;
+        let backfilled = backfill(&rest, &both, &before).await;
+        for (items, after) in [widened, backfilled] {
+            assert!(keys(&items).contains(&"build:1150".to_owned()));
+            let held = cursor::parse(&after).expect("the run's own cursor");
+            assert_eq!((held.since_build_id, held.in_flight), (1149, vec![1150]));
+            let (items, _) = run(&with_the_ledger("finished"), &both, Some(after)).await;
+            let ended = items
+                .iter()
+                .find(|i| i.entity.key == "build:1150")
+                .expect("the build that ran is offered once it finished");
+            assert_eq!(ended.payload["state"], "finished");
+        }
+    }
+
     /// An ordinary run finds them without a read of their own: its watermark
     /// sits below every build that was in flight. Nor does it ask for one
     /// TeamCity no longer lists, or it would ask on every run.

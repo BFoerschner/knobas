@@ -166,6 +166,11 @@ pub struct Corpus {
     /// live pipelines, and a second detail branch spelling the mirror's path
     /// and state again cost every keystroke about 3 ms of planning, over an
     /// empty table too (2,500 items, `just responsiveness-probe`).
+    ///
+    /// Such a corpus answers every filter as [`LIVE_ITEM`] does, over the same
+    /// expressions of `i`, and holds an item once at most. So where there is no
+    /// word it finds nothing the mirror does not, and a browse of both leaves
+    /// it out (#3166).
     pub(crate) drawn_as_mirror: bool,
     /// The author column, if the corpus has one. `None` means the corpus can
     /// hold nothing of anybody's, so an author filter excludes it entirely
@@ -1302,6 +1307,54 @@ pub(crate) const LIVE_ITEM_PICKED: Corpus = Corpus {
     ..LIVE_ITEM
 };
 
+/// The mirror for **a browse**, a filter and no word (#3150): a row of `sync.item`,
+/// with no join the planner could choose. Every filter is asked of the row as
+/// [`LIVE_ITEM`] asks it. Its scope:
+///
+/// * It is not one of the withdrawn entities, and its source is not switched off
+///   (`knobas_core::live_by_exclusion!`).
+/// * Its source does not keep its kind out of search. Nothing else would leave it
+///   out: such an item has no search copy (migration `0116`), so a relation that
+///   joins the copy never holds it.
+/// * Its source has a configuration, or it has a copy. A source removed with its
+///   items kept has no declaration that names it any more, and the items it kept
+///   out have no copy still. They alone are asked for one, and under an `or` the
+///   planner can't make a join of it. One case is left: a source added again under
+///   the id of a removed one, by an adapter that keeps no such kind out. The old
+///   items are then counted and not drawn, until a sync changes their words.
+///
+/// The withdrawn entities, the sources and the kinds are each a set read once a
+/// statement.
+///
+/// Through [`LIVE_ITEM`]'s relation each item was joined to its copy and to its
+/// entity. The planner chose both joins by the size of their files, and on a mirror
+/// that had held expired items it probed an index of each for every item: about
+/// 190,000 buffers for `in:tc`, 26,668 rows, where this reads 5,500.
+///
+/// **What it cannot survive** (Fable's ruling of 2026-12-20, #3150): `sync.item`
+/// with no page marked all visible, in a file that held far more items than it does.
+/// No index then answers alone, and the planner reads the whole table, 50,000
+/// buffers for 100,000 items that were 300,000. A pass that deleted expired items
+/// leaves it so until its vacuum, and a full sync, which stamps every row, until the
+/// next one. A browse with a ticket key few items hold reads up to two and a half
+/// times there what it read through [`LIVE_ITEM`].
+///
+/// Its words ([`Corpus::fts`], [`Corpus::named`]) are [`LIVE_ITEM`]'s and name a
+/// relation that is not here: only a statement with no word may read it.
+pub(crate) const LIVE_ITEM_BROWSED: Corpus = Corpus {
+    relation: "sync.item i",
+    scope: Some(concat!(
+        knobas_core::live_by_exclusion!("i"),
+        "
+         and (i.source_id, i.kind) not in (select u.source_id, u.kind
+                                             from sync.unsearchable_kinds() u
+                                            where u.kind is not null)
+         and (i.source_id in (select c.id from knobas.source_config c)
+              or exists (select from sync.item_search sx where sx.entity_id = i.entity_id))"
+    )),
+    ..LIVE_ITEM
+};
+
 /// [`LIVE_ITEM`] on a mirror whose every search copy holds its six columns
 /// (migration `0084`): the same rows, its match stage read off the copy alone
 /// ([`LIVE_ITEM_MATCH`]). What [`mirror`] hands out once every copy holds its
@@ -1884,15 +1937,6 @@ pub const SAVED_LIST: Corpus = Corpus {
     matched: None,
 };
 
-/// Every corpus the launcher searches.
-///
-/// One list, so a corpus cannot be added to the crate and forgotten by the
-/// query. Which rows each one contributes is decided by the *filters*, not by
-/// membership here: `note:` sets `kinds = ["note"]`, which the mirror's branch
-/// cannot match; a `source:` chip names configured sources, which
-/// [`NOTE`]'s constant `'note'` is not; and an author filter excludes a corpus
-/// with no author column outright. So the union is always both branches and the
-/// answer is always the right one.
 /// A pipeline found by its latest run log (#2431, spec #2419): the words a
 /// build printed answer the pipeline, never the run (#2422 keeps runs out of
 /// the launcher). One row per pipeline in `sync.pipeline_log` (migration
@@ -1903,10 +1947,13 @@ pub const SAVED_LIST: Corpus = Corpus {
 /// **One hit per pipeline.** A pipeline whose own row matches is
 /// [`LIVE_ITEM`]'s, and this corpus leaves it out (`unless`); its excerpts
 /// are still the log's, because [`LIVE_ITEM`]'s `excerpt` reads the stored
-/// log first. **Never under *Titles*:** the log is lexed with no weight, so
+/// log first. **Never of a kind its source keeps out of search** (#3166): such a
+/// pipeline has no search copy (migration `0116`), which the relation joins for
+/// that alone. **Never under *Titles*:** the log is lexed with no weight, so
 /// the weight-A filter matches nothing here.
 pub const PIPELINE_LOG: Corpus = Corpus {
-    relation: "sync.pipeline_log pl join sync.live_item i on i.entity_id = pl.pipeline_id",
+    relation: "sync.pipeline_log pl join sync.live_item i on i.entity_id = pl.pipeline_id \
+               join sync.item_search sx on sx.entity_id = pl.pipeline_id",
     entity_id: "i.entity_id",
     kind: "i.kind",
     source_id: "i.source_id",
@@ -1934,6 +1981,16 @@ pub const PIPELINE_LOG: Corpus = Corpus {
     matched: None,
 };
 
+/// Every corpus the launcher searches.
+///
+/// One list, so a corpus cannot be added to the crate and forgotten by the
+/// query. Which rows each one contributes is decided by the *filters*, not by
+/// membership here: `note:` sets `kinds = ["note"]`, which the mirror's branch
+/// cannot match; a `source:` chip names configured sources, which
+/// [`NOTE`]'s constant `'note'` is not; and an author filter excludes a corpus
+/// with no author column outright. Two things leave [`PIPELINE_LOG`] out: a
+/// setting or a scope ([`searched`]), and a search with no word
+/// ([`Corpus::drawn_as_mirror`]).
 pub const ALL: &[&Corpus] = &[
     &LIVE_ITEM,
     &NOTE,

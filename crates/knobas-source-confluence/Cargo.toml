@@ -16,6 +16,8 @@ knobas-http = { path = "../knobas-http" }
 knobas-source = { path = "../knobas-source" }
 serde.workspace = true
 serde_json.workspace = true
+# One warning, for the pages Confluence refuses a run by their id (#3152).
+tracing = "0.1"
 
 [dev-dependencies]
 # Test-only, and only in `tests/live_confluence_seeded.rs`: the raw requests
