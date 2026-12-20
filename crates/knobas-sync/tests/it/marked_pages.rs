@@ -943,7 +943,9 @@ async fn a_pass_without_a_connection_is_asked_for_again() {
     assert!(rows.held_back(), "so the tick asks");
     no_longer_held_back(&rows).await;
     let after = pages(&f).await;
-    assert!(after.marked == after.all, "{after:?}");
+    // But for the page of the one deleted row: a vacuum leaves dead rows on so few
+    // pages to a later one, and those pages unmarked.
+    assert!(after.all - after.marked < FEW.at_least, "{after:?}");
     let expired: i64 = sqlx::query_scalar("select count(*) from knobas.entity where expired")
         .fetch_one(&f.pool)
         .await
