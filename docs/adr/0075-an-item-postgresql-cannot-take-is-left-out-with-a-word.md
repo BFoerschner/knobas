@@ -8,7 +8,7 @@ Decided 2026-12-20 on #3231, ruled by Fable.
 
 ## Why
 
-A run writes everything in one transaction. One item the database refused failed the run, and every later run met the same item, so the source stood still until somebody changed the item. PostgreSQL 18.6 was measured to refuse a text with more than 1 MiB of words for the search index, a value of some kilobytes in a title, an author, a web address, an id or a declared path that an index covers, a NUL anywhere, and a date before 4713 BC.
+A run writes everything in one transaction. One item the database refused failed the run, and every later run met the same item, so the source stood still until somebody changed the item. PostgreSQL 18.6 was measured to refuse a text with 0.9 MB of different words, which makes more than the 1 MiB a search vector may have, a value of some kilobytes in a title, an author, a web address, an id or a declared path that an index covers, a NUL anywhere, and a date before 4713 BC.
 
 ## Decided
 
@@ -22,7 +22,9 @@ A run writes everything in one transaction. One item the database refused failed
 
 ## Still open
 
-The row's line lasts until the next run that doesn't meet the item, and the position has moved past it by then. The item is still not stored, and only the activity line says so. Closing that needs a list of such items, and so a table.
+The row's line lasts until the next run that doesn't meet the item, and the position has moved past it by then. The item is still not stored, and only the activity line says so. Closing that needs a list of such items, and so a table (#3243).
+
+Two more, read from the code and not measured. For a kind that leaves with its parent, the run stores the parent's id after the batches, under an index too. A parent key of some kilobytes there still fails every run. And an item is stored without its parent where the parent itself could not be stored, so nothing takes it along later unless the source hands it as gone or the parent again.
 
 ## Rejected
 

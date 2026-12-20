@@ -256,9 +256,9 @@ pub struct RunResult {
     pub counts: RunCounts,
     /// The failure's message, or `None` for a run that succeeded.
     pub error: Option<String>,
-    /// What a run that succeeded said it left out, and why
-    /// (`Sink::left_out`, #2374). Not logged: it is the source's `ok` health
-    /// detail.
+    /// What a run that succeeded could not store (#3231), and what its adapter
+    /// said it left out, and why (`Sink::left_out`, #2374). Not logged: it is the
+    /// source's `ok` health detail.
     pub left_out: Option<String>,
     /// Whether the run dropped the hold that stood in its own commit
     /// (`SyncReport::dropped_hold`): the scheduler tells the health, which the
