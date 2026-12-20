@@ -11,10 +11,13 @@
 //!   its minute; on the one run after the server's UTC offset changed it
 //!   reaches back [`DST_OVERLAP_MINUTES`] instead, so nothing falls in the
 //!   daylight-saving seam.
-//! * [`advanced`]: the new watermark, held at the run-start **ceiling** and
-//!   never below the previous one, and the `seen` set the next run recognises
-//!   re-deliveries by: filtered at the query's real floor, newest first,
-//!   capped at [`SEEN_CAP`].
+//! * [`advanced`]: the new watermark, held at the run-start **ceiling** and the
+//!   source's **present** and never below the previous one, and the `seen` set
+//!   the next run recognises re-deliveries by: filtered at the query's real
+//!   floor, newest first, capped at [`SEEN_CAP`], the records dated ahead apart
+//!   at [`AHEAD_CAP`].
+//! * [`starts_past`]: whether a stored position would have the next query start
+//!   after the present, so that it finds nothing for as long as that lasts.
 //!
 //! Each adapter keeps its own envelope (its field names, its version, its
 //! extra fields) and its own [`Entry`] type, so the bytes it stores are its
@@ -25,8 +28,9 @@
 //! # What the caller owes, in full
 //!
 //! Re-delivery inside the overlap is harmless only if the run satisfies
-//! **both** of the following. Either one alone leaves an idle source
-//! oscillating, and the two fail in different places:
+//! **both** of the first two. Either one alone leaves an idle source
+//! oscillating, and the two fail in different places. The third keeps one
+//! wrong date from silencing the source:
 //!
 //! 1. **The watermark only moves forward.** [`advanced`] takes the previous
 //!    watermark in its [`Bounds`] and never returns less, so a re-delivered
@@ -37,6 +41,18 @@
 //!    every run, whatever it recognised that run, and an idle poll never
 //!    settles. It takes one new record and then an idle poll to show; a full
 //!    sync skips nothing, so full-sync-then-idle passes either way.
+//! 3. **A stamp after the source's present is never a position** (#3227). An
+//!    import, or a server whose clock was wrong, can date a record in 2099. Taken
+//!    as the ceiling, it has every later query start in 2099, and the source is
+//!    silent without an error. So the run reads the source's own clock once, at
+//!    its start, and hands it to [`advanced`]. It probes for the newest stamp at
+//!    or before that present, and takes the present itself only where there is
+//!    none: a clock reading is witnessed by no record, and one that runs fast
+//!    loses what changes until the source gets there. A stored position that
+//!    [`starts_past`] the present is not resumed from. What changed since it
+//!    jumped is unread and no bound is known, so the run walks the scope whole,
+//!    at most once a day, or a clock that goes back and forth costs a walk each
+//!    time.
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, Offset, TimeZone, Utc};
 
@@ -54,6 +70,13 @@ pub const DST_OVERLAP_MINUTES: i64 = 65;
 /// overlap window may be delivered twice: upserts are idempotent, so the cost
 /// is bandwidth, not correctness.
 pub const SEEN_CAP: usize = 500;
+
+/// How many records dated after the source's present the envelope remembers,
+/// apart from the window's own (#3227). They are in every window until their
+/// date passes, and they are the newest, so under one cap they would push the
+/// real records out and have them delivered on every poll. Past this cap the
+/// ones dated nearest are re-delivered instead.
+pub const AHEAD_CAP: usize = 2_000;
 
 /// The lowest UTC offset any real time zone uses (UTC-12, Baker Island).
 ///
@@ -166,23 +189,38 @@ pub fn since(
     watermark.map(|w| w - chrono::Duration::minutes(minutes))
 }
 
+/// Whether a query bounded by `since` starts after the source's `present`, as
+/// the literal reads it (#3227). `since` is what [`since`](fn@since) makes of the
+/// stored position, so the overlap is the tolerance: a watermark two minutes
+/// ahead still asks from the present or before. The record that took it there may
+/// be gone by now.
+pub fn starts_past<L: MinuteLiteral>(
+    since: Option<DateTime<Utc>>,
+    tz_offset_secs: i32,
+    present: DateTime<Utc>,
+) -> bool {
+    since.is_some_and(|since| L::floor(since, tz_offset_secs) > present)
+}
+
 /// What holds a run's new watermark in place.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Bounds {
     /// The watermark the run started from. The new one is never below it.
     pub previous: Option<DateTime<Utc>>,
     /// The newest stamp in the source's scope when the run started, the
-    /// **ceiling**: witnessed by a probe, never clocked. `None` for a corpus
-    /// with nothing in it, which clamps nothing.
+    /// **ceiling**: witnessed by a probe, never clocked, and no later than the
+    /// source's present (#3227). `None` for a corpus with nothing in it, which
+    /// clamps nothing.
     pub ceiling: Option<DateTime<Utc>>,
 }
 
 /// The position a run that emitted something ends on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Advanced<E> {
-    /// The new watermark: held at the ceiling, never below the previous one.
+    /// The new watermark: held at the ceiling and the present, never below the
+    /// previous one.
     pub watermark: DateTime<Utc>,
-    /// The window's records, newest first and capped.
+    /// The window's records, newest first and capped, those dated ahead apart.
     pub seen: Vec<E>,
 }
 
@@ -197,6 +235,11 @@ pub struct Advanced<E> {
 /// then would drag the position back and re-deliver its recent history on
 /// every poll, so the floor wins.
 ///
+/// **`present`** is the source's own clock at the run's start (#3227). A
+/// watermark never passes it, whatever the ceiling says, unless the previous one
+/// stood past it already. That is a position the run should not have resumed
+/// from ([`starts_past`]).
+///
 /// **`seen`** is every record of `seen_in_window` at or after the next
 /// query's real floor: `watermark - OVERLAP_MINUTES` *as the literal reads
 /// it*, which truncates down by up to 59 s. Filtering on the un-truncated
@@ -205,14 +248,19 @@ pub struct Advanced<E> {
 /// breaking ties, a total order, so the same window encodes to the same bytes
 /// however its pages arrived; the engine compares cursors as strings. Capped
 /// at [`SEEN_CAP`], which drops the oldest: the ones least likely to come
-/// back.
+/// back. The records dated after the present come first in that order, under
+/// [`AHEAD_CAP`] of their own.
 pub fn advanced<L: MinuteLiteral, E: Entry>(
     bounds: Bounds,
+    present: DateTime<Utc>,
     newest: DateTime<Utc>,
     tz_offset_secs: i32,
     seen_in_window: &[E],
 ) -> Advanced<E> {
-    let held = bounds.ceiling.map_or(newest, |ceiling| newest.min(ceiling));
+    let held = bounds
+        .ceiling
+        .map_or(newest, |ceiling| newest.min(ceiling))
+        .min(present);
     let watermark = bounds.previous.map_or(held, |previous| held.max(previous));
     let floor = L::floor(
         watermark - chrono::Duration::minutes(OVERLAP_MINUTES),
@@ -224,7 +272,10 @@ pub fn advanced<L: MinuteLiteral, E: Entry>(
         .cloned()
         .collect();
     seen.sort_by(|a, b| b.stamp().cmp(&a.stamp()).then_with(|| a.key().cmp(b.key())));
-    seen.truncate(SEEN_CAP);
+    let mut window = seen.split_off(seen.partition_point(|s| s.stamp() > present));
+    seen.truncate(AHEAD_CAP);
+    window.truncate(SEEN_CAP);
+    seen.append(&mut window);
     Advanced { watermark, seen }
 }
 
@@ -269,12 +320,16 @@ mod tests {
         }
     }
 
+    /// A present that every stamp of these tests is before, but for the ones that
+    /// are about it.
+    const LATER: DateTime<Utc> = DateTime::<Utc>::MAX_UTC;
+
     fn keys(seen: &[Rec]) -> Vec<&str> {
         seen.iter().map(|s| s.k.as_str()).collect()
     }
 
     type RenderFn = fn(DateTime<Utc>, i32) -> String;
-    type AdvanceFn = fn(Bounds, DateTime<Utc>, i32, &[Rec]) -> Advanced<Rec>;
+    type AdvanceFn = fn(Bounds, DateTime<Utc>, DateTime<Utc>, i32, &[Rec]) -> Advanced<Rec>;
 
     /// Runs `case` for JQL and for CQL.
     fn both(case: fn(&'static str, RenderFn, AdvanceFn)) {
@@ -385,6 +440,7 @@ mod tests {
             for offset in [-5 * 3600, 0, 7200] {
                 let next = advance(
                     Bounds::default(),
+                    LATER,
                     utc("2026-08-22T10:40:59Z"),
                     offset,
                     &[
@@ -406,8 +462,14 @@ mod tests {
             let a = rec("PAY-2", "2026-08-22T10:40:00Z");
             let b = rec("PAY-0", "2026-08-22T10:39:00Z");
             let c = rec("PAY-1", "2026-08-22T10:40:00Z");
-            let one = advance(Bounds::default(), w, 0, &[a.clone(), b.clone(), c.clone()]);
-            let two = advance(Bounds::default(), w, 0, &[c, b, a]);
+            let one = advance(
+                Bounds::default(),
+                LATER,
+                w,
+                0,
+                &[a.clone(), b.clone(), c.clone()],
+            );
+            let two = advance(Bounds::default(), LATER, w, 0, &[c, b, a]);
             assert_eq!(keys(&one.seen), vec!["PAY-1", "PAY-2", "PAY-0"], "{name}");
             assert_eq!(one, two, "{name}");
         });
@@ -427,7 +489,7 @@ mod tests {
                     v: 1,
                 })
                 .collect();
-            let next = advance(Bounds::default(), w, 0, &records);
+            let next = advance(Bounds::default(), LATER, w, 0, &records);
             assert_eq!(next.seen.len(), 500, "{name}");
             assert_eq!(next.seen[0].k, "000000", "{name}: the newest survives");
             assert_eq!(next.seen[499].k, "000499", "{name}");
@@ -448,6 +510,7 @@ mod tests {
                     previous: Some(utc("2026-08-22T10:30:00Z")),
                     ceiling: Some(ceiling),
                 },
+                LATER,
                 mid_walk.u,
                 0,
                 std::slice::from_ref(&mid_walk),
@@ -460,6 +523,7 @@ mod tests {
                     previous: None,
                     ceiling: Some(ceiling),
                 },
+                LATER,
                 utc("2026-08-22T10:39:00Z"),
                 0,
                 &[],
@@ -480,6 +544,7 @@ mod tests {
                     previous: Some(previous),
                     ceiling: Some(utc("2026-08-22T10:20:00Z")),
                 },
+                LATER,
                 utc("2026-08-22T10:45:00Z"),
                 0,
                 &[],
@@ -490,6 +555,7 @@ mod tests {
                     previous: Some(previous),
                     ceiling: None,
                 },
+                LATER,
                 utc("2026-08-22T10:35:00Z"),
                 0,
                 &[],
@@ -506,5 +572,115 @@ mod tests {
         assert!(delivered(&seen, "PAY-1", &1));
         assert!(!delivered(&seen, "PAY-1", &2));
         assert!(!delivered(&seen, "PAY-2", &1));
+    }
+
+    const PRESENT: &str = "2026-08-22T10:40:00Z";
+
+    /// #3227: one record dated in 2099 must not take the position there, whether
+    /// the probe believed it or had nothing to go by.
+    #[test]
+    fn the_watermark_never_passes_the_present() {
+        both(|name, _, advance| {
+            let far = utc("2099-01-01T00:00:00Z");
+            for ceiling in [Some(far), None] {
+                let bounds = Bounds {
+                    previous: Some(utc("2026-08-22T10:30:00Z")),
+                    ceiling,
+                };
+                let ahead = rec("PAY-9", "2099-01-01T00:00:00Z");
+                let next = advance(bounds, utc(PRESENT), far, 0, std::slice::from_ref(&ahead));
+                assert_eq!(next.watermark, utc(PRESENT), "{name} {ceiling:?}");
+                assert_eq!(keys(&next.seen), ["PAY-9"], "{name}: it is recognised");
+            }
+        });
+    }
+
+    /// A present read too low moves no position back either.
+    #[test]
+    fn a_present_before_the_previous_watermark_drags_nothing_back() {
+        both(|name, _, advance| {
+            let previous = utc("2026-08-22T10:41:00Z");
+            let bounds = Bounds {
+                previous: Some(previous),
+                ceiling: None,
+            };
+            let next = advance(bounds, utc(PRESENT), previous, 0, &[]);
+            assert_eq!(next.watermark, previous, "{name}");
+        });
+    }
+
+    /// They are the newest, so one shared cap would keep them and drop what the
+    /// next query really brings back.
+    #[test]
+    fn records_dated_ahead_are_capped_apart_from_the_window() {
+        both(|name, _, advance| {
+            let ahead = |n: usize| -> Vec<Rec> {
+                (0..n)
+                    .map(|i| Rec {
+                        k: format!("ahead-{i:06}"),
+                        u: utc("2099-01-01T00:00:00Z") + chrono::Duration::seconds(i as i64),
+                        v: 1,
+                    })
+                    .collect()
+            };
+            let real = [
+                rec("PAY-3", "2026-08-22T10:40:00Z"),
+                rec("PAY-2", "2026-08-22T10:39:00Z"),
+                rec("PAY-1", "2026-08-22T10:38:00Z"),
+            ];
+            let of = |n: usize| {
+                let window: Vec<Rec> = ahead(n).into_iter().chain(real.clone()).collect();
+                let bounds = Bounds::default();
+                advance(bounds, utc(PRESENT), utc(PRESENT), 0, &window).seen
+            };
+            let seen = of(600);
+            assert_eq!(seen.len(), 603, "{name}");
+            assert_eq!(keys(&seen[600..]), ["PAY-3", "PAY-2", "PAY-1"], "{name}");
+            let seen = of(AHEAD_CAP + 1);
+            assert_eq!(seen.len(), AHEAD_CAP + 3, "{name}");
+            assert_eq!(keys(&seen[AHEAD_CAP..]), ["PAY-3", "PAY-2", "PAY-1"]);
+        });
+    }
+
+    /// A record at the present itself is the window's, and so is all of a source
+    /// with nothing dated ahead: no stored cursor moves.
+    #[test]
+    fn a_window_with_nothing_dated_ahead_encodes_as_it_did() {
+        both(|name, _, advance| {
+            let at = utc(PRESENT);
+            let window: Vec<Rec> = (0..SEEN_CAP + 10)
+                .map(|i| Rec {
+                    k: format!("{i:06}"),
+                    u: at - chrono::Duration::milliseconds(i as i64),
+                    v: 1,
+                })
+                .collect();
+            let next = advance(Bounds::default(), at, at, 0, &window);
+            assert_eq!(next, advance(Bounds::default(), LATER, at, 0, &window));
+            assert_eq!(next.seen, window[..SEEN_CAP], "{name}");
+        });
+    }
+
+    /// The bound decides and not the watermark, floored as the server reads it.
+    /// With the zone changed it reaches 65 minutes back.
+    #[test]
+    fn a_position_is_past_the_present_only_when_its_query_would_start_after_it() {
+        fn case<L: MinuteLiteral>(name: &str) {
+            let past = |watermark: &str, recorded: i32, current: i32| {
+                let since = since(Some(utc(watermark)), recorded, current);
+                starts_past::<L>(since, current, utc(PRESENT))
+            };
+            assert!(!past("2026-08-22T10:41:30Z", 0, 0), "{name}: 90 seconds");
+            assert!(!past("2026-08-22T10:42:59Z", 0, 0), "{name}: floored");
+            assert!(past("2026-08-22T10:43:00Z", 0, 0), "{name}: 3 minutes");
+            assert!(past("2099-01-01T00:00:00Z", 7200, 7200), "{name}");
+            assert!(
+                !past("2026-08-22T11:44:00Z", 7200, 3600),
+                "{name}: a new zone"
+            );
+            assert!(!starts_past::<L>(None, 0, utc(PRESENT)), "{name}");
+        }
+        case::<Jql>("jql");
+        case::<Cql>("cql");
     }
 }

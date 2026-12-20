@@ -52,10 +52,24 @@ pub(crate) fn build_jql(
 /// The run-start ceiling probe (#1622): `<scope> ORDER BY updated DESC`,
 /// asked for one row. **The same scope** as the walk, because a ceiling taken
 /// from a project this source does not sync is a clamp that never binds.
-pub(crate) fn build_ceiling_jql(cfg: &JiraConfig) -> String {
-    match scope(cfg) {
-        Some(scope) => format!("{scope} ORDER BY updated DESC"),
-        None => "ORDER BY updated DESC".to_owned(),
+///
+/// `before` is the server's present, where the first answer was dated after it
+/// (#3227), and asks for nothing later. The literal is the minute before it:
+/// whether `<=` means a minute's start or its end, that one is over.
+pub(crate) fn build_ceiling_jql(
+    cfg: &JiraConfig,
+    before: Option<DateTime<Utc>>,
+    server_offset_secs: i32,
+) -> String {
+    let before = before.map(|present| {
+        let over = present - chrono::Duration::minutes(1);
+        format!("updated <= \"{}\"", Jql::render(over, server_offset_secs))
+    });
+    let clauses: Vec<String> = scope(cfg).into_iter().chain(before).collect();
+    if clauses.is_empty() {
+        "ORDER BY updated DESC".to_owned()
+    } else {
+        format!("{} ORDER BY updated DESC", clauses.join(" AND "))
     }
 }
 
@@ -166,6 +180,23 @@ mod tests {
         assert_eq!(
             build_jql(&cfg(json!({})), Some(watermark()), 0),
             r#"updated >= "2026-08-22 11:46" ORDER BY created ASC, id ASC"#
+        );
+    }
+
+    #[test]
+    fn the_second_probe_asks_for_the_minute_before_the_present() {
+        let present = crate::time::parse_jira_time("2026-08-22T11:46:00.000+0000");
+        assert_eq!(
+            build_ceiling_jql(&cfg(json!({ "projects": ["PAY"] })), present, 7_200),
+            r#"project in ("PAY") AND updated <= "2026-08-22 13:45" ORDER BY updated DESC"#
+        );
+        assert_eq!(
+            build_ceiling_jql(&cfg(json!({})), present, 0),
+            r#"updated <= "2026-08-22 11:45" ORDER BY updated DESC"#
+        );
+        assert_eq!(
+            build_ceiling_jql(&cfg(json!({ "projects": ["PAY"] })), None, 0),
+            r#"project in ("PAY") ORDER BY updated DESC"#
         );
     }
 
