@@ -92,6 +92,8 @@ There are two ways a deleted record leaves the mirror.
 
 The engine starts a run without a cursor for a source's first run, when there is nothing to sweep, for a backfill, which deliberately sweeps nothing (`knobas_sync::run_backfill`; it is handed the cursor it discards, [above](#a-backfill-and-the-cursor-it-discards)), and for the first run after a backup is restored, which clears every source's cursor. Otherwise the sweep runs for an established source only when the adapter says it walked a kind whole.
 
+**An item a refresh brought in is spared for a day** (#3183). After a write lands, knobas reads the new item by its id, and your next run may not meet it yet if your listing lags. Your cursor can't name it either, since a refresh moves no cursor. So knobas keeps it in mind until a run hands it, for a day at most. The sweep leaves it alone in that time, and each run asks for it again ([Refresh](#refresh)).
+
 ### Saying you walked a kind whole
 
 A run handed a cursor sometimes walks a kind from the top anyway: the reader changed the scope (a space added or taken out), so the old position no longer applies, or the cursor was one your adapter cannot read. Once that walk has ended, say so for each kind it walked whole:
@@ -191,6 +193,8 @@ After a write lands, knobas reads the item back so the mirror shows the change b
 
 1. declares `Capability::Refresh`, and `refreshes: true` on each kind it reads;
 2. implements `Adapter::refresh(entity)`, answering `RefreshAnswer::Item` (exactly what `sync` would hand over for that id: same kind, title and payload), `Gone` (the source no longer has it), or `NotOffered` (not this kind).
+
+**`refresh` is also asked after a run.** Where a refresh brought an item into the mirror and no run has handed it yet, knobas asks for it again once your `sync` has returned, under the same lock: at most eight such items a run, the newest first (#3183). `Gone` retires the item. Any other answer, and a failed read, change nothing.
 
 A failed read is an error with `sync`'s classification, never `Gone`. Clause 13 refreshes every item the full sync handed over and compares, so build both through one function. The XWiki adapter's `Run::item` is called by both; it is also why a refresh lists the synced spaces first, since a page's payload names the titles of the pages it links to.
 

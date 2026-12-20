@@ -7,7 +7,9 @@
 //! entity writes (`PgSink`), and with a run's per-item work for its one item
 //! (the role check, a monitor's sample, alerts and attachments, the
 //! saved-view projection, the job contexts' follow). It moves no cursor,
-//! sweeps nothing and writes no "synced" activity line.
+//! sweeps nothing and writes no "synced" activity line. An item new to the
+//! mirror by its read is noted, since no run has met it (#3183,
+//! `crate::brought_in`).
 //!
 //! **Serialized, not versioned.** The read happens inside the lock, so a
 //! refresh that arrives while a run of its source is in flight waits for that
@@ -443,6 +445,7 @@ async fn refresh_locked(
                 ))));
             }
             let deleted = item.deleted;
+            let held_live = payload.is_some();
             let rewritten = write_items(
                 tx,
                 source_id,
@@ -453,6 +456,11 @@ async fn refresh_locked(
                 vec![item],
             )
             .await?;
+            // New to the mirror by this read alone: no run has handed it, so
+            // no position names it (#3183).
+            if !held_live && tombstoned(tx, entity).await? == Some(false) {
+                crate::brought_in::note(tx, source_id, entity).await?;
+            }
             if deleted || (rewritten == 0 && tombstoned(tx, entity).await? == Some(true)) {
                 // Answered deleted, or past its keep time on arrival and so
                 // not written (#2751): either way the mirror holds no live

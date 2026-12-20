@@ -257,7 +257,11 @@ async fn a_whole_walk_spares_an_item_a_refresh_brought_in_and_no_run_has_handed(
     let walk = f.walks_whole().await;
     assert_eq!(walk.swept, 0);
     assert_eq!(f.live().await, ["1", "2"]);
-    assert_eq!(f.asked(), ["2"], "and the wiki is asked whether it is there");
+    assert_eq!(
+        f.asked(),
+        ["2"],
+        "and the wiki is asked whether it is there"
+    );
     f.walks_whole().await;
     assert_eq!(f.live().await, ["1", "2"], "nor does the walk after it");
 }
@@ -284,7 +288,10 @@ async fn a_run_that_hands_the_item_ends_the_sparing() {
     f.refreshes("2").await;
     f.lists(&["1", "2"]);
     f.runs_on().await;
-    assert!(f.asked().is_empty(), "what the run handed is not read again");
+    assert!(
+        f.asked().is_empty(),
+        "what the run handed is not read again"
+    );
 
     f.lists(&["1"]);
     assert_eq!(f.walks_whole().await.swept, 1);
@@ -357,7 +364,11 @@ async fn an_item_brought_in_long_ago_is_asked_for_once_more() {
     assert_eq!(f.asked(), ["2"]);
     f.runs_on().await;
     assert!(f.asked().is_empty());
-    assert_eq!(f.live().await, ["1", "2"], "a run from a position sweeps nothing");
+    assert_eq!(
+        f.live().await,
+        ["1", "2"],
+        "a run from a position sweeps nothing"
+    );
 }
 
 /// The read is no part of what the run was asked to do: its failure says
