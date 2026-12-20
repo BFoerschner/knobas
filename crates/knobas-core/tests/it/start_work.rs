@@ -20,11 +20,6 @@ async fn planned() -> (sqlx::PgPool, Vec<FlowStep>) {
     let pool = knobas_db::test_util::test_pool().await;
     knobas_db::migrate::run(&pool).await.unwrap();
     let ticket = EntityRef::new(&format!("sw{}", Uuid::new_v4().simple()), "SW-1");
-    sqlx::query("insert into knobas.entity (id, kind) values ($1, 'ticket')")
-        .bind(ticket.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
     let plan: Vec<PlannedStep> = Step::ALL
         .iter()
         .map(|step| PlannedStep {

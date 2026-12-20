@@ -787,9 +787,6 @@ async fn beats(
     count: i64,
     every: Duration,
 ) {
-    if let Some(target) = target {
-        there(pool, target).await;
-    }
     for step in 0..count {
         let at = from + every * i32::try_from(step).expect("a test fixture is small");
         time::passive::record_at(pool, at, target)

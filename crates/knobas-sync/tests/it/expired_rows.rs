@@ -1020,11 +1020,13 @@ async fn the_first_pass_after_the_update_takes_exactly_what_may_go() {
     }
 }
 
-/// A write checked against an item that expires and is deleted before it is
-/// queued is refused in words, and queues nothing of its command.
+/// **A write to the source needs no row here.** Two comments checked while their
+/// items are live are queued while a batch has the rows, without waiting for it,
+/// and after they went: none fails, none is lost. A third comes from a page that
+/// still draws the item from its source.
 #[tokio::test]
-async fn a_write_to_an_item_deleted_since_it_was_checked_is_refused() {
-    use knobas_sync::write_queue::{FlushError, check, queue_checked};
+async fn a_write_is_queued_whatever_a_batch_does_to_its_item() {
+    use knobas_sync::write_queue::{check, queue, queue_checked};
     let f = Fixture::alone("expired-write").await;
     mirrored(&f, &["a", "b"]).await;
     let scheduler = scheduler(&f, Wait::from_secs(3_600)).await;
@@ -1040,40 +1042,36 @@ async fn a_write_to_an_item_deleted_since_it_was_checked_is_refused() {
                 .unwrap(),
         );
     }
-    two_days_on(&f).await;
-    assert_eq!(clear(&f).await, 2);
+    let after = checked.pop().unwrap();
 
-    let refused = queue_checked(scheduler.deps(), checked).await.unwrap_err();
-    let FlushError::Store(gone @ knobas_core::CoreError::Gone(_)) = &refused else {
-        panic!("{refused:?}");
-    };
+    let mut batch = f.pool.begin().await.unwrap();
+    for key in ["a", "b"] {
+        sqlx::query("delete from knobas.entity where id = $1")
+            .bind(f.id(key))
+            .execute(&mut *batch)
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(PATIENCE, queue_checked(scheduler.deps(), checked))
+        .await
+        .expect("it waits for no batch")
+        .unwrap();
+    batch.commit().await.unwrap();
+    queue_checked(scheduler.deps(), vec![after]).await.unwrap();
+    queue(scheduler.deps(), &f.source.id, comment("a"))
+        .await
+        .unwrap();
+
+    let queued: Vec<(String, String)> = sqlx::query_as(
+        "select entity_id, payload->'Comment'->>'body' from knobas.write_queue order by id",
+    )
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
     assert_eq!(
-        gone.to_string(),
-        format!(
-            "{} is not in knobas: it expired, or it was never here",
-            f.id("a")
-        )
+        queued,
+        ["a", "b", "a"].map(|key| (f.id(key), "Looked into it".to_owned()))
     );
-    let queued: i64 = sqlx::query_scalar("select count(*) from knobas.write_queue")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-    assert_eq!(queued, 0);
-
-    // From a panel still open on it, the write isn't queued either. One that is
-    // made in a place needs no entity there.
-    let late = check(scheduler.deps(), &f.source.id, &comment("a"), &[]).await;
-    assert!(
-        matches!(
-            late,
-            Err(FlushError::Store(knobas_core::CoreError::Gone(_)))
-        ),
-        "{late:?}"
-    );
-    let place = knobas_source::WriteOp::TriggerBuild { entity: f.id("a") };
-    check(scheduler.deps(), &f.source.id, &place, &[])
-        .await
-        .unwrap();
     scheduler.shutdown().await;
 }
 

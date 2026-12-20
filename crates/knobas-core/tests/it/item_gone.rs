@@ -7,7 +7,6 @@ use std::future::Future;
 use std::time::Duration;
 
 use knobas_core::entity::EntityRef;
-use knobas_core::start_work::{self, PlannedStep, Step};
 use knobas_core::{CoreError, context, link, note};
 use sqlx::PgPool;
 
@@ -70,13 +69,6 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
         .fetch_one(pool)
         .await
         .unwrap()
-}
-
-fn plan() -> Vec<PlannedStep> {
-    vec![PlannedStep {
-        step: Step::CreateBranch,
-        payload: serde_json::json!({}),
-    }]
 }
 
 #[tokio::test]
@@ -143,17 +135,6 @@ async fn a_note_born_on_an_item_being_deleted_is_saved_without_the_link() {
     .unwrap();
     assert_eq!(count(&pool, "knobas.note").await, 1);
     assert_eq!(count(&pool, "knobas.link").await, 0);
-}
-
-#[tokio::test]
-async fn a_start_of_work_on_a_ticket_being_deleted_plans_nothing() {
-    let (pool, ticket, _) = yard("gone-start").await;
-    let planned = while_deleted(&pool, &ticket, start_work::plan(&pool, &ticket, &plan())).await;
-    assert!(
-        matches!(&planned, Err(CoreError::Gone(id)) if *id == ticket.to_string()),
-        "{planned:?}"
-    );
-    assert_eq!(count(&pool, "knobas.start_work_step").await, 0);
 }
 
 /// A job on it is not made, as for an id that never was: the caller says so.

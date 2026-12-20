@@ -154,19 +154,6 @@ impl From<knobas_core::CoreError> for IpcError {
     }
 }
 
-impl From<knobas_sync::write_queue::FlushError> for IpcError {
-    /// Only an item that is gone is the reader's to know about; the rest is
-    /// knobas being broken.
-    fn from(error: knobas_sync::write_queue::FlushError) -> Self {
-        match error {
-            knobas_sync::write_queue::FlushError::Store(gone @ knobas_core::CoreError::Gone(_)) => {
-                Self::not_found(gone)
-            }
-            error => Self::internal(error),
-        }
-    }
-}
-
 impl IpcError {
     /// The refusal of a row whose foreign key names `id`, in words: the item
     /// expired and was deleted while the reader had it open (#3138). Any other

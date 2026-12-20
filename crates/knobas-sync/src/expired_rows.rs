@@ -125,10 +125,12 @@ const TAKE_MIRRORED: &str = "select i.entity_id from sync.item i
 /// every run. Asked an item at a time, 500 kept ones cost 209,751 buffers. Only
 /// for what is a parent at all is a live item looked for, up to the first.
 ///
-/// A record with no foreign key is kept from naming a deleted item by its
-/// writer, which holds the item first ([`knobas_core::hold`]). One writer
-/// doesn't: the link a sent write owes (`link_to`) is dropped by its reader
-/// once its item is gone.
+/// Tracked time and a link set's member have no foreign key and are kept from
+/// naming a deleted item by their writers, which hold it first
+/// ([`knobas_core::hold`]). The rest with none may name one that is gone: a
+/// write and a *Start work*, whose source still has the item; an observation,
+/// which nobody stated; a rule, which may name what nobody mirrors; and the link
+/// a sent write owes (`link_to`), which its reader drops then.
 ///
 /// A table that comes to name an item has to be judged here:
 /// `every_column_that_names_an_item_is_judged` fails until it is.

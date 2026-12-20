@@ -54,9 +54,6 @@ fn at(hour: i64, minute: i64) -> DateTime<Utc> {
 
 /// `count` observations, thirty seconds apart, from `from`.
 async fn beats(pool: &PgPool, target: Option<&TimerTarget>, from: DateTime<Utc>, count: i32) {
-    if let Some(target) = target {
-        there(pool, target).await;
-    }
     for step in 0..count {
         time::passive::record_at(pool, from + Duration::seconds(30) * step, target)
             .await

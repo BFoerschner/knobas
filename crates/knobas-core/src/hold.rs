@@ -2,11 +2,16 @@
 //!
 //! An expired item is deleted behind the runs, once nothing of the reader's
 //! names it (`knobas_sync::expired_rows`). What names it by a foreign key, a
-//! link for one, is refused by that key when the item is gone. Tracked time, a
-//! queued write, a link set's member and the steps of a *Start work* have no
-//! such key, and draw their title from the item: written in the instant it is
-//! deleted, or from a panel left open since, they would name nothing. So their
-//! writers hold the item first, as a key would, and say so where it is gone.
+//! link for one, is refused by that key when the item is gone. Tracked time and
+//! a link set's member have no such key, draw their title from the item, and
+//! have nothing to send anywhere: written in the instant it is deleted, or from
+//! a panel left open since, they would be knobas's own record of nothing. So
+//! their writers hold the item first, as a key would, and say so where it is
+//! gone.
+//!
+//! **A write to the source is none of these.** Its source still has the item,
+//! and an adapter's page draws it from there past its keep time, with its
+//! actions. The write goes out, and the queue names it by its id.
 
 use std::collections::HashSet;
 

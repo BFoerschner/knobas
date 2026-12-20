@@ -2,7 +2,8 @@
 //! expired and was deleted (#3138): while a panel was still open on it, or in
 //! the very instant a batch deletes it. The reader is told in words that it is
 //! gone, and no record is left that names nothing. `knobas-core`'s test of the
-//! same name does it for links, notes, jobs and *Start work*.
+//! same name does it for links, notes and jobs. A write to the source is not
+//! refused: `page_writes` sends two about such an item.
 
 use std::future::Future;
 use std::time::Duration;
@@ -145,23 +146,6 @@ async fn a_block_on_what_is_gone_can_still_be_moved() {
         .await
         .unwrap();
     assert_eq!(moved.block.ended_at, at(11));
-}
-
-/// What was observed stays observed, with no target.
-#[tokio::test]
-async fn an_observation_of_an_item_that_is_gone_keeps_the_time_alone() {
-    let pool = with("gone-beat", "pipeline").await;
-    while_deleted(&pool, time::passive::record_at(&pool, at(9), Some(&on())))
-        .await
-        .unwrap();
-    time::passive::record_at(&pool, at(10), Some(&on()))
-        .await
-        .unwrap();
-    let beats: Vec<Option<String>> = sqlx::query_scalar("select entity_id from knobas.heartbeat")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-    assert_eq!(beats, [None, None]);
 }
 
 #[tokio::test]

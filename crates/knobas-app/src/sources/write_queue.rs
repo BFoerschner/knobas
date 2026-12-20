@@ -647,7 +647,9 @@ pub(crate) async fn queue(
 ) -> Result<(QueuedWrite, String), IpcError> {
     let (op, source_id) =
         submittable(&state.pool, &state.secrets, &state.registry, payload).await?;
-    let queued = knobas_sync::write_queue::queue(state.scheduler.deps(), &source_id, op).await?;
+    let queued = knobas_sync::write_queue::queue(state.scheduler.deps(), &source_id, op)
+        .await
+        .map_err(IpcError::internal)?;
     Ok((queued, source_id))
 }
 
@@ -699,10 +701,12 @@ pub async fn queue_all(
         }
         let write = knobas_sync::write_queue::check(deps, &source_id, &op, &checked)
             .await
-            .map_err(|error| placed(IpcError::from(error)))?;
+            .map_err(|error| placed(IpcError::internal(error)))?;
         checked.push(write);
     }
-    Ok(knobas_sync::write_queue::queue_checked(deps, checked).await?)
+    knobas_sync::write_queue::queue_checked(deps, checked)
+        .await
+        .map_err(IpcError::internal)
 }
 
 /// [`queue_all`], then each write sent in the background as

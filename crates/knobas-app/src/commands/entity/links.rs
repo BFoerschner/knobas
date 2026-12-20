@@ -218,9 +218,8 @@ pub async fn submit_write<R: tauri::Runtime>(
 ///
 /// The first write that fails its check refuses the whole command with that
 /// write's own code (as [`submit_write`]'s) and reason, the message led by
-/// `write <n> of <count>: `, and no row is queued. `not_found` for an item that
-/// expired and was deleted meanwhile, `internal` if the queue's own writes
-/// fail, nothing queued either;
+/// `write <n> of <count>: `, and no row is queued. `internal` if the queue's
+/// own writes fail, nothing queued either;
 /// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
 #[tauri::command]
 pub async fn submit_writes<R: tauri::Runtime>(
