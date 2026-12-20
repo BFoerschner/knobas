@@ -68,6 +68,7 @@ impl ConfluenceSource {
             cfg: &self.cfg,
             source_id: &self.id,
             base_url: &self.base_url,
+            now: chrono::Utc::now(),
         }
     }
 }

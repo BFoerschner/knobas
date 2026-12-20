@@ -248,6 +248,9 @@ pub(crate) struct SyncRun<'a> {
     /// kind.
     pub source_id: &'a str,
     pub base_url: &'a str,
+    /// When the run starts, by this machine's clock. It decides only when a
+    /// whole walk may be repeated (#3152), never what leaves the mirror.
+    pub now: DateTime<Utc>,
 }
 
 /// What the run-start probe witnessed.
@@ -952,6 +955,37 @@ mod tests {
         /// Answer every search page with the result's `totalSize`, the way a
         /// server that reports one does (#1381).
         reports_total: bool,
+        /// Pages the search index leaves out while the content endpoint
+        /// answers them: an index that lags, or is being rebuilt.
+        unlisted: Mutex<Vec<&'static str>>,
+        /// The status every read of one page by id fails with.
+        content_status: Option<u16>,
+        /// What the trash answers in place of the page's own record.
+        trash: Trash,
+    }
+
+    /// What a read with `status=trashed` answers (#3152). Which accounts may
+    /// read the trash, and how full the record is, no live run has shown.
+    enum Trash {
+        /// The page's record, if the page is in the trash.
+        Reads,
+        /// 404, as for an account that may not see the trash.
+        Hidden,
+        /// The failure with this status.
+        Fails(u16),
+        /// This record, whatever was asked.
+        Answers(Value),
+    }
+
+    fn refused_with(status: u16) -> SourceError {
+        SourceError::Protocol {
+            status: Some(status),
+            message: format!("HTTP {status}"),
+        }
+    }
+
+    fn in_the_trash(page: &Value) -> bool {
+        page["status"] == json!("trashed")
     }
 
     impl Fake {
@@ -971,6 +1005,9 @@ mod tests {
                 users: std::collections::BTreeMap::new(),
                 user_fault: None,
                 reports_total: false,
+                unlisted: Mutex::new(Vec::new()),
+                content_status: None,
+                trash: Trash::Reads,
             }
         }
 
@@ -1066,8 +1103,11 @@ mod tests {
                     .map(|key| key.trim_matches('"').to_owned())
                     .collect()
             });
+            let unlisted = self.unlisted.lock().unwrap().clone();
             let mut rows: Vec<Value> = pages
                 .into_iter()
+                // A search answers current content alone.
+                .filter(|p| !in_the_trash(p) && !unlisted.iter().any(|id| p["id"] == json!(id)))
                 .filter(|p| match (&spaces, p["space"]["key"].as_str()) {
                     (Some(keys), Some(key)) => keys.iter().any(|k| k == key),
                     _ => true,
@@ -1240,6 +1280,15 @@ mod tests {
             _limit: u32,
         ) -> Result<crate::model::ContentPage, SourceError> {
             self.calls.lock().unwrap().push(format!("comments {id}"));
+            if self
+                .pages
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == json!(id) && in_the_trash(p))
+            {
+                return Err(refused_with(404));
+            }
             let held = self.detached_comments.lock().unwrap();
             let rows = held.get(id).cloned().unwrap_or_default();
             Ok(envelope(rows, None))
@@ -1254,10 +1303,14 @@ mod tests {
             if let Some(fault) = &self.fault {
                 return Err(clone_fault(fault));
             }
+            if let Some(status) = self.content_status {
+                return Err(refused_with(status));
+            }
             let pages = self.pages.lock().unwrap().clone();
             let mut row = pages
                 .into_iter()
-                .find(|p| p["id"] == json!(id))
+                // The endpoint's `status` defaults to `[current]`.
+                .find(|p| p["id"] == json!(id) && !in_the_trash(p))
                 .ok_or_else(|| SourceError::Protocol {
                     status: Some(404),
                     message: format!("No content found with id: {id}"),
@@ -1268,6 +1321,28 @@ mod tests {
                 object.remove("children");
             }
             Ok(serde_json::from_value(row).expect("the fake holds well-formed records"))
+        }
+
+        async fn trashed(
+            &self,
+            id: &str,
+            _expand: &str,
+        ) -> Result<crate::model::RawContent, SourceError> {
+            self.calls.lock().unwrap().push(format!("trashed {id}"));
+            let record = match &self.trash {
+                Trash::Hidden => None,
+                Trash::Fails(status) => return Err(refused_with(*status)),
+                Trash::Answers(record) => Some(record.clone()),
+                Trash::Reads => self
+                    .pages
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["id"] == json!(id) && in_the_trash(p))
+                    .cloned(),
+            };
+            let record = record.ok_or_else(|| refused_with(404))?;
+            Ok(serde_json::from_value(record).expect("the fake holds well-formed records"))
         }
 
         async fn user_by_key(&self, key: &str) -> Result<Value, SourceError> {
@@ -1339,6 +1414,11 @@ mod tests {
         ConfluenceConfig::from_json(&value).expect("a valid configuration")
     }
 
+    /// When every run of these tests starts, but for the ones that say.
+    fn noon() -> DateTime<Utc> {
+        "2026-08-23T12:00:00Z".parse().expect("a time")
+    }
+
     async fn run(
         fake: &Fake,
         cfg: &ConfluenceConfig,
@@ -1350,6 +1430,7 @@ mod tests {
             cfg,
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run(cursor, &mut sink)
         .await?;
@@ -1543,6 +1624,13 @@ mod tests {
                 unimplemented!()
             }
             async fn content(
+                &self,
+                _id: &str,
+                _expand: &str,
+            ) -> Result<crate::model::RawContent, SourceError> {
+                unimplemented!()
+            }
+            async fn trashed(
                 &self,
                 _id: &str,
                 _expand: &str,
@@ -1755,6 +1843,7 @@ mod tests {
             .unwrap();
         assert!(idle.is_empty(), "{:?}", ids(&idle));
         assert_eq!(again, first);
+        assert!(reads_by_id(&fake).is_empty(), "{:?}", fake.calls());
     }
 
     /// A cursor written before #1138 carries no places. Its first run cannot
@@ -1995,7 +2084,7 @@ mod tests {
         // The page was fetched whole by id -- the comment record itself
         // carries no body, and mapping from it would mirror an empty page.
         assert!(
-            fake.calls().contains(&format!("content {page_id}")),
+            reads_by_id(&fake) == [format!("content {page_id}")],
             "{:?}",
             fake.calls()
         );
@@ -2333,6 +2422,7 @@ mod tests {
             cfg,
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run(cursor, &mut sink)
         .await
@@ -2373,6 +2463,7 @@ mod tests {
             cfg,
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run_anew(discarded, &mut sink)
         .await
@@ -2497,6 +2588,7 @@ mod tests {
             cfg: &cfg(json!({})),
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run(None, &mut Failing)
         .await;
@@ -2536,6 +2628,7 @@ mod tests {
             cfg: &cfg(json!({})),
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run(None, &mut sink)
         .await;
@@ -2574,6 +2667,7 @@ mod tests {
                 cfg: &config,
                 source_id: "confluence",
                 base_url: "http://127.0.0.1:8090",
+                now: noon(),
             }
             .run(previous.clone(), &mut sink)
             .await;
@@ -2656,6 +2750,7 @@ mod tests {
             cfg: &cfg(json!({})),
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run(None, &mut sink)
         .await;
@@ -2675,6 +2770,7 @@ mod tests {
             cfg: &cfg(json!({ "page_size": 2 })),
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run(cursor, &mut sink)
         .await
@@ -2791,6 +2887,7 @@ mod tests {
             cfg,
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .refresh(id)
         .await
@@ -2840,6 +2937,7 @@ mod tests {
         let synced = items.iter().find(|i| i.entity.key == "104").unwrap();
 
         let item = refreshed(refresh_of(&fake, &cfg, "104").await.unwrap());
+        assert_eq!(reads_by_id(&fake), ["content 104"]);
         assert_eq!(item.entity, synced.entity);
         assert_eq!(item.kind, synced.kind);
         assert_eq!(item.title, synced.title);
@@ -2866,7 +2964,8 @@ mod tests {
     }
 
     /// **A page in the trash is gone**: no run's `type = page` search answers
-    /// one, so the mirror must not hold it either.
+    /// one, so the mirror must not hold it either. Confluence answers the
+    /// read by id with a 404, and the refresh asks the trash nothing.
     #[tokio::test]
     async fn a_trashed_page_is_gone() {
         let mut p = page(
@@ -2878,6 +2977,19 @@ mod tests {
         p["status"] = json!("trashed");
         let fake = Fake::new(vec![p]);
         let answer = refresh_of(&fake, &cfg(json!({})), "104").await.unwrap();
+        gone(answer);
+        assert_eq!(reads_by_id(&fake), ["content 104"]);
+    }
+
+    /// A record that says it is not current is gone too, should the endpoint
+    /// ever answer one.
+    #[tokio::test]
+    async fn a_page_whose_record_is_not_current_is_gone() {
+        let mut p = page("104", "SEPA", "2026-08-22T10:40:00.000Z", 3);
+        p["status"] = json!("draft");
+        let answer = refresh_of(&Fake::new(vec![p]), &cfg(json!({})), "104")
+            .await
+            .unwrap();
         gone(answer);
     }
 
@@ -2930,5 +3042,400 @@ mod tests {
         });
         let error = refresh_of(&fake, &cfg(json!({})), "104").await.unwrap_err();
         assert!(matches!(error, SourceError::Protocol { .. }), "{error:?}");
+    }
+
+    // -- pages gone from Confluence (#3152) -----------------------------------
+
+    /// The pages read by id, plainly or in the trash, in order.
+    fn reads_by_id(fake: &Fake) -> Vec<String> {
+        fake.calls()
+            .into_iter()
+            .filter(|c| c.starts_with("content ") || c.starts_with("trashed "))
+            .collect()
+    }
+
+    /// One run from `cursor` at `now`: what it handed and said, and where it
+    /// ended.
+    async fn run_at(
+        fake: &Fake,
+        cfg: &ConfluenceConfig,
+        cursor: &str,
+        now: DateTime<Utc>,
+    ) -> (Walking, String) {
+        let mut sink = Walking::default();
+        let next = SyncRun {
+            api: fake,
+            cfg,
+            source_id: "confluence",
+            base_url: "http://127.0.0.1:8090",
+            now,
+        }
+        .run(Some(cursor.to_owned()), &mut sink)
+        .await
+        .expect("the run succeeds");
+        (sink, next)
+    }
+
+    fn hours(n: i64) -> chrono::Duration {
+        chrono::Duration::hours(n)
+    }
+
+    fn trash(fake: &Fake, id: &str) {
+        for p in fake.pages.lock().unwrap().iter_mut() {
+            if p["id"] == json!(id) {
+                p["status"] = json!("trashed");
+            }
+        }
+    }
+
+    /// Purged, or out of the account's sight: no read answers it.
+    fn purge(fake: &Fake, id: &str) {
+        fake.pages.lock().unwrap().retain(|p| p["id"] != json!(id));
+    }
+
+    fn edit(fake: &Fake, id: &str, when: &str) {
+        for p in fake.pages.lock().unwrap().iter_mut() {
+            if p["id"] == json!(id) {
+                p["version"]["when"] = json!(when);
+                p["version"]["number"] = json!(7);
+            }
+        }
+    }
+
+    /// The ids `position` keeps of the pages in scope.
+    fn pages_of(position: &str) -> Vec<String> {
+        let position: Value = serde_json::from_str(position).unwrap();
+        sorted(
+            position["pages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|id| id.as_str().expect("an id").to_owned())
+                .collect(),
+        )
+    }
+
+    /// The position without the time of its last whole walk.
+    fn unstamped(position: &str) -> String {
+        let mut position: Value = serde_json::from_str(position).unwrap();
+        position.as_object_mut().unwrap().remove("walked_at");
+        position.to_string()
+    }
+
+    const EVERY: [&str; 5] = ["100", "101", "102", "103", "104"];
+
+    /// The listing of an ordinary run no longer names a page its position
+    /// holds, and the page's own read answers 404. Its record in the trash
+    /// makes the tombstone, so the row keeps the title and the text.
+    #[tokio::test]
+    async fn a_page_in_the_trash_leaves_with_the_next_run_under_its_own_title() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        trash(&fake, "101");
+        let (found, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&found.items), ["101"]);
+        let gone = &found.items[0];
+        assert!(gone.deleted);
+        assert_eq!(gone.title, "Payments architecture overview");
+        assert!(gone.body_text.contains("Payments architecture overview"));
+        assert_eq!(gone.payload["space"]["key"], "ENG");
+        assert!(found.whole.is_empty(), "{:?}", found.whole);
+        assert_eq!(reads_by_id(&fake), ["content 101", "trashed 101"]);
+        assert_eq!(pages_of(&after), ["100", "102", "103", "104"]);
+        assert_eq!(watermark(&after), watermark(&first));
+
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    /// The comments of a page that is not current are not asked for: the
+    /// tombstone has the ones its record carries.
+    #[tokio::test]
+    async fn a_trashed_page_is_not_asked_for_its_comments() {
+        let mut corpus = a_corpus();
+        corpus[1] = page_without_comments("101", "Payments", "2026-08-11T00:00:00.000Z", 1);
+        let fake = Fake::new(corpus);
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        trash(&fake, "101");
+        let before = fake.calls().len();
+        let (found, _) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&found.items), ["101"]);
+        assert!(found.items[0].deleted);
+        assert!(
+            !fake.calls()[before..].iter().any(|c| c == "comments 101"),
+            "{:?}",
+            fake.calls()
+        );
+    }
+
+    /// Nothing but a trashed page with its title and body makes a tombstone.
+    /// Anything else is treated as a page that answers 404 on both reads.
+    #[tokio::test]
+    async fn a_trash_read_that_answers_no_trashed_page_makes_no_tombstone() {
+        let record = || {
+            let mut p = page("101", "Payments", "2026-08-11T00:00:00.000Z", 1);
+            p["status"] = json!("trashed");
+            p
+        };
+        let mut current = record();
+        current["status"] = json!("current");
+        let mut untitled = record();
+        untitled["title"] = json!("");
+        let mut bodiless = record();
+        bodiless.as_object_mut().unwrap().remove("body");
+        let mut another_kind = record();
+        another_kind["type"] = json!("blogpost");
+        for answered in [current, untitled, bodiless, another_kind] {
+            let mut fake = Fake::new(a_corpus());
+            let all = cfg(json!({}));
+            let (_, first) = run(&fake, &all, None).await.unwrap();
+            purge(&fake, "101");
+            fake.trash = Trash::Answers(answered.clone());
+            let (waits, again) = run_at(&fake, &all, &first, noon()).await;
+            assert!(waits.items.is_empty(), "{answered}: {:?}", waits.items);
+            assert_eq!(again, first);
+        }
+    }
+
+    /// The trash read can only improve a tombstone, so its failure fails
+    /// nothing. The page is gone by its own read, and the whole walk takes it.
+    #[tokio::test]
+    async fn a_failed_trash_read_costs_a_walk_and_not_the_run() {
+        for status in [400, 500] {
+            let mut fake = Fake::new(a_corpus());
+            let all = cfg(json!({}));
+            let (_, first) = run(&fake, &all, None).await.unwrap();
+            trash(&fake, "101");
+            fake.trash = Trash::Fails(status);
+            let (walked, _) = run_at(&fake, &all, &unstamped(&first), noon()).await;
+            assert_eq!(ids(&walked.items), ["100", "102", "103", "104"]);
+            assert!(walked.items.iter().all(|i| !i.deleted));
+            assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        }
+    }
+
+    /// With no record there is nothing to make a tombstone from but an id,
+    /// and one made from that would blank the row. So the run walks whole and
+    /// says so, and the sweep takes the page with its row as it stands.
+    #[tokio::test]
+    async fn a_page_confluence_answers_404_for_makes_the_run_walk_whole() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        let (walked, after) = run_at(&fake, &all, &unstamped(&first), noon()).await;
+        assert_eq!(ids(&walked.items), ["100", "102", "103", "104"]);
+        assert!(walked.items.iter().all(|i| !i.deleted));
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(pages_of(&after), ["100", "102", "103", "104"]);
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
+    }
+
+    /// Such a walk is made once in 24 hours. Until it is due, a page without
+    /// a record waits in the position and every run asks for it again.
+    #[tokio::test]
+    async fn a_second_page_gone_within_a_day_waits_for_its_walk() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        let nearly = noon() + hours(24) - chrono::Duration::seconds(1);
+        for now in [noon(), noon() + hours(1), nearly] {
+            let (waits, again) = run_at(&fake, &all, &first, now).await;
+            assert!(waits.items.is_empty(), "{:?}", ids(&waits.items));
+            assert!(waits.whole.is_empty(), "{:?}", waits.whole);
+            assert_eq!(again, first);
+        }
+        let (walked, after) = run_at(&fake, &all, &first, noon() + hours(24)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(walked.items.len(), 4);
+
+        // The walk starts the day again.
+        purge(&fake, "102");
+        let (waits, again) = run_at(&fake, &all, &after, noon() + hours(47)).await;
+        assert!(waits.items.is_empty() && waits.whole.is_empty());
+        assert_eq!(again, after);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_page_stays_in_the_position_while_another_changes() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        edit(&fake, "103", "2026-08-22T11:00:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &first, noon() + hours(1)).await;
+        assert_eq!(ids(&handed.items), ["103"]);
+        assert_eq!(pages_of(&after), EVERY);
+        let (walked, _) = run_at(&fake, &all, &after, noon() + hours(24)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE], "the stamp is the walk's");
+    }
+
+    /// A clock set back leaves a stamp from the future. It must not put the
+    /// walk off until that time comes again.
+    #[tokio::test]
+    async fn a_stamp_later_than_now_does_not_hold_the_walk() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        let (walked, _) = run_at(&fake, &all, &first, noon() - hours(1)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+    }
+
+    /// The listing is the search index, which lags and is rebuilt. A page it
+    /// lacks that Confluence answers as current is kept, and nothing is
+    /// handed for it.
+    #[tokio::test]
+    async fn a_page_the_listing_lacks_and_confluence_answers_current_is_kept() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        let (idle, again) = run_at(&fake, &all, &first, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, first);
+        assert_eq!(reads_by_id(&fake), ["content 101"], "the plain read alone");
+
+        edit(&fake, "103", "2026-08-22T11:00:00.000Z");
+        let (_, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(pages_of(&after), EVERY);
+    }
+
+    /// A page moved to a space the source does not read answers its record
+    /// from there. It is handed gone from that record, as is one whose record
+    /// says it is not current.
+    #[tokio::test]
+    async fn a_page_moved_out_of_the_spaces_leaves_with_the_next_run() {
+        let moved = |p: &mut Value| p["space"]["key"] = json!("OPS");
+        let archived = |p: &mut Value| p["status"] = json!("archived");
+        let changes: [&dyn Fn(&mut Value); 2] = [&moved, &archived];
+        for change in changes {
+            let fake = Fake::new(two_spaces());
+            let eng = cfg(json!({ "spaces": ["ENG"] }));
+            let (_, first) = run(&fake, &eng, None).await.unwrap();
+            for p in fake.pages.lock().unwrap().iter_mut() {
+                if p["id"] == json!("101") {
+                    change(p);
+                }
+            }
+            *fake.unlisted.lock().unwrap() = vec!["101"];
+            let (found, after) = run_at(&fake, &eng, &first, noon()).await;
+            assert_eq!(ids(&found.items), ["101"]);
+            assert!(found.items[0].deleted);
+            assert_eq!(found.items[0].title, "ENG 101");
+            assert_eq!(pages_of(&after), ["103"]);
+        }
+    }
+
+    /// A position from before the list compares nothing: it names no page, so
+    /// it can't say one is missing. It gains the list with the next run that
+    /// hands something.
+    #[tokio::test]
+    async fn a_position_without_its_pages_compares_nothing_and_records_them() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let mut old: Value = serde_json::from_str(&unstamped(&first)).unwrap();
+        old.as_object_mut().unwrap().remove("pages");
+        let old = old.to_string();
+        let (idle, again) = run_at(&fake, &all, &old, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, old);
+        assert!(reads_by_id(&fake).is_empty(), "{:?}", fake.calls());
+
+        edit(&fake, "103", "2026-08-22T11:00:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &old, noon()).await;
+        assert_eq!(ids(&handed.items), ["103"], "and no other page");
+        assert_eq!(pages_of(&after), EVERY);
+    }
+
+    /// Restored, a page is listed again and may have made no new version, so
+    /// the window does not reach it. The position does not name it, and that
+    /// is what brings its row back.
+    #[tokio::test]
+    async fn a_page_back_from_the_trash_is_handed_again() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        trash(&fake, "101");
+        let (_, without) = run_at(&fake, &all, &first, noon()).await;
+        for p in fake.pages.lock().unwrap().iter_mut() {
+            p.as_object_mut().unwrap().remove("status");
+        }
+        let (back, after) = run_at(&fake, &all, &without, noon()).await;
+        assert_eq!(ids(&back.items), ["101"]);
+        assert!(!back.items[0].deleted);
+        assert_eq!(pages_of(&after), EVERY);
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    /// A run that could not find out whether a page is gone fails, and the
+    /// next one asks again from the same position.
+    #[tokio::test]
+    async fn a_failed_read_of_a_missing_page_fails_the_run() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        for status in [403, 500] {
+            fake.content_status = Some(status);
+            let error = run(&fake, &all, Some(first.clone())).await.unwrap_err();
+            assert_eq!(error.status(), Some(status), "{error:?}");
+        }
+    }
+
+    /// A backfill hands nothing as gone. Its position keeps the page its walk
+    /// did not list, and the time of the last whole walk that was swept after.
+    #[tokio::test]
+    async fn a_backfill_keeps_in_its_position_the_page_its_walk_did_not_list() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        trash(&fake, "101");
+        let (handed, position) = backfill(&fake, &all, &first).await;
+        assert_eq!(handed, ["100", "102", "103", "104"]);
+        assert_eq!(pages_of(&position), EVERY);
+        let stamp =
+            |position: &str| serde_json::from_str::<Value>(position).unwrap()["walked_at"].clone();
+        assert_eq!(stamp(&first), json!("2026-08-23T12:00:00Z"));
+        assert_eq!(stamp(&position), stamp(&first));
+        let (_, unswept) = backfill(&fake, &all, &unstamped(&first)).await;
+        assert!(stamp(&unswept).is_null(), "{unswept}");
+
+        let mut after = String::new();
+        for _ in 0..2 {
+            let (found, next) = run_at(&fake, &all, &position, noon()).await;
+            assert_eq!(ids(&found.items), ["101"]);
+            assert!(found.items[0].deleted);
+            after = next;
+        }
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "gone once: {:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    #[tokio::test]
+    async fn a_second_backfill_still_keeps_the_page() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        trash(&fake, "101");
+        let (_, position) = backfill(&fake, &all, &first).await;
+        let (_, position) = backfill(&fake, &all, &position).await;
+        let (found, _) = run_at(&fake, &all, &position, noon()).await;
+        assert_eq!(ids(&found.items), ["101"]);
+        assert!(found.items[0].deleted);
     }
 }
