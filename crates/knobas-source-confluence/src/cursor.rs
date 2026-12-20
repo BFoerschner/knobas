@@ -164,12 +164,12 @@ pub(crate) struct ConfluenceCursor {
     ///
     /// Also whether such a walk was owed and not swept after, from a position
     /// without a list or without `pages`, or one this build can't read (#3204):
-    /// rows may wait that it never named (#3142). And whether a walk from a position past Confluence's present left
-    /// more pages unread than a run asks for (#3227): what changed on them since
-    /// is in no window, and the walk that is swept after reads them all. And
-    /// whether a run found this position past that clock less than a day after a
-    /// whole walk and resumed from it: what changed until the clock passes it is in
-    /// no window either.
+    /// rows may wait that it never named (#3142). And whether a walk from a position
+    /// past Confluence's present left more pages unread than a run asks for (#3227):
+    /// what changed on them since is in no window, and the walk that is swept after
+    /// reads them all. And whether a run found this position past that clock less
+    /// than a day after a whole walk and resumed from it: what changed until the
+    /// clock passes it is in no window either.
     ///
     /// Left out of the JSON when false, so it came without a version bump. An
     /// older build drops it, and the rows wait for its next whole walk.

@@ -23,7 +23,7 @@
 //!    pages the walk met have comments that can't be read, the run says nothing
 //!    whole. Where it could hand no page at all for that, it fails. The walk is
 //!    made again a day later where rows wait that the position doesn't name
-//!    (#3224), and after one from a cursor it can't read (#3204).
+//!    (#3224), and where one from a cursor it can't read skipped a page (#3204).
 //!    A backfill sweeps nothing, so the position it returns still owes that
 //!    walk where the one it discards did ([`SyncRun::run_anew`], #3142).
 //!    A run handed no cursor names no page to check, and over items a removed
@@ -393,7 +393,9 @@ impl SyncRun<'_> {
     ///
     /// Nor does it hand a page as gone. The position keeps every page the
     /// discarded one named, whatever list that was taken under, and the next
-    /// run reads by id those it doesn't find (#3152, #3171).
+    /// run reads by id those it doesn't find (#3152, #3171). A page whose comments
+    /// can't be read is skipped. Where the discarded position named it, it keeps
+    /// that name and is owed, and the next run that can read it hands it (#3204).
     ///
     /// One change can be missed: an edit of a page the index lacks at that
     /// moment, or a comment on it, made since the discarded position. The
@@ -1846,7 +1848,8 @@ struct Settled<'a> {
 }
 
 /// Whether a failed read says the credential is no good, or that there is none.
-/// The one failure of a read by id that fails the run (#3224).
+/// It fails the run at once, where other failed reads by id are skipped or wait
+/// (#3224).
 fn rejects_the_credential(error: &SourceError) -> bool {
     matches!(
         error,
@@ -2427,9 +2430,8 @@ mod tests {
                 .search_breaks_on
                 .iter()
                 .find(|(id, _)| expand.contains("body") && rows.iter().any(|p| p["id"] == *id));
-            match breaks {
-                Some((_, status)) => return Err(refused_with(*status)),
-                None => {}
+            if let Some((_, status)) = breaks {
+                return Err(refused_with(*status));
             }
             if places && self.spaces_unsaid {
                 for row in &mut rows {
@@ -7537,6 +7539,7 @@ mod tests {
             let (handed, after) = run_at(&fake, &all, &first, noon()).await;
             assert_eq!(ids(&handed.items), ["103"], "{status}");
             assert!(handed.whole.is_empty(), "{:?}", handed.whole);
+            assert_eq!(watermark(&after), "2026-08-22T11:00:00Z", "102's date");
             assert_eq!(pages_of(&after), EVERY);
             assert_eq!(owed_by(&after), json!(["102"]));
             assert!(field(&after, "unswept").is_null(), "{after}");
