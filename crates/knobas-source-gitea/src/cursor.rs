@@ -161,7 +161,8 @@ pub(crate) struct RepoCursor {
 }
 
 /// Where an incremental pull-request walk the budget stopped picks up
-/// (#1624, spec #1618 ruling A6).
+/// (#1624, spec #1618 ruling A6), and a walk from the top it stopped above
+/// the watermark of the position it replaced (#3153).
 ///
 /// The walk reads newest-updated first, so the records it did not reach are
 /// the **older** ones, between the watermark it was heading for and the

@@ -9,10 +9,12 @@
 //! `/app/rest/builds` with three locator shapes -- one page of any state to
 //! open the run, finished-since-watermark, and an unconditional
 //! `state:(queued:true,running:true)` poll, because a running build mutates in
-//! place without ever getting a new id -- and `/app/rest/builds/id:{id}`,
-//! asked once in the rare run whose opening pages do not reach the watermark
-//! and answered by its **status**, where a 404 is the one thing that proves
-//! the server is not the one this source's cursor came from.
+//! place without ever getting a new id -- and `/app/rest/builds/id:{id}`.
+//! The rare run whose opening pages do not reach the watermark asks that one
+//! once and reads its **status**, where a 404 is the one thing that proves the
+//! server is not the one this source's cursor came from. A refresh reads its
+//! build there (#2099), and a walk from the top reads each build that was in
+//! flight and that it did not meet (#3153).
 //!
 //! Every request sends `Accept: application/json`; without it real TeamCity
 //! answers XML, and `knobas-mockd` answers 406 + `X-Mockd-Hint` (interfaces

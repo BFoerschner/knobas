@@ -123,7 +123,7 @@ pub(crate) struct Seen {
 /// configuration list asks per configuration and sees only its own builds,
 /// #1626); `min_unfinished` counts only
 /// in-scope builds, because clamping for a build that will never be emitted is
-/// a watermark held back for nothing. See `sync::execute`.
+/// a watermark held back for nothing. See `sync::walk`.
 ///
 /// # The ceiling
 ///
