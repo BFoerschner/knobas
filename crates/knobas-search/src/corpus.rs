@@ -1302,21 +1302,32 @@ pub(crate) const LIVE_ITEM_PICKED: Corpus = Corpus {
     ..LIVE_ITEM
 };
 
-/// The mirror for **a browse**, a filter and no word (#3150): `sync.item` alone,
-/// live when it is not one of the withdrawn entities and its source is not
-/// switched off, both read once a statement (`knobas_core::live_by_exclusion!`),
-/// as [`LIVE_ITEM_MATCH`] is. Every filter is answered off the row itself, as
-/// [`LIVE_ITEM`] answers it. No `fts`: there is no word to match.
+/// The mirror for **a browse**, a filter and no word (#3150): a row of `sync.item`,
+/// joined to nothing. It is live when it is not one of the withdrawn entities and
+/// its source is not switched off (`knobas_core::live_by_exclusion!`), and found
+/// when its source does not keep its kind out of search. Each of the three is a set
+/// read once a statement. Every filter is asked of the row as [`LIVE_ITEM`] asks it.
 ///
-/// Through [`LIVE_ITEM`]'s relation each item was joined to its search copy, of
-/// which a browse reads nothing, and to its entity. The planner chose both joins by
-/// the size of their files, and on a mirror that had held expired items it probed an
-/// index of each for every item: about 190,000 buffers for `in:tc`, 26,668 rows,
-/// where this reads 5,500.
+/// **The kinds kept out are named here because nothing else leaves them out.** An
+/// item of one has no search copy (migration `0116`), so a relation that joins the
+/// copy never holds it.
+///
+/// Through [`LIVE_ITEM`]'s relation each item was joined to its copy and to its
+/// entity. The planner chose both joins by the size of their files, and on a mirror
+/// that had held expired items it probed an index of each for every item: about
+/// 190,000 buffers for `in:tc`, 26,668 rows, where this reads 5,500.
+///
+/// Its words ([`Corpus::fts`], [`Corpus::named`]) are [`LIVE_ITEM`]'s and name a
+/// relation that is not here: only a statement with no word may read it.
 pub(crate) const LIVE_ITEM_BROWSED: Corpus = Corpus {
     relation: "sync.item i",
-    scope: Some(knobas_core::live_by_exclusion!("i")),
-    matched: None,
+    scope: Some(concat!(
+        knobas_core::live_by_exclusion!("i"),
+        "
+         and (i.source_id, i.kind) not in (select u.source_id, u.kind
+                                             from sync.unsearchable_kinds() u
+                                            where u.kind is not null)"
+    )),
     ..LIVE_ITEM
 };
 

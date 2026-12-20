@@ -1192,8 +1192,8 @@ fn build_with(
         }
         // The rows of this corpus, matched through its narrower relation
         // where the query asks nothing that relation does not hold
-        // (`Corpus::matched`), and the mirror's without a join where there is
-        // no word; the page's rows are drawn from `corpus` below.
+        // (`Corpus::matched`), and the mirror's off its own rows where there
+        // is no word; the page's rows are drawn from `corpus` below.
         let corpus: &Corpus = match corpus.matched {
             _ if text.is_none() && Some(index) == mirror => &crate::corpus::LIVE_ITEM_BROWSED,
             Some(narrower)
