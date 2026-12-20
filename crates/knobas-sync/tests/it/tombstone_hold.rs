@@ -592,16 +592,17 @@ impl Fixture {
     /// [`seeded`](Self::seeded), then the source removed with its items kept and
     /// added again under the same id (#3232).
     async fn added_again_over(n: usize) -> Self {
-        let fixture = Self::seeded(n).await;
-        assert!(
-            config::delete(&fixture.pool, &fixture.id, false)
-                .await
-                .unwrap()
-        );
-        configure(&fixture.pool, &fixture.id).await;
-        assert_eq!(fixture.cursor().await, None);
+        let fixture = Self::seeded(n).await.added_again().await;
         assert_eq!(fixture.live().await, i64::try_from(n).unwrap());
         fixture
+    }
+
+    /// The source removed with its items kept, and added again.
+    async fn added_again(self) -> Self {
+        assert!(config::delete(&self.pool, &self.id, false).await.unwrap());
+        configure(&self.pool, &self.id).await;
+        assert_eq!(self.cursor().await, None);
+        self
     }
 
     /// The wiki's next run finds `n` pages.
@@ -1812,6 +1813,7 @@ async fn a_held_first_sync_of_a_source_added_again_tells_the_health_why() {
         last.hold.as_ref().is_some_and(|hold| hold.no_position),
         "{told:?}"
     );
+    assert!(!last.hold.as_ref().unwrap().never_handed, "{told:?}");
     let says = wiki.health().await.detail.unwrap_or_default();
     assert!(says.contains("no earlier sync to go on from"), "{says}");
 }
@@ -1846,10 +1848,14 @@ async fn a_source_added_again_whose_first_run_met_nothing_is_held_at_the_second(
     let wiki = Fixture::added_again_over(20).await;
     wiki.hands(Next::default());
     wiki.engine_run().await.unwrap();
-    assert!(wiki.cursor().await.is_some());
+    let position = wiki.cursor().await;
+    assert!(position.is_some());
     wiki.shows_a_guest(19);
-    assert_eq!(held(wiki.engine_run().await).tombstones, 1);
+    let hold = held(wiki.engine_run().await);
+    assert_eq!((hold.tombstones, hold.live), (1, 20));
+    assert!(hold.never_handed && !hold.no_position, "{hold:?}");
     assert_eq!(wiki.live().await, 20);
+    assert_eq!(wiki.cursor().await, position);
 }
 
 /// Nor is the position of a *Backfill* pressed before the first run, which names
@@ -1865,4 +1871,186 @@ async fn a_source_added_again_whose_first_run_was_a_backfill_is_held_at_the_seco
     wiki.shows_a_guest(19);
     assert_eq!(held(wiki.engine_run().await).tombstones, 1);
     assert_eq!(wiki.live().await, 20);
+}
+
+/// Told by the item and not by the sweep: a wiki that was never removed loses a page
+/// without a question.
+#[tokio::test]
+async fn a_whole_walk_of_a_source_never_removed_keeps_the_threshold() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.shows_a_guest(19);
+    assert_eq!(wiki.engine_run().await.unwrap().swept, 1);
+    assert_eq!(wiki.live().await, 19);
+}
+
+/// **By the item, and not by the source or the kind**: what a run has handed since
+/// goes under the threshold, though another old page of its kind is still unmet by
+/// any run, and stays.
+#[tokio::test]
+async fn an_item_the_source_handed_since_goes_under_the_threshold() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.hands(Next::default());
+    wiki.engine_run().await.unwrap();
+    wiki.lists(19);
+    wiki.engine_run().await.unwrap();
+    wiki.hands(Next {
+        live: keys("P", 20)[1..].to_vec(),
+        whole: true,
+        ..Next::default()
+    });
+    assert_eq!(wiki.engine_run().await.unwrap().swept, 1);
+    assert_eq!(wiki.live().await, 19);
+}
+
+/// A page the wiki itself hands as deleted is its word on that page, and no run from
+/// a position asks for a single one.
+#[tokio::test]
+async fn a_tombstone_handed_for_an_item_never_handed_keeps_the_threshold() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.hands(Next::default());
+    wiki.engine_run().await.unwrap();
+    wiki.hands(Next {
+        live: keys("P", 19),
+        gone: vec!["P-20".to_owned()],
+        whole: true,
+        ..Next::default()
+    });
+    assert_eq!(wiki.engine_run().await.unwrap().deleted, 1);
+    assert_eq!(wiki.live().await, 19);
+}
+
+/// **The hold counts all that would go of the kind**, the page a run has handed since
+/// too, because the accept is for a number. The accept's run is let through, and
+/// after it nothing is left to ask about.
+#[tokio::test]
+async fn an_accept_covers_the_whole_kind_and_ends_it() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.hands(Next::default());
+    wiki.engine_run().await.unwrap();
+    wiki.lists(18);
+    wiki.engine_run().await.unwrap();
+    // P-1 was handed since, and P-20 never.
+    let walk = |keys: Vec<String>| {
+        wiki.hands(Next {
+            live: keys,
+            whole: true,
+            ..Next::default()
+        });
+    };
+    walk(keys("P", 19)[1..].to_vec());
+    let hold = held(wiki.engine_run().await);
+    assert_eq!((hold.tombstones, hold.live), (2, 20));
+    wiki.accept().await;
+    assert_eq!(wiki.engine_run().await.unwrap().swept, 2);
+    assert_eq!(wiki.live().await, 18);
+    assert_eq!(wiki.standing().await, None);
+
+    walk(keys("P", 19)[2..].to_vec());
+    assert_eq!(wiki.engine_run().await.unwrap().swept, 1);
+}
+
+/// And of no other kind: a ticket the wiki hands as deleted in the same run is under
+/// the threshold, and not in what the reader is asked.
+#[tokio::test]
+async fn the_hold_for_an_item_never_handed_leaves_other_kinds_out() {
+    let wiki = Fixture::new().await;
+    wiki.hands(Next {
+        live: [keys("P", 20), keys("T", 20)].concat(),
+        ..Next::default()
+    });
+    wiki.engine_run().await.unwrap();
+    let wiki = wiki.added_again().await;
+    wiki.hands(Next::default());
+    wiki.engine_run().await.unwrap();
+    wiki.hands(Next {
+        live: [keys("P", 19), keys("T", 20)[1..].to_vec()].concat(),
+        gone: vec!["T-1".to_owned()],
+        whole: true,
+        ..Next::default()
+    });
+    held(wiki.engine_run().await);
+    assert_eq!(wiki.waits_for().await, held_kind("page", 1, 20));
+}
+
+/// A page that was gone before the wiki was removed is no page of it to ask about.
+#[tokio::test]
+async fn an_item_tombstoned_before_the_source_was_removed_asks_nothing() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.shows_a_guest(19);
+    wiki.engine_run().await.unwrap();
+    let wiki = wiki.added_again().await;
+    wiki.lists(19);
+    wiki.engine_run().await.unwrap();
+    wiki.shows_a_guest(18);
+    assert_eq!(wiki.engine_run().await.unwrap().swept, 1);
+    assert_eq!(wiki.live().await, 18);
+}
+
+/// `run_once` with a position keeps the threshold too, as without one.
+#[tokio::test]
+async fn run_once_from_a_position_keeps_the_threshold() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.shows_a_guest(19);
+    let position = Some("run-1".to_owned());
+    let report = knobas_sync::run_once(&wiki.pool, &wiki.wiki(), position)
+        .await
+        .unwrap();
+    assert_eq!(report.swept, 1);
+}
+
+/// The reader is told why, through the scheduler.
+#[tokio::test]
+async fn a_held_second_run_tells_the_health_that_the_items_were_never_handed() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.hands(Next::default());
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    wiki.shows_a_guest(19);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    let told = wiki.told.0.lock().unwrap().clone();
+    let hold = told.last().and_then(|last| last.hold.clone());
+    assert!(hold.is_some_and(|hold| hold.never_handed), "{told:?}");
+    let says = wiki.health().await.detail.unwrap_or_default();
+    assert!(says.contains("no sync since has found them"), "{says}");
+}
+
+/// **What the adapter said it left out is kept with the hold**, whatever held the
+/// run: the rollback takes the run, and the line says what may be missing from it.
+#[tokio::test]
+async fn a_held_run_keeps_what_the_adapter_said_it_left_out() {
+    for added_again in [false, true] {
+        let (wiki, live) = if added_again {
+            (Fixture::added_again_over(20).await, 19)
+        } else {
+            (Fixture::seeded(20).await, 5)
+        };
+        wiki.hands(Next {
+            live: keys("P", live),
+            whole: true,
+            left_out: Some("boards not read: board-21".to_owned()),
+            ..Next::default()
+        });
+        assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+        let health = wiki.health().await;
+        let hold = health.hold.expect("a hold");
+        assert_eq!(hold.no_position, added_again);
+        assert_eq!(hold.left_out.as_deref(), Some("boards not read: board-21"));
+        let says = health.detail.unwrap_or_default();
+        assert!(says.contains("(boards not read: board-21)"), "{says}");
+    }
+}
+
+/// And it goes with the next held run that left nothing out.
+#[tokio::test]
+async fn a_held_run_that_left_nothing_out_clears_the_line() {
+    let wiki = Fixture::seeded(20).await;
+    for left_out in [Some("boards not read: board-21".to_owned()), None] {
+        wiki.hands(Next {
+            live: keys("P", 5),
+            whole: true,
+            left_out: left_out.clone(),
+            ..Next::default()
+        });
+        held(wiki.engine_run().await);
+        assert_eq!(wiki.health().await.hold.unwrap().left_out, left_out);
+    }
 }

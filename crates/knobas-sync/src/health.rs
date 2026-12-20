@@ -82,8 +82,10 @@ pub struct CredentialHealth {
 /// A run the engine rolled back because of how much it would have tombstoned
 /// (#2702, the tombstone hold): more than half of a kind's live items and at
 /// least [`crate::HOLD_AT_LEAST`] of them, or, where the run read the source
-/// from the top under a hold (#3145) or had no position to go on from
-/// ([`no_position`](Self::no_position), #3232), any item that no accept covered.
+/// from the top under a hold (#3145), had no position to go on from
+/// ([`no_position`](Self::no_position), #3232) or would have swept one the source
+/// never handed ([`never_handed`](Self::never_handed), #3249), any item that no
+/// accept covered.
 ///
 /// The case it is for: a credential that stopped working, answered by the
 /// product as an anonymous guest with a `200` and a smaller listing. Nothing
@@ -122,6 +124,18 @@ pub struct TombstoneHold {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub no_position: bool,
+    /// The run would have swept an item the mirror held before the source was
+    /// added, and that no run has handed since (#3249). The source may still have
+    /// it. Absent when false, and in a hold stored before it was kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub never_handed: bool,
+    /// What the run said it left out ([`SyncReport::left_out`](crate::SyncReport::left_out),
+    /// #3249): what it did not read may be among what it would have removed. Absent
+    /// where it left nothing out, and in a hold stored before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub left_out: Option<String>,
 }
 
 /// One kind of a [`TombstoneHold`], and how much of it was held back.
@@ -154,6 +168,8 @@ impl TombstoneHold {
             accepted: false,
             others: kinds.collect(),
             no_position: false,
+            never_handed: false,
+            left_out: None,
         })
     }
 
@@ -190,20 +206,36 @@ impl TombstoneHold {
             .map(|held| format!("{} of {} {}", held.tombstones, held.live, held.plural))
             .collect();
         let kinds = in_a_sentence(&kinds);
-        if self.no_position {
-            return format!(
+        let why = if self.no_position {
+            format!(
                 "this run had no earlier sync to go on from, and the mirror already held items \
                  of the source. It would have removed {kinds} that it did not find, so nothing \
                  was changed. If they were removed at the source, accept the removal once; if \
                  the source may not list them yet, sync again later; if the credential is \
                  wrong, re-enter it"
-            );
+            )
+        } else if self.never_handed {
+            format!(
+                "this run would have removed {kinds} from the mirror, so nothing was changed. \
+                 The mirror held some of them before the source was added, and no sync since \
+                 has found them. If they were removed at the source, accept the removal once; \
+                 if the source may not list them yet, sync again later; if the credential is \
+                 wrong, re-enter it"
+            )
+        } else {
+            format!(
+                "this run would have removed {kinds} from the mirror, so nothing was changed. \
+                 If the source's credential changed or stopped working, re-enter it; if they \
+                 were removed at the source, accept the removal once"
+            )
+        };
+        match &self.left_out {
+            Some(line) => format!(
+                "{why}. The run did not read everything ({line}), and what it left out may be \
+                 among them: then sync again later"
+            ),
+            None => why,
         }
-        format!(
-            "this run would have removed {kinds} from the mirror, so nothing was changed. \
-             If the source's credential changed or stopped working, re-enter it; if they \
-             were removed at the source, accept the removal once"
-        )
     }
 
     /// The kinds of which a run that read the source from the top (#3145)
@@ -336,6 +368,51 @@ mod tests {
              source may not list them yet, sync again later; if the credential is wrong, \
              re-enter it"
         );
+    }
+
+    /// What #3249 added is read as none where an older hold lacks it, and written
+    /// only where it says something. An accept is for the items all the same.
+    #[test]
+    fn a_hold_says_what_no_run_handed_and_what_this_one_left_out() {
+        let plain = hold(&[("page", 1)]);
+        let stored = serde_json::to_value(&plain).unwrap();
+        for key in ["never_handed", "left_out"] {
+            assert!(stored.get(key).is_none(), "{stored}");
+        }
+        assert_eq!(
+            serde_json::from_value::<TombstoneHold>(stored).unwrap(),
+            plain
+        );
+
+        let said = TombstoneHold {
+            never_handed: true,
+            left_out: Some("boards not read: board-21".to_owned()),
+            ..plain.clone()
+        };
+        let stored = serde_json::to_value(&said).unwrap();
+        assert_eq!(
+            serde_json::from_value::<TombstoneHold>(stored).unwrap(),
+            said
+        );
+        assert!(accepted(&[("page", 1)]).covers(&said));
+        assert_eq!(
+            said.sentence(),
+            "this run would have removed 1 of 20 pages from the mirror, so nothing was changed. \
+             The mirror held some of them before the source was added, and no sync since has \
+             found them. If they were removed at the source, accept the removal once; if the \
+             source may not list them yet, sync again later; if the credential is wrong, \
+             re-enter it. The run did not read everything (boards not read: board-21), and \
+             what it left out may be among them: then sync again later"
+        );
+        let line = "The run did not read everything (boards not read: board-21)";
+        for no_position in [false, true] {
+            let other = TombstoneHold {
+                never_handed: false,
+                no_position,
+                ..said.clone()
+            };
+            assert!(other.sentence().contains(line), "{}", other.sentence());
+        }
     }
 
     /// A hold stored before the list was kept names its one kind.

@@ -927,11 +927,13 @@ export function seed(params: URLSearchParams): void {
   // of its pages (#2702), the guest's answer to a credential that stopped
   // working, so Settings' source page shows the hold and *Accept removal*.
   // `?fake-held-run=added-again`: it was its first sync since the source was
-  // added again over the pages it left (#3232).
+  // added again over the pages it left (#3232), and `=second-run` a later one
+  // that did not read everything either (#3249).
   if (params.has("fake-held-run")) {
     const wiki = FIXTURE_SOURCES.find((source) => source.id === "confluence")!;
     const again = params.get("fake-held-run") === "added-again";
-    const hold = { kind: "page", plural: "pages", tombstones: again ? 3 : 58, live: 64, accepted: false, ...(again && { no_position: true }) };
+    const second = params.get("fake-held-run") === "second-run";
+    const hold = { kind: "page", plural: "pages", tombstones: again ? 3 : 58, live: 64, accepted: false, ...(again && { no_position: true }), ...(second && { never_handed: true, left_out: "comments not read: the search timed out" }) };
     wiki.health = {
       ...wiki.health,
       state: "unauthorized",

@@ -308,6 +308,8 @@ mod tests {
             accepted: false,
             others: Vec::new(),
             no_position: false,
+            never_handed: false,
+            left_out: None,
         });
         let routed = IpcError::from_sync_error(&held, Some("wiki"));
         assert_eq!(routed.code, IpcErrorCode::Unauthorized);

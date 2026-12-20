@@ -424,6 +424,7 @@ async fn refresh_locked(
                     Before::Read(&live_before),
                     &plurals,
                     HoldAt::MostOfAKind,
+                    &std::collections::HashSet::new(),
                 )
                 .await?
             {

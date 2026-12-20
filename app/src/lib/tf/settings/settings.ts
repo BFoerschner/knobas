@@ -474,6 +474,20 @@ export function sourceLine(
 }
 
 
+/** Why a sync was held back, for the reader to choose: accept the removal, sync again later or re-enter the credential. */
+function heldAlert(name: string, word: string, hold: Hold): string {
+  const ways = `If they were removed in ${name}, accept the removal. If ${name} may not list them yet, sync again later. If the ${word} is wrong, re-enter it.`;
+  // The first sync of a source added again over the items it left (#3232): the source may still have what it didn't find.
+  if (hold.no_position) {
+    return `knobas already holds items of ${name}, and this sync had no earlier one to go on from. It would have removed ${heldItems(hold)} that it did not find, so nothing changed. ${ways}`;
+  }
+  // A later sync of such a source, over items none of its syncs has found (#3249).
+  if (hold.never_handed) {
+    return `A sync of ${name} would have removed ${heldItems(hold)}, so nothing changed. knobas held some of them before ${name} was added, and no sync since has found them. ${ways}`;
+  }
+  return `A sync of ${name} would have removed ${heldItems(hold)}, so nothing changed. If the ${word} changed or stopped working, re-enter it; if they were removed in ${name}, accept the removal.`;
+}
+
 /** The alert on top of a source's page, or `null` when its credential works. */
 export function credentialAlert(
   name: string,
@@ -488,12 +502,12 @@ export function credentialAlert(
   if (hold?.accepted) {
     return `Removal accepted. The next sync of ${name} removes the ${heldItems(hold)} it no longer finds.`;
   }
-  // The first sync of a source added again over the items it left (#3232): the source may still have what it didn't find.
-  if (hold?.no_position) {
-    return `knobas already holds items of ${name}, and this sync had no earlier one to go on from. It would have removed ${heldItems(hold)} that it did not find, so nothing changed. If they were removed in ${name}, accept the removal. If ${name} may not list them yet, sync again later. If the ${word.toLowerCase()} is wrong, re-enter it.`;
-  }
   if (hold) {
-    return `A sync of ${name} would have removed ${heldItems(hold)}, so nothing changed. If the ${word.toLowerCase()} changed or stopped working, re-enter it; if they were removed in ${name}, accept the removal.`;
+    // What the sync did not read may be among what it would have removed (#3249).
+    const unread = hold.left_out
+      ? ` This sync also did not read everything: ${hold.left_out}. What it did not read may be among them. Then sync again later. If you accept, knobas removes them until a sync reads them again.`
+      : "";
+    return heldAlert(name, word.toLowerCase(), hold) + unread;
   }
   if (health?.state === "unauthorized") {
     const at = status?.last_outcome === "unauthorized" ? status.last_finished_at : health.checked_at;
