@@ -44,7 +44,8 @@
 //! * **`GET /rest/api/2/issue/{key}` is never what an item is made of.**
 //!   `/search` already returns `fields`, so a per-issue GET would be an N+1
 //!   for nothing. A whole walk asks it only whether a ticket it did not meet
-//!   is still there (#3186). A refresh (#2097) asks it for `updated` alone, to learn whether
+//!   is still there (#3186), and under which key, which also says whether a
+//!   project was renamed (#3211). A refresh (#2097) asks it for `updated` alone, to learn whether
 //!   the issue exists and whether the search index has caught up with it;
 //!   the item it answers is still the search's ([`crate::refresh`]).
 //! * **`api/2/field` is read by `test_connection` and by nothing else** (#297).
@@ -93,7 +94,8 @@ pub(crate) trait JiraApi: Send + Sync {
     /// and `updated` as the **database** holds them, or `None` for a key Jira
     /// answers 404 (deleted, or not this account's to see). A refresh's probe
     /// ([`crate::refresh`], #2097), never its item: the item is the search's.
-    /// Also a whole walk's, for a ticket it did not meet (#3186). A fake that
+    /// Also a whole walk's, for a ticket it did not meet (#3186), and for a
+    /// project that is out of the list (#3211). A fake that
     /// models no probe answers none.
     async fn issue_stamp(&self, _key: &str) -> Result<Option<Issue>, SourceError> {
         Err(SourceError::protocol("this Jira answers no issue read"))

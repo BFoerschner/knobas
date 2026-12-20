@@ -166,7 +166,7 @@ impl Tickets {
     }
 
     /// The projects a ticket is named of, in order.
-    pub(crate) fn by_project(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn project_names(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
     }
 

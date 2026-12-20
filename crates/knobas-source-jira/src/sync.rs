@@ -16,10 +16,10 @@
 //!    it did not return: a project taken out of the scope (#2186). That walk
 //!    reads the search index, so the tickets the position names and the walk
 //!    did not meet are first read by their key from the database
-//!    ([`SyncRun::missed_a_live_ticket`], #3186). Where Jira still has one in
-//!    scope, the run says nothing whole and nothing is retired. Nor where they
-//!    are more than a run asks for, and then none is asked for (#3206). A project
-//!    out of the list is asked whether it was renamed to one in it (#3211). A day later
+//!    ([`SyncRun::missed_a_live_ticket`], #3186). A project out of the
+//!    list is asked first whether it was renamed to one in it (#3211). Where Jira
+//!    still has a ticket in scope, the run says nothing whole and nothing is retired. Nor where they
+//!    are more than a run asks for, and then none is asked for (#3206). A day later
 //!    the walk is made again and swept, whatever it misses. Where the run was
 //!    started by the reader accepting a held removal, the accept is spent on it
 //!    all the same, and the walk a day later is judged anew. Before the run
@@ -204,7 +204,10 @@ const SWEPT_AFTER_HOURS: i64 = 24;
 /// (#3206). A project whose key was changed, or a new filter, can leave every
 /// ticket of it unmet. A judgment, not measured: a minute or so of requests.
 ///
-/// Also how many projects out of the list it asks about (#3211).
+/// Also how many projects out of the list it asks about (#3211), by up to
+/// [`READS_OF_A_PROJECT_OUT_OF_THE_LIST`] tickets each. So a run makes 2,000 of
+/// these requests at most, and so does each that repeats it while the removal is
+/// held.
 const READS_AFTER_A_WHOLE_WALK: usize = 500;
 
 /// How many tickets of a project that is out of the list a run asks for, to
@@ -607,7 +610,7 @@ impl SyncRun<'_> {
         met: &Tickets,
     ) -> Result<bool, SourceError> {
         let out: Vec<&str> = named
-            .by_project()
+            .project_names()
             .filter(|project| !self.may_be_in_scope(project, met))
             .collect();
         if out.len() > READS_AFTER_A_WHOLE_WALK {
@@ -1923,12 +1926,19 @@ mod tests {
     /// What is about the source and not the ticket fails the run.
     #[tokio::test]
     async fn a_failed_issue_read_after_a_whole_walk_fails_the_run() {
-        for status in [401, 0] {
+        // Where OPS is out of the list its ticket is the first one read, and
+        // where both are listed it is the one the walk missed.
+        for (status, listed) in [
+            (401, listing(&["PAY"])),
+            (0, listing(&["PAY"])),
+            (401, listing(&["PAY", "OPS"])),
+            (0, listing(&["PAY", "OPS"])),
+        ] {
             let (mut api, cursor) = synced().await;
             api.indexed_as.insert("PAY-228", None);
             api.issue_status = Some(status);
             let mut sink = Walking::default();
-            let error = run(&api, &pay(), Some(cursor), &mut sink)
+            let error = run(&api, &listed, Some(cursor), &mut sink)
                 .await
                 .expect_err("the run fails");
             assert_eq!(error.status(), Some(status).filter(|s| *s != 0));
@@ -2361,25 +2371,41 @@ mod tests {
         assert_eq!(api.asked_by_key(), ["issue:BIG-2"]);
     }
 
-    /// A source without a scope gets a list, and one more project than a run
-    /// asks about is not in it.
-    #[tokio::test]
-    async fn more_projects_out_of_the_list_than_a_run_reads_cost_no_request() {
+    /// `n` projects of one ticket each beside [`five_issues`], synced in full with
+    /// no scope, and the position.
+    async fn synced_with_projects(n: usize) -> (FakeApi, String) {
         let mut issues = five_issues();
         issues.extend(
-            (1..=501).map(|i| issue(&format!("P{i}-1"), "2026-08-17T10:00:00.000+0000", 0, 0)),
+            (1..=n).map(|i| issue(&format!("P{i}-1"), "2026-08-17T10:00:00.000+0000", 0, 0)),
         );
         let api = FakeApi {
             issues,
             ..FakeApi::default()
         };
         let (_, cursor) = keys_of(&api, &cfg(json!({})), None).await;
+        api.asked_by_key();
+        (api, cursor)
+    }
+
+    /// A source without a scope gets a list, and one more project than a run
+    /// asks about is not in it.
+    #[tokio::test]
+    async fn more_projects_out_of_the_list_than_a_run_reads_cost_no_request() {
+        let (api, cursor) = synced_with_projects(501).await;
         let listed = listing(&["PAY", "OPS"]);
         let (_, whole, after) = run_at(&api, &listed, 0, &cursor).await;
         assert!(!whole);
         let (_, whole, _) = run_at(&api, &listed, 24, &after).await;
         assert!(whole);
         assert!(api.asked_by_key().is_empty());
+    }
+
+    #[tokio::test]
+    async fn as_many_projects_out_of_the_list_as_a_run_reads_are_read() {
+        let (api, cursor) = synced_with_projects(500).await;
+        let (_, whole, _) = run_at(&api, &listing(&["PAY", "OPS"]), 0, &cursor).await;
+        assert!(whole, "each still has its key");
+        assert_eq!(api.asked_by_key().len(), 500);
     }
 
     /// Nor does it keep the project: one removed together with the account's
