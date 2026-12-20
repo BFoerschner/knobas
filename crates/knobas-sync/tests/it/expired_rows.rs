@@ -145,6 +145,51 @@ async fn an_expired_item_is_deleted_with_every_row_the_mirror_keeps_of_it() {
     assert_eq!(clear(&f).await, 0, "and nothing is left to do");
 }
 
+/// **What the engine keeps of an item without a key goes too.** No cascade
+/// reaches `sync.item_leaves_with` and `sync.item_readable`. A slip that leaves
+/// at a run's end has its stored parent dropped there; one the run refuses on
+/// arrival, with its parent, keeps it, and here is where it goes. What can be
+/// read of an item is dropped as it expires, so a row of it is put there by hand:
+/// the pass leaves none behind, whoever wrote it.
+#[tokio::test]
+async fn what_is_kept_of_a_deleted_item_without_a_key_goes_with_it() {
+    let mut f = Fixture::alone("expired-beside").await;
+    f.source.slips_leave = true;
+    f.hands(vec![
+        run("parent", "done", Some(noon())),
+        run("on", "running", None),
+    ]);
+    f.hands_slips(vec![slip("refused", "parent"), slip("stays", "on")]);
+    f.run_at(noon()).await.unwrap();
+    f.hands(done(&["parent"]));
+    f.hands_slips(vec![slip("refused", "parent")]);
+    two_days_on(&f).await;
+    assert_eq!(f.slips().await, [left("refused"), stays("stays")]);
+    for key in ["refused", "stays"] {
+        sqlx::query(
+            "insert into sync.item_readable (entity_id, source_id, kind, state, vals)
+             values ($1, $2, 'slip', 'sent', 0)",
+        )
+        .bind(f.id(key))
+        .bind(&f.source.id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    }
+    let kept = async |key: &str| {
+        let mut kept = Vec::new();
+        for table in ["sync.item_leaves_with", "sync.item_readable"] {
+            kept.push(rows(&f, table, "entity_id", &f.id(key)).await);
+        }
+        kept
+    };
+    assert_eq!(kept("refused").await, [1, 1], "still there as it expired");
+
+    assert_eq!(clear(&f).await, 2);
+    assert_eq!(kept("refused").await, [0, 0]);
+    assert_eq!(kept("stays").await, [1, 1], "a live item's stay");
+}
+
 /// **Only what expired.** An item the adapter tombstoned and one a sweep took
 /// keep their rows. So does a live one past its keep time that no run has
 /// judged yet.
