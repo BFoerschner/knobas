@@ -114,7 +114,7 @@ pub(crate) struct ConfluenceCursor {
     pub walked_at: Option<DateTime<Utc>>,
 }
 
-/// The content ids of the pages in scope (#3152).
+/// The content ids [`ConfluenceCursor::pages`] holds (#3152).
 pub(crate) type Pages = std::collections::BTreeSet<String>;
 
 /// Content id to its place among its siblings (#1138).
@@ -193,8 +193,8 @@ impl ConfluenceCursor {
         self
     }
 
-    /// This cursor, recording `pages` as the ones in scope and `walked_at` as
-    /// the time of the last whole walk (#3152).
+    /// This cursor, recording the pages the mirror holds and the time of the
+    /// last whole walk (#3152).
     pub(crate) fn with_pages(mut self, pages: Pages, walked_at: Option<DateTime<Utc>>) -> Self {
         self.pages = Some(pages);
         self.walked_at = walked_at;

@@ -24,8 +24,10 @@
 //!    places the cursor records are never newer than what the mirror holds.
 //!    The same listing shows which pages of the cursor are no longer there
 //!    ([`SyncRun::missing`], #3152). Each is read by its id and handed as
-//!    deleted once that read says so. A page the cursor does not name is back,
-//!    and is read again with the moved ones (step 7).
+//!    deleted once that read says so, from its record in the trash where that
+//!    read is a 404. One that answers no record at all makes the run walk
+//!    whole, at most once a day. A page the cursor does not name is back, and
+//!    is read again with the moved ones (step 7).
 //! 5. Query `lastmodified >= watermark − 2 minutes order by created asc, id
 //!    asc`, each result asked from the last page read, until one offers no
 //!    `_links.next` ([`crate::walk`], #1976).
@@ -136,7 +138,8 @@ use crate::walk::ContentWalk;
 /// this adapter emits claims `full_sync_exhaustive: true`, which is the
 /// engine's licence to tombstone every row a `cursor: None` run did not
 /// return, and since #2186 every row any walk from no watermark did not
-/// return (a changed space list, an unreadable cursor) -- so a truncated walk reported as `Ok` authorises deleting whatever
+/// return (a changed space list, an unreadable cursor, a page gone without a
+/// record) -- so a truncated walk reported as `Ok` authorises deleting whatever
 /// fell off the end. The walk is `order by created asc`, so what falls off
 /// the end is the *most recently created* work: the pages someone is reading
 /// today.
@@ -375,20 +378,25 @@ impl SyncRun<'_> {
         // walks whole anyway. One that is gone without a record to hand makes
         // this run walk whole too: it drops its position, as after a changed
         // space list, and the sweep takes the page.
+        // The cursor itself stays: should that walk hand nothing, it is what
+        // the run returns, and it still names the page.
+        let cursor = cursor.filter(|_| previous.is_some());
         let looked = match (&previous, &swept) {
             (Some(held), Some(listing))
                 if ConfluenceCursor::lower_bound(Some(held), offset).is_some() =>
             {
                 self.missing(held, listing).await?
             }
-            _ => Some(Missing::default()),
+            _ => Looked::At(Missing::default()),
         };
-        let missing = looked.unwrap_or_else(|| {
-            previous = None;
-            swept = None;
-            Missing::default()
-        });
-        let cursor = cursor.filter(|_| previous.is_some());
+        let missing = match looked {
+            Looked::At(missing) => missing,
+            Looked::OwesTheWholeWalk => {
+                previous = None;
+                swept = None;
+                Missing::default()
+            }
+        };
         let since = ConfluenceCursor::lower_bound(previous.as_ref(), offset);
         let cql = build_cql(self.cfg, since, offset, Order::Ascending);
 
@@ -587,8 +595,9 @@ impl SyncRun<'_> {
             // move. Returning the *input string* rather than a re-encoded
             // struct makes that byte-identical by construction. A placed page
             // deleted since stays in the input's `positions` until the next
-            // run that delivers something; it costs a few bytes, never a
-            // request.
+            // run that delivers something, at the cost of a few bytes. One
+            // still waiting in `pages` is read again by each run
+            // ([`Self::missing`]).
             (0, _) => Ok(cursor.unwrap_or_else(|| recording(ConfluenceCursor::empty(offset)))),
             // Items arrived, but neither they nor the previous cursor carry a
             // readable `version.when`; advancing to anything would be a guess.
@@ -660,8 +669,7 @@ impl SyncRun<'_> {
     }
 
     /// The pages `held` names and the listing lacks, each read by its id
-    /// (#3152). `None` where one is gone without a record to make a tombstone
-    /// from, and the whole walk that retires it is due.
+    /// (#3152).
     ///
     /// **Nothing goes on the listing's word.** It is the search index, which
     /// lags a write and may be rebuilt, and the content endpoint does not lag.
@@ -682,7 +690,7 @@ impl SyncRun<'_> {
         &self,
         held: &ConfluenceCursor,
         listing: &[(String, Option<i64>)],
-    ) -> Result<Option<Missing>, SourceError> {
+    ) -> Result<Looked, SourceError> {
         let mut missing = Missing::default();
         let listed: std::collections::HashSet<&str> =
             listing.iter().map(|(id, _)| id.as_str()).collect();
@@ -701,7 +709,9 @@ impl SyncRun<'_> {
                 Err(error) if error.status() == Some(404) => {
                     match self.api.trashed(id, EXPAND).await {
                         Ok(raw) if is_whole_trashed_page(&raw) => missing.gone.push(raw),
-                        _ if self.walk_is_due(held.walked_at) => return Ok(None),
+                        _ if self.walk_is_due(held.walked_at) => {
+                            return Ok(Looked::OwesTheWholeWalk);
+                        }
                         _ => {
                             missing.kept.insert(id.clone());
                         }
@@ -710,7 +720,7 @@ impl SyncRun<'_> {
                 Err(error) => return Err(error),
             }
         }
-        Ok(Some(missing))
+        Ok(Looked::At(missing))
     }
 
     /// Whether a page gone without a record may cost a whole walk now. A time
@@ -917,7 +927,7 @@ impl SyncRun<'_> {
         Ok(RefreshAnswer::Item(item))
     }
 
-    /// One page record as the item every path emits it: its comments
+    /// One page record as the item every path emits a live page: its comments
     /// completed, its mentions' users looked up, mapped. The page walk, the
     /// re-read of moved pages, the comment walk and the refresh all pass
     /// here, so the four cannot map one page four ways.
@@ -1024,7 +1034,16 @@ fn thread(raw: &RawContent) -> std::collections::BTreeSet<(String, Option<u64>)>
         .unwrap_or_default()
 }
 
-/// The pages an ordinary run found its listing to lack ([`SyncRun::missing`]).
+/// What reading the pages the listing lacks came to ([`SyncRun::missing`]).
+enum Looked {
+    /// Each of them is settled.
+    At(Missing),
+    /// One is gone without a record to make a tombstone from, and the whole
+    /// walk that retires it is due.
+    OwesTheWholeWalk,
+}
+
+/// The pages an ordinary run found its listing to lack.
 #[derive(Default)]
 struct Missing {
     /// Gone, each with the record its tombstone is made from.
@@ -3620,6 +3639,29 @@ mod tests {
         let (idle, again) = run_at(&fake, &all, &after, noon()).await;
         assert!(idle.items.is_empty(), "gone once: {:?}", ids(&idle.items));
         assert_eq!(again, after);
+    }
+
+    /// The walk may find no page at all. A run that handed nothing returns
+    /// the cursor it was given (battery clause 2), and the engine sweeps no
+    /// kind a run handed nothing of, so the last page stays named and leaves
+    /// once there is another.
+    #[tokio::test]
+    async fn the_last_page_stays_in_the_position_until_there_is_another() {
+        let mut fake = Fake::new(vec![page("100", "Alone", "2026-07-02T00:00:00.000Z", 1)]);
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "100");
+        fake.trash = Trash::Hidden;
+        let due = noon() + hours(24);
+        let (empty, again) = run_at(&fake, &all, &first, due).await;
+        assert!(empty.items.is_empty());
+        assert_eq!(again, first);
+        let another = page("101", "Another", "2026-08-01T00:00:00.000Z", 1);
+        fake.pages.lock().unwrap().push(another);
+        let (walked, after) = run_at(&fake, &all, &again, due).await;
+        assert_eq!(ids(&walked.items), ["101"]);
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(pages_of(&after), ["101"]);
     }
 
     #[tokio::test]

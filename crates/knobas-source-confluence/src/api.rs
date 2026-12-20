@@ -22,7 +22,8 @@
 //! there is no mock that can record an invented parameter as a violation the
 //! way `knobas-mockd` does for Jira. That is exactly why ADR-0013 makes the
 //! real container the witness: the live suite calls every one of these against
-//! Confluence itself.
+//! Confluence itself, but for `trashed`, which is newer than its last run
+//! (#3152).
 //!
 //! **`start` is sent by the page walk alone** (#1976): it asks each result
 //! from the last page it read (`crate::walk`). The other walks follow
@@ -118,7 +119,9 @@ pub(crate) trait ConfluenceApi: Send + Sync {
     /// `GET /rest/api/content/{id}/child/comment` -- the completion path, for
     /// a server that did not expand the comments with the page.
     async fn comments(&self, id: &str, start: u32, limit: u32) -> Result<ContentPage, SourceError>;
-    /// `GET /rest/api/content/{id}?expand=…` -- one record by id.
+    /// `GET /rest/api/content/{id}?expand=…` -- one record by id: a refresh's
+    /// read, and an ordinary run's of a page its listing lacks (#3152), since
+    /// this endpoint does not lag as the search does.
     ///
     /// The comment walk's second half: a comment new or edited since the
     /// cursor is found by CQL, and the **page** it hangs off is what becomes
