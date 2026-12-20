@@ -16,8 +16,9 @@
 //!    it did not return: a project taken out of the scope (#2186). That walk
 //!    reads the search index, so the tickets the position names and the walk
 //!    did not meet are first read by their key from the database
-//!    ([`SyncRun::first_the_index_lacks`], #3186). Where Jira still has one in
-//!    scope, the run says nothing whole and nothing is retired. A day later
+//!    ([`SyncRun::missed_a_live_ticket`], #3186). Where Jira still has one in
+//!    scope, the run says nothing whole and nothing is retired. Nor where they
+//!    are more than a run asks for, and then none is asked for (#3206). A day later
 //!    the walk is made again and swept, whatever it misses. Where the run was
 //!    started by the reader accepting a held removal, the accept is spent on it
 //!    all the same, and the walk a day later is judged anew. Before the run
@@ -196,6 +197,11 @@ const ISSUES: &str = "issues";
 /// ticket Jira still has (#3186). Then it is made again and swept, so a ticket
 /// the index never lists can't keep what left the scope in the mirror for good.
 const SWEPT_AFTER_HOURS: i64 = 24;
+
+/// How many tickets a whole walk missed a run asks Jira for, one after another
+/// (#3206). A project whose key was changed, or a new filter, can leave every
+/// ticket of it unmet. A judgment, not measured: a minute or so of requests.
+const READS_AFTER_A_WHOLE_WALK: usize = 500;
 
 /// One issue of a page, read: whether the run delivers it (the overlap
 /// re-delivered it if not) and its `updated`, the watermark's input.
@@ -501,16 +507,7 @@ impl SyncRun<'_> {
         let mut tickets = stood.map(|c| c.tickets.clone()).unwrap_or_default();
         let mut unswept_since = stood.and_then(|c| c.unswept_since);
         let mut swept = since.is_none() && walked > 0;
-        if swept
-            && !backfill
-            && !overdue
-            && let Some(key) = self.first_the_index_lacks(&tickets, &met).await?
-        {
-            tracing::warn!(
-                key,
-                "jira: the search index lacks a ticket Jira still has, so no ticket is retired \
-                 after this whole walk; it is made again a day after the first such walk"
-            );
+        if swept && !backfill && !overdue && self.missed_a_live_ticket(&tickets, &met).await? {
             unswept_since = unswept_since.or(Some(self.now));
             swept = false;
         }
@@ -580,39 +577,70 @@ impl SyncRun<'_> {
         })
     }
 
-    /// The first of `named` that a whole walk did not meet although Jira has it
-    /// in scope (#3186): the search index lacks it, or did when the walk
-    /// passed. The first, because one is enough to keep the sweep away, and
-    /// then the other reads protect nothing.
+    /// Whether a whole walk missed a ticket of `named` that Jira has in scope
+    /// (#3186): the search index lacks it, or did when the walk passed. One is
+    /// enough to keep the sweep away, and then the other reads protect nothing,
+    /// so they stop at the first.
     ///
-    /// A ticket of a project that is not in the list costs no request. But a
-    /// project may be listed by a key it had before: Jira goes on accepting the
-    /// old one in a search (documented since 6.1, not seen by a run of ours) and
-    /// answers the tickets under the new. So a project the walk met a ticket of
-    /// is in scope whatever the list calls it.
-    async fn first_the_index_lacks(
+    /// **Not asked of more than [`READS_AFTER_A_WHOLE_WALK`]** (#3206). With more
+    /// the answer is yes, unread: the rest would be unknown, and the run could
+    /// not say whole either way. The walk a day later is swept without a read.
+    async fn missed_a_live_ticket(
         &self,
         named: &Tickets,
         met: &Tickets,
-    ) -> Result<Option<String>, SourceError> {
-        let listed = |project: &str| {
-            self.cfg.jql_filter.is_some()
-                || self.cfg.projects.is_empty()
-                || self.cfg.projects.iter().any(|p| p == project)
-                || met.names_one_of(project)
-        };
-        for key in named.missing_from(met, listed) {
-            if self.the_index_lacks(&key).await? {
-                return Ok(Some(key));
+    ) -> Result<bool, SourceError> {
+        let unmet = named.missing_from(met, |project| self.may_be_in_scope(project, met));
+        if unmet.len() > READS_AFTER_A_WHOLE_WALK {
+            tracing::warn!(
+                unmet = unmet.len(),
+                "jira: a whole walk missed more tickets than a run asks for, so none is retired \
+                 after it; it is made again a day after the first such walk and then counts"
+            );
+            return Ok(true);
+        }
+        for key in unmet {
+            if self.the_index_lacks(&key, met).await? {
+                tracing::warn!(
+                    key,
+                    "jira: the search index lacks a ticket Jira still has, so no ticket is \
+                     retired after this whole walk; it is made again a day after the first such \
+                     walk"
+                );
+                return Ok(true);
             }
         }
-        Ok(None)
+        Ok(false)
+    }
+
+    /// Whether tickets of `project` may be in the source's scope, as far as the
+    /// list and what a whole walk met can tell. One taken out of the list is not,
+    /// and its tickets cost no request.
+    ///
+    /// A project may be listed by a key it had before: Jira goes on accepting
+    /// the old one in a search (documented since 6.1, not seen by a run of ours)
+    /// and answers the tickets under the new. So a project the walk met is in
+    /// scope whatever the list calls it. And where the walk met fewer projects
+    /// than the list names, one of those showed no ticket, and it may be this
+    /// one (#3206).
+    fn may_be_in_scope(&self, project: &str, met: &Tickets) -> bool {
+        let listed: std::collections::BTreeSet<&str> =
+            self.cfg.projects.iter().map(String::as_str).collect();
+        self.cfg.jql_filter.is_some()
+            || listed.is_empty()
+            || listed.contains(project)
+            || met.names_one_of(project)
+            || met.projects() < listed.len()
     }
 
     /// Whether Jira has the ticket `key`, which a whole walk did not meet, in
-    /// scope. The database says whether it is there, under this key
-    /// ([`crate::refresh`] has why it is asked). One that is gone, or answers
-    /// under another key, is the sweep's to retire.
+    /// scope. The database says whether it is there ([`crate::refresh`] has why
+    /// it is asked). One that is gone is the sweep's to retire.
+    ///
+    /// **One that answers under another key** was moved, or its project was
+    /// renamed. Where the walk met it under that key, or it is out of scope by
+    /// it, the old row is the sweep's. Otherwise the mirror has nothing but that
+    /// row, and the new key is judged as any the walk missed (#3206).
     ///
     /// Which tickets a filter matches only the index can say, and only of a
     /// ticket it holds as new as the database does. The scope is asked last,
@@ -622,25 +650,27 @@ impl SyncRun<'_> {
     /// ([`answered`]): failed, the run would leave its position where it was and
     /// make the same walk again, so one such ticket would stop the source for
     /// good.
-    async fn the_index_lacks(&self, key: &str) -> Result<bool, SourceError> {
+    async fn the_index_lacks(&self, key: &str, met: &Tickets) -> Result<bool, SourceError> {
         let stamp = match answered(key, self.api.issue_stamp(key).await)? {
             None => return Ok(true),
             Some(None) => return Ok(false),
             Some(Some(stamp)) => stamp,
         };
-        if stamp.key != key {
+        let now = stamp.key.as_str();
+        if now != key && (met.contains(now) || !self.may_be_in_scope(Tickets::project_of(now), met))
+        {
             return Ok(false);
         }
         if self.cfg.jql_filter.is_none() {
             return Ok(true);
         }
         let held = held_by(&stamp);
-        let anywhere = self.indexed(key, Within::Anywhere, held, "updated").await;
-        if answered(key, anywhere)?.flatten().is_none() {
+        let anywhere = self.indexed(now, Within::Anywhere, held, "updated").await;
+        if answered(now, anywhere)?.flatten().is_none() {
             return Ok(true);
         }
-        let scope = self.indexed(key, Within::Scope, held, "updated").await;
-        Ok(answered(key, scope)?.is_none_or(|record| record.is_some()))
+        let scope = self.indexed(now, Within::Scope, held, "updated").await;
+        Ok(answered(now, scope)?.is_none_or(|record| record.is_some()))
     }
 
     /// The run-start probe (#1622): the newest `updated` in this source's
@@ -1199,7 +1229,15 @@ mod tests {
             if let Some(status) = self.issue_status {
                 return Err(failure(status));
             }
-            let now = self.moved.get(key).copied().unwrap_or(key);
+            let by_the_new_key = self.renamed.and_then(|(former, now)| {
+                key.strip_prefix(former)
+                    .filter(|rest| rest.starts_with('-'))
+                    .map(|rest| format!("{now}{rest}"))
+            });
+            let now = match &by_the_new_key {
+                Some(now) => now.as_str(),
+                None => self.moved.get(key).copied().unwrap_or(key),
+            };
             Ok(self.issues.iter().find(|i| i["key"] == now).map(|issue| {
                 serde_json::from_value(serde_json::json!({
                     "key": now, "fields": { "updated": issue["fields"]["updated"] }
@@ -1953,6 +1991,212 @@ mod tests {
         let asked = api.asked_by_key();
         assert_eq!(run_at(&api, &pay(), 0, &cursor).await, first);
         assert_eq!(api.asked_by_key(), asked);
+    }
+
+    // ---- #3206: many tickets missed, and tickets under another key ----
+
+    /// [`five_issues`] and a project BIG of `n` tickets, synced in full with no
+    /// scope, and the position. Every ticket has a high priority.
+    async fn synced_with_a_project_of(n: usize) -> (FakeApi, String) {
+        let mut issues = five_issues();
+        issues.extend(
+            (1..=n).map(|i| issue(&format!("BIG-{i}"), "2026-08-17T10:00:00.000+0000", 0, 0)),
+        );
+        for issue in &mut issues {
+            issue["fields"]["priority"] = json!({ "name": "High" });
+        }
+        let api = FakeApi {
+            issues,
+            ..FakeApi::default()
+        };
+        let (_, cursor) = keys_of(&api, &cfg(json!({})), None).await;
+        api.asked_by_key();
+        (api, cursor)
+    }
+
+    fn high() -> crate::JiraConfig {
+        cfg(json!({ "jql_filter": "priority = High" }))
+    }
+
+    fn delete_project(api: &mut FakeApi, project: &str) {
+        api.issues
+            .retain(|i| Tickets::project_of(i["key"].as_str().unwrap()) != project);
+    }
+
+    /// The project's key is changed: every ticket has a new one, and both
+    /// searches and reads go on accepting the old.
+    fn rename(api: &mut FakeApi, former: &'static str, now: &'static str) {
+        for issue in &mut api.issues {
+            let key = issue["key"].as_str().unwrap().to_owned();
+            if Tickets::project_of(&key) == former {
+                issue["key"] = json!(key.replace(former, now));
+            }
+        }
+        api.renamed = Some((former, now));
+    }
+
+    fn move_ticket(api: &mut FakeApi, from: &'static str, to: &'static str) {
+        let issue = api.issues.iter_mut().find(|i| i["key"] == from).unwrap();
+        issue["key"] = json!(to);
+        api.moved.insert(from, to);
+    }
+
+    /// One more than a run asks for: it asks for none, retires nothing, and
+    /// leaves the question to the walk a day later.
+    #[tokio::test]
+    async fn more_unmet_tickets_than_a_run_reads_cost_no_request() {
+        let (mut api, cursor) = synced_with_a_project_of(501).await;
+        delete_project(&mut api, "BIG");
+        let three = cfg(json!({ "projects": ["PAY", "OPS", "BIG"] }));
+        let (_, whole, after) = run_at(&api, &three, 0, &cursor).await;
+        assert!(!whole);
+        assert!(api.asked_by_key().is_empty());
+        assert_eq!(names(&after)["BIG"], json!([[1, 501]]));
+        assert_eq!(unswept_since(&after), Some(noon()));
+        let position = crate::cursor::JiraCursor::parse(&after).unwrap();
+        assert!(position.scope.unwrap().contains("BIG"));
+        let (idle, whole, again) = run_at(&api, &three, 1, &after).await;
+        assert!(idle.is_empty() && !whole);
+        assert_eq!(again, after);
+    }
+
+    #[tokio::test]
+    async fn as_many_unmet_tickets_as_a_run_reads_are_read() {
+        let (mut api, cursor) = synced_with_a_project_of(500).await;
+        delete_project(&mut api, "BIG");
+        let three = cfg(json!({ "projects": ["PAY", "OPS", "BIG"] }));
+        let (_, whole, _) = run_at(&api, &three, 0, &cursor).await;
+        assert!(whole, "each is gone");
+        assert_eq!(api.asked_by_key().len(), 500);
+    }
+
+    /// What a filter no longer matches leaves all the same, a day later.
+    #[tokio::test]
+    async fn a_narrowing_over_the_limit_is_swept_a_day_later_unread() {
+        let (mut api, cursor) = synced_with_a_project_of(501).await;
+        for i in 1..=501 {
+            api.field_of(&format!("BIG-{i}"))["priority"] = json!({ "name": "Low" });
+        }
+        let (_, whole, after) = run_at(&api, &high(), 0, &cursor).await;
+        assert!(!whole);
+        let (handed, whole, later) = run_at(&api, &high(), 24, &after).await;
+        assert_eq!(handed.len(), 5);
+        assert!(whole);
+        assert!(api.asked_by_key().is_empty());
+        assert!(names(&later)["BIG"].is_null());
+    }
+
+    /// Out of the list and unmet, with every listed project met: no name of it
+    /// is in question, however many there are.
+    #[tokio::test]
+    async fn a_large_project_taken_out_of_the_scope_costs_nothing_and_leaves_at_once() {
+        let (api, cursor) = synced_with_a_project_of(501).await;
+        let both = cfg(json!({ "projects": ["PAY", "OPS"] }));
+        let (_, whole, _) = run_at(&api, &both, 0, &cursor).await;
+        assert!(whole);
+        assert!(api.asked_by_key().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_renamed_project_over_the_limit_costs_no_request() {
+        let (mut api, cursor) = synced_with_a_project_of(501).await;
+        rename(&mut api, "BIG", "HUGE");
+        let (handed, whole, _) = run_at(&api, &high(), 0, &cursor).await;
+        assert_eq!(handed.len(), 506, "every ticket, under its key of now");
+        assert!(!whole);
+        assert!(api.asked_by_key().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_small_renamed_project_costs_one_read_a_ticket_and_no_search() {
+        let (mut api, cursor) = synced_with_a_project_of(2).await;
+        rename(&mut api, "BIG", "HUGE");
+        let (_, whole, after) = run_at(&api, &high(), 0, &cursor).await;
+        assert!(whole, "the walk met each under its key of now");
+        assert_eq!(api.asked_by_key(), ["issue:BIG-1", "issue:BIG-2"]);
+        assert_eq!(names(&after)["HUGE"], json!([[1, 2]]));
+        assert!(names(&after)["BIG"].is_null());
+    }
+
+    /// BANK is PAY's former key, and the index lacks every ticket of it. Nothing
+    /// the walk met says so, but that it met one project of two.
+    #[tokio::test]
+    async fn a_project_listed_by_its_former_key_that_the_index_lacks_whole_is_kept() {
+        let (mut api, cursor) = synced().await;
+        api.renamed = Some(("BANK", "PAY"));
+        for key in PAY_ISSUES {
+            api.indexed_as.insert(key, None);
+        }
+        let listed = cfg(json!({ "projects": ["BANK", "OPS"] }));
+        let (handed, whole, _) = run_at(&api, &listed, 0, &cursor).await;
+        assert_eq!(handed, ["OPS-77"]);
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:PAY-219"]);
+    }
+
+    /// The price of that: WEB has no ticket, so OPS may be what it is called
+    /// now, and leaves a day later.
+    #[tokio::test]
+    async fn a_project_taken_out_beside_a_listed_one_without_a_ticket_leaves_a_day_later() {
+        let (api, cursor) = synced().await;
+        let listed = cfg(json!({ "projects": ["PAY", "WEB"] }));
+        let (_, whole, after) = run_at(&api, &listed, 0, &cursor).await;
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:OPS-77"]);
+        let (_, whole, later) = run_at(&api, &listed, 24, &after).await;
+        assert!(whole);
+        assert!(names(&later)["OPS"].is_null());
+    }
+
+    /// Moved, and the index lacks it under its new key too: the old row is all
+    /// the mirror has of it.
+    #[tokio::test]
+    async fn a_ticket_that_answers_under_a_key_the_walk_did_not_meet_is_kept() {
+        let (mut api, cursor) = synced().await;
+        move_ticket(&mut api, "PAY-228", "OPS-78");
+        api.indexed_as.insert("OPS-78", None);
+        let both = cfg(json!({ "projects": ["PAY", "OPS"] }));
+        let (_, whole, _) = run_at(&api, &both, 0, &cursor).await;
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+    }
+
+    #[tokio::test]
+    async fn a_renamed_project_the_index_has_not_caught_up_with_is_kept() {
+        let (mut api, cursor) = synced().await;
+        rename(&mut api, "PAY", "BANK");
+        for key in ["BANK-219", "BANK-228", "BANK-231", "BANK-236"] {
+            api.indexed_as.insert(key, None);
+        }
+        let both = cfg(json!({ "projects": ["PAY", "OPS"] }));
+        let (handed, whole, _) = run_at(&api, &both, 0, &cursor).await;
+        assert_eq!(handed, ["OPS-77"]);
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:PAY-219"]);
+    }
+
+    #[tokio::test]
+    async fn a_ticket_moved_out_of_the_scope_is_left_to_the_sweep() {
+        let (mut api, cursor) = synced().await;
+        move_ticket(&mut api, "PAY-228", "WEB-1");
+        let both = cfg(json!({ "projects": ["PAY", "OPS"] }));
+        let (_, whole, _) = run_at(&api, &both, 0, &cursor).await;
+        assert!(whole);
+        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+    }
+
+    /// The index knows a ticket by the key it has now.
+    #[tokio::test]
+    async fn a_moved_ticket_is_asked_of_the_index_under_its_new_key() {
+        let (mut api, cursor) = synced_with_a_project_of(0).await;
+        move_ticket(&mut api, "PAY-228", "OPS-78");
+        api.field_of("OPS-78")["priority"] = json!({ "name": "Low" });
+        let (_, whole, _) = run_at(&api, &high(), 0, &cursor).await;
+        assert!(whole, "the filter doesn't match it");
+        assert_eq!(
+            api.asked_by_key(),
+            ["issue:PAY-228", "key:OPS-78 anywhere", "key:OPS-78 scope"]
+        );
     }
 
     /// The `ticket` kind claims `full_sync_exhaustive: true`, and the engine
