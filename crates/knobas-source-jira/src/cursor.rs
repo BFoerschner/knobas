@@ -105,7 +105,8 @@ pub(crate) struct JiraCursor {
     /// The Jira views the last run delivered (#877), each with the
     /// fingerprint of what it delivered: an unchanged view is not delivered
     /// again, and one no longer here is delivered as gone. A backfill also
-    /// keeps the ones it found gone, for the next run to deliver so (#3142).
+    /// keeps the ones it found gone, for the next run to deliver so (#3142),
+    /// and any run the ones a failed call could have given (#3226).
     /// Left out of the
     /// JSON when empty, so a source with no boards keeps the bytes it had --
     /// and an older cursor without the field reads as one with no views.
@@ -275,9 +276,16 @@ impl Tickets {
 pub(crate) struct BoardRead {
     pub at: DateTime<Utc>,
     pub scope: String,
+    /// What the source's row says of a read that could not get every view
+    /// (#3226). The runs that leave the boards unread for the hour say it again,
+    /// or the engine would clear it. Optional, so the version stayed 7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
 }
 
 /// One delivered Jira view: its item key and the fingerprint of its payload.
+/// The fingerprint is empty where a backfill could not read the view: no payload
+/// has it, so the next read that gets the view hands it (#3226).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SeenView {
     pub k: String,
@@ -505,6 +513,15 @@ mod tests {
     /// The fingerprint [`saw`] would report for `key`.
     fn h(key: &str) -> String {
         format!("h-{key}")
+    }
+
+    /// #3226 gave the stamp a line. One without it is the stamp it was.
+    #[test]
+    fn a_stamp_without_a_line_keeps_its_bytes() {
+        let stamp = r#"{"at":"2026-10-17T10:00:00Z","scope":"Synced|true|PAY"}"#;
+        let read: BoardRead = serde_json::from_str(stamp).expect("a stamp from before");
+        assert_eq!(read.left_out, None);
+        assert_eq!(serde_json::to_string(&read).unwrap(), stamp);
     }
 
     /// #2181: a cursor keeps its issue half only under the scope it was

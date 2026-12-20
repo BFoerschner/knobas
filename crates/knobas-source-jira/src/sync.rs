@@ -449,40 +449,43 @@ impl SyncRun<'_> {
             .unwrap_or_default();
         let mut views_emitted = 0_usize;
         let (now, board_read): (Vec<crate::cursor::SeenView>, _) = if read_views {
-            let crate::views::Read {
-                views,
-                boards_refused,
-            } = crate::views::read(self.api, self.cfg, self.base_url).await?;
-            let mut now: Vec<crate::cursor::SeenView> = views
+            let read = crate::views::read(self.api, self.cfg, self.base_url).await?;
+            let mut now: Vec<crate::cursor::SeenView> = read
+                .views
                 .iter()
                 .map(|view| crate::cursor::SeenView {
                     k: view.key.clone(),
                     h: knobas_source::fingerprint::of(&view.payload),
                 })
                 .collect();
-            for (view, seen) in views.iter().zip(&now) {
+            for (view, seen) in read.views.iter().zip(&now) {
                 if !backfill && delivered.contains(seen) {
                     continue;
                 }
                 sink.item(crate::views::item(self.source_id, view)).await?;
                 views_emitted += 1;
             }
-            // Boards Jira Software would not list (#2374) are not boards
-            // deleted in Jira: the ones delivered before stay as they were,
-            // neither re-sent nor gone, until a listing answers again.
-            if boards_refused {
-                sink.left_out(crate::views::BOARDS_REFUSED).await;
-                now.extend(
-                    delivered
-                        .iter()
-                        .filter(|old| crate::views::is_board(&old.k))
-                        .cloned(),
-                );
+            let line = read.line();
+            if let Some(line) = &line {
+                sink.left_out(line).await;
             }
             // The views gone from Jira that a backfill leaves to the next run.
             let mut kept: Vec<crate::cursor::SeenView> = Vec::new();
             for old in delivered {
                 if now.iter().any(|seen| seen.k == old.k) {
+                    continue;
+                }
+                // Boards Jira Software would not list (#2374), and views a
+                // failed call could have given (#3226), are not deleted in
+                // Jira: they stay as they were, neither re-sent nor gone,
+                // until a read answers again. A backfill hands every view, so
+                // it owes the ones it could not read.
+                if read.keeps(&old.k) {
+                    let mut stays = old.clone();
+                    if backfill {
+                        stays.h.clear();
+                    }
+                    now.push(stays);
                     continue;
                 }
                 if backfill {
@@ -495,24 +498,31 @@ impl SyncRun<'_> {
             }
             // A refused listing read no board, so the hour does not restart
             // on it: the next run asks again. Nor on a read that left a view
-            // to the next run.
-            let board_read = if boards_refused || !kept.is_empty() {
-                previous.as_ref().and_then(|c| c.board_read.clone())
+            // to the next run. It does on one that kept a view it could not
+            // read (#3226), or one broken board would have every run read all.
+            let board_read = if read.boards_refused || !kept.is_empty() {
+                let stood = previous.as_ref().and_then(|c| c.board_read.clone());
+                stood.map(|stood| crate::cursor::BoardRead {
+                    left_out: None,
+                    ..stood
+                })
             } else {
                 server_now
                     .filter(|_| crate::views::reads_any(self.cfg))
                     .map(|at| crate::cursor::BoardRead {
                         at,
                         scope: crate::views::scope(self.cfg),
+                        left_out: line,
                     })
             };
             now.extend(kept);
             (now, board_read)
         } else {
-            (
-                delivered.to_vec(),
-                previous.as_ref().and_then(|c| c.board_read.clone()),
-            )
+            let board_read = previous.as_ref().and_then(|c| c.board_read.clone());
+            if let Some(line) = board_read.as_ref().and_then(|read| read.left_out.as_ref()) {
+                sink.left_out(line).await;
+            }
+            (delivered.to_vec(), board_read)
         };
 
         // A walk from no watermark read the whole ticket scope, whatever the

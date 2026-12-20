@@ -14,7 +14,8 @@
 //!
 //! So `/myself` is asked first. A run asks it again before it says the tickets
 //! were walked whole (#3186), and once a read of one ticket after the walk got no
-//! answer or a 401, to tell a Jira that is gone from that ticket (#3220). Jira answers it 401 for an anonymous request
+//! answer or a 401, to tell a Jira that is gone from that ticket (#3220). So it
+//! does once a read of a board or a filter got no answer (#3226). Jira answers it 401 for an anonymous request
 //! whatever the instance lets anonymous do, which is already
 //! [`SourceError::Unauthorized`]. An answer that names no account, or names
 //! another than the configured `username`, fails the same way, with the 401
