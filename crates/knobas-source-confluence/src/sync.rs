@@ -1543,8 +1543,9 @@ impl SyncRun<'_> {
     /// which moves every bound an hour forward and skips edits. So the newest page
     /// before the present is asked for, and gives both. The bound is rendered in
     /// the zone of the last answer, so a second answer in another zone is asked
-    /// for once more in its own. With no such page the ceiling is the present,
-    /// and the zone the fallback. A wiki whose pages are all dated ahead then
+    /// for once more in its own. With no such page there is no ceiling, the
+    /// watermark is held at the present itself
+    /// ([`knobas_source::watermark::advanced`]), and the zone is the fallback. A wiki whose pages are all dated ahead then
     /// reads its comments some 12 hours further back than the position remembers
     /// them, and hands their pages on every run. Nothing is lost, and it ends with
     /// the first page dated before the present.
@@ -1589,7 +1590,7 @@ impl SyncRun<'_> {
             );
         }
         Ok(RunStart {
-            ceiling: Some(believed.map_or(present, |(at, _)| at)),
+            ceiling: believed.map(|(at, _)| at),
             offset_secs: believed.map_or(crate::time::MIN_UTC_OFFSET_SECS, |(_, zone)| zone),
             present,
         })
@@ -6176,14 +6177,23 @@ mod tests {
     #[tokio::test]
     async fn a_wiki_with_nothing_before_the_present_ends_at_the_present() {
         let ahead = page("300", "Imported", "2099-01-01T00:00:00.000Z", 1);
-        let fake = Fake::new(vec![ahead]);
-        let (_, first) = run(&fake, &cfg(json!({})), None).await.unwrap();
+        let mut fake = Fake::new(vec![ahead]);
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
         assert_eq!(watermark(&first), "2026-09-05T00:00:00Z");
         assert_eq!(
             field(&first, "tz_offset_secs"),
             json!(crate::time::MIN_UTC_OFFSET_SECS),
             "a date ahead says nothing of today's zone"
         );
+
+        // The first page written since.
+        fake.answered_at = Some("2026-09-06T00:00:00Z".parse().expect("a time"));
+        let written = page("301", "Written", "2026-09-05T12:00:00.000Z", 1);
+        fake.pages.lock().unwrap().push(written);
+        let (handed, after) = run_at(&fake, &all, &first, noon() + hours(1)).await;
+        assert_eq!(ids(&handed.items), ["301"]);
+        assert_eq!(watermark(&after), "2026-09-05T12:00:00Z");
     }
 
     #[tokio::test]

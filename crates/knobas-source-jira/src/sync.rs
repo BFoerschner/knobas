@@ -3645,12 +3645,20 @@ mod tests {
     /// No ticket witnesses a time, so the clock is all there is.
     #[tokio::test]
     async fn a_scope_with_nothing_before_the_present_ends_at_the_present() {
-        let api = FakeApi {
+        let mut api = FakeApi {
             issues: vec![issue("PAY-300", "2099-01-01T00:00:00.000+0000", 0, 0)],
             ..FakeApi::default()
         };
         let (_, cursor) = keys_of(&api, &cfg(json!({})), None).await;
         assert_eq!(updated_to(&cursor), api.server_now);
+
+        // The first ticket filed since.
+        let filed = "2026-08-23T14:30:00.000+0000";
+        api.server_now = Some("2026-08-23T15:00:00Z".parse().expect("a time"));
+        api.issues.push(issue("PAY-301", filed, 0, 0));
+        let (handed, _, after) = run_at(&api, &cfg(json!({})), 3, &cursor).await;
+        assert_eq!(handed, ["PAY-301"]);
+        assert_eq!(updated_to(&after), crate::time::parse_jira_time(filed));
     }
 
     #[tokio::test]
