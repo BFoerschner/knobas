@@ -168,8 +168,8 @@ const SWEEP_PAGE_SIZE: u32 = 200;
 /// otherwise walk whole on most runs.
 const WALK_AGAIN_AFTER_HOURS: i64 = 24;
 
-/// How many pages gone without a record a run asks for while their walk is
-/// not due ([`SyncRun::missing`], #3152). An account that lost sight of a
+/// How many pages gone without a record, or refused, a run asks for while
+/// their walk is not due ([`SyncRun::missing`], #3152). An account that lost sight of a
 /// whole wiki would otherwise ask for every page of it, twice, on every run.
 const STOP_ASKING_AFTER: usize = 10;
 
@@ -417,9 +417,9 @@ impl SyncRun<'_> {
         // one wasted request and one wasted upsert per commented page on
         // every full sync, otherwise.
         let mut delivered: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        // The pages found gone, and those waiting for a whole walk, count as
-        // handed, so the comment walk asks for none of them: each answers a
-        // 404, which would fail the run.
+        // The pages found gone, and those that wait, count as handed, so the
+        // comment walk asks for none of them: each answers a 404 or a 403,
+        // which would fail the run.
         let mut gone = Pages::new();
         delivered.extend(missing.waiting);
         for mut raw in missing.gone {
@@ -539,13 +539,22 @@ impl SyncRun<'_> {
         if lost_everything {
             delivered.extend(unmet.drain(..));
         }
+        let mut refused = false;
         for id in &unmet {
             // Settled here either way: the comment index may still name a
             // page that is gone, and the comment walk would hand one out of
             // scope as live, or fail the run on a 404.
             delivered.insert(id.clone());
-            let Some(mut raw) = self.live_page(id).await? else {
-                continue;
+            let mut raw = match self.live_page(id).await? {
+                Answer::Live(raw) => *raw,
+                Answer::NotLive => continue,
+                // With no record to hand, only a run that isn't swept after
+                // keeps this page. Then the other reads protect nothing
+                // either, so the rest are not asked for.
+                Answer::Refused => {
+                    refused = true;
+                    break;
+                }
             };
             if let Some(position) = map::position_of(&raw.raw) {
                 walked_positions.insert(id.clone(), position);
@@ -555,6 +564,16 @@ impl SyncRun<'_> {
             sent_threads.insert(id.clone(), thread(&raw));
             sink.item(item).await?;
             emitted += 1;
+        }
+        if refused {
+            tracing::warn!(
+                "confluence: a page the search index lacks is refused (403), so no page is \
+                 retired after this whole walk"
+            );
+            // Every page stays named, and settled for the comment walk. The
+            // walk counts as made, so the next try is a day away.
+            delivered.extend(unmet.iter().cloned());
+            walked_pages.extend(unmet);
         }
 
         // A walk a lost page cost may meet only older pages, or none. Its
@@ -652,8 +671,9 @@ impl SyncRun<'_> {
         // engine handed us: say so, so it reconciles the pages this walk did
         // not return (#2186) -- a space taken out of the list among them.
         // Not a walk a lost page cost that met no page: one the comment walk
-        // handed would otherwise have the engine sweep all the others.
-        if since.is_none() && !lost_everything {
+        // handed would otherwise have the engine sweep all the others. Nor one
+        // after which Confluence refused a page, which may be live.
+        if since.is_none() && !lost_everything && !refused {
             sink.walked_whole(crate::KIND_PAGE).await;
         }
 
@@ -752,9 +772,12 @@ impl SyncRun<'_> {
     /// walk only stamps it, so such a page costs that walk, at most once in
     /// [`WALK_AGAIN_AFTER_HOURS`]. Until then it waits in the position, and
     /// each run asks for it again. A run that has met [`STOP_ASKING_AFTER`] of
-    /// them asks for no more, and the rest wait with them.
+    /// them, refused ones included, asks for no more, and the rest wait too.
     ///
-    /// Any other failure of the first read fails the run.
+    /// **A 403** is an answer about that page, not about the account, which
+    /// the run has just confirmed. It doesn't say the page is gone, so the page
+    /// waits like the ones above, and never makes the whole walk due. Any
+    /// other failure of the first read fails the run, a 401 included.
     async fn missing(
         &self,
         held: &ConfluenceCursor,
@@ -769,6 +792,7 @@ impl SyncRun<'_> {
             .flatten()
             .filter(|id| !listed.contains(id.as_str()))
             .collect();
+        let mut refused: usize = 0;
         for id in lacking {
             if missing.waiting.len() >= STOP_ASKING_AFTER {
                 missing.waiting.insert(id.clone());
@@ -790,18 +814,31 @@ impl SyncRun<'_> {
                         }
                     }
                 }
+                Err(error) if error.status() == Some(403) => {
+                    refused += 1;
+                    missing.waiting.insert(id.clone());
+                }
                 Err(error) => return Err(error),
             }
+        }
+        if refused > 0 {
+            tracing::warn!(
+                refused,
+                "confluence: pages the search index lacks are refused (403); keeping them"
+            );
         }
         Ok(Looked::At(missing))
     }
 
-    /// The page `id`, if Confluence answers it as current and in scope.
-    async fn live_page(&self, id: &str) -> Result<Option<RawContent>, SourceError> {
+    /// Whether Confluence answers the page `id` as current and in scope.
+    async fn live_page(&self, id: &str) -> Result<Answer, SourceError> {
         match self.api.content(id, EXPAND).await {
-            Ok(raw) if is_page(&raw) && is_current(&raw) && self.in_scope(&raw) => Ok(Some(raw)),
-            Ok(_) => Ok(None),
-            Err(error) if error.status() == Some(404) => Ok(None),
+            Ok(raw) if is_page(&raw) && is_current(&raw) && self.in_scope(&raw) => {
+                Ok(Answer::Live(Box::new(raw)))
+            }
+            Ok(_) => Ok(Answer::NotLive),
+            Err(error) if error.status() == Some(404) => Ok(Answer::NotLive),
+            Err(error) if error.status() == Some(403) => Ok(Answer::Refused),
             Err(error) => Err(error),
         }
     }
@@ -1126,6 +1163,15 @@ enum Looked {
     OwesTheWholeWalk,
 }
 
+/// What Confluence says of one page read by its id ([`SyncRun::live_page`]).
+enum Answer {
+    Live(Box<RawContent>),
+    /// Gone, or out of scope.
+    NotLive,
+    /// A 403, which says neither.
+    Refused,
+}
+
 /// The pages an ordinary run found its listing to lack.
 #[derive(Default)]
 struct Missing {
@@ -1133,8 +1179,8 @@ struct Missing {
     gone: Vec<RawContent>,
     /// Still there.
     kept: Pages,
-    /// Gone without a record, or not asked for after ten of those, until a
-    /// whole walk is due.
+    /// Gone without a record, until a whole walk is due. Refused. Or not
+    /// asked for after ten of either.
     waiting: Pages,
 }
 
