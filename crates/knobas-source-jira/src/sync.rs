@@ -4013,11 +4013,6 @@ mod tests {
         position.to_string()
     }
 
-    fn unswept_since(cursor: &str) -> Option<DateTime<Utc>> {
-        let position = crate::cursor::JiraCursor::parse(cursor).unwrap();
-        position.unswept_since
-    }
-
     /// Every update starts this walk by itself, for a source nobody has touched. The
     /// index lacks PAY-228 at that moment, and Jira still has it.
     #[tokio::test]
