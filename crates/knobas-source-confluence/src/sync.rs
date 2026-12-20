@@ -931,8 +931,16 @@ impl SyncRun<'_> {
             .unwrap_or(positions);
         // Whether a walk that is swept after is owed: for rows no name stands for,
         // which it takes, or for a position this run left alone past the present.
+        // An ordinary run from a position without `pages` that skipped a page may
+        // leave the row of one without a name too (#3204). The next position has
+        // `pages`, so it says so once.
         let rows_wait = match &replaced {
-            _ if since.is_some() => left_alone || previous.as_ref().is_some_and(|c| c.unswept),
+            _ if since.is_some() => {
+                left_alone
+                    || previous
+                        .as_ref()
+                        .is_some_and(|c| c.unswept || (not_handed > 0 && c.pages.is_none()))
+            }
             Some(position) if unswept || discarded.is_some() => {
                 // A position without a list or without names owes this walk and
                 // may lack the name of a row (#3142): none is asked for, so the
@@ -4744,6 +4752,7 @@ mod tests {
         let (handed, after) = run_at(&fake, &all, &old, noon()).await;
         assert_eq!(ids(&handed.items), ["103"], "and no other page");
         assert_eq!(pages_of(&after), EVERY);
+        assert!(field(&after, "unswept").is_null(), "{after}");
     }
 
     /// Restored, a page is listed again and may have made no new version, so
@@ -7614,10 +7623,50 @@ mod tests {
         assert_eq!(ids(&handed.items), ["103"]);
         assert_eq!(pages_of(&after), BUT_102);
         assert!(owed_by(&after).is_null(), "{after}");
+        assert_eq!(field(&after, "unswept"), json!(true));
         fake.comments_fail_for.clear();
         let (handed, after) = run_at(&fake, &all, &after, noon()).await;
         assert_eq!(ids(&handed.items), ["102"]);
         assert_eq!(pages_of(&after), EVERY);
+    }
+
+    /// The mirror most likely holds 102, and no name says so. Trashed before its
+    /// thread answers, it leaves with the whole walk that is owed for it. While it
+    /// stays and fails, that walk is made once a day.
+    #[tokio::test]
+    async fn a_page_skipped_from_a_position_without_its_pages_and_trashed_leaves_with_a_whole_walk()
+    {
+        let all = cfg(json!({}));
+        for trashed in [true, false] {
+            let (fake, first) = an_edit_whose_thread_fails(500).await;
+            let mut unnamed: Value = serde_json::from_str(&unstamped(&first)).unwrap();
+            unnamed.as_object_mut().unwrap().remove("pages");
+            let (handed, after) = run_at(&fake, &all, &unnamed.to_string(), noon()).await;
+            assert_eq!(ids(&handed.items), ["103"]);
+            assert!(handed.whole.is_empty(), "{:?}", handed.whole);
+            assert_eq!(pages_of(&after), BUT_102);
+            assert_eq!(field(&after, "unswept"), json!(true));
+
+            if trashed {
+                trash(&fake, "102");
+            }
+            let (walked, after) = run_at(&fake, &all, &after, noon() + hours(1)).await;
+            assert_eq!(ids(&walked.items), BUT_102, "trashed: {trashed}");
+            if trashed {
+                assert_eq!(walked.whole, [crate::KIND_PAGE]);
+                assert!(field(&after, "unswept").is_null(), "{after}");
+            } else {
+                assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+                assert_eq!(field(&after, "unswept"), json!(true));
+            }
+
+            forget_calls(&fake);
+            let (idle, again) = run_at(&fake, &all, &after, noon() + hours(2)).await;
+            assert!(idle.items.is_empty() && idle.whole.is_empty());
+            assert_eq!(again, after);
+            let resumed = |c: &String| c.contains("type = page") && c.contains("lastmodified >=");
+            assert!(fake.calls().iter().any(resumed), "{:?}", fake.calls());
+        }
     }
 
     /// That many are no fault of a page, on an ordinary run or a first sync.

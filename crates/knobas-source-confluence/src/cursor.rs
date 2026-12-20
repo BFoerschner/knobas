@@ -169,7 +169,9 @@ pub(crate) struct ConfluenceCursor {
     /// what changed on them since is in no window, and the walk that is swept after
     /// reads them all. And whether a run found this position past that clock less
     /// than a day after a whole walk and resumed from it: what changed until the
-    /// clock passes it is in no window either.
+    /// clock passes it is in no window either. And whether an ordinary run from a
+    /// position without `pages` skipped a page it met (#3204): the mirror may hold
+    /// the page, and it got no name.
     ///
     /// Left out of the JSON when false, so it came without a version bump. An
     /// older build drops it, and the rows wait for its next whole walk.
