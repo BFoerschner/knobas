@@ -286,6 +286,9 @@ impl SyncRun<'_> {
     /// * **The tickets it did not meet.** They stay named in the position
     ///   returned, and that run asks Jira for them, if they are not too many
     ///   (#3186, #3206).
+    /// * **A position past Jira's present** (#3227). Where this walk met no ticket it
+    ///   read nothing, so the position returned owes the whole walk that one from
+    ///   `discarded` would have made.
     /// * **The views.** They are never said to be walked whole, so one Jira no
     ///   longer lists is found only against the position, which goes on
     ///   holding it. Such a position has no board stamp: the next run reads
@@ -614,10 +617,15 @@ impl SyncRun<'_> {
             stood.and_then(|c| c.ahead_walked_at)
         };
         let owed_before = stood.is_some_and(|c| c.ahead_owed);
+        // The position a backfill leaves has no watermark then, and is past the
+        // present no more.
+        let unread_ahead = discarded
+            .as_ref()
+            .is_some_and(|c| c.is_ahead(offset, present));
         let ahead_owed = if walked_whole {
             nameless
         } else {
-            owed_before || left_alone
+            owed_before || left_alone || unread_ahead
         };
         let mut tickets = stood.map(|c| c.tickets.clone()).unwrap_or_default();
         let mut unswept_since = stood.and_then(|c| c.unswept_since);
@@ -4075,6 +4083,35 @@ mod tests {
         assert_eq!(handed.len(), 4, "{handed:?}");
         assert!(!whole, "a live ticket would leave");
         assert!(ahead_owed(&after), "{after}");
+    }
+
+    /// The index is empty when the reader presses it. The next run meets a part of
+    /// the tickets, and has no name to ask Jira about.
+    #[tokio::test]
+    async fn a_backfill_that_met_no_ticket_keeps_the_walk_owed() {
+        let (mut api, cursor) = synced().await;
+        for key in ["OPS-77", "PAY-219", "PAY-228", "PAY-231", "PAY-236"] {
+            api.indexed_as.insert(key, None);
+        }
+        let past = nameless_in_2099(&cursor);
+        let (handed, position) = backfill(&api, &tickets_alone(), &past).await;
+        assert!(handed.is_empty(), "{handed:?}");
+        assert!(ahead_owed(&position), "{position}");
+        assert!(names(&position).is_null(), "{position}");
+
+        api.indexed_as.retain(|key, _| *key == "PAY-228");
+        let (handed, whole, after) = run_by_the_clock(&mut api, 1, &position).await;
+        assert_eq!(handed.len(), 4, "{handed:?}");
+        assert!(!whole, "a live ticket would leave");
+        assert!(ahead_owed(&after), "{after}");
+    }
+
+    /// The reader asked for this walk, and its sweep is what they asked for.
+    #[tokio::test]
+    async fn a_changed_scope_from_a_position_past_the_present_is_swept_at_once() {
+        let (api, cursor) = synced().await;
+        let (_, whole, after) = run_at(&api, &pay(), 0, &nameless_in_2099(&cursor)).await;
+        assert!(whole && !ahead_owed(&after), "{after}");
     }
 
     /// It names every ticket it meets, and reads everything.

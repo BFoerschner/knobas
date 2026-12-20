@@ -400,6 +400,9 @@ impl SyncRun<'_> {
     /// can't be read is skipped. Where the discarded position named it, it keeps
     /// that name and is owed, and the next run that can read it hands it (#3204).
     ///
+    /// Over a position past Confluence's present that names no page it owes the whole
+    /// walk a day later, and where it met no page it returns that position (#3227).
+    ///
     /// One change can be missed: an edit of a page the index lacks at that
     /// moment, or a comment on it, made since the discarded position. The
     /// watermark moves past it, so the page shows its old state until it changes
@@ -945,11 +948,19 @@ impl SyncRun<'_> {
         // Nor is one swept after that is made for a position past Confluence's
         // present, where that position does not name the pages to compare it with
         // (#3227): nobody asked for it, and a live page the index lacks now would
-        // leave.
-        let names_nothing = was_ahead
-            && dropped
+        // leave. A backfill over such a position is never swept after. It owes the
+        // walk all the same, since no name stands for the rows of pages deleted
+        // during the silence. Not under another space list: the reader asked for
+        // that walk, and for its sweep.
+        let stood = dropped.as_ref().or(discards.as_ref());
+        let stood_ahead = was_ahead
+            || discards
                 .as_ref()
-                .is_some_and(|held| held.scope.is_none() || held.pages.is_none());
+                .is_some_and(|held| held.is_ahead(offset, witnessed.present));
+        let names_nothing = stood_ahead
+            && stood.is_some_and(|held| {
+                held.scope.is_none() || (held.is_under(&scope) && held.pages.is_none())
+            });
         if names_nothing && !met_nothing {
             tracing::warn!(
                 "confluence: the stored position does not name the pages to compare this whole \
@@ -1009,10 +1020,13 @@ impl SyncRun<'_> {
             (listed, previous.as_ref().and_then(|c| c.walked_at))
         } else {
             let walked_at = match &replaced {
-                Some(position) if met_nothing || discarded.is_some() => position.walked_at,
+                Some(position) if met_nothing || (discarded.is_some() && !names_nothing) => {
+                    position.walked_at
+                }
                 // Made, though a page was left unsettled: the next one is a day
-                // away.
-                _ => discarded.is_none().then_some(self.now),
+                // away. So it is after a backfill over a position that named nothing.
+                // At once, it would be compared with names off the same index.
+                _ => (discarded.is_none() || names_nothing).then_some(self.now),
             };
             walked_pages.retain(|id| !nameless.contains(id));
             if unswept || discarded.is_some() {
@@ -1095,8 +1109,12 @@ impl SyncRun<'_> {
             // still waiting in `pages` is read again by each run
             // ([`Self::missing`]). A whole walk hands the pages it meets, or
             // fails above, so one that handed nothing met none, and a cursor it
-            // could not resume from, or not read, comes back too.
-            (0, _) => Ok(cursor.unwrap_or_else(|| recording(ConfluenceCursor::empty(offset)))),
+            // could not resume from, or not read, comes back too. So does the one a
+            // backfill discards where it is past Confluence's present and names
+            // nothing: that is what tells the next walk so (#3227).
+            (0, _) => Ok(cursor
+                .or_else(|| discarded.filter(|_| names_nothing).map(str::to_owned))
+                .unwrap_or_else(|| recording(ConfluenceCursor::empty(offset)))),
             // Items arrived, but neither they nor the previous cursor carry a
             // readable `version.when`; advancing to anything would be a guess.
             // The places are recorded all the same, or the pages just re-read
@@ -6903,6 +6921,71 @@ mod tests {
         assert_eq!(reads_by_id(&fake), ["content 103"]);
         assert_eq!(sorted(ids(&walked.items)), EVERY);
         assert_eq!(walked.whole, [crate::KIND_PAGE]);
+    }
+
+    /// The index is empty when the reader presses it. Without the watermark, or under a
+    /// list, the next walk would be compared with nothing, or with page 200 alone, and
+    /// swept after.
+    #[tokio::test]
+    async fn a_backfill_that_met_no_page_returns_a_position_that_names_nothing() {
+        let all = cfg(json!({}));
+        for without_a_list in [false, true] {
+            let fake = Fake::new(a_corpus());
+            let (_, first) = run(&fake, &all, None).await.unwrap();
+            let mut past = nameless_in_2099(&first);
+            if without_a_list {
+                let mut position: Value = serde_json::from_str(&past).unwrap();
+                position.as_object_mut().unwrap().remove("scope");
+                position["pages"] = json!(["200"]);
+                position["unswept"] = json!(true);
+                past = position.to_string();
+            }
+            *fake.unlisted.lock().unwrap() = EVERY.to_vec();
+            let (handed, position) = backfill(&fake, &all, &past).await;
+            assert!(handed.is_empty(), "{handed:?}");
+            assert_eq!(position, past);
+
+            *fake.unlisted.lock().unwrap() = vec!["102"];
+            let (walked, after) = run_at(&fake, &all, &position, noon() + hours(1)).await;
+            assert_eq!(ids(&walked.items), BUT_102);
+            assert!(walked.whole.is_empty(), "a live page would leave");
+            assert_eq!(field(&after, "unswept"), json!(true));
+        }
+    }
+
+    /// A page deleted during the silence has a row and no name, so only a walk that is
+    /// swept after takes it. Made at once, that walk would have its names off the index
+    /// the backfill has just read.
+    #[tokio::test]
+    async fn a_backfill_from_a_position_past_the_present_without_its_pages_owes_the_sweep() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["102"];
+        let (handed, after) = backfill(&fake, &all, &nameless_in_2099(&first)).await;
+        assert_eq!(handed, BUT_102);
+        assert_eq!(field(&after, "unswept"), json!(true));
+        assert_eq!(field(&after, "walked_at"), json!("2026-08-23T12:00:00Z"));
+        let (idle, again) = run_at(&fake, &all, &after, noon() + hours(1)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
+
+        fake.unlisted.lock().unwrap().clear();
+        let (walked, after) = run_at(&fake, &all, &after, noon() + hours(24)).await;
+        assert_eq!(ids(&walked.items), EVERY);
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert!(field(&after, "unswept").is_null(), "{after}");
+    }
+
+    /// The reader asked for this walk, and its sweep is what they asked for.
+    #[tokio::test]
+    async fn a_changed_space_list_from_a_position_past_the_present_is_swept_at_once() {
+        let (fake, cursor) = synced_under_both().await;
+        let past = nameless_in_2099(&cursor);
+        let (walked, after) = run_at(&fake, &spaces(&["ENG"]), &past, noon()).await;
+        assert_eq!(ids(&walked.items), ["101", "103"]);
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert!(field(&after, "unswept").is_null(), "{after}");
     }
 
     /// The page the comment led to is the one name the position has then. Taken for

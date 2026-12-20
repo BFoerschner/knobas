@@ -180,9 +180,10 @@ pub(crate) struct JiraCursor {
     /// has passed it.
     ///
     /// Also after such a walk from a position without `tickets`: it was compared with
-    /// nothing and not swept after, so another is made that has its names. Any whole
-    /// walk that met a ticket clears it, but for the one that set it. Left out when
-    /// false, so the version stayed 7.
+    /// nothing and not swept after, so another is made that has its names. And after a
+    /// backfill over a position past Jira's present that met no ticket. Any whole walk
+    /// that met a ticket clears it, but for the one that set it. Left out when false,
+    /// so the version stayed 7.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ahead_owed: bool,
 }

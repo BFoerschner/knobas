@@ -134,9 +134,10 @@ pub(crate) struct ConfluenceCursor {
     /// without a record costs such a walk, at most once a day
     /// (`crate::sync::SyncRun::missing`), and so do more missing pages than a run
     /// asks for, [`Self::unswept`] (#3224), and a watermark past Confluence's
-    /// present (#3227). A backfill and a walk that met no
-    /// page keep the one they found. Any other whole walk is stamped, swept
-    /// after or not, so that the next is a day away.
+    /// present (#3227). A backfill and a walk that met no page keep the one they
+    /// found. Any other whole walk is stamped, swept after or not, so that the next is
+    /// a day away, and so is a backfill over a position past that present that names
+    /// no page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walked_at: Option<DateTime<Utc>>,
     /// The pages with a comment the mirror doesn't have: a run's comment walk
@@ -172,9 +173,10 @@ pub(crate) struct ConfluenceCursor {
     /// reads them all. And whether a run found this position past that clock less
     /// than a day after a whole walk and resumed from it: what changed until the
     /// clock passes it is in no window either. And whether a walk from a position
-    /// past that clock had no names to be compared with and was not swept after. And
-    /// whether an ordinary run from a position without `pages` skipped a page it met
-    /// (#3204): the mirror may hold the page, and it got no name.
+    /// past that clock, a backfill's included, had no names to be compared with and
+    /// was not swept after. And whether an ordinary run from a position without
+    /// `pages` skipped a page it met (#3204): the mirror may hold the page, and it got
+    /// no name.
     ///
     /// Left out of the JSON when false, so it came without a version bump. An
     /// older build drops it, and the rows wait for its next whole walk.
