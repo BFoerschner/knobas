@@ -619,8 +619,8 @@ export function watchSync(sourceId: string, progress: Channel<SyncProgress>): Pr
  * **Backfill** one source: re-read it from the top and rewrite every mirrored
  * item, ignoring the position it has stored. Same shape as {@link syncNow} —
  * the run id resolves immediately and the run is watched on
- * `EVENTS.syncState` — and the same in-flight rule, so pressing it twice does
- * not start two full re-reads.
+ * `EVENTS.syncState` — and pressing it twice does not start two full
+ * re-reads: the second press gets the first one's id.
  *
  * What it is for: a *payload widening*. A scheduled sync re-fetches what
  * changed upstream, and widening an adapter's field list changes nothing
