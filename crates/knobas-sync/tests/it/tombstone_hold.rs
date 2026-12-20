@@ -17,8 +17,8 @@ use async_trait::async_trait;
 use knobas_secrets::{MemoryStore, Secret, SecretStore};
 use knobas_source::instance::SourceInstance;
 use knobas_source::{
-    AuthMethod, ConnectionInfo, Cursor, KindInfo, Sink, Source, SourceDescriptor, SourceError,
-    SyncItem, UnderAnswer, WriteOp,
+    AuthMethod, Capability, ConnectionInfo, Cursor, KindInfo, Sink, Source, SourceDescriptor,
+    SourceError, SyncItem, UnderAnswer, WriteOp,
 };
 use knobas_sync::SyncError;
 use knobas_sync::config::{self, AuthKind, InsertConfig};
@@ -97,7 +97,8 @@ impl Source for Wiki {
             id: self.id.clone(),
             adapter_kind: "wiki".into(),
             name: "Wiki".into(),
-            capabilities: Vec::new(),
+            // It reads a page with what is under it (`refresh_under`).
+            capabilities: vec![Capability::Refresh],
             adapter_version: "0.1.0".into(),
             auth_methods: vec![AuthMethod::Pat],
             accepts_account: false,
@@ -757,7 +758,13 @@ async fn a_walk_that_is_held_tells_the_health() {
     let entity = knobas_core::entity::EntityRef::new(&wiki.id, "P-1").to_string();
     let lock = knobas_sync::refresh::Lock::Wait;
     let walked = knobas_sync::refresh::of_entity(&wiki.deps, &entity, lock).await;
-    assert!(walked.is_err(), "{walked:?}");
+    assert!(
+        matches!(
+            walked,
+            Err(knobas_sync::refresh::RefreshError::Sync(SyncError::Held(_)))
+        ),
+        "{walked:?}"
+    );
     let told = wiki.told.0.lock().unwrap().clone();
     let hold = told.last().and_then(|health| health.hold.clone());
     let hold = hold.expect("the health is told with the hold");
