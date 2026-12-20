@@ -222,10 +222,8 @@ async fn an_item_of_a_kind_that_is_not_searchable_enters_no_index() {
     assert_eq!(mirrored, 1);
 }
 
-/// **A browse neither counts an item of a kind that is not searchable nor gives it
-/// a place** (#3150). Such a kind's group would be a header with no row under it,
-/// and its items are the newest here, so they would take the places of those that
-/// are found.
+/// **A browse counts no item of a kind that is not searchable** (#3150), and has no
+/// group of it: that would be a header with no row under it.
 #[tokio::test]
 async fn a_browse_counts_no_item_of_a_kind_kept_out_of_search() {
     let pool = pool("not_searchable_browse").await;

@@ -1304,7 +1304,7 @@ pub(crate) const LIVE_ITEM_PICKED: Corpus = Corpus {
 
 /// The mirror for **a browse**, a filter and no word (#3150): a row of `sync.item`,
 /// with no join the planner could choose. Every filter is asked of the row as
-/// [`LIVE_ITEM`] asks it. Its scope is four conditions:
+/// [`LIVE_ITEM`] asks it. Its scope:
 ///
 /// * It is not one of the withdrawn entities, and its source is not switched off
 ///   (`knobas_core::live_by_exclusion!`).
@@ -1314,9 +1314,12 @@ pub(crate) const LIVE_ITEM_PICKED: Corpus = Corpus {
 /// * Its source has a configuration, or it has a copy. A source removed with its
 ///   items kept has no declaration that names it any more, and the items it kept
 ///   out have no copy still. They alone are asked for one, and under an `or` the
-///   planner can't make a join of it.
+///   planner can't make a join of it. One case is left: a source added again under
+///   the id of a removed one, by an adapter that keeps no such kind out. The old
+///   items are then counted and not drawn, until a sync changes their words.
 ///
-/// The first three and the configured sources are sets read once a statement.
+/// The withdrawn entities, the sources and the kinds are each a set read once a
+/// statement.
 ///
 /// Through [`LIVE_ITEM`]'s relation each item was joined to its copy and to its
 /// entity. The planner chose both joins by the size of their files, and on a mirror
