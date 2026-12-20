@@ -244,7 +244,7 @@ An item that is not tombstoned and whose source is enabled, which is what a read
 
 <a id="watermark"></a>
 **Watermark**:
-A sync position that only advances as work completes. Its **ceiling** is the newest position the run witnessed at its start, which the watermark may never pass within that run. A ceiling below where the watermark already stands holds it there. An item dated after the source's present, its own clock at the start of the run, witnesses nothing: it is synced and never a position. A stored position past the present is not resumed from.
+A sync position that only advances as work completes. Its **ceiling** is the newest position the run witnessed at its start, which the watermark may never pass within that run. A ceiling below where the watermark already stands holds it there. An item dated after the source's present, its own clock at the start of the run, witnesses nothing: it is synced and never a position. From a stored position past the present a run walks the source whole, at most once a day. Within that day a run resumes from it and stores that such a walk is owed.
 
 <a id="backfill"></a>
 **Backfill**:
