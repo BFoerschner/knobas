@@ -54,10 +54,11 @@
 //! kind each item was live in before the run: the sweep's rows and the
 //! adapter's own tombstones alike, whatever kind a tombstone is handed under
 //! (#3195; a run with fewer cannot be held, and counts nothing, #3112). A run
-//! past it and more than half of a kind's live items is rolled back as
-//! [`SyncError::Held`]. The reader accepts it once (`Scheduler::accept_tombstones`), which starts the
-//! one run that may carry it out, from the position the held run read: of every
-//! kind the reader was shown, up to the number shown (#3137). A refresh under a
+//! that would retire at least that many of a kind and more than half of its
+//! live items is rolled back as [`SyncError::Held`]. The reader accepts it once
+//! (`Scheduler::accept_tombstones`), which starts the one run that may carry it
+//! out, from the position the held run read: of every kind the reader was
+//! shown, up to the number shown (#3137). A refresh under a
 //! parent (ADR-0047) is judged the same way, since its walk may hand any
 //! number of tombstones; an accept is not for it, so it is held whatever is
 //! accepted. A **backfill** does nothing while a hold stands: the
@@ -300,8 +301,8 @@ fn check_source_id(id: &str) -> Result<(), SyncError> {
 ///
 /// A run **pins one pool connection for its whole duration**, which for a real
 /// adapter means for as long as the remote system takes to answer. One that may
-/// be held (ten tombstones or more, #3112) borrows a second for one count, so
-/// `pool` needs room for two. A scheduler
+/// be held (ten tombstones or more, #3112) borrows a second for what was live
+/// before it, one read after the other, so `pool` needs room for two. A scheduler
 /// syncing many sources at once must cap its concurrency below the pool size
 /// (or hold a pool of its own), or the sync will starve the UI's queries.
 ///
@@ -897,8 +898,8 @@ struct Locked {
 /// transaction, rather than dropping it and leaving the lock queued behind an
 /// unsent `ROLLBACK`.
 ///
-/// `pool` is for one read: what was live before the run, where it may be
-/// held ([`would_hold`]).
+/// `pool` is for what was live before the run, and as what, where the run may
+/// be held ([`would_hold`]), one read after the other.
 async fn run_locked(
     tx: &mut Transaction<'_, Postgres>,
     pool: &PgPool,
