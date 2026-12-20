@@ -178,7 +178,8 @@ impl Source for ConfluenceSource {
     }
 
     /// A backfill's walk from the top: the position it returns still owes
-    /// the whole walk `discarded` owed ([`SyncRun::run_anew`], #3142).
+    /// the whole walk `discarded` owed (#3142) and keeps the pages its walk no
+    /// longer lists (#3152), as [`SyncRun::run_anew`] says.
     async fn sync_anew(
         &self,
         discarded: Cursor,

@@ -22,6 +22,10 @@
 //!    only): every page's place among its siblings (#1138). A reorder makes
 //!    no new version, so step 5 never sees it. Sent before the walk, so the
 //!    places the cursor records are never newer than what the mirror holds.
+//!    The same listing shows which pages of the cursor are no longer there
+//!    ([`SyncRun::missing`], #3152). Each is read by its id and handed as
+//!    deleted once that read says so. A page the cursor does not name is back,
+//!    and is read again with the moved ones (step 7).
 //! 5. Query `lastmodified >= watermark − 2 minutes order by created asc, id
 //!    asc`, each result asked from the last page read, until one offers no
 //!    `_links.next` ([`crate::walk`], #1976).
@@ -117,7 +121,7 @@ use knobas_source::{Sink, SourceError};
 use crate::ConfluenceConfig;
 use crate::api::{COMMENT_EXPAND, ConfluenceApi, EXPAND, POSITIONS_EXPAND};
 use crate::cql::{Order, build_comment_cql, build_cql, build_ids_cql, build_positions_cql};
-use crate::cursor::{ConfluenceCursor, Positions, Seen};
+use crate::cursor::{ConfluenceCursor, Pages, Positions, Seen};
 use crate::map;
 use crate::model::RawContent;
 use crate::users::Directory;
@@ -153,6 +157,12 @@ const COMMENT_PAGE_SIZE: u32 = 100;
 /// 9.2's own cap on a content search that expands no body (it answers
 /// `"limit": 200` to a request for 1000, measured for #1138).
 const SWEEP_PAGE_SIZE: u32 = 200;
+
+/// How long after a whole walk a page gone without a record waits before it
+/// may cost another ([`SyncRun::missing`], #3152). Where the account can't
+/// read the trash, every deletion is such a page, and a busy wiki would
+/// otherwise walk whole on most runs.
+const WALK_AGAIN_AFTER_HOURS: i64 = 24;
 
 /// One search and every page `_links.next` leads on to, with the
 /// [`MAX_PAGES`] refusal in the one place it lives.
@@ -302,6 +312,9 @@ impl SyncRun<'_> {
     /// backfill sweeps nothing, so that walk is still owed: the position
     /// records no space list, which matches none, and the next run walks
     /// whole.
+    ///
+    /// Nor does it hand a page as gone. The position keeps the pages its walk
+    /// did not list, and the next run reads them by id (#3152).
     pub(crate) async fn run_anew(
         &self,
         discarded: &str,
@@ -338,29 +351,46 @@ impl SyncRun<'_> {
         // A cursor taken under another space list is no cursor (#2181): the
         // run syncs this list in full, as it does an unreadable one.
         let scope = crate::cql::scope_key(self.cfg);
-        let previous = cursor
+        let mut previous = cursor
             .as_deref()
             .and_then(|raw| ConfluenceCursor::taken_under(&scope, raw));
-        let cursor = cursor.filter(|_| previous.is_some());
-        let since = ConfluenceCursor::lower_bound(previous.as_ref(), offset);
-        // The list the returned position records: none where a backfill
-        // discards a position a run would have walked whole from.
-        let still_owed = discarded.is_some_and(|raw| {
-            let held = ConfluenceCursor::taken_under(&scope, raw);
-            ConfluenceCursor::lower_bound(held.as_ref(), offset).is_none()
-        });
+        // The position a backfill discards, where a run could have resumed
+        // from it. The list the returned position records is none where such
+        // a run would have walked whole.
+        let held = discarded.and_then(|raw| ConfluenceCursor::taken_under(&scope, raw));
+        let still_owed =
+            discarded.is_some() && ConfluenceCursor::lower_bound(held.as_ref(), offset).is_none();
         let recorded = (!still_owed).then_some(scope);
-        let cql = build_cql(self.cfg, since, offset, Order::Ascending);
         // The positions sweep goes **before** the walk, so the places the
         // cursor records are never newer than the ones the mirror received.
         // Swept after, a drag made once the walk had delivered a page would be
         // recorded as delivered, and that page is not re-read: the mirror
         // would keep the old place for good. Swept before, the same drag only
         // shows up as a difference on the next run, which re-reads the page.
-        let swept = match previous {
+        let mut swept = match previous {
             Some(_) => Some(self.positions_sweep(sink).await?),
             None => None,
         };
+        // The pages that listing no longer names (#3152), but for a run that
+        // walks whole anyway. One that is gone without a record to hand makes
+        // this run walk whole too: it drops its position, as after a changed
+        // space list, and the sweep takes the page.
+        let looked = match (&previous, &swept) {
+            (Some(held), Some(listing))
+                if ConfluenceCursor::lower_bound(Some(held), offset).is_some() =>
+            {
+                self.missing(held, listing).await?
+            }
+            _ => Some(Missing::default()),
+        };
+        let missing = looked.unwrap_or_else(|| {
+            previous = None;
+            swept = None;
+            Missing::default()
+        });
+        let cursor = cursor.filter(|_| previous.is_some());
+        let since = ConfluenceCursor::lower_bound(previous.as_ref(), offset);
+        let cql = build_cql(self.cfg, since, offset, Order::Ascending);
 
         let mut emitted: usize = 0;
         // The entity ids this run has already handed to the sink, so the
@@ -368,6 +398,16 @@ impl SyncRun<'_> {
         // one wasted request and one wasted upsert per commented page on
         // every full sync, otherwise.
         let mut delivered: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        // The pages found gone, which count as handed, so the comment walk
+        // asks for none of them.
+        let mut gone = Pages::new();
+        for mut raw in missing.gone {
+            let item = self.tombstone(&mut raw, &mut users).await?;
+            delivered.insert(raw.content.id.clone());
+            gone.insert(raw.content.id.clone());
+            sink.item(item).await?;
+            emitted += 1;
+        }
         // Every record this run *saw* in the window -- see the module docs.
         // Skipped ones belong here as much as emitted ones.
         let mut seen_in_window: Vec<Seen> = Vec::new();
@@ -386,6 +426,8 @@ impl SyncRun<'_> {
         // Every walked page's place among its siblings. A full sync walks
         // every page, so this is the whole map and it needs no sweep (#1138).
         let mut walked_positions = Positions::new();
+        // And every page it walked: on a whole walk, the pages in scope.
+        let mut walked_pages = Pages::new();
 
         // Paged so a page leaving the listing cannot hide another
         // (`crate::walk`, #1976).
@@ -427,6 +469,7 @@ impl SyncRun<'_> {
                         u,
                     });
                 }
+                walked_pages.insert(raw.content.id.clone());
                 if let Some(position) = map::position_of(&raw.raw) {
                     walked_positions.insert(raw.content.id.clone(), position);
                 }
@@ -483,19 +526,53 @@ impl SyncRun<'_> {
         // The places among siblings (#1138). A full sync read them off the
         // walk; an incremental run sweeps them, because a reorder makes no
         // new version and no `lastmodified` bound reaches it.
+        let mut listed = Pages::new();
         let positions = match swept {
             None => walked_positions,
             Some(swept) => {
                 let known = previous.as_ref().and_then(|c| c.positions.as_ref());
-                let moved = ids_to_reread(known, &swept, &delivered);
+                let named = previous.as_ref().and_then(|c| c.pages.as_ref());
+                let moved = ids_to_reread(known, named, &swept, &delivered);
                 emitted += self
                     .reread(&moved, &mut delivered, &mut users, sink)
                     .await?;
+                // A page that is back and that the re-read did not find is
+                // left out, so the next run asks for it again.
+                listed.extend(
+                    swept
+                        .iter()
+                        .map(|(id, _)| id)
+                        .filter(|id| named.is_none_or(|named| named.contains(*id)))
+                        .cloned(),
+                );
                 swept
                     .into_iter()
                     .filter_map(|(id, position)| position.map(|p| (id, p)))
                     .collect()
             }
+        };
+        // The pages the position names, and when they were last walked whole
+        // (#3152). A backfill is not swept after, so it keeps both of the
+        // position it discards: the pages its walk did not list, and the time.
+        let (pages, walked_at) = match (since, held) {
+            (None, Some(held)) => {
+                walked_pages.extend(held.pages.into_iter().flatten());
+                (walked_pages, held.walked_at)
+            }
+            (None, None) => (walked_pages, discarded.is_none().then_some(self.now)),
+            (Some(_), _) => {
+                listed.extend(delivered);
+                listed.extend(missing.kept);
+                listed.retain(|id| !gone.contains(id));
+                (listed, previous.as_ref().and_then(|c| c.walked_at))
+            }
+        };
+        let recording = |cursor: ConfluenceCursor| {
+            cursor
+                .with_positions(positions)
+                .with_scope(recorded)
+                .with_pages(pages, walked_at)
+                .encode()
         };
 
         // A walk from no watermark read every page in scope, whatever the
@@ -512,21 +589,14 @@ impl SyncRun<'_> {
             // deleted since stays in the input's `positions` until the next
             // run that delivers something; it costs a few bytes, never a
             // request.
-            (0, _) => Ok(cursor.unwrap_or_else(|| {
-                ConfluenceCursor::empty(offset)
-                    .with_positions(positions)
-                    .with_scope(recorded)
-                    .encode()
-            })),
+            (0, _) => Ok(cursor.unwrap_or_else(|| recording(ConfluenceCursor::empty(offset)))),
             // Items arrived, but neither they nor the previous cursor carry a
             // readable `version.when`; advancing to anything would be a guess.
             // The places are recorded all the same, or the pages just re-read
             // would be re-read on every run.
-            (_, None) => Ok(previous
-                .unwrap_or_else(|| ConfluenceCursor::empty(offset))
-                .with_positions(positions)
-                .with_scope(recorded)
-                .encode()),
+            (_, None) => Ok(recording(
+                previous.unwrap_or_else(|| ConfluenceCursor::empty(offset)),
+            )),
             // The ceiling clamp and the never-backwards floor are the shared
             // watermark's (#1622): an edit made *during* the walk does not
             // carry the position past the run's start, and a ceiling older
@@ -537,12 +607,13 @@ impl SyncRun<'_> {
                     previous: previous.as_ref().and_then(|c| c.modified_to),
                     ceiling: witnessed.ceiling,
                 };
-                Ok(
-                    ConfluenceCursor::advanced(bounds, w, offset, &seen_in_window, &comments_seen)
-                        .with_positions(positions)
-                        .with_scope(recorded)
-                        .encode(),
-                )
+                Ok(recording(ConfluenceCursor::advanced(
+                    bounds,
+                    w,
+                    offset,
+                    &seen_in_window,
+                    &comments_seen,
+                )))
             }
         }
     }
@@ -588,8 +659,98 @@ impl SyncRun<'_> {
         Ok(swept)
     }
 
-    /// Read the pages the sweep found moved again, whole, and push them.
-    /// Answers how many it pushed.
+    /// The pages `held` names and the listing lacks, each read by its id
+    /// (#3152). `None` where one is gone without a record to make a tombstone
+    /// from, and the whole walk that retires it is due.
+    ///
+    /// **Nothing goes on the listing's word.** It is the search index, which
+    /// lags a write and may be rebuilt, and the content endpoint does not lag.
+    /// So a page it answers as current is kept, and one it answers out of
+    /// scope, or as not current, is gone.
+    ///
+    /// **A 404** is a page in the trash, one purged, or one out of the
+    /// account's sight. The first may still answer its record to a read of
+    /// the trash, and the tombstone made from it leaves the row its title and
+    /// its text. That second read decides nothing else: whatever it answers
+    /// instead, its failure included, leaves the page without a record. One
+    /// made from the id alone would blank the row. The sweep after a whole
+    /// walk only stamps it, so such a page costs that walk, at most once in
+    /// [`WALK_AGAIN_AFTER_HOURS`]. Until then it is kept, and asked for again.
+    ///
+    /// Any other failure of the first read fails the run.
+    async fn missing(
+        &self,
+        held: &ConfluenceCursor,
+        listing: &[(String, Option<i64>)],
+    ) -> Result<Option<Missing>, SourceError> {
+        let mut missing = Missing::default();
+        let listed: std::collections::HashSet<&str> =
+            listing.iter().map(|(id, _)| id.as_str()).collect();
+        let lacking: Vec<&String> = held
+            .pages
+            .iter()
+            .flatten()
+            .filter(|id| !listed.contains(id.as_str()))
+            .collect();
+        for id in lacking {
+            match self.api.content(id, EXPAND).await {
+                Ok(raw) if !is_page(&raw) || (is_current(&raw) && self.in_scope(&raw)) => {
+                    missing.kept.insert(id.clone());
+                }
+                Ok(raw) => missing.gone.push(raw),
+                Err(error) if error.status() == Some(404) => {
+                    match self.api.trashed(id, EXPAND).await {
+                        Ok(raw) if is_whole_trashed_page(&raw) => missing.gone.push(raw),
+                        _ if self.walk_is_due(held.walked_at) => return Ok(None),
+                        _ => {
+                            missing.kept.insert(id.clone());
+                        }
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Some(missing))
+    }
+
+    /// Whether a page gone without a record may cost a whole walk now. A time
+    /// later than now is a clock that was set back, and holds nothing.
+    fn walk_is_due(&self, walked_at: Option<DateTime<Utc>>) -> bool {
+        walked_at.is_none_or(|at| {
+            at > self.now || self.now - at >= chrono::Duration::hours(WALK_AGAIN_AFTER_HOURS)
+        })
+    }
+
+    /// The tombstone of a page found gone, from the record it last answered.
+    /// The comments of one that is not current are the ones that record
+    /// carries: they are not asked for, since a 404 there would fail the run.
+    async fn tombstone(
+        &self,
+        raw: &mut RawContent,
+        users: &mut Directory,
+    ) -> Result<knobas_source::SyncItem, SourceError> {
+        if is_current(raw) {
+            self.complete(raw).await?;
+        }
+        users.annotate(self.api, raw).await;
+        let mut item = map::to_sync_item(self.source_id, self.base_url, raw);
+        item.deleted = true;
+        Ok(item)
+    }
+
+    /// Whether the page is in a space this source reads. A space key is
+    /// matched without case, so a key typed `eng` that CQL scopes to `ENG` is
+    /// not read as gone -- the wrong way, a page wrongly gone is a page
+    /// tombstoned.
+    fn in_scope(&self, raw: &RawContent) -> bool {
+        self.cfg.spaces.is_empty()
+            || raw.raw["space"]["key"]
+                .as_str()
+                .is_some_and(|key| self.cfg.spaces.iter().any(|s| s.eq_ignore_ascii_case(key)))
+    }
+
+    /// Read the pages the sweep found moved, or back, again, whole, and push
+    /// them. Answers how many it pushed.
     ///
     /// Through a search by id rather than one request per page: a reorder
     /// renumbers every sibling, so the pages come in groups. They do not move
@@ -723,11 +884,14 @@ impl SyncRun<'_> {
     /// By id and not by CQL, which is what lets it follow a write at once:
     /// the search index lags a write, the content endpoint does not.
     ///
-    /// * `404` is [`Gone`](knobas_source::RefreshAnswer::Gone): deleted, or out
-    ///   of the account's sight, which no run would deliver either. So is a
-    ///   page whose status is not `current` (in the trash, a draft) and one in
-    ///   a space this source is not configured for: a run's `type = page`
-    ///   search answers neither, and a full sync would tombstone it.
+    /// * `404` is [`Gone`](knobas_source::RefreshAnswer::Gone): deleted, in
+    ///   the trash, or out of the account's sight, which no run would deliver
+    ///   either. The trash is not asked, as a run asks it ([`Self::missing`]):
+    ///   the engine only stamps the row, so it needs no record. A page in a
+    ///   space this source is not configured for is gone too, and so is a
+    ///   record whose status is not `current`, should the endpoint ever
+    ///   answer one: a run's `type = page` search answers neither, and a full
+    ///   sync would tombstone it.
     /// * A record that is not a page (a blog post, a comment) is
     ///   [`NotOffered`](knobas_source::RefreshAnswer::NotOffered): this
     ///   adapter emits one kind.
@@ -743,19 +907,10 @@ impl SyncRun<'_> {
             Err(error) if error.status() == Some(404) => return Ok(RefreshAnswer::Gone),
             Err(error) => return Err(error),
         };
-        if raw.content.content_type.as_deref() != Some("page") {
+        if !is_page(&raw) {
             return Ok(RefreshAnswer::NotOffered);
         }
-        // A record that names no status is read as current, as the run reads
-        // every search row it is handed; a space key is matched without
-        // case, so a key typed `eng` that CQL scopes to `ENG` is not read as
-        // gone -- the wrong way, a page wrongly gone is a page tombstoned.
-        let current = raw.raw["status"].as_str().is_none_or(|s| s == "current");
-        let in_scope = self.cfg.spaces.is_empty()
-            || raw.raw["space"]["key"]
-                .as_str()
-                .is_some_and(|key| self.cfg.spaces.iter().any(|s| s.eq_ignore_ascii_case(key)));
-        if !current || !in_scope {
+        if !is_current(&raw) || !self.in_scope(&raw) {
             return Ok(RefreshAnswer::Gone);
         }
         let item = self.mapped(&mut raw, &mut Directory::new(&whoami)).await?;
@@ -869,21 +1024,62 @@ fn thread(raw: &RawContent) -> std::collections::BTreeSet<(String, Option<u64>)>
         .unwrap_or_default()
 }
 
-/// The swept pages whose place differs from the one the mirror last received,
-/// less the ones this run already delivered fresh (#1138).
+/// The pages an ordinary run found its listing to lack ([`SyncRun::missing`]).
+#[derive(Default)]
+struct Missing {
+    /// Gone, each with the record its tombstone is made from.
+    gone: Vec<RawContent>,
+    /// Still there, or gone without a record and waiting for a whole walk.
+    kept: Pages,
+}
+
+fn is_page(raw: &RawContent) -> bool {
+    raw.content.content_type.as_deref() == Some("page")
+}
+
+/// A record that names no status is read as current, as the run reads every
+/// search row it is handed.
+fn is_current(raw: &RawContent) -> bool {
+    raw.raw["status"].as_str().is_none_or(|s| s == "current")
+}
+
+/// Whether a read of the trash answered what a tombstone can be made from: a
+/// page that says it is trashed, with its title and its body. A thinner
+/// record would blank the row.
+fn is_whole_trashed_page(raw: &RawContent) -> bool {
+    is_page(raw)
+        && raw.raw["status"] == "trashed"
+        && raw
+            .content
+            .title
+            .as_deref()
+            .is_some_and(|title| !title.trim().is_empty())
+        && raw.raw["body"]["storage"]["value"].is_string()
+}
+
+/// The swept pages to read again, less the ones this run already delivered
+/// fresh: those whose place differs from the one the mirror last received
+/// (#1138), and those the position does not name (#3152). One of the latter
+/// came back from the trash or into the spaces, perhaps without a new version,
+/// so no `lastmodified` bound reaches it.
 ///
 /// With no recorded places at all -- a cursor from before #1138 -- every
-/// placed page counts as moved, since nothing says it did not.
+/// placed page counts as moved, since nothing says it did not. With no
+/// recorded pages (`named`), none counts as back.
 fn ids_to_reread<'s>(
     known: Option<&Positions>,
+    named: Option<&Pages>,
     swept: &'s [(String, Option<i64>)],
     delivered: &std::collections::BTreeSet<String>,
 ) -> Vec<&'s str> {
     swept
         .iter()
-        .filter(|(id, position)| match known {
-            Some(known) => known.get(id).copied() != *position,
-            None => position.is_some(),
+        .filter(|(id, position)| {
+            let moved = match known {
+                Some(known) => known.get(id).copied() != *position,
+                None => position.is_some(),
+            };
+            moved || named.is_some_and(|named| !named.contains(id))
         })
         .map(|(id, _)| id.as_str())
         .filter(|id| !delivered.contains(*id))
