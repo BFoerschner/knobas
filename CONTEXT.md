@@ -230,7 +230,7 @@ _Avoid_: delete, remove
 
 <a id="tombstone-hold"></a>
 **Tombstone hold**:
-The engine rolling back a run that would [tombstone](#tombstone) at least ten of a kind's live items and more than half of them, by its [sweep](#sweep) or by the adapter's own tombstones (#2702). Nothing is tombstoned and the cursor stays; the source's health line says what the run would have removed, and the reader re-enters the credential or accepts the removal once, which lets the next run through. It is for a credential the product now answers as an anonymous guest, with a 200 and less in it. A first sync and an empty kind have nothing live and are never held.
+The engine rolling back a run that would [tombstone](#tombstone) at least ten of a kind's live items and more than half of them, by its [sweep](#sweep) or by the adapter's own tombstones (#2702). Nothing is tombstoned and the cursor stays; the source's health line says what the run would have removed, and the reader re-enters the credential or accepts the removal once. The accept starts the one run it is given to, from the position the held run read. It covers that kind up to the number the reader was shown and ends with that run, also where the run fails or knobas quits (#3137). A [backfill](#backfill) is refused while a hold stands. The hold is for a credential the product now answers as an anonymous guest, with a 200 and less in it. A first sync and an empty kind have nothing live and are never held.
 _Avoid_: mass-delete guard, quarantine
 
 <a id="live-item"></a>
@@ -243,7 +243,7 @@ A sync position that only advances as work completes. Its **ceiling** is the new
 
 <a id="backfill"></a>
 **Backfill**:
-A deliberate full sync whose purpose is re-fetching unchanged items after the fetched payload widened. It walks from the top, not from the stored position, sweeps nothing, and keeps the position it ends on, so it is also the way out when an adapter refuses to sync on from a position the server no longer has or one too far behind to catch up. The adapter is still handed the stored position it does not resume from, so that what that position followed and the walk no longer lists comes to rest rather than staying as the last run left it (#2821). There is no separate cursor reset.
+A deliberate full sync whose purpose is re-fetching unchanged items after the fetched payload widened. It walks from the top, not from the stored position, sweeps nothing, and keeps the position it ends on, so it is also the way out when an adapter refuses to sync on from a position the server no longer has or one too far behind to catch up. While a [tombstone hold](#tombstone-hold) stands it is refused and reads nothing: the position it would keep is one from which the held removal may not be found again (#3137). The adapter is still handed the stored position it does not resume from, so that what that position followed and the walk no longer lists comes to rest rather than staying as the last run left it (#2821). There is no separate cursor reset.
 _Avoid_: refetch
 
 <a id="refresh"></a>

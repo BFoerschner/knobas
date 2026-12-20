@@ -1266,7 +1266,18 @@ export function handlers(): Handlers {
       if (!SEEDED.has(id)) (FIXTURE_SOURCES as unknown[])[at] = next;
       return next;
     },
-    backfill_source: () => 94,
+    // Refused while a held removal waits, as the command is (#3137).
+    backfill_source: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      if (FIXTURE_SOURCES.find((row) => row.id === id)?.health.hold) {
+        throw {
+          code: "unauthorized",
+          message: "a removal on this source waits for your answer. Accept it or re-enter the credential, then press Backfill again.",
+          source_id: id,
+        };
+      }
+      return 94;
+    },
     // The accept is answered and kept on the fixture, and starts the run it
     // lets through, as the command does: a running `sync:state`, whose end a
     // moment later drops the hold (`?fake-sync-held` keeps it going, for a

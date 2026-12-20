@@ -643,11 +643,14 @@ export function backfillSource(sourceId: string): Promise<number> {
 }
 
 /**
- * Accept the run the tombstone hold held back (#2702), once, and start the
- * next run, which removes what the held one would have; the run after that is
+ * Accept the removal a run was held back for (#2702), and start the one run
+ * that may carry it out, up to what the hold says; the run after that is
  * guarded again. Resolves with that run's id at once, as {@link syncNow}
  * does. The source's health, its `hold` now `accepted`, arrives on
- * `EVENTS.sourceHealth` first. A source with no held run rejects `not_found`.
+ * `EVENTS.sourceHealth` first, and what the run made of the hold after it,
+ * perhaps before this resolves (#3137). A source with no held run rejects
+ * `not_found`, and one another run is reading rejects `conflict`, with nothing
+ * accepted.
  */
 export function acceptTombstones(sourceId: string): Promise<number> {
   return invoke<number>("accept_tombstones", { sourceId });
