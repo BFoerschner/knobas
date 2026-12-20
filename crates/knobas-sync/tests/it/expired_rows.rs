@@ -34,13 +34,14 @@ async fn clear(f: &Fixture) -> u64 {
 async fn clear_by(f: &Fixture, at_most: i64) -> u64 {
     let mut conn = f.connector.connect().await.unwrap();
     let quit = CancellationToken::new();
-    tokio::time::timeout(
+    let (deleted, ended) = tokio::time::timeout(
         PATIENCE,
         expired_rows::pass(&mut conn, &quit, at_most, Wait::ZERO),
     )
     .await
-    .expect("a pass waits for nobody")
-    .unwrap()
+    .expect("a pass waits for nobody");
+    ended.unwrap();
+    deleted
 }
 
 /// `keys` as done runs that finished at noon, mirrored then.
@@ -465,8 +466,9 @@ async fn an_expired_item_stays_while_something_of_the_readers_names_it() {
 /// **A column that comes to name an item is judged.** Every key to an entity,
 /// and every column of knobas's own tables that holds an entity id, is listed
 /// here with what the pass does about it: those named `entity_id`, and those that
-/// compare bytewise, as ADR-0027 has each of them do. Beside them the one that
-/// holds an id or a word. A new one fails this test until `NAMED` says whether it
+/// compare bytewise, as ADR-0027 has each of them do. Beside them a rule's
+/// value, which is an id or a word, and which neither mark shows: another column
+/// of that sort has to be added here by hand. A new one of the rest fails this test until `NAMED` says whether it
 /// keeps its item.
 #[tokio::test]
 async fn every_column_that_names_an_item_is_judged() {
@@ -482,7 +484,8 @@ async fn every_column_that_names_an_item_is_judged() {
              from pg_attribute a join pg_class t on t.oid = a.attrelid
             where t.relkind = 'r' and t.relnamespace = 'knobas'::regnamespace
               and a.attnum > 0 and not a.attisdropped
-              and (a.attname = 'entity_id' or a.attcollation = '\"C\"'::regcollation)) n
+              and (a.attname = 'entity_id' or a.attcollation = '\"C\"'::regcollation
+                   or (t.relname = 'link_set_rule' and a.attname = 'value'))) n
           where named <> 'knobas.entity.id'",
     )
     .fetch_all(&f.pool)
@@ -510,6 +513,7 @@ async fn every_column_that_names_an_item_is_judged() {
         ("knobas.link_set_hidden.member_id", STAYS),
         ("knobas.link_set_hidden.ticket_id", STAYS),
         ("knobas.link_set_member.entity_id", KEEPS),
+        ("knobas.link_set_rule.value", KEEPS),
         ("knobas.monitor_alert.entity_id", GOES),
         ("knobas.monitor_half_hour.entity_id", GOES),
         ("knobas.monitor_hidden.entity_id", KEEPS),
@@ -829,8 +833,9 @@ async fn a_batch_that_is_cut_takes_nothing() {
     let mut conn = f.connector.connect().await.unwrap();
     let quit = CancellationToken::new();
     quit.cancel();
-    let deleted = expired_rows::pass(&mut conn, &quit, 100, Wait::ZERO).await;
-    assert_eq!(deleted.unwrap(), 0);
+    let (deleted, ended) = expired_rows::pass(&mut conn, &quit, 100, Wait::ZERO).await;
+    ended.unwrap();
+    assert_eq!(deleted, 0);
 
     // The cascade waits for this row, with the proposal deleted by then.
     let mut reader = f.pool.begin().await.unwrap();
@@ -933,23 +938,17 @@ async fn what_is_written_between_the_look_and_the_lock_keeps_its_item() {
     .await
     .unwrap();
     let commit = async {
-        while !sqlx::query_scalar::<_, bool>(
-            "select exists (select 1 from pg_locks l
-               join pg_stat_activity a on a.pid = l.pid
-              where not l.granted and a.datname = current_database())",
-        )
-        .fetch_one(&f.pool)
-        .await
-        .unwrap()
-        {
-            tokio::time::sleep(Wait::from_millis(5)).await;
-        }
+        knobas_db::test_util::until_one_waits(&f.pool).await;
         reader.commit().await.unwrap();
     };
-    let (deleted, ()) = tokio::time::timeout(PATIENCE, async { tokio::join!(clear(&f), commit) })
-        .await
-        .expect("the batch reaches its lock");
-    assert_eq!(deleted, 0);
+    let mut conn = f.connector.connect().await.unwrap();
+    let (looked, ()) = tokio::join!(expired_rows::delete_batch(&mut conn, "", 100), commit);
+    // It came to its lock and past it: it did not give up waiting.
+    let kept = Batch {
+        last: Some(f.id("a")),
+        deleted: 0,
+    };
+    assert_eq!(looked.unwrap(), kept);
     assert_eq!(f.written().await, ["a"]);
 }
 
@@ -1250,7 +1249,7 @@ async fn a_pass_at_rest_reads_little_after_a_big_one() {
 
 /// **The pass vacuums what it left dead**, where autovacuum would not come: it
 /// waits for a fifth of a table. A fiftieth is enough here, and a thousand. Fewer
-/// are counted up until they are.
+/// are counted up until they are, and so is what a vacuum could not free yet.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_pass_deleted_is_vacuumed_once_it_is_a_fiftieth() {
     let f = Fixture::alone("expired-vacuum").await;
@@ -1266,9 +1265,32 @@ async fn what_a_pass_deleted_is_vacuumed_once_it_is_a_fiftieth() {
     }
     let connections: Arc<dyn RunConnections> = Arc::new(Conns(f.connector.clone()));
     let analyzer = knobas_sync::analyze::Analyzer::new(Arc::clone(&connections));
-    let rows = expired_rows::ExpiredRows::new(connections, analyzer, CancellationToken::new());
+    let rows =
+        expired_rows::ExpiredRows::new(connections, analyzer.clone(), CancellationToken::new());
+    let vacuumed = async || -> (i64, i64) {
+        sqlx::query_as(
+            "select vacuum_count, n_dead_tup from pg_stat_user_tables
+              where relid = 'sync.item_search'::regclass",
+        )
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+    };
     // 900 are too few; with 200 more they are past a thousand and a fiftieth.
-    for (from, to, vacuums) in [(1, 900, 0_i64), (901, 1_100, 1)] {
+    // Another 1,200 are deleted while a transaction is open that may still see
+    // them, as a run's is: that vacuum frees none.
+    let mut run = f.pool.begin().await.unwrap();
+    for (from, to, vacuums) in [(1, 900, 0_i64), (901, 1_100, 1), (1_101, 2_300, 2)] {
+        if vacuums == 2 {
+            sqlx::query("set transaction isolation level repeatable read")
+                .execute(&mut *run)
+                .await
+                .unwrap();
+            sqlx::query("select count(*) from knobas.entity")
+                .execute(&mut *run)
+                .await
+                .unwrap();
+        }
         sqlx::query(
             "update knobas.entity set deleted_at = now(), expired = true
               where id in (select 'v:' || g from generate_series($1::int, $2::int) g)",
@@ -1280,15 +1302,31 @@ async fn what_a_pass_deleted_is_vacuumed_once_it_is_a_fiftieth() {
         .unwrap();
         rows.request();
         tokio::time::timeout(PATIENCE, rows.idle()).await.unwrap();
-        let (left, vacuumed): (i64, i64) = sqlx::query_as(
-            "select (select count(*) from knobas.entity where expired), vacuum_count
-               from pg_stat_user_tables where relid = 'sync.item_search'::regclass",
-        )
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-        assert_eq!((left, vacuumed), (0, vacuums), "after the first {to}");
+        // An analysis may see the deleted rows too.
+        analyzer.idle().await;
+        let left: i64 = sqlx::query_scalar("select count(*) from knobas.entity where expired")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            (left, vacuumed().await.0),
+            (0, vacuums),
+            "after the first {to}"
+        );
     }
+    assert!(
+        vacuumed().await.1 >= 1_200,
+        "the open transaction keeps them"
+    );
+    // It ends, and the next pass, which deletes nothing, vacuums once more. The
+    // one after that has nothing left to free.
+    run.rollback().await.unwrap();
+    for _ in 0..2 {
+        rows.request();
+        tokio::time::timeout(PATIENCE, rows.idle()).await.unwrap();
+        analyzer.idle().await;
+    }
+    assert_eq!(vacuumed().await, (3, 0));
 }
 
 struct Conns(Connector);

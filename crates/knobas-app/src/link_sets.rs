@@ -1025,7 +1025,7 @@ pub async fn save(
         sqlx::query_scalar("select id from knobas.entity where id = any($1) or id = any($2)")
             .bind(&ids)
             .bind(&rules)
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await?;
     let held = knobas_core::hold::hold(&mut tx, &named).await?;
     if let Some(gone) = ids

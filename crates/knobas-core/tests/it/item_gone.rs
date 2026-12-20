@@ -3,11 +3,9 @@
 //! batch deletes it. It is a refusal in words or a record without it, never a
 //! record that names nothing and never a fault.
 
-use std::future::Future;
-use std::time::Duration;
-
 use knobas_core::entity::EntityRef;
 use knobas_core::{CoreError, context, link, note};
+use knobas_db::test_util::while_deleted;
 use sqlx::PgPool;
 
 const ACTOR: &str = "mara";
@@ -34,36 +32,6 @@ async fn yard(label: &str) -> (PgPool, EntityRef, EntityRef) {
     (pool, ticket, page)
 }
 
-/// Run `write` while a batch deletes `id`: the batch has the row, the write
-/// waits for it, and then the batch commits.
-async fn while_deleted<T>(pool: &PgPool, id: &EntityRef, write: impl Future<Output = T>) -> T {
-    let mut batch = pool.begin().await.unwrap();
-    sqlx::query("delete from knobas.entity where id = $1")
-        .bind(id.to_string())
-        .execute(&mut *batch)
-        .await
-        .unwrap();
-    let commit = async {
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while !sqlx::query_scalar::<_, bool>(
-                "select exists (select 1 from pg_locks l
-                   join pg_stat_activity a on a.pid = l.pid
-                  where not l.granted and a.datname = current_database())",
-            )
-            .fetch_one(pool)
-            .await
-            .unwrap()
-            {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the write waits for the batch");
-        batch.commit().await.unwrap();
-    };
-    tokio::join!(write, commit).0
-}
-
 async fn count(pool: &PgPool, table: &str) -> i64 {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select count(*) from {table}")))
         .fetch_one(pool)
@@ -76,7 +44,7 @@ async fn a_link_to_an_item_being_deleted_is_refused_in_words() {
     let (pool, ticket, page) = yard("gone-link").await;
     let drawn = while_deleted(
         &pool,
-        &page,
+        &page.to_string(),
         link::create(
             &pool,
             &ticket,
@@ -106,7 +74,7 @@ async fn a_note_that_names_an_item_being_deleted_is_saved_without_the_link() {
     let body = format!("see [[{page}]]");
     let saved = while_deleted(
         &pool,
-        &page,
+        &page.to_string(),
         note::save(&pool, &id, "Standup", &body, ACTOR),
     )
     .await
@@ -128,7 +96,7 @@ async fn a_note_born_on_an_item_being_deleted_is_saved_without_the_link() {
     }];
     while_deleted(
         &pool,
-        &page,
+        &page.to_string(),
         note::create(&pool, "Standup", "Blocker: none.", &born, ACTOR),
     )
     .await
@@ -144,7 +112,7 @@ async fn a_job_on_an_item_being_deleted_is_not_made() {
     let declarations = knobas_core::payload::Declarations::default();
     let made = while_deleted(
         &pool,
-        &ticket,
+        &ticket.to_string(),
         context::promote(&pool, &ticket, &declarations),
     )
     .await
@@ -177,6 +145,11 @@ async fn a_detection_overtaken_by_a_delete_is_asked_again() {
         .await
         .unwrap();
 
-    let found = while_deleted(&pool, &ticket, knobas_core::suggest::detect(&pool)).await;
+    let found = while_deleted(
+        &pool,
+        &ticket.to_string(),
+        knobas_core::suggest::detect(&pool),
+    )
+    .await;
     assert_eq!(found.unwrap(), 0);
 }

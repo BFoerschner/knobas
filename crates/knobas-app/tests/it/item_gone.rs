@@ -5,9 +5,6 @@
 //! same name does it for links, notes and jobs. A write to the source is not
 //! refused: `page_writes` sends two about such an item.
 
-use std::future::Future;
-use std::time::Duration;
-
 use chrono::{DateTime, TimeZone as _, Utc};
 use knobas_app::link_sets::{self, LinkSetDraft, LinkSetMember, LinkSetRule};
 use knobas_app::time::{self, TimerTarget};
@@ -59,34 +56,9 @@ async fn delete(pool: &PgPool) {
         .unwrap();
 }
 
-/// Run `write` while a batch deletes the item: the batch has the row, the write
-/// waits for it, and then the batch commits.
+/// Run `write` while a batch deletes the item.
 async fn while_deleted<T>(pool: &PgPool, write: impl Future<Output = T>) -> T {
-    let mut batch = pool.begin().await.unwrap();
-    sqlx::query("delete from knobas.entity where id = $1")
-        .bind(ITEM)
-        .execute(&mut *batch)
-        .await
-        .unwrap();
-    let commit = async {
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while !sqlx::query_scalar::<_, bool>(
-                "select exists (select 1 from pg_locks l
-                   join pg_stat_activity a on a.pid = l.pid
-                  where not l.granted and a.datname = current_database())",
-            )
-            .fetch_one(pool)
-            .await
-            .unwrap()
-            {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the write waits for the batch");
-        batch.commit().await.unwrap();
-    };
-    tokio::join!(write, commit).0
+    knobas_db::test_util::while_deleted(pool, ITEM, write).await
 }
 
 async fn count(pool: &PgPool, table: &str) -> i64 {
@@ -131,8 +103,8 @@ async fn no_time_is_put_on_an_item_that_is_gone() {
     assert_eq!(count(&pool, "knobas.block").await, 0);
 }
 
-/// A block that already names what is gone, from a database older than this
-/// rule, can still be moved.
+/// A block that already names what is gone, such as one knobas offered from an
+/// observation, can still be moved.
 #[tokio::test]
 async fn a_block_on_what_is_gone_can_still_be_moved() {
     let pool = with("gone-moved", "pipeline").await;

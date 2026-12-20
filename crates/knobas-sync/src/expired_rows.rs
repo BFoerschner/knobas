@@ -49,7 +49,7 @@ pub const BATCH: i64 = 1_000;
 /// The shortest pause between two batches. The pause is as long as the batch
 /// took where that is longer, so a pass never keeps the server busy for more
 /// than half of the time.
-pub const LEAST_PAUSE: Duration = Duration::from_millis(200);
+const LEAST_PAUSE: Duration = Duration::from_millis(200);
 
 /// What a batch's transaction runs under.
 ///
@@ -59,8 +59,8 @@ pub const LEAST_PAUSE: Duration = Duration::from_millis(200);
 /// * **By index and by nested loop alone.** Every statement here asks for at most
 ///   [`BATCH`] ids. The planner can't know that next to nothing names them, and
 ///   it plans from statistics that a pass before this one, or a sync that has
-///   just committed, has made wrong. Left to choose it read whole tables for each
-///   batch: 209,751 blocks to find that 500 items are still needed.
+///   just committed, has made wrong. Left to choose, right after a big pass, it
+///   took 209,751 blocks to find that 500 items are still needed.
 const SETTINGS: &str = "set local lock_timeout = '500ms';
   set local enable_seqscan = off;
   set local enable_hashjoin = off;
@@ -69,8 +69,8 @@ const SETTINGS: &str = "set local lock_timeout = '500ms';
 /// The SQLSTATE of a statement its `lock_timeout` ended ([`SETTINGS`]).
 const LOCK_NOT_AVAILABLE: &str = "55P03";
 
-/// The next `$2` expired entities after the id `$1`, held by nobody's lock. A
-/// pass with nothing to do reads no more than this and [`NAMED`], and writes
+/// The next `$2` expired entities after the id `$1`, read without a lock. A pass
+/// with nothing to do asks no more than this and [`NAMED`], and locks and writes
 /// nothing.
 const NEXT: &str = "select e.id from knobas.entity e
   where e.expired and e.id > $1
@@ -122,15 +122,16 @@ const TAKE_MIRRORED: &str = "select i.entity_id from sync.item i
 ///
 /// **Each table is asked once for the whole batch**, by its index, and not once
 /// an item: what is kept only grows, and a pass at rest looks at all of it after
-/// every run. Asked an item at a time, 500 kept ones cost 209,751 buffers. Only
-/// for what is a parent at all is a live item looked for, up to the first.
+/// every run. Only for what is a parent at all is a live item looked for, up to
+/// the first.
 ///
-/// Tracked time and a link set's member have no foreign key and are kept from
-/// naming a deleted item by their writers, which hold it first
+/// The time a person states and a link set's member have no foreign key and are
+/// kept from naming a deleted item by their writers, which hold it first
 /// ([`knobas_core::hold`]). The rest with none may name one that is gone: a
-/// write and a *Start work*, whose source still has the item; an observation,
-/// which nobody stated; a rule, which may name what nobody mirrors; and the link
-/// a sent write owes (`link_to`), which its reader drops then.
+/// write and a *Start work*, whose source still has the item; an observation
+/// and the block knobas offers from it, which nobody stated; a rule, which may
+/// name what nobody mirrors; and the link a sent write owes (`link_to`), which
+/// is refused if its item is gone already and dropped if it goes later.
 ///
 /// A table that comes to name an item has to be judged here:
 /// `every_column_that_names_an_item_is_judged` fails until it is.
@@ -296,44 +297,42 @@ async fn named_by(
 }
 
 /// Walk every expired item once, batch after batch, and delete what nothing
-/// needs any more. Answers how many went. Ends early, with what it has, where
-/// `quit` is cancelled and where a batch met a row somebody held on to.
-///
-/// # Errors
-///
-/// The database's. The batches before it are deleted all the same.
+/// needs any more. Answers how many went, and the error that stopped it, if one
+/// did: the batches before it are deleted all the same. Ends early without one
+/// where `quit` is cancelled and where a batch met a row somebody held on to.
 pub async fn pass(
     conn: &mut PgConnection,
     quit: &CancellationToken,
     at_most: i64,
     least_pause: Duration,
-) -> Result<u64, sqlx::Error> {
+) -> (u64, Result<(), sqlx::Error>) {
     let mut after = String::new();
     let mut deleted = 0;
     loop {
         let started = std::time::Instant::now();
         let batch = tokio::select! {
             biased;
-            () = quit.cancelled() => return Ok(deleted),
+            () = quit.cancelled() => return (deleted, Ok(())),
             batch = delete_batch(conn, &after, at_most) => batch,
         };
         let batch = match batch {
+            Ok(batch) => batch,
             Err(sqlx::Error::Database(error))
                 if error.code().as_deref() == Some(LOCK_NOT_AVAILABLE) =>
             {
                 tracing::debug!(%error, "an expired item is in use: the next pass takes it");
-                return Ok(deleted);
+                return (deleted, Ok(()));
             }
-            batch => batch?,
+            Err(error) => return (deleted, Err(error)),
         };
         deleted += batch.deleted;
         let Some(last) = batch.last else {
-            return Ok(deleted);
+            return (deleted, Ok(()));
         };
         after = last;
         tokio::select! {
             biased;
-            () = quit.cancelled() => return Ok(deleted),
+            () = quit.cancelled() => return (deleted, Ok(())),
             () = tokio::time::sleep(started.elapsed().max(least_pause)) => {}
         }
     }
@@ -354,8 +353,9 @@ struct Inner {
     connections: Arc<dyn RunConnections>,
     analyzer: Analyzer,
     quit: CancellationToken,
-    /// How many items were deleted since the last vacuum ([`VACUUM`]). A start
-    /// counts from none: what a quit forgets is less than [`VACUUM_SHARE`].
+    /// How many deleted items no vacuum has freed yet ([`VACUUM`]). A start
+    /// counts from none: what a quit forgets is left to autovacuum, or to the
+    /// next items that expire.
     unvacuumed: AtomicU64,
 }
 
@@ -386,13 +386,8 @@ impl ExpiredRows {
         self.passes.request(move || {
             let inner = Arc::clone(&inner);
             async move {
-                match inner.pass().await {
-                    Ok(0) => {}
-                    Ok(deleted) => {
-                        tracing::info!(deleted, "deleted expired items");
-                        inner.analyzer.request();
-                    }
-                    Err(error) => tracing::warn!(%error, "deleting expired items failed"),
+                if let Err(error) = inner.pass().await {
+                    tracing::warn!(%error, "no connection to delete expired items on");
                 }
             }
         });
@@ -411,28 +406,39 @@ impl ExpiredRows {
 }
 
 impl Inner {
-    async fn pass(&self) -> Result<u64, sqlx::Error> {
+    /// One pass: what it deleted counts, however it ended.
+    async fn pass(&self) -> Result<(), sqlx::Error> {
         if self.quit.is_cancelled() {
-            return Ok(0);
+            return Ok(());
         }
         let mut conn = self.connections.open().await?;
-        let deleted = pass(&mut conn, &self.quit, BATCH, LEAST_PAUSE).await?;
-        self.vacuum_where_due(&mut conn, deleted).await?;
+        let (deleted, ended) = pass(&mut conn, &self.quit, BATCH, LEAST_PAUSE).await;
+        if let Err(error) = ended {
+            tracing::warn!(deleted, %error, "deleting expired items stopped early");
+        }
+        self.unvacuumed.fetch_add(deleted, Ordering::Relaxed);
+        if let Err(error) = self.vacuum_where_due(&mut conn).await {
+            tracing::warn!(%error, "vacuuming what the expired items left failed");
+        }
+        if deleted > 0 {
+            tracing::info!(deleted, "deleted expired items");
+            self.analyzer.request();
+        }
         if let Err(error) = conn.close().await {
             tracing::debug!(%error, "closing the connection that deleted expired items failed");
         }
-        Ok(deleted)
+        Ok(())
     }
 
     /// Vacuum what a search reads, once enough was deleted that it shows. Beside
     /// readers and writers alike: a vacuum locks out neither.
-    async fn vacuum_where_due(
-        &self,
-        conn: &mut PgConnection,
-        deleted: u64,
-    ) -> Result<(), sqlx::Error> {
-        let dead = self.unvacuumed.fetch_add(deleted, Ordering::Relaxed) + deleted;
-        if deleted == 0 || dead < VACUUM_AT_LEAST {
+    ///
+    /// What another open transaction may still see, it can't free, and a run is
+    /// one across its network work. That stays counted, so the next pass
+    /// vacuums again, whether or not it deletes anything.
+    async fn vacuum_where_due(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        let dead = self.unvacuumed.load(Ordering::Relaxed);
+        if dead < VACUUM_AT_LEAST {
             return Ok(());
         }
         let due: bool = sqlx::query_scalar(
@@ -443,14 +449,21 @@ impl Inner {
         .bind(VACUUM_SHARE)
         .fetch_one(&mut *conn)
         .await?;
-        if due {
-            tokio::select! {
-                biased;
-                () = self.quit.cancelled() => return Ok(()),
-                vacuumed = sqlx::query(VACUUM).execute(conn) => vacuumed?,
-            };
-            self.unvacuumed.store(0, Ordering::Relaxed);
+        if !due {
+            return Ok(());
         }
+        tokio::select! {
+            biased;
+            () = self.quit.cancelled() => return Ok(()),
+            vacuumed = sqlx::query(VACUUM).execute(&mut *conn) => vacuumed?,
+        };
+        let left: i64 = sqlx::query_scalar(
+            "select n_dead_tup from pg_stat_user_tables where relid = 'sync.item_search'::regclass",
+        )
+        .fetch_one(conn)
+        .await?;
+        let left = u64::try_from(left).unwrap_or(0).min(dead);
+        self.unvacuumed.store(left, Ordering::Relaxed);
         Ok(())
     }
 }

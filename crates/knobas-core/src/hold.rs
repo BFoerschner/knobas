@@ -2,8 +2,8 @@
 //!
 //! An expired item is deleted behind the runs, once nothing of the reader's
 //! names it (`knobas_sync::expired_rows`). What names it by a foreign key, a
-//! link for one, is refused by that key when the item is gone. Tracked time and
-//! a link set's member have no such key, draw their title from the item, and
+//! link for one, is refused by that key when the item is gone. The time a person
+//! states and a link set's member have no such key, draw their title from the item, and
 //! have nothing to send anywhere: written in the instant it is deleted, or from
 //! a panel left open since, they would be knobas's own record of nothing. So
 //! their writers hold the item first, as a key would, and say so where it is
