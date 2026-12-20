@@ -749,8 +749,8 @@ xwiki-adapter:
 # for the WASM host's tests and the registry's: `knobas-wasm-host`'s
 # `fixture_component()` reads it from here. The target comes with the toolchain
 # (`rust-toolchain.toml` lists it), so nothing is installed outside the repo's
-# pin. Release, because wasmtime compiles the component again on every load
-# and a smaller one compiles faster; `test` runs this first.
+# pin. Release, because wasmtime compiles the component again in every test
+# process and a smaller one compiles faster; `test` runs this first.
 #
 # Once against each frozen older world, kept beside the current one under its
 # feature's name (`knobas_wasm_fixture_v1_0.wasm`, #1205; `_v1_3`, #2101;
