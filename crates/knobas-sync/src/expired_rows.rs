@@ -294,13 +294,15 @@ const MARK: &str = "vacuum (analyze) sync.item";
 /// id, and the vacuum spares what it may see. The pass then remembers the query, or
 /// nobody where it began just after this was asked, and the marks may wait for the
 /// next run's end. Waiting for the writer would be worse: mostly no query is open and
-/// the marks come beside it. [`FRUITLESS_AT_MOST`] bounds what it costs. The app's own
-/// server has no writer outside `knobas`, one that somebody else runs may.
+/// the marks come beside it. [`FRUITLESS_AT_MOST`] bounds what it costs. On the app's
+/// own server no client session outside `knobas` writes, only autovacuum's analyzes of
+/// `template1`, for some milliseconds. On one that somebody else runs any may.
 ///
 /// Nothing else holds one back on the app's own server. A prepared transaction
 /// has no backend to list, but `max_prepared_transactions` is 0 unless somebody
-/// sets it, and knobas makes no replication slot. On a server somebody else runs,
-/// either would cost two vacuums behind every run until it is gone. The pages a
+/// sets it, and knobas makes no replication slot. On a server somebody else runs, a
+/// slot would cost two vacuums behind every run until it is gone, and a prepared
+/// transaction up to [`FRUITLESS_AT_MOST`], for queries here carry its id. The pages a
 /// vacuum leaves unmarked by itself, with dead rows it keeps for the next one,
 /// are under a fiftieth of the file, so under [`MARK_LIMIT`].
 const OLDEST_OPEN: &str = "select a.pid, a.xact_start from pg_stat_activity a
@@ -336,6 +338,17 @@ enum Waiting {
     /// kept them away may be over by then. Once: a file that can't be marked is
     /// left alone after it, until a run ends.
     OneMore,
+}
+
+/// What the step for the marks found ([`Inner::mark`]).
+enum Marks {
+    /// They are there, or no pass of knobas's can bring them.
+    Settled,
+    /// No vacuum was made, for the holder is still open or the quit came.
+    Untouched,
+    /// This pass's vacuum left some missing. With whom it was made beside, if
+    /// anybody is known.
+    Missing(Option<Waiting>),
 }
 
 /// What one batch did.
@@ -671,7 +684,8 @@ impl Inner {
 
     /// Vacuum what a search reads, once enough was deleted that it shows. Beside
     /// readers and writers alike: a vacuum locks out neither. Answers whether one
-    /// was due, which is this pass's vacuum even if it failed.
+    /// was due, which is this pass's vacuum even if it failed: an error is only of
+    /// what is asked before it.
     ///
     /// What another open transaction may still see, it can't free, and a run is
     /// one across its network work. That stays counted, so the next pass
@@ -708,13 +722,19 @@ impl Inner {
                 }
             }
         }
-        let left: i64 = sqlx::query_scalar(
+        let left: Result<i64, sqlx::Error> = sqlx::query_scalar(
             "select n_dead_tup from pg_stat_user_tables where relid = 'sync.item_search'::regclass",
         )
         .fetch_one(conn)
-        .await?;
-        let left = u64::try_from(left).unwrap_or(0).min(dead);
-        self.unvacuumed.store(left, Ordering::Relaxed);
+        .await;
+        match left {
+            Ok(left) => {
+                let left = u64::try_from(left).unwrap_or(0).min(dead);
+                self.unvacuumed.store(left, Ordering::Relaxed);
+            }
+            // All of them stay counted.
+            Err(error) => tracing::warn!(%error, "asking what a vacuum left failed"),
+        }
         Ok(true)
     }
 
@@ -731,38 +751,76 @@ impl Inner {
     /// `vacuumed` is whether this pass has just vacuumed for what it deleted
     /// ([`VACUUM`]), which is of `sync.item` too and counts as this pass's vacuum.
     ///
-    /// What is waited for afterwards is what [`mark`](Self::mark) answers, on every
-    /// way out of it: the tick asks for passes as long as something is. Only an
-    /// error of the database leaves it as it was.
+    /// **Here alone what is waited for is settled, and a vacuum that left marks missing
+    /// counted** ([`FRUITLESS_AT_MOST`]), whichever way [`mark`](Self::mark) ended. A
+    /// pass that made or tried a vacuum and can't ask for the marks afterwards counts
+    /// as one that left some: its connection may die in every one of them, and the tick
+    /// asks as long as something is waited for.
+    ///
+    /// # Errors
+    ///
+    /// The database's, where this pass made no vacuum. What is waited for and the count
+    /// stay as they were.
     async fn mark_where_due(
         &self,
         conn: &mut PgConnection,
         held: bool,
         vacuumed: bool,
     ) -> Result<(), sqlx::Error> {
-        let waiting = self.mark(conn, held, vacuumed).await?;
-        *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = waiting;
+        let beside = match self.mark(conn, held, vacuumed).await {
+            Ok(Marks::Untouched) => return Ok(()),
+            Ok(Marks::Settled) => {
+                self.wait_for(None);
+                return Ok(());
+            }
+            Ok(Marks::Missing(beside)) => beside,
+            Err(error) if vacuumed => {
+                tracing::warn!(%error, "asking for the marks after a vacuum failed");
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let fruitless = self.fruitless.fetch_add(1, Ordering::Relaxed) + 1;
+        if fruitless == FRUITLESS_AT_MOST {
+            tracing::info!(
+                vacuums = fruitless,
+                "the mirror's pages are still not marked all visible: left until the next sync ends"
+            );
+        }
+        self.wait_for(match self.waiting() {
+            Some(Waiting::OneMore) => None,
+            _ if fruitless >= FRUITLESS_AT_MOST => None,
+            _ => Some(beside.unwrap_or(Waiting::OneMore)),
+        });
         Ok(())
     }
 
-    /// [`mark_where_due`](Self::mark_where_due)'s work. Answers what is waited for
-    /// now, `None` where the marks are there or no later pass would bring them.
+    fn wait_for(&self, next: Option<Waiting>) {
+        *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = next;
+    }
+
+    /// [`mark_where_due`](Self::mark_where_due)'s work.
     ///
     /// So a run's stamps cost one vacuum, one for each transaction that held them
     /// back, and one more, and no more than [`FRUITLESS_AT_MOST`] that leave marks
     /// missing.
+    ///
+    /// # Errors
+    ///
+    /// The database's, for what is asked before this step's own vacuum. After it none is
+    /// handed on: marks that can't be asked for count as missing.
     async fn mark(
         &self,
         conn: &mut PgConnection,
         held: bool,
         vacuumed: bool,
-    ) -> Result<Option<Waiting>, sqlx::Error> {
+    ) -> Result<Marks, sqlx::Error> {
         let (large, askable): (bool, bool) = sqlx::query_as(ASKABLE)
             .bind(self.limit.at_least)
             .fetch_one(&mut *conn)
             .await?;
         if !large {
-            return Ok(None);
+            return Ok(Marks::Settled);
         }
         if !askable
             && let Err(error) = sqlx::query("create extension if not exists pg_visibility")
@@ -770,24 +828,23 @@ impl Inner {
                 .await
         {
             tracing::debug!(%error, "no pg_visibility: the mirror's marks are left to autovacuum");
-            return Ok(None);
+            return Ok(Marks::Settled);
         }
         match self.marks_missing(conn).await {
             Ok(true) => {}
-            Ok(false) => return Ok(None),
+            Ok(false) => return Ok(Marks::Settled),
             Err(sqlx::Error::Database(error))
                 if error.code().as_deref() == Some(INSUFFICIENT_PRIVILEGE) =>
             {
                 tracing::debug!(%error, "the mirror's marks are left to autovacuum");
-                return Ok(None);
+                return Ok(Marks::Settled);
             }
             Err(error) => return Err(error),
         }
-        let last = self.waiting();
         if held {
-            return Ok(last);
+            return Ok(Marks::Untouched);
         }
-        let before: i64 = match last {
+        let before: i64 = match self.waiting() {
             Some(Waiting::For { before, .. }) => before,
             Some(Waiting::OneMore) | None => {
                 sqlx::query_scalar(NEXT_ID).fetch_one(&mut *conn).await?
@@ -798,40 +855,32 @@ impl Inner {
             .bind(before)
             .fetch_optional(&mut *conn)
             .await?;
-        // Where marks are still missing after this pass's vacuum, which is then one
-        // more that left some.
-        let left_missing = || {
-            let fruitless = self.fruitless.fetch_add(1, Ordering::Relaxed) + 1;
-            if fruitless == FRUITLESS_AT_MOST {
-                tracing::info!(
-                    vacuums = fruitless,
-                    "the mirror's pages are still not marked all visible: left until the next sync ends"
-                );
-            }
-            match last {
-                Some(Waiting::OneMore) => None,
-                _ if fruitless >= FRUITLESS_AT_MOST => None,
-                _ => Some(oldest.map_or(Waiting::OneMore, |by| Waiting::For { by, before })),
-            }
-        };
+        let beside = oldest.map(|by| Waiting::For { by, before });
         if vacuumed {
-            return Ok(left_missing());
+            return Ok(Marks::Missing(beside));
         }
         tokio::select! {
             biased;
-            () = self.quit.cancelled() => return Ok(last),
+            () = self.quit.cancelled() => return Ok(Marks::Untouched),
             vacuumed = sqlx::query(MARK).execute(&mut *conn) => {
                 // It counts as the try it was, or the tick would repeat it for good.
                 if let Err(error) = vacuumed {
                     tracing::warn!(%error, "marking the mirror's pages all visible failed");
-                    return Ok(left_missing());
+                    return Ok(Marks::Missing(beside));
                 }
             }
         };
-        Ok(if self.marks_missing(conn).await? {
-            left_missing()
+        let missing = match self.marks_missing(conn).await {
+            Ok(missing) => missing,
+            Err(error) => {
+                tracing::warn!(%error, "asking for the marks after a vacuum failed");
+                true
+            }
+        };
+        Ok(if missing {
+            Marks::Missing(beside)
         } else {
-            None
+            Marks::Settled
         })
     }
 

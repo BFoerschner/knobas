@@ -1458,10 +1458,120 @@ async fn vacuums_that_fail_end_beside_a_writer_the_pass_cannot_see() {
     five_and_no_more("marks-five-fail", false, true).await;
 }
 
-/// And the deletes' own where it fails: one a pass, and not a second one behind it.
+/// And the deletes' own where it fails.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_deletes_vacuums_that_fail_end_too() {
     five_and_no_more("marks-five-deletes-fail", true, true).await;
+}
+
+/// **The vacuums end where each of them costs the pass its connection**: here the
+/// server ends the session in the deletes' own, so nothing can be asked after it. The
+/// one that held the marks back is gone, and the tick asks as long as it is remembered.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_vacuums_end_where_each_one_costs_the_connection() {
+    let f = filled("marks-dies", 1_500).await;
+    let mut reader = f.connector.connect().await.unwrap();
+    sqlx::raw_sql("begin isolation level repeatable read; select id from knobas.entity limit 1")
+        .execute(&mut reader)
+        .await
+        .unwrap();
+    execute(
+        &f,
+        "update knobas.entity set deleted_at = now(), expired = true
+          where id in (select 'm:' || g from generate_series(1, 1100) g)",
+    )
+    .await;
+    let connections: Arc<dyn knobas_sync::scheduler::RunConnections> =
+        Arc::new(Conns(f.connector.clone()));
+    let analyzer = Analyzer::new(Arc::clone(&connections));
+    let rows =
+        ExpiredRows::with_mark_limit(connections, analyzer.clone(), CancellationToken::new(), FEW);
+    a_pass(&rows).await;
+    // The analyze pass the deletes asked for is somebody to wait for as well.
+    analyzer.idle().await;
+    assert!(rows.held_back(), "the reader is waited for");
+    sqlx::raw_sql("commit").execute(&mut reader).await.unwrap();
+
+    let mut holder = f.pool.begin().await.unwrap();
+    sqlx::query("lock table sync.item_search in share update exclusive mode")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let database = f.connector.database().expect("a name").to_owned();
+    let mut ends = f
+        .connector
+        .with_database("postgres")
+        .connect()
+        .await
+        .unwrap();
+    let ending = tokio::spawn(async move {
+        loop {
+            sqlx::query(
+                "select pg_terminate_backend(pid) from pg_stat_activity
+                  where datname = $1 and wait_event_type = 'Lock' and query like 'vacuum%'",
+            )
+            .bind(&database)
+            .execute(&mut ends)
+            .await
+            .unwrap();
+            tokio::time::sleep(Wait::from_millis(10)).await;
+        }
+    });
+    let mut asked = 0;
+    for _ in 0..40 {
+        // As the scheduler's tick does.
+        if rows.held_back() {
+            asked += 1;
+            a_tick(&rows).await;
+        }
+    }
+    assert_eq!(asked, 2, "one behind the reader and the one more");
+
+    ending.abort();
+    holder.rollback().await.unwrap();
+    undisturbed(&f).await;
+    a_pass(&rows).await;
+    no_longer_held_back(&rows).await;
+    let after = pages(&f).await;
+    assert!(after.marked == after.all, "{after:?}");
+    assert_eq!(copies(&f).await.1, 0, "what the deletes left is freed");
+}
+
+/// **Marks that can't be asked for after a vacuum count as missing**, and not as a
+/// reason to vacuum at every tick: here what asks for them is dropped meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_vacuums_end_where_the_marks_cannot_be_asked_for_after_them() {
+    let f = filled("marks-unasked", 400).await;
+    let mut reader = f.connector.connect().await.unwrap();
+    sqlx::raw_sql("begin isolation level repeatable read; select id from knobas.entity limit 1")
+        .execute(&mut reader)
+        .await
+        .unwrap();
+    stamped(&f, 0, 100).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    a_pass(&rows).await;
+    assert!(rows.held_back(), "the reader is waited for");
+    sqlx::raw_sql("commit").execute(&mut reader).await.unwrap();
+    // What asks below whether the vacuum waits is then newer than the stamps, and the
+    // pass takes none of it for a holder.
+    undisturbed(&f).await;
+    let mut asked = 0;
+    for _ in 0..8 {
+        if rows.held_back() {
+            asked += 1;
+            let holder = held(&f).await;
+            rows.request_held_back();
+            answers(&f, 1, VACUUM_WAITS).await;
+            execute(&f, "drop extension pg_visibility").await;
+            holder.rollback().await.unwrap();
+            tokio::time::timeout(PATIENCE, rows.idle())
+                .await
+                .expect("a pass ends");
+        }
+    }
+    assert_eq!(asked, 2, "one behind the reader and the one more");
+    let after = pages(&f).await;
+    assert!(after.marked == after.all, "{after:?}");
 }
 
 /// **The deletes' own vacuum that fails is the pass's vacuum**: no second one follows
