@@ -1042,6 +1042,62 @@ async fn unlinking_announces_its_line_and_an_already_withdrawn_link_announces_no
     assert_eq!(lines_written, 1, "the second unlink wrote a second line");
 }
 
+/// A *Backfill* pressed while an ordinary sync reads is answered `conflict`,
+/// in words the page prints as they are, and starts nothing (#3135). Answered
+/// with the sync's id, the page said that everything is read again.
+///
+/// The sync is held the way
+/// [`watch_sync_joins_the_run_in_flight_and_hears_its_ending`] holds its run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backfill_pressed_while_a_sync_reads_is_a_conflict() {
+    let db = knobas_db::test_util::scratch_database("backfill_conflict").await;
+    let pool = db
+        .pool(5)
+        .await
+        .expect("a pool onto this test's own database");
+    knobas_app::sources::demo::demo_load_inner(&pool)
+        .await
+        .unwrap();
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("mock app");
+    app.manage(ready_over(pool.clone()));
+    let state = sources_state(&app, db, pool.clone());
+    let scheduler = state.scheduler.clone();
+    app.manage(state);
+
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock(hashtext($1::text))")
+        .bind("mock")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let sync = scheduler
+        .trigger("mock", knobas_sync::SyncTrigger::Manual, None)
+        .await
+        .expect("a sync starts");
+
+    let answer =
+        knobas_app::commands::sources::backfill_source(app.handle().clone(), "mock".to_owned())
+            .await;
+    let refused = answer.expect_err("answered with a run that reads nothing again");
+    assert_eq!(
+        serde_json::to_value(&refused).unwrap(),
+        serde_json::json!({
+            "code": "conflict",
+            "message": "a sync is running. Press Backfill again when it has ended.",
+            "source_id": "mock",
+        })
+    );
+    let newest = knobas_sync::run_log::list(&pool, Some("mock"), 1)
+        .await
+        .unwrap();
+    assert_eq!(newest[0].id, sync, "the refusal started a run: {newest:?}");
+
+    holder.rollback().await.unwrap();
+    scheduler.shutdown().await;
+}
+
 /// The source's settings page joins a run it did not start: `watch_sync`
 /// enrols the page's channel in the run in flight and answers its id, and the
 /// channel then hears the run out, ending included. On an idle source it

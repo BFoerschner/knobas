@@ -1627,8 +1627,8 @@ pub async fn watch_sync<R: tauri::Runtime>(
 /// item, ignoring the position it has stored.
 ///
 /// Same shape as [`sync_now`] -- the run id comes back immediately (P3) and the
-/// run itself is watched on `sync:state` -- and the same in-flight rule, so
-/// pressing it twice does not start two full re-reads.
+/// run itself is watched on `sync:state` -- and pressing it twice does not
+/// start two full re-reads: the second press gets the first one's id.
 ///
 /// This is what makes a *payload widening* reach items nobody has touched. A
 /// scheduled run re-fetches what changed upstream, and widening an adapter's
@@ -1643,7 +1643,9 @@ pub async fn watch_sync<R: tauri::Runtime>(
 /// [`Scheduler::backfill`](knobas_sync::scheduler::Scheduler::backfill).
 ///
 /// # Errors
-/// As [`sync_now`].
+/// As [`sync_now`], and [`Conflict`](crate::IpcErrorCode::Conflict) while an
+/// ordinary sync of the source is reading (#3135): nothing is started, and the
+/// id answered is always a backfill's.
 #[tauri::command]
 pub async fn backfill_source<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,

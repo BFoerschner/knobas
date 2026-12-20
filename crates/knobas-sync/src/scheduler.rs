@@ -1966,6 +1966,10 @@ pub enum TriggerError {
     Db(#[from] sqlx::Error),
     #[error("the scheduler is shutting down")]
     ShuttingDown,
+    /// Only a backfill is answered this: an ordinary run of the source is
+    /// still reading, and its id would pass for the backfill's (#3135).
+    #[error("a run of the source is in flight")]
+    RunInFlight,
 }
 
 /// The running scheduler.
@@ -2016,6 +2020,11 @@ impl WeakScheduler {
 /// done, and a run of its own is what it should get when the last one is over.
 struct RunEntry {
     watchers: Arc<Watchers>,
+    /// What the run was started as. A backfill is joined only to a backfill
+    /// (#3135). A run that became one on the way (`relabel_as_backfill`, #889)
+    /// keeps the mode it started in here, so it refuses a *Backfill* press:
+    /// the accepted cost of Fable's ruling on #3127.
+    mode: RunMode,
     first_run_claimed: bool,
     /// The run has its verdict and is only being closed: [`Inner::end_run`]
     /// sets it before the row says "finished". Such a run has read its source
@@ -2055,10 +2064,27 @@ impl RunEntry {
         })
     }
 
+    /// Take the run's leave to stand aside away, for the rest of the run. One
+    /// that was told to already keeps it: that is how a press knows
+    /// ([`stands_aside`](Self::stands_aside)).
+    fn keep_going(&mut self) {
+        if !self.stands_aside() {
+            self.aside = None;
+        }
+    }
+
+    /// Whether the run was told to stand aside for a landed write. It commits
+    /// nothing from here on, though it has no verdict yet.
+    fn stands_aside(&self) -> bool {
+        self.aside
+            .as_ref()
+            .is_some_and(|aside| aside.token.is_cancelled())
+    }
+
     /// Whether a caller with this trigger waits until the run is closed and
     /// asks again, instead of being handed it (#3127, ruled by Fable
     /// 2026-12-19). Every press does: it asks for work, and this run has done
-    /// its reading.
+    /// its reading, or was stopped in it (#3135).
     ///
     /// Two callers are answered with the run as it is:
     ///
@@ -2069,7 +2095,7 @@ impl RunEntry {
     /// * whoever asks about the source's first sync while nobody has claimed
     ///   it: that is this run, and its ending is the answer (ADR-0005).
     fn must_wait_out(&self, trigger: SyncTrigger, asks_for_the_first_sync: bool) -> bool {
-        self.verdict_in
+        (self.verdict_in || self.stands_aside())
             && match trigger {
                 SyncTrigger::Schedule => false,
                 SyncTrigger::FirstRun => asks_for_the_first_sync && self.first_run_claimed,
@@ -2108,7 +2134,9 @@ struct Claims {
     /// would serialise two runs anyway, but this stops the *second one
     /// existing*, which is what keeps the log honest and the UI showing one
     /// progress bar. A second trigger is enrolled in the run it found instead
-    /// of being handed an id and then silence (ADR-0005).
+    /// of being handed an id and then silence (ADR-0005), unless the run is
+    /// over or stopped ([`RunEntry::must_wait_out`]) or the trigger is a
+    /// backfill and the run is none (#3135).
     ///
     /// **The entry outlives the run**, and that is the other half of ADR-0005:
     /// once the watchers are closed the entry is what lets the next trigger
@@ -2302,8 +2330,10 @@ impl Scheduler {
     /// A source already running is not started again -- the id of the run in
     /// flight comes back instead, which makes a double-click on *Sync now*
     /// harmless. A run that has its verdict and is only being closed is not
-    /// "already running" (#3127): a press waits the few milliseconds until it
-    /// is closed and gets a run that began after it asked. **The caller's sink
+    /// "already running" (#3127), and neither is one that was told to stand
+    /// aside (#3135): a press waits the few milliseconds until it is closed
+    /// and gets a run that began after it asked. A backfill is joined to a
+    /// backfill only, see [`backfill`](Self::backfill). **The caller's sink
     /// comes with it** (ADR-0005): whichever of those things happened, the id
     /// it is handed is one it can watch, and it will be told how that run
     /// ended. A caller that never learns is a caller with no way to tell a
@@ -2379,7 +2409,8 @@ impl Scheduler {
     ///
     /// **What that costs, and who pays it.** The second run is paid whenever
     /// one that began before this call was still reading. One that was only
-    /// being closed is waited out by the trigger itself (#3127), and the run
+    /// being closed (#3127), or stands aside (#3135), is waited out by the
+    /// trigger itself, and the run
     /// handed out after that began after this call, whoever started it. `after_landing` asks for this once per landed
     /// write. A caller in `knobas-app` that looks for what its write made
     /// (start-work's link step, issue #44; #289's protocol publish; an action
@@ -2501,7 +2532,7 @@ impl Scheduler {
             return false;
         };
         if !has_leave {
-            entry.aside = None;
+            entry.keep_going();
             return false;
         }
         let Some(aside) = entry.may_stand_aside().filter(|_| holds_the_lock) else {
@@ -2588,8 +2619,15 @@ impl Scheduler {
     /// diagnostics list is which run produced it. Logged as `Manual` a backfill is indistinguishable from
     /// *Sync now*, and that question has no answer.
     ///
+    /// **The id is always a backfill's** (#3135). An ordinary run that is
+    /// still reading is not handed out as one: the press is refused and starts
+    /// nothing. One that has its verdict, or was told to stand aside, is waited
+    /// out as by every press, which takes local statements only. The other way
+    /// round, whoever asks for a sync while a backfill reads is joined to it.
+    ///
     /// # Errors
-    /// [`TriggerError`].
+    /// [`TriggerError`]: [`RunInFlight`](TriggerError::RunInFlight) while an
+    /// ordinary run of the source is reading.
     pub async fn backfill(&self, source_id: &str) -> Result<i64, TriggerError> {
         self.inner
             .trigger(source_id, SyncTrigger::Backfill, None)
@@ -3074,7 +3112,8 @@ impl Inner {
             let claims = self.claims.lock().await;
             // **A run that is being closed takes no press in** (#3127): it
             // has read the source already, and its id would answer a *Sync
-            // now* with nothing read. This caller waits for the run's ending,
+            // now* with nothing read. Nor does one that was told to stand
+            // aside, which commits nothing (#3135). This caller waits for the run's ending,
             // on a sink of its own so the caller's hears only the run it is
             // given, and looks again: it starts that run, joins the one
             // another waiter started, or finds the source deleted. Neither
@@ -3102,6 +3141,17 @@ impl Inner {
         };
         if let Some(entry) = claims.runs.get_mut(source_id) {
             let run_id = entry.watchers.run_id();
+            // **A backfill is joined only to a backfill** (#3135): an ordinary
+            // run reads what changed and nothing again, so its id would tell
+            // the reader that everything is. Waiting for it would keep the press
+            // without an id for as long as the source takes to answer (P3).
+            // `attach(None)` asks whether the run is going and enrols nobody.
+            if mode == RunMode::Backfill
+                && entry.mode != RunMode::Backfill
+                && entry.watchers.attach(None) == Attach::Joined
+            {
+                return Err(TriggerError::RunInFlight);
+            }
             // Enrolled or not, under the run's own lock -- so a sink offered a
             // microsecond before the ending still hears it, and one offered a
             // microsecond after is told so rather than enrolled into a run that
@@ -3113,7 +3163,7 @@ impl Inner {
                 // second time -- gets work rather than this run again.
                 entry.first_run_claimed |= asks_for_the_first_sync;
                 if !may_stand_aside {
-                    entry.aside = None;
+                    entry.keep_going();
                 }
                 // A source has one run at a time, so the run in flight after
                 // the wait began after this call.
@@ -3161,6 +3211,7 @@ impl Inner {
             source_id.to_owned(),
             RunEntry {
                 watchers: Arc::clone(&watchers),
+                mode,
                 // Starting the run is being served the first sync too: the
                 // wizard that got here first is watching the run it asked for,
                 // and its *Retry* must not be handed this one back.
