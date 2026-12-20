@@ -6,7 +6,8 @@
 //! which is what the acceptance criteria are measured against.
 
 use crate::support::{Fake, KEY, METRICS, adapter, adapter_with_account, dead_url};
-use knobas_source::contract::{Fault, VecSink, battery};
+use knobas_source::contract::{Fault, VecSink, Walking, battery};
+use knobas_source::{Source, SyncItem};
 
 #[tokio::test]
 async fn passes_the_contract_battery() {
@@ -90,6 +91,26 @@ async fn a_full_sync_mirrors_every_monitor_with_its_state() {
     assert_eq!(down.payload["response_time_ms"], serde_json::Value::Null);
 }
 
+/// The recording with every one of the canary's series gone, which is exactly
+/// what Kuma answers once a monitor is deleted, and (measured) also what it
+/// answers while one is paused.
+fn without_the_canary() -> String {
+    METRICS
+        .lines()
+        .filter(|line| !line.contains("monitor_id=\"8\""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The recording with no monitor in it at all.
+fn without_monitors() -> String {
+    METRICS
+        .lines()
+        .filter(|line| !line.contains("monitor_id="))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// **The deleted monitor, at the seam a scheduled poll actually uses.**
 ///
 /// Spec #427's story 54 -- *a monitor deleted in Kuma disappears from the
@@ -110,15 +131,7 @@ async fn a_monitor_that_stops_being_published_is_tombstoned() {
     let cursor = source.sync(None, &mut first).await.unwrap();
     assert!(first.0.iter().any(|i| i.title == "canary"));
 
-    // The same document with every one of the canary's series gone -- which is
-    // exactly what Kuma answers once a monitor is deleted, and (measured) also
-    // what it answers while one is paused.
-    let without: String = METRICS
-        .lines()
-        .filter(|line| !line.contains("monitor_id=\"8\""))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let shorter = Fake::serving(&without).await;
+    let shorter = Fake::serving(&without_the_canary()).await;
     let source = adapter(shorter.base_url(), KEY);
 
     let mut second = VecSink(Vec::new());
@@ -134,6 +147,151 @@ async fn a_monitor_that_stops_being_published_is_tombstoned() {
     // And the five that are left are re-emitted: every run that emits at all
     // emits the whole roster.
     assert_eq!(second.0.iter().filter(|i| !i.deleted).count(), 5);
+}
+
+/// One run from `cursor`: what it handed and said, and where it ended.
+async fn run(source: &dyn Source, cursor: Option<&str>) -> (Walking, String) {
+    let mut sink = Walking::default();
+    let next = source
+        .sync(cursor.map(str::to_owned), &mut sink)
+        .await
+        .expect("the run succeeds");
+    (sink, next)
+}
+
+/// A backfill that is handed `discarded`: what it handed, none of it as gone,
+/// and the position it returned.
+async fn backfill(source: &dyn Source, discarded: &str) -> (Vec<SyncItem>, String) {
+    let mut sink = VecSink(Vec::new());
+    let next = source
+        .sync_anew(discarded.to_owned(), &mut sink)
+        .await
+        .expect("the backfill succeeds");
+    assert!(sink.0.iter().all(|i| !i.deleted), "{:?}", sink.0);
+    (sink.0, next)
+}
+
+/// `(entity, title)` of what was handed as gone.
+fn gone(items: &[SyncItem]) -> Vec<(String, &str)> {
+    items
+        .iter()
+        .filter(|i| i.deleted)
+        .map(|i| (i.entity.to_string(), i.title.as_str()))
+        .collect()
+}
+
+fn monitors(cursor: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(cursor).expect("a Kuma cursor is JSON")["monitors"]
+        .clone()
+}
+
+/// #3144: a monitor gone from Kuma is found only by what the position names,
+/// so a backfill keeps it there as it stood, hands nothing as gone, and
+/// leaves the tombstone to the next run. That run finds it again from the
+/// same position, which is where a run starts that was held (#2702).
+#[tokio::test]
+async fn a_backfill_keeps_in_its_position_the_monitor_the_document_no_longer_names() {
+    let fake = Fake::start().await;
+    let source = adapter(fake.base_url(), KEY);
+    let (_, first) = run(&*source, None).await;
+    fake.serve(&without_the_canary()).await;
+
+    let (handed, position) = backfill(&*source, &first).await;
+    assert_eq!(handed.len(), 5, "{handed:?}");
+    assert!(monitors(&first)["8"].is_object(), "{first}");
+    assert_eq!(
+        monitors(&position)["8"],
+        monitors(&first)["8"],
+        "{position}"
+    );
+
+    let mut after = String::new();
+    for _ in 0..2 {
+        let (found, next) = run(&*source, Some(&position)).await;
+        assert_eq!(gone(&found.items), [("kuma:8".to_owned(), "canary")]);
+        assert_eq!(found.items.len(), 6, "the five left, and the tombstone");
+        after = next;
+    }
+    let (idle, again) = run(&*source, Some(&after)).await;
+    assert!(idle.items.is_empty(), "gone once: {:?}", idle.items);
+    assert_eq!(again, after);
+}
+
+#[tokio::test]
+async fn a_second_backfill_still_keeps_the_monitor() {
+    let fake = Fake::start().await;
+    let source = adapter(fake.base_url(), KEY);
+    let (_, first) = run(&*source, None).await;
+    fake.serve(&without_the_canary()).await;
+    let (_, position) = backfill(&*source, &first).await;
+    let (_, position) = backfill(&*source, &position).await;
+    let (found, _) = run(&*source, Some(&position)).await;
+    assert_eq!(gone(&found.items), [("kuma:8".to_owned(), "canary")]);
+}
+
+/// A position that names no monitor, or that this version cannot read, can't
+/// say what is gone, so a run from it hands every monitor and says it walked
+/// them whole. A backfill over one leaves a position of the first sort, and
+/// so does a second backfill (#3144).
+#[tokio::test]
+async fn a_backfill_over_a_position_it_cannot_read_names_no_monitor() {
+    let fake = Fake::start().await;
+    let source = adapter(fake.base_url(), KEY);
+    let (_, read) = run(&*source, None).await;
+    let mut older: serde_json::Value = serde_json::from_str(&read).unwrap();
+    older["version"] = serde_json::json!(1);
+    let empty = r#"{"version":2,"monitors":{}}"#;
+    for discarded in [older.to_string().as_str(), "not json", empty] {
+        let mut position = discarded.to_owned();
+        for _ in 0..2 {
+            let (handed, next) = backfill(&*source, &position).await;
+            assert_eq!(handed.len(), 6, "{discarded}");
+            assert_eq!(next, empty, "{discarded}");
+            position = next;
+        }
+        let (owed, after) = run(&*source, Some(&position)).await;
+        assert_eq!(owed.items.len(), 6);
+        assert!(gone(&owed.items).is_empty(), "{:?}", owed.items);
+        assert_eq!(owed.whole, ["monitor"]);
+        let (idle, again) = run(&*source, Some(&after)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
+    }
+}
+
+/// A run that hands a monitor hands all of them, whatever position it started
+/// from, and says so: the engine then retires a monitor the mirror holds and
+/// no position names (#3144). An idle run hands nothing and says nothing.
+#[tokio::test]
+async fn a_run_that_hands_a_monitor_says_the_monitors_whole() {
+    let fake = Fake::start().await;
+    let source = adapter(fake.base_url(), KEY);
+    let (full, first) = run(&*source, None).await;
+    assert_eq!(full.whole, ["monitor"]);
+    let (idle, _) = run(&*source, Some(&first)).await;
+    assert!(idle.items.is_empty() && idle.whole.is_empty());
+    let (unread, _) = run(&*source, Some("not json")).await;
+    assert_eq!(unread.whole, ["monitor"]);
+    fake.serve(&without_the_canary()).await;
+    let (changed, _) = run(&*source, Some(&first)).await;
+    assert_eq!(changed.whole, ["monitor"]);
+}
+
+/// A document without a monitor proves no more than the position says: the
+/// monitors it names are handed as gone, and nothing is said to be whole, so
+/// no sweep goes past them.
+#[tokio::test]
+async fn a_document_naming_no_monitor_is_not_said_whole() {
+    let fake = Fake::start().await;
+    let source = adapter(fake.base_url(), KEY);
+    let (_, first) = run(&*source, None).await;
+    fake.serve(&without_monitors()).await;
+    let (emptied, _) = run(&*source, Some(&first)).await;
+    assert_eq!(gone(&emptied.items).len(), 6);
+    assert_eq!(emptied.items.len(), 6);
+    assert!(emptied.whole.is_empty(), "{:?}", emptied.whole);
+    let (nothing, _) = run(&*source, None).await;
+    assert!(nothing.items.is_empty() && nothing.whole.is_empty());
 }
 
 /// A change of any kind re-emits the whole roster, and the cursor moves with

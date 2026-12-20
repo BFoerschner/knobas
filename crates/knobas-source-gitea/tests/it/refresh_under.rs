@@ -231,3 +231,35 @@ async fn a_repository_gitea_answers_404_is_its_tombstone_and_leaves_the_position
         position(&cursor)["repos"][ELSEWHERE]
     );
 }
+
+/// A branch a backfill kept for the next run stands in the position like any
+/// other (#3144). A walk of its repository before that run reads it by name,
+/// hands it gone and drops it from the position, as it does with a branch
+/// deleted without a backfill in between. The engine judges the walk
+/// (ADR-0047, #2702).
+#[tokio::test]
+async fn a_walk_of_its_repository_hands_a_kept_branch_gone_and_drops_it() {
+    let mut state = State::tidewater();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), json!({}));
+    let cursor = full(&*source).await;
+    state
+        .branches
+        .get_mut("tidewater/payout-service")
+        .unwrap()
+        .retain(|b| b["name"] != "feature/PAY-231-sepa-retry");
+    fake.remount(&state).await;
+    let mut sink = VecSink(Vec::new());
+    let position_kept = source.sync_anew(cursor, &mut sink).await.expect("backfill");
+
+    let (items, moved) = walked(&*source, REPO, &position_kept).await;
+    assert_eq!(ids(&items), vec![FEATURE.to_owned()]);
+    assert!(items[0].deleted);
+    let moved = moved.expect("the tombstone moves the position");
+    assert_eq!(
+        position(&moved)["repos"]["tidewater/payout-service"]["branches"],
+        json!({ "main": "1111111111111111111111111111111111111111" })
+    );
+    let (idle, _) = again(&*source, &moved).await;
+    assert!(idle.is_empty(), "{:?}", ids(&idle));
+}

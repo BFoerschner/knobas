@@ -1397,6 +1397,32 @@ mod tests {
             .collect()
     }
 
+    /// A favourite filter taken out in Jira is found the way a board is, so a
+    /// backfill keeps it too, key and fingerprint as they stood (#3144).
+    #[tokio::test]
+    async fn a_backfill_keeps_in_its_position_the_favourite_filter_jira_no_longer_lists() {
+        let held = |position: &str| {
+            crate::cursor::JiraCursor::parse(position)
+                .expect("a position this version wrote")
+                .views
+                .into_iter()
+                .find(|view| view.k == "filter-10300")
+        };
+        let mut api = with_favourites();
+        let (_, first) = sync(&api, None).await;
+        let stood = held(&first).expect("the filter was delivered");
+        api.favourites.remove(0);
+
+        let (handed, position) = backfill(&api, &first).await;
+        assert_eq!(handed, ["board-21", "board-22", "filter-122"]);
+        assert_eq!(held(&position), Some(stood));
+        let (found, after) = sync(&api, Some(position)).await;
+        assert_eq!(keys_of(&found), [("filter-10300", true)]);
+        assert_eq!(held(&after), None);
+        let (idle, _) = sync(&api, Some(after)).await;
+        assert!(idle.is_empty(), "gone once: {idle:?}");
+    }
+
     #[tokio::test]
     async fn a_favourite_filter_arrives_as_a_view_holding_what_its_jql_answers_in_jiras_order() {
         let api = with_favourites();

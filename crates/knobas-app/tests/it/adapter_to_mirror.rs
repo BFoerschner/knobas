@@ -660,17 +660,23 @@ const KUMA_AUTHORIZATION: &str = "Basic OnVrMV9yZWNvcmRlZC1mb3ItdGhlLWNvbnRyYWN0
 
 /// A Kuma answering the recording, in process.
 async fn spawn_mock_kuma() -> wiremock::MockServer {
+    let server = wiremock::MockServer::builder().start().await;
+    serve_metrics(&server, KUMA_METRICS).await;
+    server
+}
+
+/// Answer `body` as `/metrics` from now on.
+async fn serve_metrics(kuma: &wiremock::MockServer, body: &str) {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, ResponseTemplate};
 
-    let server = wiremock::MockServer::builder().start().await;
+    kuma.reset().await;
     Mock::given(method("GET"))
         .and(path("/metrics"))
         .and(header("authorization", KUMA_AUTHORIZATION))
-        .respond_with(ResponseTemplate::new(200).set_body_string(KUMA_METRICS))
-        .mount(&server)
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(kuma)
         .await;
-    server
 }
 
 /// **A monitor, from `/metrics` to the timeseries** (issue #443).
@@ -1190,4 +1196,173 @@ async fn a_removal_owed_after_a_backfill_is_held_like_any_other() {
     assert_eq!(left.len(), FIXTURE_ISSUES - 1);
     assert!(left.iter().all(|key| key.starts_with("PAY-")), "{left:?}");
     jira.assert_no_violations();
+}
+
+// -- a monitor deleted before a backfill (#3144) -----------------------------
+
+/// The canary in the recording.
+const CANARY: &str = "8";
+
+/// The real Uptime Kuma adapter, through the registry, with a key alone.
+fn kuma_adapter(id: &str, base_url: &str) -> Box<dyn Source> {
+    Registry::for_process()
+        .build(SourceInstance {
+            id: id.to_owned(),
+            kind: knobas_source_kuma::ADAPTER_KIND.to_owned(),
+            display_name: "Uptime Kuma".to_owned(),
+            base_url: base_url.to_owned(),
+            auth: Some(AuthMethod::ApiToken),
+            secret: Some(KUMA_KEY.to_owned()),
+            account: None,
+            config: serde_json::json!({}),
+        })
+        .unwrap_or_else(|e| panic!("the registry must build a kuma instance: {e:?}"))
+}
+
+/// The recording without the canary's series: deleted in Kuma, or paused.
+fn metrics_without_the_canary() -> String {
+    let named = format!("monitor_id=\"{CANARY}\"");
+    KUMA_METRICS
+        .lines()
+        .filter(|line| !line.contains(&named))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Kuma's position is the list of its monitors, and a backfill stores a new
+/// one. A monitor deleted just before used to be named by neither, and it
+/// stayed in the roster for good. It leaves with the next sync, as it does
+/// where nobody pressed *Backfill* in between.
+#[tokio::test]
+async fn a_monitor_deleted_before_a_backfill_leaves_with_the_next_sync() {
+    let pool = pool().await;
+    let mut conn = dedicated().await;
+    let mut left = Vec::new();
+    for backfilled in [false, true] {
+        let kuma = spawn_mock_kuma().await;
+        let id = unique_id();
+        configure(&pool, &id, "kuma", &kuma.uri()).await;
+        let source = kuma_adapter(&id, &kuma.uri());
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
+            .await
+            .unwrap();
+        let before = live(&pool, &id).await;
+        assert_eq!(before.len(), 6);
+        assert!(before.contains(&CANARY.to_owned()), "{before:?}");
+
+        serve_metrics(&kuma, &metrics_without_the_canary()).await;
+        if backfilled {
+            let backfill = knobas_sync::run_backfill(&mut conn, &pool, source.as_ref())
+                .await
+                .unwrap();
+            assert_eq!((backfill.swept, backfill.deleted), (0, 0));
+            assert_eq!(live(&pool, &id).await, before, "a backfill removes nothing");
+        }
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
+            .await
+            .unwrap();
+        left.push(live(&pool, &id).await);
+
+        let settled = knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(
+            (settled.upserted, settled.deleted, settled.swept),
+            (0, 0, 0),
+            "owed once"
+        );
+    }
+    assert_eq!(left[0].len(), 5);
+    assert!(!left[0].contains(&CANARY.to_owned()), "{left:?}");
+    assert_eq!(left[1], left[0], "with a backfill in between, and without");
+}
+
+/// A monitor the mirror holds and no position names, as one an earlier
+/// backfill forgot: no run can hand it as gone, and the sweep retires it at
+/// the next run that hands the roster.
+#[tokio::test]
+async fn a_monitor_no_position_names_leaves_at_the_next_changed_poll() {
+    let pool = pool().await;
+    let mut conn = dedicated().await;
+    let kuma = spawn_mock_kuma().await;
+    let id = unique_id();
+    configure(&pool, &id, "kuma", &kuma.uri()).await;
+    let source = kuma_adapter(&id, &kuma.uri());
+    knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
+        .await
+        .unwrap();
+    sqlx::query("update knobas.source_config set cursor = 'not a position' where id = $1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    serve_metrics(&kuma, &metrics_without_the_canary()).await;
+    let run = knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
+        .await
+        .unwrap();
+    assert_eq!((run.deleted, run.swept), (0, 1));
+    let left = live(&pool, &id).await;
+    assert_eq!(left.len(), 5);
+    assert!(!left.contains(&CANARY.to_owned()), "{left:?}");
+}
+
+/// Most of the monitors gone is put to the reader (#2702), also where a
+/// backfill kept them for the next run: that run is held, its rollback keeps
+/// the position that names them, and the accept carries the removal out.
+#[tokio::test]
+async fn monitors_kept_by_a_backfill_are_held_like_any_other_removal() {
+    const MORE: usize = 12;
+    let canary: Vec<&str> = KUMA_METRICS
+        .lines()
+        .filter(|line| line.contains("monitor_id=\"8\""))
+        .collect();
+    let mut many = KUMA_METRICS.trim_end().to_owned();
+    for n in 0..MORE {
+        for line in &canary {
+            many.push('\n');
+            many.push_str(
+                &line
+                    .replace("monitor_id=\"8\"", &format!("monitor_id=\"{}\"", 900 + n))
+                    .replace("\"canary\"", &format!("\"canary-{n}\"")),
+            );
+        }
+    }
+    let pool = pool().await;
+    let mut conn = dedicated().await;
+    let kuma = spawn_mock_kuma().await;
+    serve_metrics(&kuma, &many).await;
+    let id = unique_id();
+    configure(&pool, &id, "kuma", &kuma.uri()).await;
+    let source = kuma_adapter(&id, &kuma.uri());
+    knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
+        .await
+        .unwrap();
+    let before = live(&pool, &id).await;
+    assert_eq!(before.len(), 6 + MORE);
+
+    serve_metrics(&kuma, KUMA_METRICS).await;
+    knobas_sync::run_backfill(&mut conn, &pool, source.as_ref())
+        .await
+        .unwrap();
+    let mut holds = Vec::new();
+    for _ in 0..2 {
+        match knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()).await {
+            Err(knobas_sync::SyncError::Held(hold)) => holds.push(hold),
+            other => panic!("the removal must be held: {other:?}"),
+        }
+        assert_eq!(live(&pool, &id).await, before, "a held run removes nothing");
+    }
+    assert_eq!(holds[0].kind, "monitor");
+    assert_eq!((holds[0].tombstones, holds[0].live), (12, 18));
+    assert_eq!(holds[1], holds[0], "the rollback kept them");
+
+    knobas_sync::config::accept_tombstones(&pool, &id, &holds[1])
+        .await
+        .unwrap()
+        .expect("the hold that stands");
+    knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(live(&pool, &id).await.len(), 6);
 }
