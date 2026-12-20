@@ -1238,6 +1238,60 @@ mod tests {
         assert!(again.is_empty(), "{again:?}");
     }
 
+    /// A backfill that discards `position`, as `Source::sync_anew` asks it.
+    async fn backfill(api: &Agile, discarded: &str) -> (Vec<(String, bool)>, String) {
+        let mut sink = VecSink(Vec::new());
+        let next = crate::sync::SyncRun {
+            api,
+            cfg: &cfg(),
+            source_id: "jira",
+            base_url: "https://jira.example/",
+        }
+        .run_anew(discarded, &mut sink)
+        .await
+        .expect("the backfill succeeds");
+        let handed = sink.0.into_iter().map(|i| (i.entity.key, i.deleted));
+        (handed.collect(), next)
+    }
+
+    /// #3142: views are never said to be walked whole, so a board gone from
+    /// Jira is found only by what the position holds. A backfill discards
+    /// that position, and hands the board gone itself.
+    #[tokio::test]
+    async fn a_backfill_hands_gone_the_boards_its_position_held_that_the_read_no_longer_lists() {
+        let mut api = seeded();
+        let (_, first) = sync(&api, None).await;
+        api.boards.remove(0);
+        let (handed, next) = backfill(&api, &first).await;
+        assert_eq!(
+            handed,
+            [
+                ("board-22".to_owned(), false),
+                ("board-21".to_owned(), true)
+            ],
+            "the board that did not change is sent again, the other is gone"
+        );
+        let (again, _) = sync(&api, Some(next)).await;
+        assert!(again.is_empty(), "gone once: {again:?}");
+    }
+
+    /// Boards Jira Software would not list (#2374) are not gone, for a
+    /// backfill as for a run, and its position goes on holding them: one
+    /// deleted meanwhile is handed gone when a listing answers again.
+    #[tokio::test]
+    async fn a_backfill_whose_board_listing_is_refused_hands_no_board_gone() {
+        let mut api = seeded();
+        let (_, first) = sync(&api, None).await;
+        api.software_refused = true;
+        let (handed, next) = backfill(&api, &first).await;
+        assert!(handed.is_empty(), "{handed:?}");
+
+        api.software_refused = false;
+        api.boards.remove(0);
+        let (items, _) = sync(&api, Some(next)).await;
+        assert_eq!(keys_of(&items), [("board-21", true)]);
+    }
+
     /// The upgrade: a cursor written before the views (no `views` field, the
     /// shape a Jira without boards still writes) delivers every board once,
     /// and none as gone.

@@ -448,6 +448,16 @@ impl SyncRun<'_> {
         Ok(next.encode())
     }
 
+    /// A **backfill**'s walk from the top, handed the position it discards
+    /// (`Source::sync_anew`).
+    pub(crate) async fn run_anew(
+        &self,
+        _discarded: &str,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<String, SourceError> {
+        self.run(None, sink).await
+    }
+
     /// The run-start probe (#1622): the newest `updated` in this source's
     /// scope, which the watermark may not pass this run. One row and one
     /// field; `None` for an empty corpus, which clamps nothing.
@@ -1011,6 +1021,130 @@ mod tests {
         run(&api, &pay, Some(after), &mut idle).await.unwrap();
         assert!(idle.items.is_empty(), "{:?}", idle.items);
         assert!(idle.whole.is_empty(), "{:?}", idle.whole);
+    }
+
+    /// A backfill that discards `position`: the keys it handed, none of them
+    /// as gone, and the position it returned.
+    async fn backfill(
+        api: &dyn JiraApi,
+        cfg: &crate::JiraConfig,
+        discarded: &str,
+    ) -> (Vec<String>, String) {
+        let mut sink = Walking::default();
+        let next = SyncRun {
+            api,
+            cfg,
+            source_id: "jira",
+            base_url: "https://jira.example",
+        }
+        .run_anew(discarded, &mut sink)
+        .await
+        .expect("the backfill succeeds");
+        assert!(sink.items.iter().all(|i| !i.deleted), "{:?}", sink.items);
+        (sorted_keys(&sink.items), next)
+    }
+
+    fn sorted_keys(items: &[knobas_source::SyncItem]) -> Vec<String> {
+        let mut keys: Vec<String> = items.iter().map(|i| i.entity.key.clone()).collect();
+        keys.sort();
+        keys
+    }
+
+    /// The run from `position` walks the tickets whole and hands `every`, and
+    /// the one after it is idle: the walk is owed once, not for ever (#3142).
+    async fn owes_the_whole_walk(
+        api: &dyn JiraApi,
+        cfg: &crate::JiraConfig,
+        position: String,
+        every: &[&str],
+    ) {
+        let mut owed = Walking::default();
+        let after = run(api, cfg, Some(position), &mut owed).await.unwrap();
+        assert_eq!(sorted_keys(&owed.items), every, "every ticket in scope");
+        assert_eq!(owed.whole, [crate::KIND_TICKET]);
+
+        let mut idle = Walking::default();
+        let again = run(api, cfg, Some(after.clone()), &mut idle).await.unwrap();
+        assert!(idle.items.is_empty(), "{:?}", idle.items);
+        assert!(idle.whole.is_empty(), "{:?}", idle.whole);
+        assert_eq!(again, after);
+    }
+
+    const PAY_ISSUES: [&str; 4] = ["PAY-219", "PAY-228", "PAY-231", "PAY-236"];
+
+    /// #3142: a backfill sweeps nothing, so one that comes before the first
+    /// run under a narrowed scope must leave that run its whole walk, or the
+    /// project taken out stays in the mirror.
+    #[tokio::test]
+    async fn a_backfill_after_a_project_was_taken_out_owes_the_whole_walk() {
+        let api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        let both = cfg(serde_json::json!({ "projects": ["PAY", "OPS"] }));
+        let (_, cursor) = keys_of(&api, &both, None).await;
+        let pay = cfg(serde_json::json!({ "projects": ["PAY"] }));
+        let (handed, position) = backfill(&api, &pay, &cursor).await;
+        assert_eq!(handed, PAY_ISSUES, "the backfill walks from the top");
+        owes_the_whole_walk(&api, &pay, position, &PAY_ISSUES).await;
+    }
+
+    /// The debt outlives any number of backfills: only an ordinary run sweeps.
+    #[tokio::test]
+    async fn a_second_backfill_still_owes_the_walk() {
+        let api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        let both = cfg(serde_json::json!({ "projects": ["PAY", "OPS"] }));
+        let (_, cursor) = keys_of(&api, &both, None).await;
+        let pay = cfg(serde_json::json!({ "projects": ["PAY"] }));
+        let (_, first) = backfill(&api, &pay, &cursor).await;
+        let (_, second) = backfill(&api, &pay, &first).await;
+        owes_the_whole_walk(&api, &pay, second, &PAY_ISSUES).await;
+    }
+
+    /// A position no run can resume from owes a whole walk too: garbage, and
+    /// one of another version, as an upgrade leaves it.
+    #[tokio::test]
+    async fn a_backfill_over_a_position_it_cannot_read_owes_the_whole_walk() {
+        let api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        let pay = cfg(serde_json::json!({ "projects": ["PAY"] }));
+        let (_, cursor) = keys_of(&api, &pay, None).await;
+        let mut older: serde_json::Value = serde_json::from_str(&cursor).unwrap();
+        older["v"] = serde_json::json!(1);
+        for unreadable in ["tidewater-v1".to_owned(), older.to_string()] {
+            let (_, position) = backfill(&api, &pay, &unreadable).await;
+            owes_the_whole_walk(&api, &pay, position, &PAY_ISSUES).await;
+        }
+    }
+
+    /// A scope narrowed to a project without a ticket: the run under it hands
+    /// nothing, so the engine sweeps nothing, and its position has the new
+    /// scope and no watermark. Every run from it walks whole until a ticket
+    /// comes, and a backfill that brings the first one must not end that.
+    #[tokio::test]
+    async fn a_backfill_over_a_position_without_a_watermark_owes_the_whole_walk() {
+        let mut api = FakeApi {
+            issues: vec![issue("PAY-219", "2026-08-18T10:00:00.000+0000", 0, 0)],
+            ..FakeApi::default()
+        };
+        let both = cfg(serde_json::json!({ "projects": ["PAY", "OPS"] }));
+        let (_, cursor) = keys_of(&api, &both, None).await;
+        let ops = cfg(serde_json::json!({ "projects": ["OPS"] }));
+        let (none, empty) = keys_of(&api, &ops, Some(cursor)).await;
+        assert!(none.is_empty(), "{none:?}");
+        let held = crate::cursor::JiraCursor::parse(&empty).unwrap();
+        assert!(held.updated_to.is_none() && held.scope.is_some(), "{empty}");
+
+        api.issues
+            .push(issue("OPS-77", "2026-08-19T10:00:00.000+0000", 0, 0));
+        let (handed, position) = backfill(&api, &ops, &empty).await;
+        assert_eq!(handed, ["OPS-77"]);
+        owes_the_whole_walk(&api, &ops, position, &["OPS-77"]).await;
     }
 
     /// The `ticket` kind claims `full_sync_exhaustive: true`, and the engine

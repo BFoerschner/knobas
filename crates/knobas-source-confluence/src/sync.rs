@@ -510,6 +510,16 @@ impl SyncRun<'_> {
         }
     }
 
+    /// A **backfill**'s walk from the top, handed the position it discards
+    /// (`Source::sync_anew`).
+    pub(crate) async fn run_anew(
+        &self,
+        _discarded: &str,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<String, SourceError> {
+        self.run(None, sink).await
+    }
+
     /// The positions sweep (#1138): every page in scope, with its place among
     /// its siblings (`None` for title order) and nothing else.
     ///
@@ -2324,6 +2334,125 @@ mod tests {
         let (idle, whole, _) = run_whole(&fake, &eng, Some(after)).await;
         assert!(idle.is_empty(), "{:?}", ids(&idle));
         assert!(whole.is_empty(), "{whole:?}");
+    }
+
+    /// A backfill that discards `position`: the pages it handed, none of them
+    /// as gone, and the position it returned.
+    async fn backfill(
+        fake: &Fake,
+        cfg: &ConfluenceConfig,
+        discarded: &str,
+    ) -> (Vec<String>, String) {
+        let mut sink = VecSink(Vec::new());
+        let next = SyncRun {
+            api: fake,
+            cfg,
+            source_id: "confluence",
+            base_url: "http://127.0.0.1:8090",
+        }
+        .run_anew(discarded, &mut sink)
+        .await
+        .expect("the backfill succeeds");
+        assert!(sink.0.iter().all(|i| !i.deleted), "{:?}", sink.0);
+        (ids(&sink.0), next)
+    }
+
+    /// The run from `position` walks the pages whole and hands `every`, and
+    /// the one after it is idle: the walk is owed once, not for ever (#3142).
+    async fn owes_the_whole_walk(
+        fake: &Fake,
+        cfg: &ConfluenceConfig,
+        position: String,
+        every: &[&str],
+    ) {
+        let (owed, whole, after) = run_whole(fake, cfg, Some(position)).await;
+        assert_eq!(ids(&owed), every, "every page in scope");
+        assert_eq!(whole, [crate::KIND_PAGE]);
+        let (idle, whole, again) = run_whole(fake, cfg, Some(after.clone())).await;
+        assert!(idle.is_empty(), "{:?}", ids(&idle));
+        assert!(whole.is_empty(), "{whole:?}");
+        assert_eq!(again, after);
+    }
+
+    /// #3142: a backfill sweeps nothing, so one that comes before the first
+    /// run under a narrowed list must leave that run its whole walk, or the
+    /// space taken out stays in the mirror.
+    #[tokio::test]
+    async fn a_backfill_after_a_space_was_taken_out_owes_the_whole_walk() {
+        let fake = Fake::new(two_spaces());
+        let both = cfg(json!({ "spaces": ["ENG", "OPS"] }));
+        let (_, cursor) = run(&fake, &both, None).await.unwrap();
+        let eng = cfg(json!({ "spaces": ["ENG"] }));
+        let (handed, position) = backfill(&fake, &eng, &cursor).await;
+        assert_eq!(handed, ["101", "103"], "the backfill walks from the top");
+        owes_the_whole_walk(&fake, &eng, position, &["101", "103"]).await;
+    }
+
+    /// The debt outlives any number of backfills: only an ordinary run sweeps.
+    #[tokio::test]
+    async fn a_second_backfill_still_owes_the_walk() {
+        let fake = Fake::new(two_spaces());
+        let both = cfg(json!({ "spaces": ["ENG", "OPS"] }));
+        let (_, cursor) = run(&fake, &both, None).await.unwrap();
+        let eng = cfg(json!({ "spaces": ["ENG"] }));
+        let (_, first) = backfill(&fake, &eng, &cursor).await;
+        let (_, second) = backfill(&fake, &eng, &first).await;
+        owes_the_whole_walk(&fake, &eng, second, &["101", "103"]).await;
+    }
+
+    /// A position no run can resume from owes a whole walk too: garbage, and
+    /// one of another version, as an upgrade leaves it.
+    #[tokio::test]
+    async fn a_backfill_over_a_position_it_cannot_read_owes_the_whole_walk() {
+        let fake = Fake::new(two_spaces());
+        let eng = cfg(json!({ "spaces": ["ENG"] }));
+        let (_, cursor) = run(&fake, &eng, None).await.unwrap();
+        let mut older: Value = serde_json::from_str(&cursor).unwrap();
+        older["v"] = json!(1);
+        for unreadable in ["tidewater-v1".to_owned(), older.to_string()] {
+            let (_, position) = backfill(&fake, &eng, &unreadable).await;
+            owes_the_whole_walk(&fake, &eng, position, &["101", "103"]).await;
+        }
+    }
+
+    /// A list narrowed to a space without a page: the run under it hands
+    /// nothing, so the engine sweeps nothing, and its position has the new
+    /// list and no watermark. Every run from it walks whole until a page
+    /// comes, and a backfill that brings the first one must not end that.
+    #[tokio::test]
+    async fn a_backfill_over_a_position_without_a_watermark_owes_the_whole_walk() {
+        let fake = Fake::new(vec![page_in("ENG", "101", "2026-08-18T10:00:00.000Z")]);
+        let both = cfg(json!({ "spaces": ["ENG", "OPS"] }));
+        let (_, cursor) = run(&fake, &both, None).await.unwrap();
+        let ops = cfg(json!({ "spaces": ["OPS"] }));
+        let (none, empty) = run(&fake, &ops, Some(cursor)).await.unwrap();
+        assert!(none.is_empty(), "{:?}", ids(&none));
+        let held = ConfluenceCursor::parse(&empty).unwrap();
+        assert!(
+            held.modified_to.is_none() && held.scope.is_some(),
+            "{empty}"
+        );
+
+        let first = page_in("OPS", "102", "2026-08-19T10:00:00.000Z");
+        fake.pages.lock().unwrap().push(first);
+        let (handed, position) = backfill(&fake, &ops, &empty).await;
+        assert_eq!(handed, ["102"]);
+        owes_the_whole_walk(&fake, &ops, position, &["102"]).await;
+    }
+
+    /// The battery's clause 40, which this crate runs only against a live
+    /// Confluence: under the same list nothing is owed, so the run after a
+    /// backfill is idle.
+    #[tokio::test]
+    async fn a_backfill_under_the_same_space_list_owes_nothing() {
+        let fake = Fake::new(two_spaces());
+        let eng = cfg(json!({ "spaces": ["ENG"] }));
+        let (_, cursor) = run(&fake, &eng, None).await.unwrap();
+        let (handed, position) = backfill(&fake, &eng, &cursor).await;
+        assert_eq!(handed, ["101", "103"], "handed again, from the top");
+        let (idle, whole, again) = run_whole(&fake, &eng, Some(position.clone())).await;
+        assert!(idle.is_empty() && whole.is_empty(), "{:?}", ids(&idle));
+        assert_eq!(again, position);
     }
 
     /// Sink failures are the sink's to raise and the adapter's to propagate:
