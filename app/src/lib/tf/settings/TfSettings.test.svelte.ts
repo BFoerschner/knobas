@@ -550,6 +550,50 @@ test("Remove asks whether to keep what the source synced, and keeps it unless to
   expect(second.p.deleteSource).toHaveBeenLastCalledWith("jira", true);
 });
 
+/** Opens Jira's page with a *Backfill* that is refused once `meanwhile` events have reached the window. */
+async function refusedBackfill(code: string, meanwhile: { running: boolean }[]) {
+  const heard: ((event: { payload: unknown }) => void)[] = [];
+  const say = (running: boolean) => {
+    const status = { source_id: "jira", running, run_id: 7, started_at: running ? AGO(0) : null, last_finished_at: AGO(4) };
+    for (const tell of heard) tell({ payload: { ...status, last_outcome: "ok", backoff_until: null, next_run_at: null } });
+    flushSync();
+  };
+  let refuse: (cause: unknown) => void = () => {};
+  const p = ports({
+    listen: vi.fn((event: string, tell: (event: { payload: unknown }) => void) => {
+      if (event === "sync:state") heard.push(tell);
+      return Promise.resolve(() => {});
+    }) as unknown as SettingsPorts["listen"],
+    backfillSource: vi.fn(() => new Promise<number>((_, reject) => (refuse = reject))),
+  });
+  await open(["source", "jira"], p);
+  button("Backfill").click();
+  await settle();
+  for (const { running } of meanwhile) say(running);
+  refuse({ code, message: "refused", source_id: "jira" });
+  await settle();
+  return { say };
+}
+
+// #3135: `conflict` means that a sync is running, which this page had not heard of when *Backfill* was pressed.
+test("a refused Backfill leaves the running sync shown, until that sync ends (#3135)", async () => {
+  const { say } = await refusedBackfill("conflict", [{ running: true }]);
+  expect(button("Backfill").disabled).toBe(true);
+  say(false);
+  await settle();
+  expect(button("Backfill").disabled).toBe(false);
+});
+
+test("a refused Backfill whose sync ended meanwhile shows it ended (#3135)", async () => {
+  await refusedBackfill("conflict", [{ running: true }, { running: false }]);
+  expect(button("Backfill").disabled).toBe(false);
+});
+
+test("a Backfill that fails otherwise is marked as stopped", async () => {
+  await refusedBackfill("not_ready", []);
+  expect(button("Backfill").disabled).toBe(false);
+});
+
 test("a run held back for removing most of a kind says so on top, and Accept removal accepts it once and syncs (#2702)", async () => {
   const hold = { kind: "build", plural: "builds", tombstones: 16, live: 20, accepted: false };
   const held = summary("teamcity", "TeamCity", "unauthorized", { health: { ...healthOf("teamcity", "unauthorized"), hold } });
