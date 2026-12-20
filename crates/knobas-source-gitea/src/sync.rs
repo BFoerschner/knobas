@@ -82,7 +82,7 @@
 //! added for repositories or branches fails there rather than quietly
 //! licensing a sweep over a bounded walk.
 //!
-//! # Hard deletes: two holes closed, two left open
+//! # Hard deletes: what retires a row, and the hole left open
 //!
 //! Before ADR-0003 this adapter declared one per-source `false` and **nothing**
 //! retired a row it stopped returning -- not the engine, and not this adapter.
@@ -115,23 +115,24 @@
 //!   `tests/it/sync.rs::a_run_holding_no_position_cannot_tombstone_a_deleted_branch`
 //!   pins the adapter half, so the division of labour cannot drift silently.
 //!
-//! Two holes stay open, and both are ADR-0003's documented residual rather than
-//! anything this file can fix:
+//! **An incremental run finds a deleted repository itself** (#3152), since the
+//! engine sweeps only after a run that walked the kind whole. A repository the
+//! position holds and the listing lacks is read by its own name, and a 404
+//! hands it and the branches its entry names as gone (`select_repos`). One
+//! whose entry dropped out of the position before #3152 is in nothing to
+//! compare with, and stays until the next whole walk. A run this adapter makes
+//! a full sync although it was handed a cursor (an unreadable one, one naming
+//! no repository, a narrowed scope) is not incremental: it says it walked
+//! `repo` and `branch` whole (`Sink::walked_whole`, #2186), and the engine
+//! sweeps them as after a cursor-less run.
+//!
+//! One hole stays open, ADR-0003's documented residual rather than anything
+//! this file can fix:
 //!
 //! * **`commit` and `pr` are budgeted**, so for them "stopped being returned"
 //!   and "deleted upstream" are the same observation and the sweep must not
 //!   run. A stale row is the cheap side of that trade; sweeping would tombstone
 //!   everything past the cap on every full sync.
-//! * **The engine reconciles nothing after an incremental run**: it sweeps
-//!   only after a run that walked the kind whole. Such a run finds what is
-//!   gone itself, and only what the position names. A repository the position
-//!   holds and the listing lacks is read by its own name, and a 404 hands it
-//!   and the branches its entry names as gone (#3152, `select_repos`). One
-//!   whose entry dropped out of the position before #3152 is in nothing to
-//!   compare with, and stays until the next whole walk. A run this adapter makes a full sync although it was handed a cursor (an unreadable
-//!   one, one naming no repository, a narrowed scope) is not incremental: it
-//!   says it walked `repo` and `branch` whole (`Sink::walked_whole`, #2186),
-//!   and the engine sweeps them as after a cursor-less run.
 //!
 //! One consequence worth stating plainly, because it looks like a bug and is
 //! not: narrowing `owners[]`/`repos[]` retires the repositories that fell out
@@ -350,11 +351,12 @@ fn cap_reached(what: &str, seen: usize) -> SourceError {
 /// drive the case that a real user with `repos: ["Tidewater/Payout-Service"]`
 /// hits on their first refusal.
 fn carry_skipped_forward(previous: &GiteaCursor, skipped: &[String], next: &mut GiteaCursor) {
-    for name in skipped {
-        if let Some((stored, position)) = previous.entry_like(name) {
-            // The *stored* key: inserting under the queried spelling would give
-            // one repository two entries, and the walk looks up neither by the
-            // name Gitea gives it.
+    // The *stored* key: inserting under the queried spelling would give one
+    // repository two entries, and the walk looks up neither by the name Gitea
+    // gives it. Every stored spelling, since a rename in case alone leaves
+    // two until a run reads the old one (#3152).
+    for (stored, position) in &previous.repos {
+        if skipped.iter().any(|name| name.eq_ignore_ascii_case(stored)) {
             next.repos.insert(stored.clone(), position.clone());
         }
     }
@@ -875,9 +877,8 @@ async fn select_repos(
         // walks the union of the two: a repository missed by one listing is in the other
         // unless a second deletion lands on the same row in the second. One
         // that is gone by then answers 404 when walked, and is skipped as
-        // deleted since the listing. An incremental run licenses no sweep;
-        // a repository its listing missed keeps no position this run, and
-        // the next run reads it whole.
+        // deleted since the listing. An incremental run licenses no sweep,
+        // and it reads a repository its listing missed by name (below).
         let listings = if full_sync { 2 } else { 1 };
         for _ in 0..listings {
             let mut walk = PageWalk::new(PageNumber, MAX_LIST_PAGES, |page| {
@@ -896,13 +897,33 @@ async fn select_repos(
             }
         }
     } else {
-        for entry in &config.repos {
+        for (nth, entry) in config.repos.iter().enumerate() {
+            // A name given twice is asked for once, or two answers could
+            // call one repository gone and walk it in the same run.
+            if config.repos[..nth]
+                .iter()
+                .any(|earlier| earlier.eq_ignore_ascii_case(entry))
+            {
+                continue;
+            }
             // `GiteaConfig::validate` has already refused anything else.
             let Some((owner, name)) = entry.split_once('/') else {
                 continue;
             };
             match source.client.get_repo(owner, name).await {
-                Ok(raw) => push_selected(&mut out, raw, config, false),
+                Ok(raw) => {
+                    let before = out.len();
+                    push_selected(&mut out, raw, config, false);
+                    if out.len() == before {
+                        // Gitea redirects an old name to the new one, which
+                        // `repos[]` does not admit (#3152).
+                        tracing::warn!(
+                            repository = %entry,
+                            "gitea: a configured repository answers under another name, or with \
+                             a record this adapter cannot read; it is not synced"
+                        );
+                    }
+                }
                 // Gone, while the position still holds it. Afterwards the name
                 // has no entry: the next arm skips it, and a full sync fails
                 // on it, which tells the reader what the list still names

@@ -1560,10 +1560,9 @@ async fn a_listed_repository_deleted_mid_run_is_skipped_and_the_run_succeeds() {
         "a repository confirmed gone holds no position: {cursor}"
     );
     // Its own row is step 1 of the walk and was emitted before the 404, so the
-    // sweep after this run keeps it. The next cursor-less run, whose listing
-    // no longer offers it, retires it: the same residual as a repository
-    // deleted just after a full sync (module docs, "An incremental run
-    // reconciles nothing").
+    // sweep after this run keeps it. No position holds it either, so it stays
+    // until the next whole walk. One deleted just after a full sync is in the
+    // position, and leaves with the next run (#3152).
 }
 
 /// The same race on an incremental run: before #728 the repository was skipped
@@ -2073,6 +2072,32 @@ async fn a_missing_repository_gitea_refuses_keeps_its_rows_and_its_entry() {
     assert_eq!(entry(&after, PAYOUT), entry(&cursor, PAYOUT));
 }
 
+/// A record this adapter can't read doesn't show that the repository is gone
+/// either. Failing on it would stop every run of the source, and the listing
+/// skips such a record too.
+#[tokio::test]
+async fn a_missing_repository_answered_with_an_unreadable_record_keeps_its_entry() {
+    use wiremock::matchers::{method, path};
+    let mut state = State::tidewater().with_elsewhere();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    state.unlisted.insert(PAYOUT.to_owned());
+    touch_elsewhere(&mut state);
+    fake.remount(&state).await;
+    wiremock::Mock::given(method("GET"))
+        .and(path(format!("/api/v1/repos/{PAYOUT}")))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": 1 })),
+        )
+        .with_priority(1)
+        .mount(fake.server())
+        .await;
+    let (items, after) = again(&*source, &cursor).await;
+    assert!(gone(&items).is_empty(), "{items:?}");
+    assert_eq!(entry(&after, PAYOUT), entry(&cursor, PAYOUT));
+}
+
 /// A run that could not find out whether a repository is gone fails, and the
 /// next one asks again from the same position.
 #[tokio::test]
@@ -2116,7 +2141,8 @@ async fn a_configured_repository_gitea_answers_404_for_leaves_once() {
     let fake = Fake::start(&state).await;
     let source = source(
         fake.base_url(),
-        serde_json::json!({ "repos": [PAYOUT, ELSEWHERE] }),
+        // Named twice, which asks for it once and hands it gone once.
+        serde_json::json!({ "repos": [PAYOUT, ELSEWHERE, PAYOUT] }),
     );
     let (_, cursor) = full(&*source).await;
     delete_payout(&mut state);

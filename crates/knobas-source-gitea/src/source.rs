@@ -350,8 +350,9 @@ impl Source for GiteaSource {
     }
 
     /// A backfill's walk from the top: the position it returns still owes
-    /// the full sync `discarded` owed (#3142) and keeps the branches its walk
-    /// no longer lists (#3144), as `crate::sync::run_anew` says.
+    /// the full sync `discarded` owed (#3142) and keeps the branches and the
+    /// repositories its walk no longer lists (#3144, #3152), as
+    /// `crate::sync::run_anew` says.
     async fn sync_anew(
         &self,
         discarded: Cursor,
