@@ -270,7 +270,8 @@ mod tests {
     /// ADR-0003: a `cursor: None` Confluence sync walks the whole configured
     /// scope, so the engine's post-full-sync sweep is safe -- anything whose
     /// `synced_at` predates the run really did stop coming back. `false` here
-    /// would leave deleted pages in the mirror forever.
+    /// would leave a deleted page that answers no record in the mirror for
+    /// good (#3152).
     #[test]
     fn a_full_sync_is_the_whole_corpus_of_the_configured_scope() {
         assert!(

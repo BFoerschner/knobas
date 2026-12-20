@@ -2288,8 +2288,8 @@ async fn purge(
 /// and as gone once it is deleted**: in the trash, and purged from it.
 ///
 /// The battery's clause 13 holds every kind the sync emits to the refresh,
-/// but never asks it of a deleted page -- a CQL search reports no deletions,
-/// so the sync emits none. This is that half, against the real server: what
+/// but never asks it of a deleted page, which a full sync does not emit. This
+/// is that half, against the real server: what
 /// Data Center answers `GET /rest/api/content/{id}` for a page in the trash,
 /// and for one purged.
 ///

@@ -5,7 +5,9 @@
 //!  "modified_to":"2026-08-22T10:40:00Z",  // the newest lastmodified delivered
 //!  "tz_offset_secs":7200,                 // the zone that watermark was queried in
 //!  "seen":[{"i":"98307","n":3,"u":"2026-08-22T10:40:00Z"}],
-//!  "positions":{"98307":0,"98311":1}}      // each placed page's place (#1138)
+//!  "positions":{"98307":0,"98311":1},     // each placed page's place (#1138)
+//!  "pages":["98307","98311"],             // every page in scope (#3152)
+//!  "walked_at":"2026-08-22T09:00:00Z"}    // the last whole walk (#3152)
 //! ```
 //!
 //! `seen` is the price of correctness. **CQL resolves to the minute**, so the
@@ -94,7 +96,26 @@ pub(crate) struct ConfluenceCursor {
     /// backfill leaves it out where a full sync is still owed (#3142).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// Every page the mirror holds from this source, for a run to find the
+    /// ones its listing no longer names (#3152): about ten bytes a page. A
+    /// backfill also keeps the ones its walk did not list, and a page that
+    /// answers no record waits here for the next whole walk.
+    ///
+    /// `None` is a cursor written before #3152, which can't tell a page that
+    /// is gone from one it never named. Its next run compares nothing, and
+    /// the list comes with the next run that hands something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<Pages>,
+    /// When a run last walked the pages whole, by knobas' clock. A page gone
+    /// without a record costs such a walk, at most once a day
+    /// (`crate::sync::SyncRun::missing`). A backfill keeps the one of the
+    /// position it discards, since nothing is swept after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walked_at: Option<DateTime<Utc>>,
 }
+
+/// The content ids [`ConfluenceCursor::pages`] holds (#3152).
+pub(crate) type Pages = std::collections::BTreeSet<String>;
 
 /// Content id to its place among its siblings (#1138).
 pub(crate) type Positions = std::collections::BTreeMap<String, i64>;
@@ -135,6 +156,8 @@ impl ConfluenceCursor {
             seen: Vec::new(),
             positions: Some(Positions::new()),
             scope: None,
+            pages: None,
+            walked_at: None,
         }
     }
 
@@ -167,6 +190,14 @@ impl ConfluenceCursor {
     /// This cursor, recording `positions` as the places the mirror now holds.
     pub(crate) fn with_positions(mut self, positions: Positions) -> Self {
         self.positions = Some(positions);
+        self
+    }
+
+    /// This cursor, recording the pages the mirror holds and the time of the
+    /// last whole walk (#3152).
+    pub(crate) fn with_pages(mut self, pages: Pages, walked_at: Option<DateTime<Utc>>) -> Self {
+        self.pages = Some(pages);
+        self.walked_at = walked_at;
         self
     }
 
@@ -278,6 +309,8 @@ impl ConfluenceCursor {
             seen,
             positions: None,
             scope: None,
+            pages: None,
+            walked_at: None,
         }
     }
 }

@@ -1,4 +1,4 @@
-//! The six calls this adapter's sync makes.
+//! The seven calls this adapter's sync makes.
 //!
 //! A trait rather than a direct dependency on [`crate::http::ConfluenceHttp`],
 //! because the interesting part of this adapter is paging, the ceiling and
@@ -15,13 +15,15 @@
 //! | [`follow`](ConfluenceApi::follow) | whatever `_links.next` said | *(the server's own)* |
 //! | [`comments`](ConfluenceApi::comments) | `rest/api/content/{id}/child/comment` | `limit`, `start`, `expand` |
 //! | [`content`](ConfluenceApi::content) | `rest/api/content/{id}` | `expand` |
+//! | [`trashed`](ConfluenceApi::trashed) | `rest/api/content/{id}` | `status`, `expand` |
 //! | [`user_by_key`](ConfluenceApi::user_by_key) | `rest/api/user` | `key` |
 //!
 //! Atlassian publishes no machine-readable specification for this product, so
 //! there is no mock that can record an invented parameter as a violation the
 //! way `knobas-mockd` does for Jira. That is exactly why ADR-0013 makes the
 //! real container the witness: the live suite calls every one of these against
-//! Confluence itself.
+//! Confluence itself, but for `trashed`, which is newer than its last run
+//! (#3152).
 //!
 //! **`start` is sent by the page walk alone** (#1976): it asks each result
 //! from the last page it read (`crate::walk`). The other walks follow
@@ -117,14 +119,28 @@ pub(crate) trait ConfluenceApi: Send + Sync {
     /// `GET /rest/api/content/{id}/child/comment` -- the completion path, for
     /// a server that did not expand the comments with the page.
     async fn comments(&self, id: &str, start: u32, limit: u32) -> Result<ContentPage, SourceError>;
-    /// `GET /rest/api/content/{id}?expand=…` -- one record by id.
+    /// `GET /rest/api/content/{id}?expand=…` -- one record by id: a refresh's
+    /// read, and an ordinary run's of a page its listing lacks (#3152), since
+    /// this endpoint does not lag as the search does.
     ///
     /// The comment walk's second half: a comment new or edited since the
     /// cursor is found by CQL, and the **page** it hangs off is what becomes
     /// the item, fetched here. A search cannot do it -- `id = <n>` is CQL, but
     /// a comment on a page nobody edited is precisely the case whose page the
     /// walk's own bound excludes.
+    ///
+    /// **It answers a page in the trash with a 404**: the endpoint's `status`
+    /// defaults to `[current]` (Atlassian's REST reference for 9.3).
     async fn content(&self, id: &str, expand: &str) -> Result<RawContent, SourceError>;
+    /// `GET /rest/api/content/{id}?status=trashed&expand=…` -- the same record
+    /// while it is in the trash (#3152). Asked only of a page [`content`]
+    /// answered 404 for, and only to give its tombstone the title and text
+    /// the page had. No live run has witnessed what it answers, or to which
+    /// accounts, so the caller takes nothing but a usable trashed record from
+    /// it.
+    ///
+    /// [`content`]: Self::content
+    async fn trashed(&self, id: &str, expand: &str) -> Result<RawContent, SourceError>;
     /// `GET /rest/api/user?key=…` -- the user a mention's `ri:userkey` names
     /// (#953), as Confluence's own user record. Data Center has no bulk form
     /// of this call, so [`crate::users::Directory`] asks once per key per run.
@@ -182,6 +198,17 @@ impl ConfluenceApi for crate::http::ConfluenceHttp {
         self.get_json(
             &format!("rest/api/content/{id}"),
             &[("expand", expand.to_owned())],
+        )
+        .await
+    }
+
+    async fn trashed(&self, id: &str, expand: &str) -> Result<RawContent, SourceError> {
+        self.get_json(
+            &format!("rest/api/content/{id}"),
+            &[
+                ("status", "trashed".to_owned()),
+                ("expand", expand.to_owned()),
+            ],
         )
         .await
     }
