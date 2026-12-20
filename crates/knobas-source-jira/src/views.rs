@@ -1096,6 +1096,7 @@ mod tests {
             cfg,
             source_id: "jira",
             base_url: "https://jira.example/",
+            now: chrono::DateTime::UNIX_EPOCH,
         }
         .run(cursor, &mut sink)
         .await
@@ -1247,6 +1248,7 @@ mod tests {
             cfg: &cfg(),
             source_id: "jira",
             base_url: "https://jira.example/",
+            now: chrono::DateTime::UNIX_EPOCH,
         }
         .run_anew(discarded, &mut sink)
         .await
@@ -1620,6 +1622,24 @@ mod tests {
         );
     }
 
+    /// The walk of one view carries the names of the tickets, and the time of
+    /// a whole walk that was not swept after (#3186).
+    #[tokio::test]
+    async fn a_view_read_by_its_key_keeps_the_names() {
+        let mut api = seeded();
+        let (_, first) = sync(&api, None).await;
+        let mut position: Value = serde_json::from_str(&first).unwrap();
+        position["tickets"] = json!({ "PAY": [[1, 240]] });
+        position["unswept_since"] = json!("2026-08-23T12:00:00Z");
+        api.boards[1].6 = vec!["WEB-5", "PAY-240"];
+        let (_, cursor) =
+            walked(walk_of(&api, &cfg(), "board-22", Some(&position.to_string())).await);
+        let moved: Value = serde_json::from_str(&cursor.expect("the position moves")).unwrap();
+        for field in ["tickets", "unswept_since"] {
+            assert_eq!(moved[field], position[field]);
+        }
+    }
+
     /// **A filter keyed on the assignee drops a ticket assigned away without
     /// a run**: the filter's walk emits it without the ticket, as a run would.
     #[tokio::test]
@@ -1685,6 +1705,7 @@ mod tests {
             cfg: &cfg(),
             source_id: "jira",
             base_url: "https://jira.example/",
+            now: chrono::DateTime::UNIX_EPOCH,
         }
         .run(Some(first.clone()), &mut sink)
         .await;

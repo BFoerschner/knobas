@@ -4,7 +4,8 @@
 //! {"v":7,
 //!  "updated_to":"2026-08-22T11:48:00Z",   // the newest `updated` delivered
 //!  "tz_offset_secs":7200,                 // the zone that watermark was queried in
-//!  "seen":[{"k":"PAY-231","u":"2026-08-22T11:48:00Z","h":"3f0c1a92be44d7e5"}]}
+//!  "seen":[{"k":"PAY-231","u":"2026-08-22T11:48:00Z","h":"3f0c1a92be44d7e5"}],
+//!  "tickets":{"PAY":[[1,229],[231,231]]}} // every ticket the mirror holds (#3186)
 //! ```
 //!
 //! `seen` is the price of correctness. JQL resolves to the minute, so the next
@@ -76,6 +77,13 @@ use knobas_source::watermark::{self, Advanced, Bounds, Entry, Jql};
 /// reads in place of a search of the text: one full sync gives every ticket
 /// mirrored before them its lists, where an incremental one would reach only
 /// the tickets edited since, and their mentions would not reach the Inbox.
+///
+/// **The next bump, if it changes only the payload**, also reads the previous
+/// version's `tickets`, in the same pull request and nothing else of it, as the
+/// names its whole walk is compared with (`crate::sync`, #3186). A position of
+/// another version is not read, because a bump says a field may mean something
+/// else. Without the names, that one walk retires a live ticket the search
+/// index lacks at the moment.
 pub(crate) const CURSOR_VERSION: u8 = 7;
 
 // The overlap, the daylight-saving widening and the seen cap are
@@ -120,6 +128,104 @@ pub(crate) struct JiraCursor {
     /// leaves it out where the whole walk is still owed (#3142).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// The tickets the mirror holds from this source, for a whole walk to find
+    /// the ones the search index lacks (#3186). An ordinary run adds what it
+    /// met and takes nothing out, since such a run retires nothing either. A
+    /// whole walk that is swept after names what it met, and one that is not
+    /// keeps the names it found too. So it may name a ticket deleted since,
+    /// and one of a project taken out of the scope.
+    ///
+    /// Left out of the JSON when empty, and `CURSOR_VERSION` stayed 7: a
+    /// position written before the field names nothing, so its first whole walk
+    /// compares nothing and writes the names. A bump would force that walk on
+    /// every source at once.
+    #[serde(default, skip_serializing_if = "Tickets::is_empty")]
+    pub tickets: Tickets,
+    /// When a whole walk was first not swept after, because Jira still had a
+    /// ticket that its search index lacked (#3186), by knobas' clock. A day
+    /// later the walk is made again and swept, whatever it misses: an index may
+    /// never list such a ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unswept_since: Option<DateTime<Utc>>,
+}
+
+/// Issue keys, kept as each project's ranges of numbers (#3186). A project
+/// numbers its issues in a row, so a whole one of any size is a few ranges, and
+/// the engine writes the position on every run.
+///
+/// The ranges of a project are in order and never touch, so the same keys
+/// always encode to the same bytes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Tickets(std::collections::BTreeMap<String, Vec<(u64, u64)>>);
+
+impl Tickets {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The project and the number of `key`. `None` where they don't spell the
+    /// key back, so no other key is ever read in its place.
+    fn parts(key: &str) -> Option<(&str, u64)> {
+        let (project, digits) = key.rsplit_once('-')?;
+        let number: u64 = digits.parse().ok()?;
+        (number.to_string() == digits).then_some((project, number))
+    }
+
+    /// Name `key`. One that is not a project and a number is left out.
+    pub(crate) fn insert(&mut self, key: &str) {
+        if let Some((project, number)) = Self::parts(key) {
+            self.insert_range(project, number, number);
+        }
+    }
+
+    fn insert_range(&mut self, project: &str, first: u64, last: u64) {
+        let ranges = self.0.entry(project.to_owned()).or_default();
+        // The ranges that overlap or touch the new one, which becomes one with
+        // them.
+        let from = ranges.partition_point(|(_, end)| end.saturating_add(1) < first);
+        let to = ranges.partition_point(|(start, _)| *start <= last.saturating_add(1));
+        let joined = ranges[from..to]
+            .iter()
+            .fold((first, last), |(a, b), (start, end)| {
+                (a.min(*start), b.max(*end))
+            });
+        ranges.splice(from..to, [joined]);
+    }
+
+    /// Name every key `other` names too.
+    pub(crate) fn extend(&mut self, other: &Self) {
+        for (project, ranges) in &other.0 {
+            for (first, last) in ranges {
+                self.insert_range(project, *first, *last);
+            }
+        }
+    }
+
+    pub(crate) fn contains(&self, key: &str) -> bool {
+        let Some((project, number)) = Self::parts(key) else {
+            return false;
+        };
+        self.0.get(project).is_some_and(|ranges| {
+            let at = ranges.partition_point(|(_, end)| *end < number);
+            ranges.get(at).is_some_and(|(start, _)| *start <= number)
+        })
+    }
+
+    /// The keys named here and not in `met`, of the projects `reads` admits, in
+    /// order.
+    pub(crate) fn missing_from(&self, met: &Self, reads: impl Fn(&str) -> bool) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(project, _)| reads(project))
+            .flat_map(|(project, ranges)| {
+                ranges
+                    .iter()
+                    .flat_map(|(first, last)| *first..=*last)
+                    .map(move |number| format!("{project}-{number}"))
+            })
+            .filter(|key| !met.contains(key))
+            .collect()
+    }
 }
 
 /// When the boards were last read, and under which *Boards and filters*
@@ -173,19 +279,29 @@ impl JiraCursor {
             views: Vec::new(),
             board_read: None,
             scope: None,
+            tickets: Tickets::default(),
+            unswept_since: None,
         }
     }
 
     /// This cursor's issue half, kept only when it was taken under `scope`
     /// (#2181): under another, the watermark and the overlap's `seen` are
     /// dropped so the run walks the scope in full. The views and the board
-    /// stamp stay -- they carry their own setting.
+    /// stamp stay -- they carry their own setting -- and so do the names of
+    /// the tickets, which that walk is compared with (#3186).
     pub(crate) fn under(mut self, scope: &str) -> Self {
         if self.scope.as_deref() != Some(scope) {
-            self.updated_to = None;
-            self.seen.clear();
+            self = self.from_the_top();
             self.scope = Some(scope.to_owned());
         }
+        self
+    }
+
+    /// This cursor without its watermark and the overlap's `seen`: a run from
+    /// it walks the whole scope.
+    pub(crate) fn from_the_top(mut self) -> Self {
+        self.updated_to = None;
+        self.seen.clear();
         self
     }
 
@@ -304,6 +420,8 @@ impl JiraCursor {
             views: Vec::new(),
             board_read: None,
             scope: None,
+            tickets: Tickets::default(),
+            unswept_since: None,
         }
     }
 }
@@ -696,5 +814,61 @@ mod tests {
         )
         .encode();
         assert_eq!(JiraCursor::parse(&encoded).unwrap().encode(), encoded);
+    }
+
+    fn named(keys: &[&str]) -> Tickets {
+        let mut tickets = Tickets::default();
+        for key in keys {
+            tickets.insert(key);
+        }
+        tickets
+    }
+
+    /// #3186: whatever order the keys come in, one encoding, and it reads back.
+    #[test]
+    fn the_names_encode_as_ranges_and_read_back() {
+        let tickets = named(&[
+            "PAY-5", "PAY-1", "OPS-77", "PAY-3", "PAY-2", "PAY-9", "PAY-4", "PAY-3",
+        ]);
+        let json = serde_json::to_string(&tickets).unwrap();
+        assert_eq!(json, r#"{"OPS":[[77,77]],"PAY":[[1,5],[9,9]]}"#);
+        assert_eq!(serde_json::from_str::<Tickets>(&json).unwrap(), tickets);
+
+        for key in ["PAY-1", "PAY-5", "PAY-9", "OPS-77"] {
+            assert!(tickets.contains(key), "{key}");
+        }
+        for key in ["PAY-6", "PAY-8", "PAY-10", "PAY-0", "OPS-1", "WEB-1"] {
+            assert!(!tickets.contains(key), "{key}");
+        }
+        let met = named(&["PAY-2", "PAY-9"]);
+        assert_eq!(
+            tickets.missing_from(&met, |project| project == "PAY"),
+            ["PAY-1", "PAY-3", "PAY-4", "PAY-5"]
+        );
+
+        let mut both = named(&["PAY-7", "PAY-20"]);
+        both.extend(&tickets);
+        both.extend(&named(&["PAY-6", "PAY-8"]));
+        assert_eq!(
+            serde_json::to_string(&both).unwrap(),
+            r#"{"OPS":[[77,77]],"PAY":[[1,9],[20,20]]}"#
+        );
+    }
+
+    /// A number that is not spelled as Jira spells it would be read back as
+    /// another key, so it names nothing.
+    #[test]
+    fn a_key_that_does_not_read_back_is_not_named() {
+        for key in ["PAY-007", "PAY-+7", "PAY-", "PAY", "-", "PAY-x"] {
+            assert!(named(&[key]).is_empty(), "{key}");
+        }
+        assert!(!named(&["PAY-7"]).contains("PAY-007"));
+    }
+
+    /// A position from before #3186 keeps its bytes until a run moves it.
+    #[test]
+    fn a_position_without_names_keeps_its_bytes() {
+        let old = r#"{"v":7,"updated_to":"2026-08-22T11:48:00Z","tz_offset_secs":0,"seen":[],"scope":""}"#;
+        assert_eq!(JiraCursor::parse(old).unwrap().encode(), old);
     }
 }

@@ -34,7 +34,7 @@ use chrono::{DateTime, SubsecRound, Utc};
 use knobas_source::{RefreshAnswer, SourceError};
 
 use crate::jql::{Within, build_key_jql, is_scoped};
-use crate::model::RawIssue;
+use crate::model::{Issue, RawIssue};
 use crate::sync::SyncRun;
 use crate::time::parse_jira_time;
 
@@ -54,6 +54,19 @@ pub(crate) const PATIENCE: Patience = Patience {
     every: Duration::from_millis(250),
     tries: 40,
 };
+
+/// The `updated` of an issue as the database holds it ([`JiraApi::issue_stamp`]),
+/// to the second: what `/search` keeps of it.
+///
+/// [`JiraApi::issue_stamp`]: crate::api::JiraApi::issue_stamp
+pub(crate) fn held_by(stamp: &Issue) -> Option<DateTime<Utc>> {
+    stamp
+        .fields
+        .updated
+        .as_deref()
+        .and_then(parse_jira_time)
+        .map(|at| at.trunc_subsecs(0))
+}
 
 impl SyncRun<'_> {
     /// Read the issue `key` as a run would emit it (module docs).
@@ -76,13 +89,7 @@ impl SyncRun<'_> {
         if stamp.key != key {
             return Ok(RefreshAnswer::Gone);
         }
-        // To the second: what `/search` keeps of it.
-        let held = stamp
-            .fields
-            .updated
-            .as_deref()
-            .and_then(parse_jira_time)
-            .map(|at| at.trunc_subsecs(0));
+        let held = held_by(&stamp);
         let fields = self.fields();
         for attempt in 0..patience.tries {
             if attempt > 0 {
@@ -120,7 +127,7 @@ impl SyncRun<'_> {
     }
 
     /// The search's record of `key`, when it is at least as new as `held`.
-    async fn indexed(
+    pub(crate) async fn indexed(
         &self,
         key: &str,
         within: Within,
@@ -154,7 +161,7 @@ impl SyncRun<'_> {
 mod tests {
     use super::*;
     use crate::api::JiraApi;
-    use crate::model::{CommentPage, Issue, Myself, SearchPage, ServerInfo, WorklogPage};
+    use crate::model::{CommentPage, Myself, SearchPage, ServerInfo, WorklogPage};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -313,6 +320,7 @@ mod tests {
             cfg,
             source_id: "jira",
             base_url: "https://jira.example",
+            now: DateTime::UNIX_EPOCH,
         }
         .refresh(key, QUICK)
         .await

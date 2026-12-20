@@ -13,7 +13,12 @@
 //!    Taken under another ticket scope (`projects` / `jql_filter`) ⇒ a full
 //!    walk of this one, the views kept (#2181). A walk from no watermark
 //!    tells the sink it walked the tickets whole, so the engine retires what
-//!    it did not return: a project taken out of the scope (#2186). A backfill
+//!    it did not return: a project taken out of the scope (#2186). That walk
+//!    reads the search index, so the tickets the position names and the walk
+//!    did not meet are first read by their key from the database
+//!    ([`SyncRun::first_the_index_lacks`], #3186). Where Jira still has one in
+//!    scope, the run says nothing whole and nothing is retired. A day later
+//!    the walk is made again and swept, whatever it misses. A backfill
 //!    sweeps nothing, so the position it returns still owes that walk where
 //!    the one it discards did ([`SyncRun::run_anew`], #3142).
 //! 4. Query `updated >= watermark − 2 minutes ORDER BY created ASC, id ASC`,
@@ -83,10 +88,11 @@ use knobas_source::watermark::Bounds;
 use knobas_source::{Sink, SourceError};
 
 use crate::api::JiraApi;
-use crate::cursor::JiraCursor;
-use crate::jql::{build_ceiling_jql, build_jql};
+use crate::cursor::{JiraCursor, Tickets};
+use crate::jql::{Within, build_ceiling_jql, build_jql};
 use crate::map;
 use crate::model::{RawIssue, SearchPage, ServerInfo};
+use crate::refresh::held_by;
 use crate::walk::IssueWalk;
 use crate::{JiraConfig, time::parse_jira_time};
 
@@ -147,7 +153,8 @@ attachment,comment,worklog";
 /// this adapter emits claims `full_sync_exhaustive: true`, which is the
 /// engine's licence to tombstone every row a `cursor: None` run did not
 /// return, and since #2186 every row any walk from no watermark did not
-/// return (a changed scope, an unreadable cursor) -- so a truncated walk reported as `Ok` authorises deleting whatever
+/// return (a changed scope, an unreadable cursor), unless Jira still has one of
+/// them in scope (#3186) -- so a truncated walk reported as `Ok` authorises deleting whatever
 /// fell off the end. The query is `ORDER BY created ASC`, so what falls off
 /// the end is the *most recently filed* work: the tickets someone is looking
 /// at today. And it is not a first-sync-only hazard, because any later
@@ -182,6 +189,11 @@ const WORKLOG_READS_IN_FLIGHT: usize = 8;
 /// The unit of the walk reading: the UI prints "120 of 300 issues".
 const ISSUES: &str = "issues";
 
+/// How long a whole walk is not swept after because the search index lacks a
+/// ticket Jira still has (#3186). Then it is made again and swept, so a ticket
+/// the index never lists can't keep what left the scope in the mirror for good.
+const SWEPT_AFTER_HOURS: i64 = 24;
+
 /// One issue of a page, read: whether the run delivers it (the overlap
 /// re-delivered it if not) and its `updated`, the watermark's input.
 struct PageIssue {
@@ -196,6 +208,9 @@ pub(crate) struct SyncRun<'a> {
     /// The instance id -- the `EntityRef` namespace (P10), not the adapter kind.
     pub source_id: &'a str,
     pub base_url: &'a str,
+    /// When the run starts, by this machine's clock. It decides only when a
+    /// whole walk that was not swept after is made again (#3186).
+    pub now: DateTime<Utc>,
 }
 
 impl SyncRun<'_> {
@@ -217,6 +232,8 @@ impl SyncRun<'_> {
     ///   the tickets whole, the engine would have retired what it did not
     ///   return. A backfill sweeps nothing, so the position returned records
     ///   no scope. That matches none, and the next run walks whole.
+    /// * **The tickets it did not meet.** They stay named in the position
+    ///   returned, and that run asks Jira for them (#3186).
     /// * **The views.** They are never said to be walked whole, so one Jira no
     ///   longer lists is found only against the position, which goes on
     ///   holding it. Such a position has no board stamp: the next run reads
@@ -251,6 +268,13 @@ impl SyncRun<'_> {
             .as_ref()
             .is_some_and(|c| c.scope.as_deref() != Some(scope.as_str()));
         let previous = parsed.map(|c| c.under(&scope));
+        // A whole walk that was not swept after, a day ago (#3186): this run
+        // makes it again.
+        let overdue = previous.as_ref().is_some_and(|c| self.sweep_is_due(c));
+        let previous = match previous {
+            Some(position) if overdue => Some(position.from_the_top()),
+            previous => previous,
+        };
         let since = JiraCursor::lower_bound(previous.as_ref(), offset);
         // What a run from the position a backfill discards would have started
         // from, and whether it would have walked whole.
@@ -281,6 +305,8 @@ impl SyncRun<'_> {
         // Issues the walk has got through, delivered or skipped: the walk
         // reading's numerator (#1381).
         let mut walked: u64 = 0;
+        // Every ticket it met, delivered or skipped (#3186).
+        let mut met = Tickets::default();
         loop {
             let page: SearchPage = match walk.next().await? {
                 Walked::Page(page) => page,
@@ -301,6 +327,7 @@ impl SyncRun<'_> {
             total = page.total;
             let mut page_issues: Vec<PageIssue> = Vec::new();
             for raw in page.issues {
+                met.insert(&raw.issue.key);
                 let updated = raw
                     .issue
                     .fields
@@ -461,8 +488,39 @@ impl SyncRun<'_> {
         // did not return (#2186) -- a project taken out of the scope, a
         // ticket the new filter no longer matches. The views are read against
         // what was delivered, not walked whole, and say nothing.
-        if since.is_none() {
+        //
+        // Not where the walk met no ticket, which the engine never sweeps
+        // after. Nor, for a day, where Jira still has a ticket that its index
+        // lacks (#3186): nothing can be handed for it, because an item is made
+        // of the search's record alone, so only a run that isn't swept after
+        // keeps it. A backfill is never swept after and asks nothing.
+        let stood = previous.as_ref().or(discarded.as_ref());
+        let mut tickets = stood.map(|c| c.tickets.clone()).unwrap_or_default();
+        let mut unswept_since = stood.and_then(|c| c.unswept_since);
+        let mut swept = since.is_none() && walked > 0;
+        if swept
+            && !backfill
+            && !overdue
+            && let Some(key) = self.first_the_index_lacks(&tickets, &met).await?
+        {
+            tracing::warn!(
+                key,
+                "jira: the search index lacks a ticket Jira still has, so no ticket is retired \
+                 after this whole walk; it is made again a day after the first such walk"
+            );
+            unswept_since = unswept_since.or(Some(self.now));
+            swept = false;
+        }
+        if swept {
             sink.walked_whole(crate::KIND_TICKET).await;
+        }
+        // The tickets the mirror holds now: what this walk met, and unless it
+        // is swept after, every one named before.
+        if swept && !backfill {
+            tickets = met;
+            unswept_since = None;
+        } else {
+            tickets.extend(&met);
         }
 
         // Battery clause 2: nothing happened, so the position did not move.
@@ -500,7 +558,69 @@ impl SyncRun<'_> {
         next.views = now;
         next.board_read = board_read;
         next.scope = (!still_owed).then_some(scope);
+        next.tickets = tickets;
+        next.unswept_since = unswept_since;
         Ok(next.encode())
+    }
+
+    /// Whether the whole walk `position` was not swept after is to be made
+    /// again. A time later than now is a clock that was set back, and holds
+    /// nothing.
+    fn sweep_is_due(&self, position: &JiraCursor) -> bool {
+        position.unswept_since.is_some_and(|at| {
+            at > self.now || self.now - at >= chrono::Duration::hours(SWEPT_AFTER_HOURS)
+        })
+    }
+
+    /// The first of `named` that a whole walk did not meet although Jira has it
+    /// in scope (#3186): the search index lacks it, or did when the walk
+    /// passed. The first, because one is enough to keep the sweep away, and
+    /// then the other reads protect nothing.
+    ///
+    /// A ticket of a project that is not in the list costs no request.
+    async fn first_the_index_lacks(
+        &self,
+        named: &Tickets,
+        met: &Tickets,
+    ) -> Result<Option<String>, SourceError> {
+        let listed = |project: &str| {
+            self.cfg.jql_filter.is_some()
+                || self.cfg.projects.is_empty()
+                || self.cfg.projects.iter().any(|p| p == project)
+        };
+        for key in named.missing_from(met, listed) {
+            if self.the_index_lacks(&key).await? {
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether Jira has the ticket `key`, which a whole walk did not meet, in
+    /// scope. The database says whether it is there, under this key
+    /// ([`crate::refresh`] has why it is asked). One that is gone, or answers
+    /// under another key, is the sweep's to retire.
+    ///
+    /// Which tickets a filter matches only the index can say, and only of a
+    /// ticket it holds as new as the database does. The scope is asked last,
+    /// since the index may have caught up since the walk.
+    async fn the_index_lacks(&self, key: &str) -> Result<bool, SourceError> {
+        let Some(stamp) = self.api.issue_stamp(key).await? else {
+            return Ok(false);
+        };
+        if stamp.key != key {
+            return Ok(false);
+        }
+        if self.cfg.jql_filter.is_none() {
+            return Ok(true);
+        }
+        let held = held_by(&stamp);
+        let anywhere = self.indexed(key, Within::Anywhere, held, "updated").await?;
+        Ok(anywhere.is_none()
+            || self
+                .indexed(key, Within::Scope, held, "updated")
+                .await?
+                .is_some())
     }
 
     /// The run-start probe (#1622): the newest `updated` in this source's
@@ -675,6 +795,15 @@ mod tests {
         worklog_ms: HashMap<String, u64>,
         /// The key whose worklog read fails.
         failing_worklogs: Option<&'static str>,
+        /// What the search index holds of a key where that is not the
+        /// database's record (`issues`): nothing, or an older one.
+        indexed_as: HashMap<&'static str, Option<serde_json::Value>>,
+        /// Old key to the key the issue is read under now.
+        moved: HashMap<&'static str, &'static str>,
+        /// Tickets the index lists only once the walk has passed.
+        indexed_after_the_walk: Vec<&'static str>,
+        /// The status every read of one issue by key fails with.
+        issue_status: Option<u16>,
         calls: Mutex<Vec<String>>,
     }
 
@@ -691,6 +820,10 @@ mod tests {
                 edited_mid_walk: Vec::new(),
                 worklog_ms: HashMap::new(),
                 failing_worklogs: None,
+                indexed_as: HashMap::new(),
+                moved: HashMap::new(),
+                indexed_after_the_walk: Vec::new(),
+                issue_status: None,
                 calls: Mutex::new(Vec::new()),
             }
         }
@@ -719,6 +852,33 @@ mod tests {
             self.field_of(key)["assignee"] = serde_json::json!({
                 "name": name, "displayName": name, "active": true
             });
+        }
+
+        /// The records the search answers from.
+        fn index(&self) -> Vec<serde_json::Value> {
+            self.issues
+                .iter()
+                .filter_map(|issue| {
+                    let key = issue["key"].as_str().unwrap_or_default();
+                    match self.indexed_as.get(key) {
+                        Some(indexed) => indexed.clone(),
+                        None => Some(issue.clone()),
+                    }
+                })
+                .collect()
+        }
+
+        /// The keys read from the database, and those asked of the index by
+        /// key, since the last look.
+        fn asked_by_key(&self) -> Vec<String> {
+            let mut calls = self.calls.lock().unwrap();
+            let asked = calls
+                .iter()
+                .filter(|c| c.starts_with("issue:") || c.starts_with("key:"))
+                .cloned()
+                .collect();
+            calls.clear();
+            asked
         }
 
         fn field_of(&mut self, key: &str) -> &mut serde_json::Value {
@@ -761,6 +921,12 @@ mod tests {
             .unwrap_or_default();
         list.split(", ")
             .any(|quoted| quoted.trim_matches('"') == project)
+    }
+
+    /// Whether `issue` matches the query's one filter these tests write,
+    /// `priority = High`.
+    fn in_filter(jql: &str, issue: &serde_json::Value) -> bool {
+        !jql.contains("(priority = High)") || issue["fields"]["priority"]["name"] == "High"
     }
 
     #[async_trait::async_trait]
@@ -854,6 +1020,29 @@ mod tests {
                 }))
                 .unwrap());
             }
+            // One issue asked for by its key, in the scope or anywhere.
+            if let Some((scope, key)) = jql.split_once("key = \"") {
+                let key = key.trim_end_matches('"');
+                let within = if scope.is_empty() {
+                    "anywhere"
+                } else {
+                    "scope"
+                };
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(format!("key:{key} {within}"));
+                let hits: Vec<serde_json::Value> = self
+                    .index()
+                    .into_iter()
+                    .filter(|i| i["key"] == key && in_projects(jql, i) && in_filter(jql, i))
+                    .collect();
+                return Ok(serde_json::from_value(serde_json::json!({
+                    "startAt": 0, "maxResults": max_results,
+                    "total": hits.len(), "issues": hits
+                }))
+                .unwrap());
+            }
             self.calls
                 .lock()
                 .unwrap()
@@ -869,10 +1058,16 @@ mod tests {
                 .unwrap());
             }
             let since = since_of(jql, self.offset_secs);
-            let matching: Vec<serde_json::Value> = self
-                .issues
+            let index = self.index();
+            let matching: Vec<serde_json::Value> = index
                 .iter()
-                .filter(|i| in_projects(jql, i))
+                .filter(|i| in_projects(jql, i) && in_filter(jql, i))
+                .filter(|i| {
+                    !self
+                        .indexed_after_the_walk
+                        .iter()
+                        .any(|key| i["key"] == *key)
+                })
                 .filter(|i| {
                     let updated = i["fields"]["updated"]
                         .as_str()
@@ -929,6 +1124,29 @@ mod tests {
             .unwrap())
         }
 
+        /// The database's answer, whatever the index holds.
+        async fn issue_stamp(&self, key: &str) -> Result<Option<crate::model::Issue>, SourceError> {
+            self.calls.lock().unwrap().push(format!("issue:{key}"));
+            if let Some(status) = self.issue_status {
+                return Err(match status {
+                    401 | 403 => SourceError::Unauthorized {
+                        status: Some(status),
+                    },
+                    _ => SourceError::Protocol {
+                        status: Some(status),
+                        message: format!("HTTP {status}"),
+                    },
+                });
+            }
+            let now = self.moved.get(key).copied().unwrap_or(key);
+            Ok(self.issues.iter().find(|i| i["key"] == now).map(|issue| {
+                serde_json::from_value(serde_json::json!({
+                    "key": now, "fields": { "updated": issue["fields"]["updated"] }
+                }))
+                .unwrap()
+            }))
+        }
+
         async fn worklogs(&self, key: &str) -> Result<WorklogPage, SourceError> {
             self.calls.lock().unwrap().push(format!("worklogs:{key}"));
             if let Some(ms) = self.worklog_ms.get(key) {
@@ -945,6 +1163,11 @@ mod tests {
             }))
             .unwrap())
         }
+    }
+
+    /// When every run of these tests starts, but for the ones that say.
+    fn noon() -> DateTime<Utc> {
+        "2026-08-23T12:00:00Z".parse().expect("a time")
     }
 
     struct FailingSink;
@@ -970,6 +1193,7 @@ mod tests {
             cfg,
             source_id: "jira",
             base_url: "https://jira.example",
+            now: noon(),
         }
         .run(cursor, sink)
         .await
@@ -1061,6 +1285,15 @@ mod tests {
             "the rest is walked in full: {keys:?}"
         );
         assert_eq!(sink.whole, [crate::KIND_TICKET]);
+        assert!(
+            api.asked_by_key().is_empty(),
+            "a project taken out costs no read"
+        );
+        assert_eq!(
+            names(&after),
+            json!({ "PAY": [[219, 219], [228, 228], [231, 231], [236, 236]] }),
+            "and is no longer named"
+        );
 
         let mut idle = Walking::default();
         run(&api, &pay, Some(after), &mut idle).await.unwrap();
@@ -1081,6 +1314,7 @@ mod tests {
             cfg,
             source_id: "jira",
             base_url: "https://jira.example",
+            now: noon(),
         }
         .run_anew(discarded, &mut sink)
         .await
@@ -1190,6 +1424,360 @@ mod tests {
         let (handed, position) = backfill(&api, &ops, &empty).await;
         assert_eq!(handed, ["OPS-77"]);
         owes_the_whole_walk(&api, &ops, position, &["OPS-77"]).await;
+    }
+
+    // ---- #3186: a whole walk over an index that lacks a live ticket ----
+
+    use serde_json::json;
+
+    /// The tickets `cursor` names.
+    fn names(cursor: &str) -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(cursor).unwrap()["tickets"].clone()
+    }
+
+    fn unswept_since(cursor: &str) -> Option<DateTime<Utc>> {
+        crate::cursor::JiraCursor::parse(cursor)
+            .unwrap()
+            .unswept_since
+    }
+
+    /// One run that starts `hours` after noon: the keys it handed, sorted,
+    /// none of them as gone, whether it said the tickets whole, and its
+    /// position.
+    async fn run_at(
+        api: &FakeApi,
+        cfg: &crate::JiraConfig,
+        hours: i64,
+        cursor: &str,
+    ) -> (Vec<String>, bool, String) {
+        let mut sink = Walking::default();
+        let next = SyncRun {
+            api,
+            cfg,
+            source_id: "jira",
+            base_url: "https://jira.example",
+            now: noon() + chrono::Duration::hours(hours),
+        }
+        .run(Some(cursor.to_owned()), &mut sink)
+        .await
+        .expect("run succeeds");
+        assert!(sink.items.iter().all(|i| !i.deleted), "{:?}", sink.items);
+        let whole = sink.whole == [crate::KIND_TICKET];
+        assert!(whole || sink.whole.is_empty(), "{:?}", sink.whole);
+        (sorted_keys(&sink.items), whole, next)
+    }
+
+    /// [`five_issues`], synced in full with no scope, and the position.
+    async fn synced() -> (FakeApi, String) {
+        let api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        let (_, cursor) = keys_of(&api, &cfg(json!({})), None).await;
+        api.asked_by_key();
+        (api, cursor)
+    }
+
+    /// A source narrowed to its tickets of high priority: PAY-219, PAY-228 and
+    /// PAY-236 have it, the other two don't.
+    async fn narrowed_by_a_filter() -> (FakeApi, crate::JiraConfig, String) {
+        let (mut api, cursor) = synced().await;
+        for key in ["PAY-219", "PAY-228", "PAY-236"] {
+            api.field_of(key)["priority"] = json!({ "name": "High" });
+        }
+        (api, cfg(json!({ "jql_filter": "priority = High" })), cursor)
+    }
+
+    const EVERY_NAME: &str = r#"{"OPS":[[77,77]],"PAY":[[219,219],[228,228],[231,231],[236,236]]}"#;
+
+    fn every_name() -> serde_json::Value {
+        serde_json::from_str(EVERY_NAME).unwrap()
+    }
+
+    fn pay() -> crate::JiraConfig {
+        cfg(json!({ "projects": ["PAY"] }))
+    }
+
+    /// The fault: the index lacks PAY-228 while the scope changes, and the
+    /// sweep took it though Jira still has it. Nothing can be handed for it,
+    /// so the run isn't swept after. It settles otherwise as any run.
+    #[tokio::test]
+    async fn a_whole_walk_keeps_a_ticket_the_index_lacks_and_jira_answers() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (handed, whole, after) = run_at(&api, &pay(), 0, &cursor).await;
+        assert_eq!(handed, ["PAY-219", "PAY-231", "PAY-236"]);
+        assert!(!whole, "the walk missed a live ticket");
+        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+        let position = crate::cursor::JiraCursor::parse(&after).unwrap();
+        assert_eq!(position.scope.as_deref(), Some(r#"project in ("PAY")"#));
+        assert!(position.updated_to.is_some());
+        assert_eq!(names(&after), every_name(), "nothing left the mirror");
+        assert_eq!(unswept_since(&after), Some(noon()));
+
+        let (handed, whole, again) = run_at(&api, &pay(), 1, &after).await;
+        assert!(handed.is_empty() && !whole, "{handed:?}");
+        assert_eq!(again, after, "an ordinary run, and idle");
+        assert!(api.asked_by_key().is_empty());
+    }
+
+    /// Within the day the source syncs as usual, and the walk is not made on
+    /// every run.
+    #[tokio::test]
+    async fn a_run_within_the_day_runs_from_its_watermark() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
+        api.edit("PAY-231", "2026-08-23T13:00:00.000+0000");
+        let (handed, whole, later) = run_at(&api, &pay(), 23, &after).await;
+        assert_eq!(handed, ["PAY-231"]);
+        assert!(!whole);
+        assert_eq!(unswept_since(&later), Some(noon()), "the day runs on");
+        assert_eq!(names(&later), every_name());
+    }
+
+    /// A day later the index has caught up: the walk meets every ticket in
+    /// scope, and what left the scope is retired.
+    #[tokio::test]
+    async fn the_walk_is_made_again_a_day_later_and_then_swept() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
+        api.indexed_as.clear();
+        api.asked_by_key();
+        let (handed, whole, later) = run_at(&api, &pay(), 24, &after).await;
+        assert_eq!(handed, PAY_ISSUES);
+        assert!(whole);
+        assert!(api.asked_by_key().is_empty());
+        assert_eq!(unswept_since(&later), None);
+        assert_eq!(
+            names(&later),
+            json!({ "PAY": [[219, 219], [228, 228], [231, 231], [236, 236]] })
+        );
+        let (handed, whole, again) = run_at(&api, &pay(), 48, &later).await;
+        assert!(handed.is_empty() && !whole, "owed once: {handed:?}");
+        assert_eq!(again, later);
+    }
+
+    /// A ticket the index never lists (an archived one may be such) must not
+    /// keep the sweep away for good.
+    #[tokio::test]
+    async fn a_ticket_still_unindexed_a_day_later_leaves_with_the_sweep() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
+        api.asked_by_key();
+        let (handed, whole, later) = run_at(&api, &pay(), 30, &after).await;
+        assert_eq!(handed, ["PAY-219", "PAY-231", "PAY-236"]);
+        assert!(whole);
+        assert!(api.asked_by_key().is_empty(), "nothing is asked any more");
+        assert_eq!(unswept_since(&later), None);
+    }
+
+    /// Another scope change within the day doesn't start the day anew.
+    #[tokio::test]
+    async fn a_second_walk_that_misses_a_ticket_keeps_the_first_one_s_time() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
+        let (_, whole, after) = run_at(&api, &cfg(json!({})), 5, &after).await;
+        assert!(!whole);
+        assert_eq!(unswept_since(&after), Some(noon()));
+    }
+
+    /// A clock set back holds nothing.
+    #[tokio::test]
+    async fn a_time_later_than_now_does_not_hold_the_walk() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., after) = run_at(&api, &pay(), 0, &cursor).await;
+        let (_, whole, _) = run_at(&api, &pay(), -2, &after).await;
+        assert!(whole);
+    }
+
+    /// Deleted, so the database answers 404.
+    #[tokio::test]
+    async fn a_deleted_ticket_is_left_to_the_sweep() {
+        let (mut api, cursor) = synced().await;
+        api.issues.retain(|i| i["key"] != "PAY-228");
+        let (_, whole, after) = run_at(&api, &pay(), 0, &cursor).await;
+        assert!(whole);
+        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+        assert!(!names(&after).to_string().contains("228"), "{after}");
+    }
+
+    /// Moved: Jira answers it under its new key, which the walk met.
+    #[tokio::test]
+    async fn a_ticket_moved_to_another_project_leaves_under_its_old_key() {
+        let (mut api, cursor) = synced().await;
+        let moved = api.issues.iter_mut().find(|i| i["key"] == "PAY-228");
+        moved.unwrap()["key"] = json!("OPS-78");
+        api.moved.insert("PAY-228", "OPS-78");
+        let both = cfg(json!({ "projects": ["PAY", "OPS"] }));
+        let (handed, whole, after) = run_at(&api, &both, 0, &cursor).await;
+        assert!(handed.contains(&"OPS-78".to_owned()), "{handed:?}");
+        assert!(whole);
+        assert_eq!(names(&after)["OPS"], json!([[77, 78]]));
+    }
+
+    /// The index holds the two others as new as the database does, and the
+    /// filter doesn't match them.
+    #[tokio::test]
+    async fn a_ticket_the_new_filter_no_longer_matches_is_left_to_the_sweep() {
+        let (api, high, cursor) = narrowed_by_a_filter().await;
+        let (handed, whole, _) = run_at(&api, &high, 0, &cursor).await;
+        assert_eq!(handed, ["PAY-219", "PAY-228", "PAY-236"]);
+        assert!(whole);
+        assert_eq!(
+            api.asked_by_key(),
+            [
+                "issue:OPS-77",
+                "key:OPS-77 anywhere",
+                "key:OPS-77 scope",
+                "issue:PAY-231",
+                "key:PAY-231 anywhere",
+                "key:PAY-231 scope"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_ticket_the_index_lacks_under_a_filter_is_kept() {
+        let (mut api, high, cursor) = narrowed_by_a_filter().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (_, whole, after) = run_at(&api, &high, 0, &cursor).await;
+        assert!(!whole);
+        assert_eq!(names(&after), every_name());
+    }
+
+    /// The index has PAY-228 as it was before it got its priority, so it can't
+    /// say whether the filter matches it now.
+    #[tokio::test]
+    async fn a_record_older_than_the_database_settles_nothing() {
+        let (mut api, high, cursor) = narrowed_by_a_filter().await;
+        let old = issue("PAY-228", "2026-08-21T16:05:00.000+0000", 0, 0);
+        api.indexed_as.insert("PAY-228", Some(old));
+        api.edit("PAY-228", "2026-08-21T17:00:00.000+0000");
+        let (_, whole, _) = run_at(&api, &high, 0, &cursor).await;
+        assert!(!whole);
+    }
+
+    /// The index caught up between the walk and the question: the walk missed
+    /// PAY-228 all the same.
+    #[tokio::test]
+    async fn a_ticket_indexed_only_after_the_walk_is_kept() {
+        let (mut api, high, cursor) = narrowed_by_a_filter().await;
+        api.indexed_after_the_walk = vec!["PAY-228"];
+        let (_, whole, _) = run_at(&api, &high, 0, &cursor).await;
+        assert!(!whole);
+    }
+
+    #[tokio::test]
+    async fn the_reads_stop_at_the_first_ticket_the_index_lacks() {
+        let (mut api, cursor) = synced().await;
+        for key in ["PAY-219", "PAY-228", "PAY-236"] {
+            api.indexed_as.insert(key, None);
+        }
+        let (_, whole, _) = run_at(&api, &pay(), 0, &cursor).await;
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:PAY-219"]);
+    }
+
+    /// A failure is never *gone*.
+    #[tokio::test]
+    async fn a_failed_issue_read_after_a_whole_walk_fails_the_run() {
+        for status in [500, 403] {
+            let (mut api, cursor) = synced().await;
+            api.indexed_as.insert("PAY-228", None);
+            api.issue_status = Some(status);
+            let mut sink = Walking::default();
+            let error = run(&api, &pay(), Some(cursor), &mut sink)
+                .await
+                .expect_err("the run fails");
+            assert_eq!(error.status(), Some(status));
+            assert!(sink.whole.is_empty(), "{:?}", sink.whole);
+        }
+    }
+
+    /// No ticket met: the engine sweeps nothing, so nothing needs a read, and
+    /// the names wait for a walk that meets one.
+    #[tokio::test]
+    async fn a_whole_walk_that_met_no_ticket_reads_none_and_keeps_the_names() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("OPS-77", None);
+        let ops = cfg(json!({ "projects": ["OPS"] }));
+        let (handed, whole, after) = run_at(&api, &ops, 0, &cursor).await;
+        assert!(handed.is_empty() && !whole);
+        assert!(api.asked_by_key().is_empty());
+        assert_eq!(names(&after), every_name());
+        assert_eq!(unswept_since(&after), None);
+
+        api.indexed_as.clear();
+        let (handed, whole, _) = run_at(&api, &ops, 1, &after).await;
+        assert_eq!(handed, ["OPS-77"]);
+        assert!(whole, "the walk was still owed");
+    }
+
+    /// A backfill retires nothing, so it asks nothing, and the run after it
+    /// finds what the one it stood in for would have.
+    #[tokio::test]
+    async fn a_backfill_keeps_the_names_it_discards_and_reads_none() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (_, position) = backfill(&api, &pay(), &cursor).await;
+        assert!(api.asked_by_key().is_empty());
+        assert_eq!(names(&position), every_name());
+
+        let (_, whole, after) = run_at(&api, &pay(), 0, &position).await;
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+        let (_, position) = backfill(&api, &pay(), &after).await;
+        assert_eq!(unswept_since(&position), Some(noon()), "still owed");
+        let (_, whole, _) = run_at(&api, &pay(), 24, &position).await;
+        assert!(whole);
+    }
+
+    /// A new ticket is named. One that is gone stays named: no ordinary run
+    /// retires it either.
+    #[tokio::test]
+    async fn an_ordinary_run_names_what_it_meets_and_keeps_the_rest() {
+        let (mut api, cursor) = synced().await;
+        api.issues.retain(|i| i["key"] != "PAY-219");
+        api.issues
+            .push(issue("OPS-78", "2026-08-22T12:00:00.000+0000", 0, 0));
+        let (handed, _, after) = run_at(&api, &cfg(json!({})), 0, &cursor).await;
+        assert_eq!(handed, ["OPS-78"]);
+        assert_eq!(names(&after)["OPS"], json!([[77, 78]]));
+        assert_eq!(names(&after)["PAY"], every_name()["PAY"]);
+    }
+
+    /// What every source holds after the upgrade. Its first whole walk is the
+    /// old one, and writes the names.
+    #[tokio::test]
+    async fn a_position_without_names_compares_nothing() {
+        let (mut api, cursor) = synced().await;
+        let mut old: serde_json::Value = serde_json::from_str(&cursor).unwrap();
+        old.as_object_mut().unwrap().remove("tickets").unwrap();
+        api.indexed_as.insert("PAY-228", None);
+        let (_, whole, after) = run_at(&api, &pay(), 0, &old.to_string()).await;
+        assert!(whole);
+        assert!(api.asked_by_key().is_empty());
+        assert_eq!(
+            names(&after),
+            json!({ "PAY": [[219, 219], [231, 231], [236, 236]] })
+        );
+    }
+
+    /// Two runs from one position, as after a held run was rolled back, ask
+    /// the same and say the same.
+    #[tokio::test]
+    async fn two_runs_from_one_position_find_the_same() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let first = run_at(&api, &pay(), 0, &cursor).await;
+        let asked = api.asked_by_key();
+        assert_eq!(run_at(&api, &pay(), 0, &cursor).await, first);
+        assert_eq!(api.asked_by_key(), asked);
     }
 
     /// The `ticket` kind claims `full_sync_exhaustive: true`, and the engine
