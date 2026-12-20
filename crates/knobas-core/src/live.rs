@@ -52,10 +52,13 @@ macro_rules! live_by_key {
 ///
 /// **What it cannot survive:** the planner hashes the set only while its
 /// estimate fits in `work_mem` times `hash_mem_multiplier` (8 MB by default,
-/// about 150,000 ids). Past that it rescans the materialized set per row, which
+/// about 150,000 ids by that sum; the launcher's match still hashed 200,000 on
+/// PostgreSQL 18, #3138). Past that it rescans the materialized set per row, which
 /// costs the row count times the *actual* number of tombstones -- nothing on a
 /// fresh install, whose first sync has withdrawn nothing, and a quadratic read
-/// only on a mirror holding that many withdrawn entities.
+/// only on a mirror holding that many withdrawn entities. Those that expired
+/// are deleted (`knobas_sync::expired_rows`), so only what sources withdrew adds
+/// up.
 #[macro_export]
 macro_rules! live_by_exclusion {
     ($alias:literal) => {

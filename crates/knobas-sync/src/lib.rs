@@ -16,7 +16,8 @@
 //!
 //! * `knobas.entity` is the durable identity. Links, notes and activity point
 //!   at it, so a remote deletion only sets `deleted_at` -- the row itself stays
-//!   and everything referencing it survives.
+//!   and everything referencing it survives. Only an item that **expired** and
+//!   that nothing of the reader's names is deleted, both rows ([`expired_rows`]).
 //! * `sync.item` is the synced mirror: title, body, author, raw payload, and
 //!   the `fts` column search reads (written by a trigger, `0117`). It is refreshed wholesale on
 //!   every run, including for a tombstoned entity, so the UI can still render

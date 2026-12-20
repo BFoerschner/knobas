@@ -45,8 +45,23 @@ An integration server runs a great many short-lived items, and its source keeps 
 - **A parent that comes back live brings no item back.** Each is live again only when its source hands it again. An adapter that hands an item once does not get it back.
 - **The parent is found by the key the kind declares**, as its keep time finds it, and never by a name. knobas stores it per item (`sync.item_leaves_with`, migration `0120`), so a run reads an item's record again only when the item or the declaration changed.
 
+### An expired item is deleted
+
+*Amended 2026-12-20 (#3138).* Until then an expired item kept its rows for good, as any tombstone does. A mirror whose kinds have keep times gathered them without end, and every search read all of them: beside 200,000, a word in one source cost 32,265 buffers against 10,241. Björn: "after an item is expired obviously it should be deleted." Fable ruled the rest.
+
+- **The run marks, and a pass behind it deletes** (`knobas_sync::expired_rows`): both of the item's rows, and with them everything knobas derived from it. The pass runs once after each start and after every run that committed, one at a time, in batches of 1,000 with a pause between them. What expired before this goes the same way. A batch takes only rows nobody holds, so nothing waits for it, and a quit loses at most the batch it cut, which the next start takes again.
+- **Only what expired.** An item the sweep or its adapter tombstoned keeps its rows. So does an expired item whose source is turned off, until the source is on again.
+- **What a reader made keeps its item.** An expired item keeps both rows, hidden as before, while one of these names it: a link in any state but a proposal nobody answered, a job, tracked or observed time, a worklog, a write in the queue, sent or not, a link set's member or rule, the steps of a *Start work*, a checkout path set by hand, a hidden monitor. It goes at the first pass after the last of them is gone. No folder or file of a checkout is ever touched.
+- **What goes or stays beside it.** A proposal nobody answered is knobas's own and goes with the item. A favourite, *Hide here*, an inbox decision and the history's lines stay where they are.
+- **An expired parent stays while a live item leaves with it**, so that a later run still finds that item.
+- **An item the source hands again after its rows went comes in as a new one.**
+- **An item that leaves with its parent is not brought in alone.** A refresh, a watch's catch-up or a direct write writes none whose parent the mirror doesn't hold live, unless the same read hands the parent. A run that hands such an item alone after its parent was deleted does write it, and it stays until a run hands the parent again. knobas keeps no list of the parents that left, for the reason given above: it would grow as fast as the items did.
+- **An adapter's tombstone for an item that isn't there is nothing.** For a kind that expires or leaves with its parent, one of an item the mirror doesn't hold, or holds expired, is neither written nor counted toward the hold. Otherwise a source that clears its old items would hold its own sync.
+
 ## Rejected
 
+- **Deleting in the run** (#3138). A run holds what it touched until it commits, across its network work, and a reader's link to such an item would wait for it.
+- **Dropping only the mirror's row and keeping the entity**, as a removed source's purge does (#3138). Every search reads the set of withdrawn entities, so it would stay as large.
 - **Copying the parent's keep time to its items** (#2855). It needs a finished instant per item, and it would expire the items of a parent that is linked and stays.
 - **The adapter tombstoning its finished items.** It has no view of the mirror and none of the reader's keep times, and its tombstones count toward the hold, so a busy hour would hold its own sync.
 - **Leaving it to what the sync keeps.** An item the sync stops emitting is swept only on an exhaustive kind, and the sweep then counts toward the hold as well.
