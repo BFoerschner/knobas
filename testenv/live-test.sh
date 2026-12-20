@@ -811,12 +811,42 @@ check_dispatch "no other word reaches the remote shell" canary.sh 'up; touch /tm
 check_dispatch "the stall runs on the remote target's machine" stall.sh up sent
 # shellcheck disable=SC2016  # the literal text is the attempt
 check_dispatch "and nothing else reaches it" stall.sh '$(id)' refused "usage"
+
+# A local target: what Kuma reaches at `host.docker.internal` is this machine's
+# loopback on a Mac, and its Docker bridge on a plain Linux engine (#3160).
+# The stubs say which machine this is; 127.0.0.3 stands for the bridge.
+# shellcheck disable=SC2016  # expanded by the stubs
+printf '#!/usr/bin/env bash\necho "$DISP_OS"\n' >"$disp/bin/uname"
+# shellcheck disable=SC2016
+printf '#!/usr/bin/env bash\n[ -n "$DISP_BRIDGE" ] || { echo "Device \\"docker0\\" does not exist." >&2; exit 1; }\necho "3: docker0    inet $DISP_BRIDGE/16 brd 172.17.255.255 scope global docker0"\n' >"$disp/bin/ip"
+chmod +x "$disp/bin/uname" "$disp/bin/ip"
+# local_word <os> <bridge> <script> <word> -- its output, on a local target
+local_word() {
+  # shellcheck disable=SC2030,SC2031  # its own subshell on purpose
+  (
+    export PATH="$disp/bin:$PATH" KNOBAS_LIVE_TARGET=local DISP_OS=$1 DISP_BRIDGE=$2 HOME=$disp
+    "$disp/testenv/$3" "$4"
+  ) 2>&1
+}
 checks=$((checks + 1))
-# shellcheck disable=SC2030,SC2031  # its own subshell on purpose
-out=$( (
-  export PATH="$disp/bin:$PATH" KNOBAS_LIVE_TARGET=local
-  "$disp/testenv/stall.sh" up
-) 2>&1 ) && fail "the stall refuses the local target, where the suite holds its own socket" "$out"
+out=$(local_word Darwin "" stall.sh up) && fail "the stall refuses a Mac, where the suite holds its own socket" "$out"
+checks=$((checks + 1))
+out=$(local_word Darwin 172.17.0.1 stall.sh url) && fail "and gives it no URL, whatever an \`ip\` there says" "$out"
+checks=$((checks + 1))
+out=$(local_word Linux "" stall.sh url) && fail "nor on a Linux with no Docker bridge" "$out"
+check_contains "which it says" "$out" "the suite holds its own socket here"
+check_eq "a plain Linux engine here gets the stall's URL" \
+  "http://host.docker.internal:8298/" "$(local_word Linux 127.0.0.3 stall.sh url)"
+
+# Where the canary binds, read off what it asks: a curl that answers nothing
+# and names the address, so nothing is bound and nothing real is asked.
+# shellcheck disable=SC2016
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${@: -1}" >>"$HOME/curl"\nexit 7\n' >"$disp/bin/curl"
+chmod +x "$disp/bin/curl"
+asked() { rm -f "$disp/curl"; local_word "$1" "$2" canary.sh status >/dev/null; sort -u "$disp/curl"; }
+check_eq "a Mac's canary is on its loopback" "http://127.0.0.1:8299/" "$(asked Darwin 127.0.0.3)"
+check_eq "and so is one on a Linux with no Docker bridge" "http://127.0.0.1:8299/" "$(asked Linux "")"
+check_eq "a plain Linux engine's canary is on the bridge" "http://127.0.0.3:8299/" "$(asked Linux 127.0.0.3)"
 if [ "$failures" -gt 0 ]; then
   echo "live-test: $failures of $checks checks failed" >&2
   exit 1

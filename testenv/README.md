@@ -58,7 +58,7 @@ runs it, so the table and the file cannot drift.
 | 8095 | `docs-assets`: Swagger UI and the files the Confluence showcase's embeds load (#2456) | `--profile real-atlassian` |
 
 One host port is used here that is **not** in that table and must not be:
-`127.0.0.1:8299`, the canary (below). It is a host socket a helper script
+port 8299, the canary (below). It is a host socket a helper script
 binds, not a published container port, so `check-ports.sh` has nothing to
 assert about it.
 
@@ -469,9 +469,13 @@ lives on the remote machine:
     fed on stdin, and binds the bridge address, still off the network. Only
     `up`, `down` and `status` cross to the remote shell.
   - **the stall** (`stall.sh`, port 8298): a socket that accepts and never
-    answers. `live_kuma`'s refresh-waits witness needs one. Locally the suite
+    answers. `live_kuma`'s refresh-waits witness needs one. On a Mac the suite
     holds its own; on a remote target `kuma-live` binds this one and names it
     in `KNOBAS_KUMA_STALLED_URL`.
+
+  A plain Linux engine on this machine, a CI runner's for one, has the same
+  bridge and no loopback a container can reach. There both scripts bind the
+  bridge too, without the ssh (#3160).
 
   With a remote target this machine runs **no container at all**. The gates
   need none either: `check-ports.sh` only resolves the compose file, and the
@@ -2144,8 +2148,8 @@ themselves; the `extra_hosts: host.docker.internal:host-gateway` line on the
 `uptime-kuma` service is what makes the name *resolve* on a plain Linux
 engine, such as the WSL box's, which defines nothing: to the bridge gateway,
 `172.17.0.1`. A bridge-gateway client cannot reach a socket bound to
-`127.0.0.1`, so on a remote target `canary.sh` binds the canary on the bridge
-address. Until 2026-11-01 the three product checks went through the alias to
+`127.0.0.1`, so on a Linux engine, a remote target's or this machine's,
+`canary.sh` binds the canary on the bridge address. Until 2026-11-01 the three product checks went through the alias to
 the products' published ports too, which worked only under OrbStack, where
 the alias reaches a host socket bound to `127.0.0.1`.
 
@@ -2169,8 +2173,8 @@ the sweep never reads them, and `monitors.json` may not use the prefix.
 
 ### The canary
 
-`./canary.sh up` binds `127.0.0.1:8299` with a one-line responder (`canary`,
-200); `./canary.sh down` releases it; `./canary.sh status` says which. Both are
+`./canary.sh up` binds port 8299 (on `127.0.0.1` on a Mac, on the Docker
+bridge on a Linux engine) with a one-line responder (`canary`, 200); `./canary.sh down` releases it; `./canary.sh status` says which. Both are
 idempotent, and `up` waits until the port actually answers.
 
 It exists because M4.1's alert chain has to be proven against the real Kuma —
@@ -3087,8 +3091,8 @@ Retina to points), `press <label> [n]`, `focus <label> [n]`, `click-at
 | `./seed-gitea.sh` | Org, users, repos, branches, commits, PRs, comments, reviews. |
 | `./seed-kuma.sh` | Kuma admin account, monitors, API key. Owns the monitor list: what `monitors.json` no longer names is deleted, `scale-…` monitors excepted. |
 | `./kuma-monitor.sh` | `add <name> <url>` / `delete <name>` on one throwaway monitor, through the same socket.io channel the seed uses. Idempotent both ways. What `just kuma-live` witnesses a deletion with; not part of the baseline, so `./seed-kuma.sh` sweeps whatever it leaves. |
-| `./canary.sh` | `up` / `down` / `status` on the canary's host socket, `127.0.0.1:8299`. The one thing a live run may knock over. On a remote target it runs on that machine and binds its Docker bridge. |
-| `./stall.sh` | Remote target only: `up` / `down` / `url` on a socket that accepts and never answers (bridge address, port 8298), for `live_kuma`'s refresh-waits witness. `just kuma-live` binds and releases it. |
+| `./canary.sh` | `up` / `down` / `status` on the canary's host socket, port 8299: on `127.0.0.1` on a Mac, on the Docker bridge on a Linux engine. The one thing a live run may knock over. On a remote target it runs on that machine. |
+| `./stall.sh` | On a Linux engine only, a remote target's or this machine's: `up` / `down` / `url` on a socket that accepts and never answers (bridge address, port 8298), for `live_kuma`'s refresh-waits witness. `just kuma-live` binds and releases it. |
 | `./fetch-timebomb-keys.sh` | Pulls the two 10-user, 3-hour Data Center timebomb keys off Atlassian's public page, checks each decodes to the right product, prints `export` lines (`--write` also drops them in the git-ignored `.env.licences`). `seed-atlassian.sh` calls it when a key is unset. |
 | `./seed-atlassian.sh` | The real Jira and Confluence containers' setup wizards, unattended (`--profile real-atlassian`); `./seed --atlassian` runs the script below after it. Takes `jira` or `confluence` to walk one wizard, which is the shape a loaded machine wants — see *Jira and Confluence, end to end*. |
 | `./seed-atlassian-content.sh` | The Tidewater people, projects, issues, comments, worklogs and links in the real Jira; the ENG space, pages and comments in the real Confluence. Takes `jira` or `confluence` to seed one. `--verify` reads PAY-231 and one page back, walks one throwaway ticket through `NARROW`'s workflow to prove it still narrows (the only write in that path; it deletes the ticket), and waits until a CQL search returns exactly the seeded pages and the home page; the Confluence seed deletes the `ENG` pages it did not create. `just jira-live` / `just confluence-live` run the whole window. |
