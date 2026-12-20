@@ -217,6 +217,9 @@ const ISSUES: &str = "issues";
 /// ticket or a project (#3211, #3220). Then it is made again and swept, so a
 /// ticket the index never lists can't keep what left the scope in the mirror for
 /// good.
+///
+/// Also how long after a whole walk for a position past Jira's present no other is
+/// made for that (#3227).
 const SWEPT_AFTER_HOURS: i64 = 24;
 
 /// How many tickets a whole walk missed a run asks Jira for, one after another
@@ -248,8 +251,9 @@ pub(crate) struct SyncRun<'a> {
     /// The instance id -- the `EntityRef` namespace (P10), not the adapter kind.
     pub source_id: &'a str,
     pub base_url: &'a str,
-    /// When the run starts, by this machine's clock. It decides only when a
-    /// whole walk that was not swept after is made again (#3186).
+    /// When the run starts, by this machine's clock. It decides when a whole walk
+    /// is made again, for a sweep that is owed (#3186) or for a position past
+    /// Jira's present (#3227), and it is the present where Jira doesn't say its own.
     pub now: DateTime<Utc>,
 }
 
@@ -341,7 +345,7 @@ impl SyncRun<'_> {
                  once"
             );
         }
-        if left_alone && !is_owed {
+        if left_alone && !is_owed && !overdue {
             tracing::warn!(
                 "jira: the stored position is later than Jira's own clock, and a whole walk was \
                  made for that within the day; another is owed when the day ends"
@@ -3894,6 +3898,8 @@ mod tests {
         }
         let past = taken_to_2099(&cursor);
         let all = cfg(json!({}));
+        // An hour after the first sync read them, by Jira's clock.
+        api.server_now = Some("2026-08-23T15:30:00Z".parse().expect("a time"));
         let (_, whole, after) = run_at(&api, &all, 2, &past).await;
         assert!(!whole);
         assert_ne!(after, past, "the boards were read");
