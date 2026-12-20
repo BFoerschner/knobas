@@ -958,6 +958,48 @@ async fn a_read_to_the_end_seen_past_the_present_reads_again_what_stood_above_it
     }
 }
 
+/// Seventy pull requests, two to a page, so one walk reads forty of them. The second
+/// cut falls on the first row of page 21, because one opened meanwhile moved every row
+/// down. Started over from page 1, the third run would meet the page cap above the
+/// window, hand nothing, and so would each one after it.
+#[tokio::test]
+async fn a_read_to_the_end_goes_on_where_the_cut_fell_on_the_first_row_of_a_deep_page() {
+    let world = World {
+        cap: Some(2),
+        repos: vec![repository(1, "payout-service", &at(0))],
+        pulls: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            (1..=70).map(|n| pull(n, &second(n))).collect(),
+        )]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(
+        &server,
+        json!({ "prs_per_repo": 20, "commits_per_repo": 0 }),
+    );
+    let (_, cursor) = run(&*source, None).await;
+    let (first, after) = run(&*source, Some(&taken_to_2099(&cursor, Kind::Pull))).await;
+    assert_eq!(keys(&first, Kind::Pull).len(), 20);
+
+    moving.with(|world| {
+        let pulls = world.pulls.get_mut(PAYOUT).expect("pulls");
+        pulls.push(pull(71, &second(1000)));
+    });
+    let (next, after) = run(&*source, Some(&after)).await;
+    assert_eq!(keys(&next, Kind::Pull).len(), 20);
+    let entry = position(&after, PAYOUT);
+    assert_eq!(entry["pulls_catching_up"]["page"], json!(21));
+    assert_eq!(entry["pulls_catching_up"]["below"], json!(second(31)));
+
+    let (rest, settled) = until_idle(&*source, after, Kind::Pull).await;
+    let mut expected: Vec<String> = (1..=30).chain([71]).map(|n: u64| n.to_string()).collect();
+    expected.sort();
+    assert_eq!(rest, expected, "each once");
+    let entry = position(&settled, PAYOUT);
+    assert!(entry.get("pulls_catching_up").is_none(), "{entry}");
+}
+
 /// The forge's clock is set back while nobody reads the pull requests, and has passed
 /// `newest` by the time somebody does. #1 is merged in between, above the window. Left
 /// as it was, `newest` would pass over it for good.

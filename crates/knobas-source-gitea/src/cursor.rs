@@ -164,8 +164,9 @@ pub(crate) struct RepoCursor {
     /// by each walk from the top, at most
     /// [`AHEAD_CAP`](knobas_source::watermark::AHEAD_CAP) of them.
     ///
-    /// This and the four fields below are left out where nothing is dated ahead,
-    /// so the version stayed 5. An older build drops them.
+    /// This and the four fields below are left out of a position that no date past
+    /// the forge's clock ever touched, so the version stayed 5. An older build drops
+    /// them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pulls_seen_ahead: BTreeMap<u64, String>,
     /// The same of the issues, rebuilt by each run that reads them.

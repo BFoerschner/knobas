@@ -1910,8 +1910,15 @@ struct PullWalk {
 /// ordered. An edit moves a record up, which shifts the rest down and only
 /// repeats a row; a deletion, or a server answering more per page than it
 /// did, can shift unread records above the page. Either shows as a first
-/// record at or below `upper`, or an empty page, and the walk starts again
+/// record below `upper`, or an empty page, and the walk starts again
 /// from page 1.
+///
+/// **A first record dated `upper` itself sends the walk back one page,** to be
+/// checked the same way (#3239). The cut fell on the first row of that page, which
+/// one new pull request is enough for, and others of the same second may stand
+/// above it. From page 1 a window that lies deeper than the page cap is never
+/// reached: every page read is above it, nothing is handed, and each later run does
+/// the same. A walk to the end of a long listing gets that deep.
 async fn walk_pulls(
     source: &crate::GiteaSource,
     at: RepoRef<'_>,
@@ -1955,9 +1962,16 @@ async fn walk_pulls(
                     .and_then(|pr| {
                         map::real_time(pr.updated_at).or_else(|| map::real_time(pr.created_at))
                     });
-                if !matches!((first, window.upper), (Some(first), Some(upper)) if first > upper) {
-                    start = 1;
-                    continue 'restart;
+                match (first, window.upper) {
+                    (Some(first), Some(upper)) if first > upper => {}
+                    (Some(first), Some(upper)) if first == upper => {
+                        start -= 1;
+                        continue 'restart;
+                    }
+                    _ => {
+                        start = 1;
+                        continue 'restart;
+                    }
                 }
             }
             page += 1;
