@@ -5,7 +5,9 @@
   run's address (`ticketDraftOf`), with a project picker over
   `list_projects`. Filing queues a `CreateTicket` through `submit_write`
   with the run as its `link_to`, so the ticket is linked to the run once a
-  sync of its source brings it in (#984's arrival link).
+  sync of its source brings it in (#984's arrival link). A run knobas no
+  longer holds (it expired, ADR-0068) has nothing to link to: the ticket is
+  sent without the link, and the toast says so (#3154).
 
   The run's tickets are its confirmed links (`get_entity`'s `links`), read
   with the page and again on each of its re-reads; while a ticket filed here
@@ -29,7 +31,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
 
-  import { ipcErrorMessage } from "../../ipc";
+  import { ipcErrorMessage, isIpcError } from "../../ipc";
   import type { LinkEntry, Project } from "../../ipc/entity";
   import type { QueuedWrite, SourceSummary } from "../../ipc/sources";
   import { mayHaveLanded } from "../../shell/follow-write";
@@ -158,19 +160,43 @@
     }
   }
 
+  /**
+   * Queue the ticket linked to the run, or without the link when knobas no longer holds the run (#3154). Only `not_found`
+   * is sent again: it is answered before a row is written, and any other refusal may come after one.
+   */
+  async function send(filed: TicketDraft & { project: string }, id: string): Promise<{ write: QueuedWrite; linked: boolean }> {
+    const payload = createTicketPayload(filed);
+    try {
+      return { write: await ports.submitWrite(payload, id), linked: true };
+    } catch (cause) {
+      if (!isIpcError(cause) || cause.code !== "not_found") throw cause;
+      return { write: await ports.submitWrite(payload), linked: false };
+    }
+  }
+
+  /** The toast of a ticket sent without its link. */
+  function unlinkedWords(title: string): { queued: string; sent: string } {
+    return {
+      queued: `Queued: ticket ${title}. It will not be linked to this run, which is no longer in knobas`,
+      sent: `Sent: ticket ${title}. It is not linked to this run, which is no longer in knobas`,
+    };
+  }
+
   /** Whether the ticket was queued: the dialog keeps what was typed until it is (#3154). */
   async function file(filed: TicketDraft & { project: string }): Promise<boolean> {
     const id = runId;
     const title = filed.title.trim();
     const source = projectSource(filed.project);
+    // Read at the press: the page may be on another run by the answer, and *Edit and resend* goes back to this one.
+    const resending = following(id, filed);
     try {
-      const write = await ports.submitWrite(createTicketPayload(filed), id);
+      const { write, linked } = await send(filed, id);
       // An owed read that answered before this did has echoed and followed it already: one follow, one toast.
       if (!echoesOn(id, TICKET).some((echo) => echo.write === write.id)) {
-        echoWrite(id, TICKET, title, { write, following: following(id, filed), follower: ports.follower(), surface: RUN_TICKET, source });
+        echoWrite(id, TICKET, title, { write, following: resending, follower: ports.follower(), surface: RUN_TICKET, source });
       }
       const summary = sources.find((s) => s.id === source);
-      toastQueued(`ticket ${title}`, { id: source, display_name: summary?.display_name ?? source }, { write });
+      toastQueued(`ticket ${title}`, { id: source, display_name: summary?.display_name ?? source }, { write, follower: ports.follower(), ...(linked ? {} : { words: unlinkedWords(title) }) });
       return true;
     } catch (cause) {
       push({ text: `Could not queue the ticket: ${ipcErrorMessage(cause)}`, tone: "err" });

@@ -526,6 +526,31 @@ test("a ticket the queue refuses leaves the dialog open with what was typed, and
   expect(inDialog()).toEqual(TYPED);
 });
 
+test("a run knobas no longer holds: the ticket is sent once more without the link, and its one toast says so, queued and sent", async () => {
+  const { asked, submitWrite } = sends(refusedWith("not_found", `${RUN} is not in the mirror, so nothing can be linked to it`), queuedAs(41));
+  const hears: ((row: QueuedWrite | undefined) => void)[] = [];
+  draw(RUN, undefined, { submitWrite, follower: () => ({ follow: (_id, hear) => (hears.push(hear), () => {}) }) });
+  await settle();
+  await openAndType();
+  dialogButton("Create ticket")!.click();
+  await settle();
+  const payload = { CreateTicket: { entity: TYPED.project, title: TYPED.title, body: TYPED.body, ticket_type: TYPED.type } };
+  expect(asked).toEqual([
+    { payload, linkTo: RUN },
+    { payload, linkTo: undefined },
+  ]);
+  expect(toasts.items.map((toast) => toast.text)).toEqual([
+    "Queued: ticket Retries give up one too early. It will not be linked to this run, which is no longer in knobas.",
+  ]);
+  expect(target.querySelector(".tf-problem .tf-acts")?.textContent).toContain("Ticket queued");
+  for (const hear of hears) hear(undefined);
+  await settle();
+  expect(toasts.items.map((toast) => toast.text)).toEqual([
+    "Sent: ticket Retries give up one too early. It is not linked to this run, which is no longer in knobas.",
+  ]);
+  expect(target.querySelector(".tf-problem .tf-acts")?.textContent).toContain("Ticket sent");
+});
+
 // Which runs are in flight, so that a finished one is not refreshed, is `inFlight`'s, held in `runs-in-flight.test.ts`.
 test("a run in flight is refreshed at the source once the page has drawn", async () => {
   const asked: string[] = [];
