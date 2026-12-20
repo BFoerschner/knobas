@@ -677,8 +677,9 @@ async fn the_threshold_is_more_than_half_and_at_least_ten() {
     assert_eq!(held(wiki.engine_run().await).tombstones, 10);
 }
 
-/// A first sync has nothing live to retire, and neither has an empty kind:
-/// a tombstone handed for a page the mirror never held is no retirement.
+/// A first sync into an empty mirror has nothing live to retire, and neither has
+/// an empty kind: a tombstone handed for a page the mirror never held is no
+/// retirement.
 #[tokio::test]
 async fn a_first_sync_and_an_empty_kind_are_never_held() {
     let wiki = Fixture::new().await;
@@ -1697,6 +1698,21 @@ async fn a_source_added_again_over_its_items_is_held_for_a_single_item() {
     assert_eq!(wiki.live().await, 20);
     assert_eq!(wiki.cursor().await, None);
     assert_eq!(wiki.waits_for().await, held_kind("page", 1, 20));
+}
+
+/// Also where the source is switched off, whose items no view shows: *Sync now*
+/// runs it all the same.
+#[tokio::test]
+async fn a_source_added_again_is_held_while_it_is_switched_off() {
+    let wiki = Fixture::added_again_over(20).await;
+    sqlx::query("update knobas.source_config set enabled = false where id = $1")
+        .bind(&wiki.id)
+        .execute(&wiki.pool)
+        .await
+        .unwrap();
+    assert_eq!(wiki.live().await, 0);
+    wiki.lists(19);
+    assert_eq!(held(wiki.engine_run().await).tombstones, 1);
 }
 
 /// Where the wiki still lists every page, nobody is asked, whatever is new.

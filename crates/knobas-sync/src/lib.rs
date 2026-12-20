@@ -362,8 +362,9 @@ fn check_source_id(id: &str) -> Result<(), SyncError> {
 /// data*, and little else. The first sync of a source added again over the items
 /// it left is held for any item it would retire (#3232); a run of this function
 /// is not, since its caller chose to read without a position. A repository
-/// deleted upstream is therefore retired the next time that source syncs in full and emits a repository (case 2) --
-/// which, absent a cleared cursor, may be never.
+/// deleted upstream is therefore retired the next time that source syncs in full
+/// and emits a repository (case 2) -- which, absent a cleared cursor, may be
+/// never.
 ///
 /// **Since #2186 a run handed a position may reconcile a kind it walked
 /// whole.** An adapter whose scope changed reads the new scope in full though
@@ -1002,11 +1003,12 @@ async fn run_locked(
             if discards_the_stored_position {
                 (None, stored)
             } else {
-                // The source was added again over the items it left (#3232):
-                // the adapter has no position to check its listing against, so
-                // none of them goes unless the reader accepts it. Told by what
-                // is there and not by the row's age, so the accept's run and
-                // one after a failed run count too.
+                // No position, over live items (#3232): the source was removed
+                // with its items kept and added again, or a refresh brought one
+                // in before its first run. The adapter can't check its listing
+                // against a position, so none of them goes unless the reader
+                // accepts it. Told by what is there and not by the row's age,
+                // so the accept's run and one after a failed run count too.
                 if stored.is_none() && holds_a_live_item(tx, source_id).await? {
                     no_position = true;
                     hold_at = HoldAt::AnyItem;
@@ -1386,8 +1388,8 @@ async fn holds_a_live_item(
 
 /// How many items of each of `kinds` are live, as `db` sees the mirror: the
 /// share the tombstone hold measures against (#2702), so `db` must see it as
-/// it was before the run or walk wrote. A kind with none is absent, so a
-/// first sync and an empty kind have nothing to retire.
+/// it was before the run or walk wrote. A kind with none is absent, so a first
+/// sync into an empty mirror and an empty kind have nothing to retire.
 pub(crate) async fn live_per_kind<'c>(
     db: impl sqlx::PgExecutor<'c>,
     source_id: &str,
@@ -1431,7 +1433,7 @@ impl HoldAt {
     }
 
     /// Whether `tombstones` of a kind with `live` items before them are held.
-    /// A kind with nothing live (a first sync, an empty kind) never is.
+    /// A kind with nothing live (an empty mirror, an empty kind) never is.
     fn holds(self, tombstones: u64, live: u64) -> bool {
         live > 0
             && tombstones >= self.floor()

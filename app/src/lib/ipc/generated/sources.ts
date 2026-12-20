@@ -2632,9 +2632,9 @@ accepted: boolean,
 others?: Array<HeldKind>, 
 /**
  * The run had no earlier sync to go on from, and the mirror already held
- * items of the source (#3232): it was removed with its items kept and added
- * again. The source may still have what the run did not find. Absent when
- * false, and in a hold stored before it was kept.
+ * items of the source (#3232), as where it was removed with its items kept
+ * and added again. The source may still have what the run did not find.
+ * Absent when false, and in a hold stored before it was kept.
  */
 no_position?: boolean, };
 

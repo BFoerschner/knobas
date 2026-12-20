@@ -539,7 +539,10 @@ async fn a_first_sync_over_nothing_live_never_asks() {
             .unwrap()
     );
     library.configure().await;
-    library.hands(some("book", "b", 3, true));
+    // One the mirror never held beside them: only a new tombstone is asked about.
+    let mut gone = some("book", "b", 3, true);
+    gone.extend(some("book", "never", 1, true));
+    library.hands(gone);
     library
         .run_beside(&closed)
         .await

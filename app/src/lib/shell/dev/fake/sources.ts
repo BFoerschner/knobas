@@ -930,14 +930,14 @@ export function seed(params: URLSearchParams): void {
   // added again over the pages it left (#3232).
   if (params.has("fake-held-run")) {
     const wiki = FIXTURE_SOURCES.find((source) => source.id === "confluence")!;
-    const hold =
-      params.get("fake-held-run") === "added-again"
-        ? { kind: "page", plural: "pages", tombstones: 3, live: 64, accepted: false, no_position: true }
-        : { kind: "page", plural: "pages", tombstones: 58, live: 64, accepted: false };
+    const again = params.get("fake-held-run") === "added-again";
+    const hold = { kind: "page", plural: "pages", tombstones: again ? 3 : 58, live: 64, accepted: false, ...(again && { no_position: true }) };
     wiki.health = {
       ...wiki.health,
       state: "unauthorized",
-      detail: `this run would have removed ${hold.tombstones} of ${hold.live} pages from the mirror, so nothing was changed`,
+      detail: again
+        ? `this run had no earlier sync to go on from, and the mirror already held items of the source. It would have removed ${hold.tombstones} of ${hold.live} pages that it did not find, so nothing was changed`
+        : `this run would have removed ${hold.tombstones} of ${hold.live} pages from the mirror, so nothing was changed`,
       hold,
     };
     if (wiki.last_run) wiki.last_run = { ...wiki.last_run, outcome: "unauthorized", error: wiki.health.detail };

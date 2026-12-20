@@ -116,9 +116,9 @@ pub struct TombstoneHold {
     #[ts(as = "Option<Vec<HeldKind>>", optional)]
     pub others: Vec<HeldKind>,
     /// The run had no earlier sync to go on from, and the mirror already held
-    /// items of the source (#3232): it was removed with its items kept and added
-    /// again. The source may still have what the run did not find. Absent when
-    /// false, and in a hold stored before it was kept.
+    /// items of the source (#3232), as where it was removed with its items kept
+    /// and added again. The source may still have what the run did not find.
+    /// Absent when false, and in a hold stored before it was kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub no_position: bool,
