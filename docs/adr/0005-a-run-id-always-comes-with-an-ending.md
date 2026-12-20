@@ -38,3 +38,11 @@ The first-run wizard is gone (`docs/decisions/2026-11-22-no-first-run-screen.md`
 - A trigger that finds a run still reading is joined to it, as before.
 
 Turned down: a second run beside the one being closed (two open rows, and the purge of a deleted source could be claimed by the wrong run); letting the source go before the row is written (a caller is told "over" while the record says "running"); and each caller asking again for itself, which this decision rejected the first time.
+
+## Amendment (2026-12-20, #3135, ruled by Fable)
+
+**A backfill is joined only to a backfill.** A *Backfill* pressed while an ordinary run was reading was answered with that run's id, and the page said that everything is read again while nothing was. Now the press starts nothing and is refused: `TriggerError::RunInFlight`, over IPC a `conflict` that says to press again when the sync has ended. Whoever asks for a sync while a backfill reads is still joined to it, and so is a second *Backfill*.
+
+**A run that was told to stand aside takes no press in either.** It commits nothing (ADR-0031), so every press waits until it is closed and asks again, as with a run that has its verdict. The ticker does not wait. Where a *Backfill* waited and another press started an ordinary run first, the *Backfill* is refused as above.
+
+Turned down: the press waits for the run that reads (the command would have no id for as long as the source takes to answer), and stopping that run (a run a person pressed is never stopped, ADR-0031).
