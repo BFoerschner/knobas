@@ -71,6 +71,13 @@
 //! threshold above is not applied to it. It asks for no item a refresh brought
 //! in either, which the next run does (#3205). Where it removes fewer of a kind
 //! than were held back, the source's row gives both numbers.
+//!
+//! A source removed with its items kept and added again under the same id has no
+//! position, and its mirror still holds live items. Its adapter has nothing to
+//! check its listing against, and what a lagging index leaves out would be swept.
+//! So a scheduled run with no position stored is held for any item too where it
+//! finds a live one of its source (#3232), until it commits or an accept covers
+//! what it removes. A first sync into an empty mirror isn't.
 
 pub mod alerts;
 pub mod analyze;
@@ -135,6 +142,7 @@ pub const BATCH: usize = 500;
 ///
 /// Not asked of a run that read from the top because the adapter refused its
 /// position: that one is held for a single item ([`HoldAt::AnyItem`], #3145).
+/// Nor of one that found no position stored, over live items (#3232).
 pub const HOLD_AT_LEAST: u64 = 10;
 
 /// What one run wrote.
@@ -236,9 +244,10 @@ pub enum SyncError {
     Db(#[from] sqlx::Error),
     /// The run would have tombstoned more than half of a kind's live items,
     /// at least [`HOLD_AT_LEAST`] of them, and the reader had not accepted
-    /// it (#2702); or a walk from the top under a hold would have tombstoned
-    /// one that no accept covers (#3145); or a backfill met such a hold, and
-    /// read nothing (#3137).
+    /// it (#2702); or a walk from the top under a hold, or a scheduled run with
+    /// no position over live items, would have tombstoned one that no accept
+    /// covers (#3145, #3232); or a backfill met such a hold, and read nothing
+    /// (#3137).
     /// Rolled back like any failure: nothing is tombstoned and
     /// the cursor does not move. The hold is stored for the source's health
     /// line (`0108`).
@@ -350,9 +359,12 @@ fn check_source_id(id: &str) -> Result<(), SyncError> {
 /// but it is the one that decides how often any of this happens at all:
 /// scheduled runs go through [`run_from_stored_cursor`], so in a running
 /// installation a cursor-less run is a source's *first* sync and *Load demo
-/// data*, and little else. A repository deleted upstream is therefore retired
-/// the next time that source syncs in full and emits a repository (case 2) --
-/// which, absent a cleared cursor, may be never.
+/// data*, and little else. The first sync of a source added again over the items
+/// it left is held for any item it would retire (#3232); a run of this function
+/// is not, since its caller chose to read without a position. A repository
+/// deleted upstream is therefore retired the next time that source syncs in full
+/// and emits a repository (case 2) -- which, absent a cleared cursor, may be
+/// never.
 ///
 /// **Since #2186 a run handed a position may reconcile a kind it walked
 /// whole.** An adapter whose scope changed reads the new scope in full though
@@ -367,8 +379,9 @@ fn check_source_id(id: &str) -> Result<(), SyncError> {
 /// kept apart from all three.** No position names it, and the listing a walk
 /// reads may lag behind it. The sweep spares it for a day. Each run asks the
 /// source for at most eight of them by id, until a read fails, and tombstones
-/// those it says are gone (the `brought_in` module). A backfill and a walk from
-/// the top after a refused position ask for none (#3205).
+/// those it says are gone (the `brought_in` module). A backfill asks for none,
+/// and neither does a run held for any item: a walk from the top after a refused
+/// position (#3205), and a scheduled run with no position over live items (#3232).
 ///
 /// # Errors
 ///
@@ -430,8 +443,8 @@ pub async fn run_once(
 /// borrowed for microseconds, and it goes through `knobas_core::activity` so
 /// that this crate does not carry a second copy of the activity schema. The
 /// other is a count before the commit, only for a run with at least
-/// [`HOLD_AT_LEAST`] tombstones (#3112), or one where it read the source from
-/// the top under a hold (#3145): what was live before it and as what
+/// [`HOLD_AT_LEAST`] tombstones (#3112), or one where it is held for any item
+/// (#3145, #3232): what was live before it and as what
 /// (#3195), which its own transaction can no longer see. The adapter is done
 /// by then, so the connection waits on no network. A run that gets none fails. (Where a hold
 /// is kept, after the rollback, that goes through `pool` as well.)
@@ -495,7 +508,9 @@ pub async fn run_from_stored_cursor(
 /// changed scope. A backfill takes that last one from nobody: where the run from
 /// the position it discards would have walked a kind whole, its own walk swept
 /// nothing, and the adapter returns a position that still owes the whole walk
-/// ([`Source::sync_anew`], #3142).
+/// ([`Source::sync_anew`], #3142). As the first run of a source added again over
+/// the items it left (#3232) it has no position to discard, so what the source
+/// lost in between stays in the mirror.
 ///
 /// That is also why a run started this way is logged under
 /// [`SyncTrigger::Backfill`] rather than `Manual` (`scheduler::Scheduler::backfill`):
@@ -621,23 +636,14 @@ impl CursorSource {
     /// [`Self::Anew`] itself, it sweeps every exhaustive kind, and it does so
     /// while a removal is held back already, so nothing goes there that the
     /// reader did not accept. By the walk and not by the hold that stands when
-    /// it is judged: that one may be gone by then (#3145).
+    /// it is judged: that one may be gone by then (#3145). `run_locked` also holds
+    /// a [`Self::Stored`] run at any item, where no position is stored and the
+    /// mirror holds a live item (#3232).
     fn holds_at(&self) -> HoldAt {
         match self {
             CursorSource::Anew { .. } => HoldAt::AnyItem,
             _ => HoldAt::MostOfAKind,
         }
-    }
-
-    /// Whether a run started this way asks the source again for the items a
-    /// refresh brought in and it did not hand (#3183), and tombstones those
-    /// the source no longer has. That comes after the hold has judged the
-    /// run. So not a backfill, which removes nothing, and not a walk that is
-    /// held for any item ([`Self::Anew`], #3205): nothing goes there that the
-    /// hold did not judge. Either leaves the question to the next run and
-    /// forgets no item by its age.
-    fn asks_again(&self) -> bool {
-        self.may_sweep() && self.holds_at() != HoldAt::AnyItem
     }
 }
 
@@ -961,8 +967,9 @@ async fn run_locked(
     let may_sweep = from.may_sweep();
     let discards_the_stored_position = from.discards_the_stored_position();
     let settles_a_hold = from.settles_a_hold();
-    let hold_at = from.holds_at();
-    let asks_again = from.asks_again();
+    let mut hold_at = from.holds_at();
+    // Set below where the run finds no position stored, over live items (#3232).
+    let mut no_position = false;
     let refused_before = match &from {
         CursorSource::Anew { why, .. } => Some(why.clone()),
         _ => None,
@@ -996,10 +1003,27 @@ async fn run_locked(
             if discards_the_stored_position {
                 (None, stored)
             } else {
+                // No position, over live items (#3232): the source was removed
+                // with its items kept and added again, or a refresh brought one
+                // in before its first run. The adapter can't check its listing
+                // against a position, so none of them goes unless the reader
+                // accepts it. Told by what is there and not by the row's age,
+                // so the accept's run and one after a failed run count too.
+                if stored.is_none() && holds_a_live_item(tx, source_id).await? {
+                    no_position = true;
+                    hold_at = HoldAt::AnyItem;
+                }
                 (stored.clone(), stored)
             }
         }
     };
+    // Whether this run asks the source again for the items a refresh brought in
+    // and it did not hand (#3183), and tombstones those the source no longer has.
+    // That comes after the hold has judged the run. So not a backfill, which
+    // removes nothing, and not a run that is held for any item (#3205, #3232):
+    // nothing goes there that the hold did not judge. Either leaves the question
+    // to the next run and forgets no item by its age.
+    let asks_again = may_sweep && hold_at != HoldAt::AnyItem;
     let full_sync = cursor.is_none();
 
     // The hold that stands, with the accept this run was started with if it
@@ -1192,7 +1216,10 @@ async fn run_locked(
             .as_ref()
             .is_some_and(|accepted| accepted.covers(&hold))
     {
-        return Err(SyncError::Held(hold));
+        return Err(SyncError::Held(TombstoneHold {
+            no_position,
+            ..hold
+        }));
     }
     // The run read from the top because its position was refused (#3145): its
     // row says so, and where fewer went than were held back. Before anything
@@ -1214,9 +1241,7 @@ async fn run_locked(
     // What a refresh brought in and this run did not hand (#3183): the source
     // is asked for it by its id, and one it no longer has leaves here. After
     // the hold, which counts what a walk lost, and these are read one by one.
-    // A backfill removes nothing, and a walk from the top after a refused
-    // position removes nothing the hold did not judge (#3205), so each leaves
-    // the question to the next run.
+    // A run that doesn't ask leaves the question to the next one.
     let asked = if asks_again {
         Some(brought_in::ask_again(tx, source, source_id).await?)
     } else {
@@ -1343,10 +1368,28 @@ pub(crate) async fn standing_hold(
     Ok(config::hold_from_db(stored.flatten()))
 }
 
+/// Whether the mirror holds a live item of the source, also where the source is
+/// switched off.
+async fn holds_a_live_item(
+    tx: &mut Transaction<'_, Postgres>,
+    source_id: &str,
+) -> Result<bool, SyncError> {
+    Ok(sqlx::query_scalar(
+        "select exists (
+             select 1
+               from sync.item i
+               join knobas.entity e on e.id = i.entity_id
+              where i.source_id = $1 and e.deleted_at is null)",
+    )
+    .bind(source_id)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 /// How many items of each of `kinds` are live, as `db` sees the mirror: the
 /// share the tombstone hold measures against (#2702), so `db` must see it as
-/// it was before the run or walk wrote. A kind with none is absent, so a
-/// first sync and an empty kind have nothing to retire.
+/// it was before the run or walk wrote. A kind with none is absent, so a first
+/// sync into an empty mirror and an empty kind have nothing to retire.
 pub(crate) async fn live_per_kind<'c>(
     db: impl sqlx::PgExecutor<'c>,
     source_id: &str,
@@ -1375,7 +1418,8 @@ pub(crate) enum HoldAt {
     /// At least [`HOLD_AT_LEAST`] items and more than half of the kind's live
     /// ones: a run from a position, and a refresh's walk.
     MostOfAKind,
-    /// One item: a run's walk from the top under a hold (#3145).
+    /// One item: a run's walk from the top under a hold (#3145), and a scheduled
+    /// run with no position stored, over live items (#3232).
     AnyItem,
 }
 
@@ -1389,7 +1433,7 @@ impl HoldAt {
     }
 
     /// Whether `tombstones` of a kind with `live` items before them are held.
-    /// A kind with nothing live (a first sync, an empty kind) never is.
+    /// A kind with nothing live (an empty mirror, an empty kind) never is.
     fn holds(self, tombstones: u64, live: u64) -> bool {
         live > 0
             && tombstones >= self.floor()

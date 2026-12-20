@@ -83,7 +83,8 @@ use knobas_source::watermark::{self, Advanced, Bounds, Entry, Jql};
 /// names its whole walk is compared with (`crate::sync`, #3186). A position of
 /// another version is not read, because a bump says a field may mean something
 /// else. Without the names, that one walk retires a live ticket the search
-/// index lacks at the moment.
+/// index lacks at the moment. It reads them for the position a backfill
+/// discards too, or the walk after it has none (#3220's ruling).
 pub(crate) const CURSOR_VERSION: u8 = 7;
 
 // The overlap, the daylight-saving widening and the seen cap are
@@ -104,7 +105,8 @@ pub(crate) struct JiraCursor {
     /// The Jira views the last run delivered (#877), each with the
     /// fingerprint of what it delivered: an unchanged view is not delivered
     /// again, and one no longer here is delivered as gone. A backfill also
-    /// keeps the ones it found gone, for the next run to deliver so (#3142).
+    /// keeps the ones it found gone, for the next run to deliver so (#3142),
+    /// and any run the ones a failed call could have given (#3226).
     /// Left out of the
     /// JSON when empty, so a source with no boards keeps the bytes it had --
     /// and an older cursor without the field reads as one with no views.
@@ -138,13 +140,17 @@ pub(crate) struct JiraCursor {
     ///
     /// Left out of the JSON when empty, and `CURSOR_VERSION` stayed 7: a
     /// position written before the field names nothing, so its first whole walk
-    /// compares nothing and writes the names. A bump would force that walk on
-    /// every source at once.
+    /// compares only what ordinary runs have met since, and writes the names.
+    /// Until then a whole walk asks only for those names. A backfill names every
+    /// ticket it meets and sweeps nothing, so one backfill closes this for a
+    /// source. An older build drops the names, and a source that ran on one is in
+    /// this state again. A bump would force that walk on every source at once.
     #[serde(default, skip_serializing_if = "Tickets::is_empty")]
     pub tickets: Tickets,
-    /// When a whole walk was first not swept after, because Jira still had a
-    /// ticket that its search index lacked (#3186), or because the walk missed
-    /// more tickets than a run asks for (#3206), by knobas' clock. A day
+    /// When a whole walk under `scope` was first not swept after, because Jira still had a
+    /// ticket that its search index lacked (#3186), because the walk missed
+    /// more than a run asks for (#3206), or because Jira didn't say what became of
+    /// a ticket or a project (#3211, #3220), by knobas' clock. A day
     /// later the walk is made again and swept, whatever it misses: an index may
     /// never list such a ticket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +169,25 @@ pub(crate) struct Tickets(std::collections::BTreeMap<String, Vec<(u64, u64)>>);
 impl Tickets {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// The projects a ticket is named of, in order.
+    pub(crate) fn project_names(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
+    /// The `most` named tickets of `project` with the highest numbers, the
+    /// highest first.
+    pub(crate) fn newest_of(&self, project: &str, most: usize) -> Vec<String> {
+        self.0
+            .get(project)
+            .into_iter()
+            .flatten()
+            .rev()
+            .flat_map(|(first, last)| (*first..=*last).rev())
+            .take(most)
+            .map(|number| format!("{project}-{number}"))
+            .collect()
     }
 
     /// How many projects a ticket is named of.
@@ -251,9 +276,16 @@ impl Tickets {
 pub(crate) struct BoardRead {
     pub at: DateTime<Utc>,
     pub scope: String,
+    /// What the source's row says of a read that could not get every view
+    /// (#3226). The runs that leave the boards unread for the hour say it again,
+    /// or the engine would clear it. Optional, so the version stayed 7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
 }
 
 /// One delivered Jira view: its item key and the fingerprint of its payload.
+/// The fingerprint is empty where a backfill could not read the view: no payload
+/// has it, so the next read that gets the view hands it (#3226).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SeenView {
     pub k: String,
@@ -306,9 +338,13 @@ impl JiraCursor {
     /// dropped so the run walks the scope in full. The views and the board
     /// stamp stay -- they carry their own setting -- and so do the names of
     /// the tickets, which that walk is compared with (#3186).
+    ///
+    /// The day a walk waits to be made again goes too (#3221): it was a walk of
+    /// the other scope. The first one of this scope is swept unread otherwise.
     pub(crate) fn under(mut self, scope: &str) -> Self {
         if self.scope.as_deref() != Some(scope) {
             self = self.rewound();
+            self.unswept_since = None;
             self.scope = Some(scope.to_owned());
         }
         self
@@ -477,6 +513,15 @@ mod tests {
     /// The fingerprint [`saw`] would report for `key`.
     fn h(key: &str) -> String {
         format!("h-{key}")
+    }
+
+    /// #3226 gave the stamp a line. One without it is the stamp it was.
+    #[test]
+    fn a_stamp_without_a_line_keeps_its_bytes() {
+        let stamp = r#"{"at":"2026-10-17T10:00:00Z","scope":"Synced|true|PAY"}"#;
+        let read: BoardRead = serde_json::from_str(stamp).expect("a stamp from before");
+        assert_eq!(read.left_out, None);
+        assert_eq!(serde_json::to_string(&read).unwrap(), stamp);
     }
 
     /// #2181: a cursor keeps its issue half only under the scope it was

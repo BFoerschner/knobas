@@ -25,8 +25,13 @@
 //! (#2374): the boards are left as the last read delivered them, and the run
 //! says why ([`BOARDS_REFUSED`]) rather than failing as a sign-in failure. A board whose configuration or
 //! filter this account may not read (403, 404) is left out, as a board the
-//! account cannot see. Any other failure fails the run, for the reason the
-//! issue walk's does: a partial answer would read as boards deleted in Jira.
+//! account cannot see.
+//!
+//! **Any other failure keeps what the call could have given** (#3226). One
+//! board or filter that fails would otherwise stop every sync of the source.
+//! A view is told gone only by a call that answered ([`Read::keeps`]), and the
+//! source's row says which were not read ([`Read::line`]). Only a 401 fails
+//! the run, and a Jira that doesn't answer who the account is either.
 
 use knobas_source::SourceError;
 use serde::Deserialize;
@@ -182,8 +187,9 @@ pub(crate) struct JiraView {
     pub payload: Value,
 }
 
-/// How many board pages, and key pages per view, a run reads before it
-/// refuses: the same reason as the issue walk's `MAX_PAGES`.
+/// How many board pages, and key pages per view, a run reads before the listing
+/// or the view counts as failed, for the issue walk's reason to stop there
+/// (`MAX_PAGES` in `crate::sync`).
 const MAX_PAGES: u32 = 1_000;
 /// Boards per listing page; Jira's own default.
 const BOARD_PAGE: u32 = 50;
@@ -293,6 +299,15 @@ fn not_readable(error: &SourceError) -> bool {
 pub(crate) const BOARDS_REFUSED: &str =
     "boards unavailable: Jira Software is unlicensed or refuses this account (403)";
 
+/// How many failed calls end a read of the views (#3226). What is behind them is
+/// kept unread. Each may take the transport's 45 seconds, so ten are seven and a
+/// half minutes under the source's lock. A judgment, not measured. What Jira
+/// refuses (400, 403, 404) answers at once and doesn't count.
+const STOP_READING_AFTER: usize = 10;
+
+/// How many of the things not read the line names ([`Read::line`]).
+const NAMED_IN_THE_LINE: usize = 3;
+
 /// What one read of the views found.
 #[derive(Debug, Default)]
 pub(crate) struct Read {
@@ -305,120 +320,291 @@ pub(crate) struct Read {
     /// and none was read: the boards this source delivered before are not
     /// known gone.
     pub boards_refused: bool,
+    /// A listing didn't finish, or the favourites that choose the boards
+    /// failed, so a board this read did not give may still be there (#3226).
+    boards_unknown: bool,
+    /// The same of the favourite filters, whose list failed.
+    filters_unknown: bool,
+    /// The views a list named and this read could not get.
+    kept: std::collections::BTreeSet<String>,
+    /// What failed or was not asked for, in read order, as the line names it.
+    unread: Vec<String>,
+}
+
+impl Read {
+    /// Whether a view delivered before, which this read did not give, stays as
+    /// it was: a call that could have given it did not answer.
+    pub(crate) fn keeps(&self, key: &str) -> bool {
+        let unknown = if is_board(key) {
+            self.boards_refused || self.boards_unknown
+        } else {
+            self.filters_unknown
+        };
+        unknown || self.kept.contains(key)
+    }
+
+    /// What the source's row shows of a read that left something out.
+    ///
+    /// It names keys, the source's own projects and counts, and nothing Jira
+    /// said: a filter's name is often a person's, and its JQL may name one.
+    pub(crate) fn line(&self) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        if self.boards_refused {
+            parts.push(BOARDS_REFUSED.to_owned());
+        }
+        if !self.unread.is_empty() {
+            let named = self.unread.len().min(NAMED_IN_THE_LINE);
+            let mut part = format!(
+                "boards and filters not read, kept as last synced: {}",
+                self.unread[..named].join(", ")
+            );
+            if self.unread.len() > named {
+                part.push_str(&format!(" and {} more", self.unread.len() - named));
+            }
+            parts.push(part);
+        }
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
 }
 
 /// Every Jira view this source brings in: the boards the *Boards and
 /// filters* setting names, in board id order, then the favourite filters, in
 /// filter id order (#878).
+///
+/// # Errors
+///
+/// A 401, and whatever `/myself` answers where it is asked after a call that got
+/// no answer. Any other failure is in the [`Read`] (#3226).
 pub(crate) async fn read(
     api: &(dyn JiraApi + '_),
     cfg: &crate::JiraConfig,
     base_url: &str,
 ) -> Result<Read, SourceError> {
-    let favourites = if cfg.favourite_filters || cfg.boards == BoardScope::Favourites {
-        // A 404 is a Jira that answers no favourites here: none, not a
-        // failed sync, for the board listing's reason.
-        match api.favourite_filters().await {
-            Ok(favourites) => favourites,
-            Err(error) if error.status() == Some(404) => Vec::new(),
-            Err(error) => return Err(error),
-        }
-    } else {
-        Vec::new()
+    let mut reading = Reading {
+        api,
+        cfg,
+        base_url,
+        read: Read::default(),
+        failed: 0,
+        asked_who: false,
     };
-    let (mut views, boards_refused) = match boards(api, cfg, base_url, &favourites).await {
-        Ok(views) => (views, false),
-        Err(Listing::Refused) => (Vec::new(), true),
-        Err(Listing::Failed(error)) => return Err(error),
-    };
+    let favourites = reading.favourites().await?;
+    reading.boards(favourites.as_deref()).await?;
     if cfg.favourite_filters {
-        let mut filters = favourites;
-        filters.sort_by_key(|filter| (filter.id().parse::<u64>().ok(), filter.id()));
-        filters.dedup_by_key(|filter| filter.id());
-        for filter in &filters {
-            match filter_view(api, base_url, filter).await {
-                Ok(view) => views.push(view),
-                // A filter Jira can no longer run (400: a field or a project
-                // gone since it was saved) or this account may not read is
-                // left out, like an unreadable board: one stale favourite
-                // must not fail every sync of the source.
-                Err(error) if not_readable(&error) || error.status() == Some(400) => {}
-                Err(error) => return Err(error),
+        reading.filters(favourites).await?;
+    }
+    Ok(reading.read)
+}
+
+/// Whether Jira refuses one view: it can no longer be run (400: a field or a
+/// project gone since it was saved), or this account may not read it. Such a
+/// view is left out: one stale favourite must not fail every sync.
+fn refused(error: &SourceError) -> bool {
+    not_readable(error) || error.status() == Some(400)
+}
+
+/// One read of the views under way.
+struct Reading<'a> {
+    api: &'a (dyn JiraApi + 'a),
+    cfg: &'a crate::JiraConfig,
+    base_url: &'a str,
+    read: Read,
+    /// Calls that failed so far.
+    failed: usize,
+    /// Whether Jira was asked who the account is.
+    asked_who: bool,
+}
+
+impl Reading<'_> {
+    /// Whether enough has failed that nothing more is asked for.
+    fn ended(&self) -> bool {
+        self.failed >= STOP_READING_AFTER
+    }
+
+    /// A call that failed with anything but a refusal of its own. `what` is what
+    /// the line calls it.
+    ///
+    /// The first that got no answer asks Jira who the account is, as a read of
+    /// one ticket does (#3220). Where Jira says so, the failure was that view's.
+    /// Where it doesn't, the run fails, or a Jira that hangs would cost ten
+    /// such waits and end as a good run.
+    async fn failed(&mut self, what: String, error: SourceError) -> Result<(), SourceError> {
+        if matches!(
+            error,
+            SourceError::Unauthorized {
+                status: None | Some(401)
+            }
+        ) {
+            return Err(error);
+        }
+        tracing::warn!(%what, %error, "jira: boards or filters could not be read; keeping them");
+        if matches!(error, SourceError::Unreachable(_)) && !self.asked_who {
+            self.asked_who = true;
+            crate::identity::confirm(self.api, self.cfg).await?;
+        }
+        self.failed += 1;
+        // One listing read once and the statuses both read `the boards`.
+        if !self.read.unread.contains(&what) {
+            self.read.unread.push(what);
+        }
+        Ok(())
+    }
+
+    /// One view as it was read, or why it wasn't.
+    async fn settle(
+        &mut self,
+        key: String,
+        view: Result<Option<JiraView>, SourceError>,
+    ) -> Result<(), SourceError> {
+        match view {
+            Ok(view) => self.read.views.extend(view),
+            Err(error) if refused(&error) => {}
+            Err(error) => {
+                self.failed(key.clone(), error).await?;
+                self.read.kept.insert(key);
+            }
+        }
+        Ok(())
+    }
+
+    /// A view a list named, behind the failures that ended the read.
+    fn not_asked(&mut self, key: String) {
+        self.read.unread.push(key.clone());
+        self.read.kept.insert(key);
+    }
+
+    /// The favourite filters, where the setting needs them; `None` where the
+    /// list failed. A 404 is a Jira that answers no favourites here: none, for
+    /// the board listing's reason.
+    async fn favourites(&mut self) -> Result<Option<Vec<FavouriteFilter>>, SourceError> {
+        if !self.cfg.favourite_filters && self.cfg.boards != BoardScope::Favourites {
+            return Ok(Some(Vec::new()));
+        }
+        match self.api.favourite_filters().await {
+            Ok(favourites) => Ok(Some(favourites)),
+            Err(error) if error.status() == Some(404) => Ok(Some(Vec::new())),
+            Err(error) => {
+                self.failed("the favourite filters".to_owned(), error)
+                    .await?;
+                Ok(None)
             }
         }
     }
-    Ok(Read {
-        views,
-        boards_refused,
-    })
+
+    /// The boards the setting names (#878, D17). *Only boards built on my
+    /// favourite filters* is the boards whose saved filter is a favourite filter: Jira
+    /// Data Center's Agile REST has no favourite-board read (ruling in #878's PR).
+    /// Without the favourites none of them can be judged, so none is asked for.
+    ///
+    /// Which project a board was listed on is not in the position. So where one
+    /// listing fails, no board is told gone, and those the others named are read.
+    async fn boards(&mut self, favourites: Option<&[FavouriteFilter]>) -> Result<(), SourceError> {
+        let cfg = self.cfg;
+        let listings: Vec<Option<&str>> = match cfg.boards {
+            BoardScope::None => return Ok(()),
+            BoardScope::Synced => cfg.projects.iter().map(|p| Some(p.as_str())).collect(),
+            BoardScope::Favourites | BoardScope::All => vec![None],
+        };
+        let only: Option<std::collections::HashSet<String>> = match (cfg.boards, favourites) {
+            (BoardScope::Favourites, Some(favourites)) => {
+                Some(favourites.iter().map(FavouriteFilter::id).collect())
+            }
+            (BoardScope::Favourites, None) => {
+                self.read.boards_unknown = true;
+                return Ok(());
+            }
+            _ => None,
+        };
+        let mut boards: Vec<Board> = Vec::new();
+        for project in listings {
+            let what = project.map_or_else(
+                || "the boards".to_owned(),
+                |project| format!("the boards of {project}"),
+            );
+            // A listing failed to get here, so no board is told gone.
+            if self.ended() {
+                self.read.unread.push(what);
+                continue;
+            }
+            let (listed, error) = listing(self.api, project).await;
+            match error {
+                None => {}
+                // Jira Software will not serve this account (#2374). Core REST
+                // already accepted the credential this run -- the issue walk ran
+                // on it -- so it is not a sign-in failure.
+                Some(error) if error.status() == Some(403) => {
+                    self.read.boards_refused = true;
+                    return Ok(());
+                }
+                Some(error) => {
+                    self.read.boards_unknown = true;
+                    self.failed(what, error).await?;
+                }
+            }
+            boards.extend(listed);
+        }
+        boards.sort_by_key(|board| board.id);
+        boards.dedup_by_key(|board| board.id);
+        if boards.is_empty() {
+            return Ok(());
+        }
+        let mut names = std::collections::HashMap::new();
+        if !self.ended() {
+            match self.api.statuses().await {
+                Ok(statuses) => {
+                    names.extend(statuses.into_iter().map(|status| (status.id, status.name)));
+                }
+                // Handed without the names, every board would be another one,
+                // with empty columns, and be sent again once they are back.
+                Err(error) => {
+                    self.failed("the boards".to_owned(), error).await?;
+                    let listed = boards.iter().map(|board| board_key(board.id));
+                    self.read.kept.extend(listed);
+                    return Ok(());
+                }
+            }
+        }
+        for board in boards {
+            let key = board_key(board.id);
+            if self.ended() {
+                self.not_asked(key);
+                continue;
+            }
+            let view = one(self.api, self.base_url, &board, &names, only.as_ref()).await;
+            self.settle(key, view).await?;
+        }
+        Ok(())
+    }
+
+    /// The favourite filters as views. `None` is a list that failed.
+    async fn filters(&mut self, filters: Option<Vec<FavouriteFilter>>) -> Result<(), SourceError> {
+        let Some(mut filters) = filters else {
+            self.read.filters_unknown = true;
+            return Ok(());
+        };
+        filters.sort_by_key(|filter| (filter.id().parse::<u64>().ok(), filter.id()));
+        filters.dedup_by_key(|filter| filter.id());
+        for filter in &filters {
+            let key = format!("filter-{}", filter.id());
+            if self.ended() {
+                self.not_asked(key);
+                continue;
+            }
+            let view = filter_view(self.api, self.base_url, filter).await;
+            self.settle(key, view.map(Some)).await?;
+        }
+        Ok(())
+    }
 }
 
 /// Whether a view key names a board rather than a favourite filter.
-pub(crate) fn is_board(key: &str) -> bool {
+fn is_board(key: &str) -> bool {
     key.starts_with("board-")
 }
 
-/// Why the boards were not read.
-enum Listing {
-    /// The board listing answered 403: Jira Software will not serve this
-    /// account (#2374). Core REST already accepted the credential this run --
-    /// the issue walk ran on it -- so it is not a sign-in failure.
-    Refused,
-    Failed(SourceError),
-}
-
-impl From<SourceError> for Listing {
-    fn from(error: SourceError) -> Self {
-        Listing::Failed(error)
-    }
-}
-
-/// The boards the setting names (#878, D17). *Only boards built on my
-/// favourite filters* is the boards whose saved filter is a favourite filter: Jira
-/// Data Center's Agile REST has no favourite-board read (ruling in #878's PR).
-async fn boards(
-    api: &(dyn JiraApi + '_),
-    cfg: &crate::JiraConfig,
-    base_url: &str,
-    favourites: &[FavouriteFilter],
-) -> Result<Vec<JiraView>, Listing> {
-    let listings: Vec<Option<&str>> = match cfg.boards {
-        BoardScope::None => return Ok(Vec::new()),
-        BoardScope::Synced => cfg.projects.iter().map(|p| Some(p.as_str())).collect(),
-        BoardScope::Favourites | BoardScope::All => vec![None],
-    };
-    let mut boards: Vec<Board> = Vec::new();
-    for project in listings {
-        match listing(api, project).await {
-            Ok(listed) => boards.extend(listed),
-            Err(error) if error.status() == Some(403) => return Err(Listing::Refused),
-            Err(error) => return Err(error.into()),
-        }
-    }
-    boards.sort_by_key(|board| board.id);
-    boards.dedup_by_key(|board| board.id);
-    if boards.is_empty() {
-        return Ok(Vec::new());
-    }
-    let only: Option<std::collections::HashSet<String>> = (cfg.boards == BoardScope::Favourites)
-        .then(|| favourites.iter().map(FavouriteFilter::id).collect());
-    let names: std::collections::HashMap<String, String> = api
-        .statuses()
-        .await?
-        .into_iter()
-        .map(|status| (status.id, status.name))
-        .collect();
-    let mut views = Vec::new();
-    for board in boards {
-        match one(api, base_url, &board, &names, only.as_ref()).await {
-            Ok(Some(view)) => views.push(view),
-            Ok(None) => {}
-            // A board's filter Jira can no longer run (400), like a favourite's.
-            Err(error) if not_readable(&error) || error.status() == Some(400) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(views)
+/// The key of the view that shows the board `id`.
+fn board_key(id: u64) -> String {
+    format!("board-{id}")
 }
 
 /// One board listing: a project's, or with `None` every board this account
@@ -440,14 +626,24 @@ async fn boards(
 ///
 /// The second listing comes first, so the caller's stable sort and dedup keep
 /// a board's newer record when both listings hold it.
+///
+/// Where one of the two fails, its error comes with the boards the first gave
+/// (#3226). Those are there to be read, and no board is gone on one reading.
 async fn listing(
     api: &(dyn JiraApi + '_),
     project: Option<&str>,
-) -> Result<Vec<Board>, SourceError> {
-    let first = listed_once(api, project).await?;
-    let mut boards = listed_once(api, project).await?;
-    boards.extend(first);
-    Ok(boards)
+) -> (Vec<Board>, Option<SourceError>) {
+    let first = match listed_once(api, project).await {
+        Ok(first) => first,
+        Err(error) => return (Vec::new(), Some(error)),
+    };
+    match listed_once(api, project).await {
+        Ok(mut boards) => {
+            boards.extend(first);
+            (boards, None)
+        }
+        Err(error) => (first, Some(error)),
+    }
 }
 
 /// One pass over a board listing, paged.
@@ -575,7 +771,7 @@ async fn one(
     let query = view_jql(&filter_jql, sub_query.as_deref(), scrum);
     let keys = keys(api, &query).await?;
     Ok(Some(JiraView {
-        key: format!("board-{}", board.id),
+        key: board_key(board.id),
         name: board.name.clone(),
         web_url: format!(
             "{}/secure/RapidBoard.jspa?rapidView={}",
@@ -849,6 +1045,18 @@ mod tests {
         /// The credential is answered anonymously: `/myself` is a 401
         /// (#2704), and the listings answer what anonymous may see.
         anonymous: bool,
+        /// Calls that fail, each as [`Agile::call`] logs it, with the status:
+        /// 0 for no answer, 1 for a body that can't be read.
+        fails: Vec<(String, u16)>,
+        /// Board pages answered before every further one fails.
+        pages_until_500: Option<u32>,
+        /// How many times `/myself` answers before it gets none.
+        named_times: Option<usize>,
+        /// The one project a board is listed on. One without an entry is on each.
+        listed_on: std::collections::HashMap<u64, &'static str>,
+        /// A query whose answer never reaches its total.
+        endless: Option<&'static str>,
+        calls: Mutex<Vec<String>>,
     }
 
     impl Agile {
@@ -865,6 +1073,43 @@ mod tests {
                 .iter()
                 .chain(&self.elsewhere)
                 .find(|b| b.0 == id)
+        }
+
+        /// Log a call, and fail it where it is to fail.
+        fn call(&self, name: &str) -> Result<(), SourceError> {
+            self.calls.lock().unwrap().push(name.to_owned());
+            match self.fails.iter().find(|(failing, _)| failing == name) {
+                Some((_, status)) => Err(failure(*status)),
+                None => Ok(()),
+            }
+        }
+
+        fn count(&self, prefix: &str) -> usize {
+            let calls = self.calls.lock().unwrap();
+            calls.iter().filter(|c| c.starts_with(prefix)).count()
+        }
+
+        fn fail(&mut self, calls: &[&str], status: u16) {
+            self.calls.lock().unwrap().clear();
+            self.fails = calls
+                .iter()
+                .map(|call| ((*call).to_owned(), status))
+                .collect();
+        }
+    }
+
+    /// What Jira's answer says here must never reach the source's row.
+    const JIRAS_WORDS: &str = "assignee = mara is no JQL of https://jira.example";
+
+    fn failure(status: u16) -> SourceError {
+        match status {
+            0 => SourceError::Unreachable(JIRAS_WORDS.to_owned()),
+            1 => SourceError::protocol(JIRAS_WORDS),
+            _ => knobas_http::status_error(
+                knobas_http::StatusCode::from_u16(status).unwrap(),
+                JIRAS_WORDS,
+                None,
+            ),
         }
     }
 
@@ -886,6 +1131,10 @@ mod tests {
             Ok(serde_json::from_value(json!({ "serverTime": time })).unwrap())
         }
         async fn myself(&self) -> Result<Myself, SourceError> {
+            self.call("myself")?;
+            if self.named_times.is_some_and(|n| self.count("myself") > n) {
+                return Err(failure(0));
+            }
             if self.anonymous {
                 return Err(SourceError::Unauthorized { status: Some(401) });
             }
@@ -905,6 +1154,11 @@ mod tests {
                 return Ok(serde_json::from_value(json!({ "total": 0, "issues": [] })).unwrap());
             }
             self.queries.lock().unwrap().push(jql.to_owned());
+            self.call(&format!("keys:{jql}"))?;
+            if self.endless == Some(jql) {
+                let page = json!({ "total": u32::MAX, "issues": [{ "key": "PAY-1" }] });
+                return Ok(serde_json::from_value(page).unwrap());
+            }
             if self.refused == Some(jql) {
                 return Err(SourceError::Protocol {
                     status: Some(400),
@@ -943,6 +1197,11 @@ mod tests {
             start_at: u32,
             max: u32,
         ) -> Result<BoardPage, SourceError> {
+            self.call(&format!("boards:{}", project.unwrap_or("all")))?;
+            let answered = self.board_pages.load(Ordering::SeqCst);
+            if self.pages_until_500.is_some_and(|n| answered >= n) {
+                return Err(failure(500));
+            }
             if self.no_software {
                 return Err(not_found());
             }
@@ -956,7 +1215,11 @@ mod tests {
                 ));
             }
             let mut listed: Vec<&FakeBoard> = match project {
-                Some(_) => self.held().iter().collect(),
+                Some(project) => self
+                    .held()
+                    .iter()
+                    .filter(|b| self.listed_on.get(&b.0).is_none_or(|on| *on == project))
+                    .collect(),
                 None => self.held().iter().chain(&self.elsewhere).collect(),
             };
             // Jira Software 10.3's order, measured on the seeded Jira for
@@ -973,6 +1236,7 @@ mod tests {
             Ok(serde_json::from_value(json!({ "values": values, "isLast": is_last })).unwrap())
         }
         async fn favourite_filters(&self) -> Result<Vec<FavouriteFilter>, SourceError> {
+            self.call("favourites")?;
             Ok(self
                 .favourites
                 .iter()
@@ -987,6 +1251,7 @@ mod tests {
                 .collect())
         }
         async fn board_configuration(&self, id: u64) -> Result<BoardConfiguration, SourceError> {
+            self.call(&format!("configuration:{id}"))?;
             let b = self.board(id).ok_or_else(not_found)?;
             let mut config =
                 json!({ "filter": { "id": format!("{}", 100 + id) }, "columnConfig": b.5 });
@@ -996,11 +1261,13 @@ mod tests {
             Ok(serde_json::from_value(config).unwrap())
         }
         async fn active_sprints(&self, id: u64) -> Result<SprintPage, SourceError> {
+            self.call(&format!("sprints:{id}"))?;
             Ok(serde_json::from_value(json!({ "values": [
                 { "id": 7, "name": format!("Sprint of {id}"), "state": "active", "endDate": "2026-10-31T10:00:00.000Z" }
             ] })).unwrap())
         }
         async fn filter(&self, id: &str) -> Result<Filter, SourceError> {
+            self.call(&format!("filter:{id}"))?;
             let held = |filters: &[(u64, &str, &str, Vec<&str>)], favourite: bool| {
                 filters.iter().find(|f| f.0.to_string() == id).map(|f| {
                     serde_json::from_value(json!({
@@ -1032,6 +1299,7 @@ mod tests {
             Ok(serde_json::from_value(json!({ "id": b.0, "name": b.1, "type": b.2 })).unwrap())
         }
         async fn statuses(&self) -> Result<Vec<Status>, SourceError> {
+            self.call("statuses")?;
             Ok(["To Do", "In Progress", "In Review", "Done"]
                 .iter()
                 .enumerate()
@@ -1336,7 +1604,11 @@ mod tests {
         api.software_refused = false;
         api.boards.remove(0);
         let (items, _) = sync(&api, Some(next)).await;
-        assert_eq!(keys_of(&items), [("board-21", true)]);
+        assert_eq!(
+            keys_of(&items),
+            [("board-22", false), ("board-21", true)],
+            "the backfill owes board 22 too (#3226)"
+        );
     }
 
     /// The upgrade: a cursor written before the views (no `views` field, the
@@ -1544,6 +1816,460 @@ mod tests {
             [delivered("board-110", "board-110", true)],
             "the deleted board goes, and every other board stays"
         );
+    }
+
+    // ---- #3226: a board, a filter or a list that fails ----
+
+    #[derive(Default)]
+    struct Noting {
+        items: Vec<knobas_source::SyncItem>,
+        lines: Vec<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl knobas_source::Sink for Noting {
+        async fn item(&mut self, item: knobas_source::SyncItem) -> Result<(), SourceError> {
+            self.items.push(item);
+            Ok(())
+        }
+        async fn left_out(&mut self, why: &str) {
+            self.lines.push(why.to_owned());
+        }
+    }
+
+    /// A run's items, the lines it said, and its position.
+    type Noted = (Vec<knobas_source::SyncItem>, Vec<String>, String);
+
+    async fn try_noted(
+        api: &Agile,
+        cfg: &crate::JiraConfig,
+        cursor: &str,
+    ) -> Result<Noted, SourceError> {
+        let mut sink = Noting::default();
+        let next = crate::sync::SyncRun {
+            api,
+            cfg,
+            source_id: "jira",
+            base_url: "https://jira.example/",
+            now: chrono::DateTime::UNIX_EPOCH,
+        }
+        .run(Some(cursor.to_owned()), &mut sink)
+        .await?;
+        Ok((sink.items, sink.lines, next))
+    }
+
+    async fn noted(api: &Agile, cfg: &crate::JiraConfig, cursor: &str) -> Noted {
+        try_noted(api, cfg, cursor).await.expect("the run succeeds")
+    }
+
+    fn not_read(what: &str) -> String {
+        format!("boards and filters not read, kept as last synced: {what}")
+    }
+
+    /// The fingerprint `position` holds of the view `key`.
+    fn held_of(position: &str, key: &str) -> Option<String> {
+        let position = crate::cursor::JiraCursor::parse(position).unwrap();
+        let mut views = position.views.into_iter();
+        views.find(|view| view.k == key).map(|view| view.h)
+    }
+
+    fn read_stamp(position: &str) -> crate::cursor::BoardRead {
+        let position = crate::cursor::JiraCursor::parse(position).unwrap();
+        position.board_read.expect("a run read the views")
+    }
+
+    fn set(value: Value) -> crate::JiraConfig {
+        crate::JiraConfig::from_json(&value).unwrap()
+    }
+
+    /// The query of board 21.
+    const KEYS_OF_21: &str = "keys:(project = PAY) AND sprint in openSprints() ORDER BY Rank ASC";
+
+    /// Boards 21 and 22 were delivered, and an hour has passed. 22 has changed
+    /// since, so a read that gets it hands it.
+    async fn an_hour_on(mut api: Agile, cfg: &crate::JiraConfig) -> (Agile, String) {
+        let (_, first) = sync_with(&api, cfg, None).await;
+        let flow = api.boards.iter_mut().find(|b| b.0 == 22).unwrap();
+        flow.6 = vec!["PAY-231"];
+        api.clock_minutes = 120;
+        (api, first)
+    }
+
+    #[tokio::test]
+    async fn a_board_whose_read_fails_is_kept_and_the_run_goes_on() {
+        for call in ["configuration:21", "filter:121", "sprints:21", KEYS_OF_21] {
+            for status in [500, 1, 503] {
+                let (mut api, first) = an_hour_on(seeded(), &cfg()).await;
+                api.fail(&[call], status);
+                let (items, lines, kept) = noted(&api, &cfg(), &first).await;
+                assert_eq!(keys_of(&items), [("board-22", false)], "{call} {status}");
+                assert_eq!(lines, [not_read("board-21")]);
+                assert_eq!(held_of(&kept, "board-21"), held_of(&first, "board-21"));
+
+                api.fail(&[], 0);
+                api.clock_minutes = 240;
+                let (items, lines, whole) = noted(&api, &cfg(), &kept).await;
+                assert!(items.is_empty() && lines.is_empty(), "{items:?} {lines:?}");
+                assert_eq!(read_stamp(&whole).left_out, None);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_401_on_a_view_still_fails_the_run() {
+        for call in [
+            "favourites",
+            "boards:PAY",
+            "statuses",
+            "configuration:21",
+            "filter:121",
+            "sprints:21",
+            KEYS_OF_21,
+            "keys:project = PAY AND fixVersion is EMPTY ORDER BY updated DESC",
+        ] {
+            let (mut api, first) = an_hour_on(with_favourites(), &cfg()).await;
+            api.fail(&[call], 401);
+            let error = try_noted(&api, &cfg(), &first).await.expect_err(call);
+            assert_eq!(error.status(), Some(401), "{call}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_board_jira_refuses_is_told_gone() {
+        for status in [400, 403, 404] {
+            let (mut api, first) = an_hour_on(seeded(), &cfg()).await;
+            api.fail(&["configuration:21"], status);
+            let (items, lines, _) = noted(&api, &cfg(), &first).await;
+            assert_eq!(
+                keys_of(&items),
+                [("board-22", false), ("board-21", true)],
+                "{status}"
+            );
+            assert!(lines.is_empty(), "{lines:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_favourites_list_keeps_the_filters() {
+        for status in [500, 403] {
+            let (mut api, first) = an_hour_on(with_favourites(), &cfg()).await;
+            api.boards.remove(0);
+            api.fail(&["favourites"], status);
+            let (items, lines, _) = noted(&api, &cfg(), &first).await;
+            assert_eq!(
+                keys_of(&items),
+                [("board-22", false), ("board-21", true)],
+                "{status}: the boards were read all the same"
+            );
+            assert_eq!(lines, [not_read("the favourite filters")]);
+        }
+    }
+
+    /// Which boards the setting names can't be told without the favourites.
+    #[tokio::test]
+    async fn only_favourite_boards_are_kept_unread_when_the_favourites_fail() {
+        let built_on = set(json!({ "projects": ["PAY"], "boards": "favourites" }));
+        let (mut api, first) = an_hour_on(with_favourites(), &built_on).await;
+        assert!(held_of(&first, "board-22").is_some(), "{first}");
+        api.fail(&["favourites"], 500);
+        let (items, lines, next) = noted(&api, &built_on, &first).await;
+        assert!(items.is_empty(), "{items:?}");
+        assert_eq!(lines, [not_read("the favourite filters")]);
+        assert_eq!(api.count("boards:"), 0);
+        assert!(held_of(&next, "board-22").is_some());
+    }
+
+    /// 21 is listed on PAY alone and 22 on OPS.
+    fn one_board_a_project() -> Agile {
+        Agile {
+            listed_on: [(21, "PAY"), (22, "OPS")].into(),
+            ..seeded()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_project_whose_listing_fails_takes_no_board_away() {
+        let (mut api, first) = an_hour_on(one_board_a_project(), &cfg()).await;
+        api.boards.remove(0);
+        api.fail(&["boards:PAY"], 500);
+        let (items, lines, next) = noted(&api, &cfg(), &first).await;
+        assert_eq!(keys_of(&items), [("board-22", false)]);
+        assert_eq!(lines, [not_read("the boards of PAY")]);
+
+        api.fail(&[], 0);
+        api.clock_minutes = 240;
+        let (items, lines, _) = noted(&api, &cfg(), &next).await;
+        assert_eq!(keys_of(&items), [("board-21", true)]);
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    /// The listing is read twice (#2003). What the first reading named is
+    /// there, and what it lacks may be on the second.
+    #[tokio::test]
+    async fn a_listing_read_once_names_its_boards_and_tells_none_gone() {
+        let pay = set(json!({ "projects": ["PAY"] }));
+        let (mut api, first) = an_hour_on(seeded(), &pay).await;
+        api.boards.remove(0);
+        api.pages_until_500 = Some(api.board_pages.load(Ordering::SeqCst) + 1);
+        let (items, lines, _) = noted(&api, &pay, &first).await;
+        assert_eq!(keys_of(&items), [("board-22", false)]);
+        assert_eq!(lines, [not_read("the boards of PAY")]);
+    }
+
+    /// Every board is one listing, read once here, and the statuses fail too.
+    #[tokio::test]
+    async fn the_line_says_the_boards_once() {
+        let all = set(json!({ "projects": ["PAY"], "boards": "all" }));
+        let (mut api, first) = an_hour_on(seeded(), &all).await;
+        api.pages_until_500 = Some(api.board_pages.load(Ordering::SeqCst) + 1);
+        api.fail(&["statuses"], 500);
+        let (_, lines, _) = noted(&api, &all, &first).await;
+        assert_eq!(lines, [not_read("the boards")]);
+    }
+
+    #[tokio::test]
+    async fn a_board_is_not_handed_without_its_status_names() {
+        let (mut api, first) = an_hour_on(with_favourites(), &cfg()).await;
+        api.boards.remove(0);
+        api.favourites[0].3 = vec!["PAY-240"];
+        api.fail(&["statuses"], 500);
+        let (items, lines, next) = noted(&api, &cfg(), &first).await;
+        assert_eq!(
+            keys_of(&items),
+            [("filter-10300", false), ("board-21", true)],
+            "a board no finished listing names is gone all the same"
+        );
+        assert_eq!(lines, [not_read("the boards")]);
+        assert_eq!(held_of(&next, "board-22"), held_of(&first, "board-22"));
+    }
+
+    #[tokio::test]
+    async fn a_view_that_fails_before_it_was_handed_is_named_and_not_stored() {
+        let mut api = Agile {
+            no_software: true,
+            ..seeded()
+        };
+        let (_, first) = sync(&api, None).await;
+        api.no_software = false;
+        api.clock_minutes = 120;
+        api.fail(&["configuration:21"], 500);
+        let (items, lines, next) = noted(&api, &cfg(), &first).await;
+        assert_eq!(keys_of(&items), [("board-22", false)]);
+        assert_eq!(lines, [not_read("board-21")]);
+        assert_eq!(held_of(&next, "board-21"), None);
+
+        api.fail(&[], 0);
+        api.clock_minutes = 240;
+        let (items, ..) = noted(&api, &cfg(), &next).await;
+        assert_eq!(keys_of(&items), [("board-21", false)]);
+    }
+
+    /// Or one broken board would have every run page every board's keys. The
+    /// row goes on saying it, since a run that says nothing clears the line.
+    #[tokio::test]
+    async fn the_hour_restarts_after_a_read_that_kept_a_view() {
+        let (mut api, first) = an_hour_on(seeded(), &cfg()).await;
+        api.fail(&["configuration:21"], 500);
+        let (_, said, kept) = noted(&api, &cfg(), &first).await;
+        assert_eq!(said, [not_read("board-21")]);
+
+        api.calls.lock().unwrap().clear();
+        api.clock_minutes = 150;
+        let (items, lines, again) = noted(&api, &cfg(), &kept).await;
+        assert!(items.is_empty(), "{items:?}");
+        assert_eq!(api.count("boards:"), 0);
+        assert_eq!(again, kept, "idle, byte for byte");
+        assert_eq!(lines, said);
+    }
+
+    /// The line was that read's. This one leaves the stamp's time alone and has
+    /// its own to say.
+    #[tokio::test]
+    async fn a_refused_listing_drops_the_line_of_the_read_before() {
+        let (mut api, first) = an_hour_on(seeded(), &cfg()).await;
+        api.fail(&["configuration:21"], 500);
+        let (.., kept) = noted(&api, &cfg(), &first).await;
+        assert!(read_stamp(&kept).left_out.is_some());
+        api.fail(&[], 0);
+        api.software_refused = true;
+        api.clock_minutes = 240;
+        let (_, lines, refused) = noted(&api, &cfg(), &kept).await;
+        assert_eq!(lines, [BOARDS_REFUSED]);
+        assert_eq!(read_stamp(&refused).left_out, None);
+        assert_eq!(read_stamp(&refused).at, read_stamp(&kept).at);
+    }
+
+    #[tokio::test]
+    async fn ten_failed_reads_end_the_reads() {
+        let pay = set(json!({ "projects": ["PAY"] }));
+        let mut api = Agile {
+            boards: many().into_iter().take(12).collect(),
+            ..Agile::default()
+        };
+        let (_, first) = sync_with(&api, &pay, None).await;
+        api.clock_minutes = 120;
+        let failing: Vec<String> = (101..=112)
+            .map(|id| format!("configuration:{id}"))
+            .collect();
+        let failing: Vec<&str> = failing.iter().map(String::as_str).collect();
+        api.fail(&failing, 500);
+        let (items, lines, next) = noted(&api, &pay, &first).await;
+        assert!(items.is_empty(), "{items:?}");
+        assert_eq!(api.count("configuration:"), 10);
+        assert_eq!(
+            lines,
+            [not_read("board-101, board-102, board-103 and 9 more")]
+        );
+        assert!(held_of(&next, "board-112").is_some());
+    }
+
+    /// The lists count too, and what is behind them is not asked for.
+    #[tokio::test]
+    async fn ten_failed_listings_end_the_reads() {
+        let projects: Vec<String> = (1..=12).map(|n| format!("P{n:02}")).collect();
+        let twelve = set(json!({ "projects": projects }));
+        let mut api = with_favourites();
+        api.listed_on = [(21, "P12"), (22, "P11")].into();
+        let (_, first) = sync_with(&api, &twelve, None).await;
+        api.clock_minutes = 120;
+        let failing: Vec<String> = projects.iter().map(|p| format!("boards:{p}")).collect();
+        let failing: Vec<&str> = failing.iter().map(String::as_str).collect();
+        api.fail(&failing, 500);
+        let (items, lines, next) = noted(&api, &twelve, &first).await;
+        assert!(items.is_empty(), "{items:?}");
+        assert_eq!(api.count("boards:"), 10);
+        assert_eq!(api.count("keys:"), 0, "no filter is read behind them");
+        assert_eq!(
+            lines,
+            [not_read(
+                "the boards of P01, the boards of P02, the boards of P03 and 11 more"
+            )],
+            "twelve listings and two filters"
+        );
+        for key in ["board-21", "board-22", "filter-122", "filter-10300"] {
+            assert!(held_of(&next, key).is_some(), "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_without_an_answer_asks_once_who_the_account_is() {
+        let (mut api, first) = an_hour_on(seeded(), &cfg()).await;
+        api.fail(&["configuration:21", "configuration:22"], 0);
+        let (items, lines, _) = noted(&api, &cfg(), &first).await;
+        assert!(items.is_empty(), "{items:?}");
+        assert_eq!(lines, [not_read("board-21, board-22")]);
+        assert_eq!(api.count("myself"), 2, "before the run, and once since");
+    }
+
+    #[tokio::test]
+    async fn a_failure_jira_answered_asks_nobody_who_the_account_is() {
+        let (mut api, first) = an_hour_on(seeded(), &cfg()).await;
+        api.fail(&["configuration:21"], 500);
+        noted(&api, &cfg(), &first).await;
+        assert_eq!(api.count("myself"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_jira_that_stops_answering_fails_the_run() {
+        let (mut api, first) = an_hour_on(seeded(), &cfg()).await;
+        api.fail(&["configuration:21"], 0);
+        api.named_times = Some(1);
+        let error = try_noted(&api, &cfg(), &first).await.expect_err("it fails");
+        assert!(matches!(error, SourceError::Unreachable(_)), "{error:?}");
+        assert_eq!(api.count("configuration:"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_kept_view_the_new_setting_no_longer_names_goes_with_the_next_whole_read() {
+        let (mut api, first) = an_hour_on(one_board_a_project(), &cfg()).await;
+        let ops = set(json!({ "projects": ["OPS"] }));
+        api.fail(&["boards:OPS"], 500);
+        let (items, _, next) = noted(&api, &ops, &first).await;
+        assert!(items.is_empty(), "{items:?}");
+        assert_eq!(read_stamp(&next).scope, scope(&ops));
+
+        api.fail(&[], 0);
+        api.clock_minutes = 240;
+        let (items, ..) = noted(&api, &ops, &next).await;
+        assert_eq!(keys_of(&items), [("board-22", false), ("board-21", true)]);
+    }
+
+    #[tokio::test]
+    async fn filters_switched_off_go_though_a_board_failed() {
+        let (mut api, first) = an_hour_on(with_favourites(), &cfg()).await;
+        let off = set(json!({ "projects": ["PAY", "OPS"], "favourite_filters": false }));
+        api.fail(&["configuration:21"], 500);
+        let (items, lines, _) = noted(&api, &off, &first).await;
+        assert_eq!(
+            keys_of(&items),
+            [
+                ("board-22", false),
+                ("filter-122", true),
+                ("filter-10300", true)
+            ]
+        );
+        assert_eq!(lines, [not_read("board-21")]);
+    }
+
+    /// A backfill hands every view again, so it owes the one it could not.
+    #[tokio::test]
+    async fn a_backfill_keeps_a_view_it_could_not_read_and_the_next_run_hands_it() {
+        let mut api = seeded();
+        let (_, first) = sync(&api, None).await;
+        api.fail(&["configuration:21"], 500);
+        let (handed, position) = backfill(&api, &first).await;
+        assert_eq!(handed, ["board-22"]);
+        assert_eq!(held_of(&position, "board-21").as_deref(), Some(""));
+
+        api.fail(&[], 0);
+        api.clock_minutes = 120;
+        let (items, ..) = noted(&api, &cfg(), &position).await;
+        assert_eq!(keys_of(&items), [("board-21", false)], "though unchanged");
+    }
+
+    /// The engine keeps the last line it was told.
+    #[tokio::test]
+    async fn a_refused_listing_and_a_failed_filter_are_one_line() {
+        let (mut api, first) = an_hour_on(with_favourites(), &cfg()).await;
+        api.software_refused = true;
+        let query = format!("keys:{}", api.favourites[0].2);
+        api.fail(&[&query], 500);
+        let (items, lines, _) = noted(&api, &cfg(), &first).await;
+        assert!(items.is_empty(), "{items:?}");
+        assert_eq!(
+            lines,
+            [format!("{BOARDS_REFUSED}; {}", not_read("filter-10300"))]
+        );
+    }
+
+    /// A filter's name is often a person's, and Jira's answer quotes the JQL.
+    #[tokio::test]
+    async fn the_line_names_keys_and_nothing_jira_said() {
+        let mut api = Agile {
+            favourites: vec![(10_300, "Mara's week", "assignee = mara", vec!["PAY-1"])],
+            ..Agile::default()
+        };
+        let (_, first) = sync(&api, None).await;
+        api.clock_minutes = 120;
+        for status in [500, 1, 0] {
+            api.fail(&["keys:assignee = mara"], status);
+            let (_, lines, _) = noted(&api, &cfg(), &first).await;
+            assert_eq!(lines, [not_read("filter-10300")], "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_view_whose_keys_never_end_is_kept() {
+        let (mut api, first) = an_hour_on(with_favourites(), &cfg()).await;
+        let query = api.favourites[0].2;
+        api.endless = Some(query);
+        api.fail(&[], 0);
+        let (items, lines, next) = noted(&api, &cfg(), &first).await;
+        assert_eq!(keys_of(&items), [("board-22", false)]);
+        assert_eq!(lines, [not_read("filter-10300")]);
+        assert_eq!(api.count(&format!("keys:{query}")), MAX_PAGES as usize);
+        let key = "filter-10300";
+        assert_eq!(held_of(&next, key), held_of(&first, key));
     }
 
     // ---- one view read by its key (#2593, ADR-0047's walk of one parent) ----
