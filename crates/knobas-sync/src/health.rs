@@ -82,7 +82,8 @@ pub struct CredentialHealth {
 /// A run the engine rolled back because of how much it would have tombstoned
 /// (#2702, the tombstone hold): more than half of a kind's live items and at
 /// least [`crate::HOLD_AT_LEAST`] of them, or, where the run read the source
-/// from the top under a hold, any item that no accept covered (#3145).
+/// from the top under a hold (#3145) or had no position to go on from
+/// ([`no_position`](Self::no_position), #3232), any item that no accept covered.
 ///
 /// The case it is for: a credential that stopped working, answered by the
 /// product as an anonymous guest with a `200` and a smaller listing. Nothing
@@ -114,6 +115,13 @@ pub struct TombstoneHold {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<HeldKind>>", optional)]
     pub others: Vec<HeldKind>,
+    /// The run had no earlier sync to go on from, and the mirror already held
+    /// items of the source (#3232), as where it was removed with its items kept
+    /// and added again. The source may still have what the run did not find.
+    /// Absent when false, and in a hold stored before it was kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub no_position: bool,
 }
 
 /// One kind of a [`TombstoneHold`], and how much of it was held back.
@@ -145,6 +153,7 @@ impl TombstoneHold {
             live: first.live,
             accepted: false,
             others: kinds.collect(),
+            no_position: false,
         })
     }
 
@@ -173,19 +182,27 @@ impl TombstoneHold {
             })
     }
 
-    /// The source's health line for it: the counts, the kinds, and the two
-    /// ways on.
+    /// The source's health line for it: the counts, the kinds, and the ways on.
     #[must_use]
     pub fn sentence(&self) -> String {
         let kinds: Vec<String> = self
             .kinds()
             .map(|held| format!("{} of {} {}", held.tombstones, held.live, held.plural))
             .collect();
+        let kinds = in_a_sentence(&kinds);
+        if self.no_position {
+            return format!(
+                "this run had no earlier sync to go on from, and the mirror already held items \
+                 of the source. It would have removed {kinds} that it did not find, so nothing \
+                 was changed. If they were removed at the source, accept the removal once; if \
+                 the source may not list them yet, sync again later; if the credential is \
+                 wrong, re-enter it"
+            );
+        }
         format!(
-            "this run would have removed {} from the mirror, so nothing was changed. \
+            "this run would have removed {kinds} from the mirror, so nothing was changed. \
              If the source's credential changed or stopped working, re-enter it; if they \
-             were removed at the source, accept the removal once",
-            in_a_sentence(&kinds)
+             were removed at the source, accept the removal once"
         )
     }
 
@@ -286,6 +303,39 @@ mod tests {
         assert!(!shown.covers(&hold(&[("ticket", 12), ("branch", 13)])));
         assert!(!shown.covers(&hold(&[("ticket", 15), ("repo", 10)])));
         assert!(!hold(&[("ticket", 15)]).covers(&hold(&[("ticket", 15)])));
+    }
+
+    /// A hold stored before the reason was kept has none, and says nothing new on
+    /// the wire. An accept is for the items, whatever the reason.
+    #[test]
+    fn a_hold_says_that_its_run_had_no_position() {
+        let plain = hold(&[("ticket", 3)]);
+        let stored = serde_json::to_value(&plain).unwrap();
+        assert!(stored.get("no_position").is_none(), "{stored}");
+        assert_eq!(
+            serde_json::from_value::<TombstoneHold>(stored).unwrap(),
+            plain
+        );
+
+        let first = TombstoneHold {
+            no_position: true,
+            ..plain.clone()
+        };
+        let stored = serde_json::to_value(&first).unwrap();
+        assert_eq!(stored["no_position"], true);
+        assert_eq!(
+            serde_json::from_value::<TombstoneHold>(stored).unwrap(),
+            first
+        );
+        assert!(accepted(&[("ticket", 3)]).covers(&first));
+        assert_eq!(
+            first.sentence(),
+            "this run had no earlier sync to go on from, and the mirror already held items of \
+             the source. It would have removed 3 of 20 tickets that it did not find, so nothing \
+             was changed. If they were removed at the source, accept the removal once; if the \
+             source may not list them yet, sync again later; if the credential is wrong, \
+             re-enter it"
+        );
     }
 
     /// A hold stored before the list was kept names its one kind.

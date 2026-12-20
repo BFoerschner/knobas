@@ -8,6 +8,7 @@ use std::time::Duration as Wait;
 
 use chrono::Duration;
 use knobas_db::embedded::Connector;
+use knobas_db::test_util::OwnServer;
 use knobas_secrets::MemoryStore;
 use knobas_source::instance::SourceInstance;
 use knobas_source::{Source, SourceDescriptor, SourceError};
@@ -1319,6 +1320,15 @@ async fn a_pass_with_nothing_to_delete_reads_little_and_locks_nothing() {
     }
 }
 
+/// A mirror on a server of the test's own, for a test that asserts what a vacuum freed.
+/// On the shared one it may free nothing: a snapshot in the test's own database, such as
+/// an autovacuum worker's, is as old as the oldest transaction of any other test. The
+/// server outlives what is returned, so it is started first.
+async fn on_its_own(server: &OwnServer) -> Fixture {
+    let connector = server.connector();
+    Fixture::on(connector.pool(5).await.unwrap(), connector).await
+}
+
 /// **Also in the state a big pass leaves**, where fresh tables hide the cost:
 /// live and expired items mixed in the same blocks, twice as many of the second
 /// as of the first, and the pass and its vacuum as the app makes them. What is
@@ -1326,7 +1336,8 @@ async fn a_pass_with_nothing_to_delete_reads_little_and_locks_nothing() {
 /// for each of two hundred parents, of which one is enough.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pass_at_rest_reads_little_after_a_big_one() {
-    let f = Fixture::alone("expired-after-big").await;
+    let server = OwnServer::start().await;
+    let f = on_its_own(&server).await;
     for sql in [
         "insert into knobas.entity (id, kind, deleted_at, expired)
          select 'big:' || g, 'run', case when (g / 15) % 3 <> 0 then now() end, (g / 15) % 3 <> 0
@@ -1385,10 +1396,9 @@ async fn a_pass_at_rest_reads_little_after_a_big_one() {
 /// are counted up until they are, and so is what a vacuum could not free yet.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_pass_deleted_is_vacuumed_once_it_is_a_fiftieth() {
-    let f = Fixture::alone("expired-vacuum").await;
+    let server = OwnServer::start().await;
+    let f = on_its_own(&server).await;
     for sql in [
-        "alter table sync.item_search set (autovacuum_enabled = false)",
-        "alter table sync.item set (autovacuum_enabled = false)",
         "insert into knobas.entity (id, kind) select 'v:' || g, 'run' from generate_series(1, 52000) g",
         "insert into sync.item (entity_id, source_id, kind, title, payload)
          select id, 'v', 'run', id, '{}' from knobas.entity where id like 'v:%'",

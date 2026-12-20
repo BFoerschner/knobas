@@ -645,6 +645,21 @@ test("a run held back for removing most of a kind says so on top, and Accept rem
   expect([...target.querySelectorAll("button")].some((el) => el.textContent?.trim() === "Accept removal")).toBe(false);
 });
 
+test("a first sync held over the items a removed source left says so, and Accept removal accepts it (#3232)", async () => {
+  const first = { ...HOLD, tombstones: 3, live: 200, no_position: true };
+  const { p, alert } = await heldPage((tell) => {
+    tell({ ...first, accepted: true });
+    return Promise.resolve(43);
+  }, first);
+  expect(alert()).toContain(
+    "knobas already holds items of TeamCity, and this sync had no earlier one to go on from. It would have removed 3 of 200 builds that it did not find, so nothing changed. If they were removed in TeamCity, accept the removal. If TeamCity may not list them yet, sync again later. If the password is wrong, re-enter it.",
+  );
+  button("Accept removal").click();
+  await settle();
+  expect(p.acceptTombstones).toHaveBeenCalledWith("teamcity", first);
+  expect(alert()).toContain("Removal accepted. The next sync of TeamCity removes the 3 builds it no longer finds.");
+});
+
 // #3137: an accept ends with its run, and that run can be over before the command's answer is read.
 test("an accept whose run failed at once is asked for again", async () => {
   const { alert } = await heldPage((tell) => {

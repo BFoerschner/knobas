@@ -25,6 +25,8 @@
 //!    position doesn't name (#3224).
 //!    A backfill sweeps nothing, so the position it returns still owes that
 //!    walk where the one it discards did ([`SyncRun::run_anew`], #3142).
+//!    A run handed no cursor names no page to check, and over items a removed
+//!    source left the engine holds it for any page it would retire (#3232).
 //! 4. **The positions sweep** ([`SyncRun::positions_sweep`], incremental runs
 //!    only): every page's place among its siblings (#1138). A reorder makes
 //!    no new version, so step 5 never sees it. Sent before the walk, so the

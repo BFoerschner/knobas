@@ -129,6 +129,33 @@ async fn a_refused_board_listing_keeps_the_issues_and_is_not_a_sign_in_failure()
     );
 }
 
+/// #3226: one board that fails is left out, and the run says which.
+#[tokio::test]
+async fn a_board_that_answers_500_does_not_fail_the_sync() {
+    let listed = serde_json::json!({
+        "isLast": true,
+        "values": [{ "id": 21, "name": "Operations", "type": "kanban" }]
+    });
+    let jira = jira(ResponseTemplate::new(200).set_body_json(listed)).await;
+    Mock::given(method("GET"))
+        .and(path("/rest/agile/1.0/board/21/configuration"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("a broken board"))
+        .expect(1)
+        .mount(&jira)
+        .await;
+    let mut sink = Recorded::default();
+
+    let cursor = source(&jira.uri()).sync(None, &mut sink).await;
+
+    assert!(cursor.is_ok(), "one board failed the run: {cursor:?}");
+    let keys: Vec<&str> = sink.items.iter().map(|i| i.entity.key.as_str()).collect();
+    assert_eq!(keys, ["OPS-1"]);
+    assert_eq!(
+        sink.left_out,
+        ["boards and filters not read, kept as last synced: board-21"]
+    );
+}
+
 /// A Jira that answers `route` with `status`, and otherwise serves only
 /// `serverInfo` and `myself` as the signed-in account (a run asks `myself`
 /// first, #2704).

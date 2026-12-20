@@ -23,7 +23,9 @@
 //!
 //! Before any of it, `/myself` says Jira answers as the configured account
 //! ([`crate::identity`], #2704): an anonymous answer would read every issue
-//! anonymous cannot see as gone.
+//! anonymous cannot see as gone. A token that expires between the two requests
+//! is not caught. That is accepted: it costs one row, and a second check would
+//! not catch a proxy that answers for Jira either (#3220's ruling).
 //!
 //! An index that does not catch up within [`PATIENCE`] is a failed read
 //! ([`SourceError::Unreachable`]), never *gone*: the issue is there.
