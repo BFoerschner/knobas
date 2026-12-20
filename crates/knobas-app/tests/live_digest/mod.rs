@@ -156,8 +156,9 @@ pub async fn sync(state: &SourcesState, source: &str) {
 ///
 /// The run waited for began after this call, but it keeps its own trigger: a
 /// run already in flight that began after the read, or one the ticker or a
-/// landed write starts between the two triggers, is joined as it is. So
-/// `SyncTrigger::Backfill` here waits for a fresh run, not always a backfill.
+/// landed write starts between the two triggers, is joined as it is. Not by
+/// `SyncTrigger::Backfill`, which is joined only to a backfill (#3135) and
+/// here waits an ordinary run out.
 pub async fn sync_as(state: &SourcesState, source: &str, trigger: SyncTrigger) {
     let newest: Option<i64> =
         sqlx::query_scalar("select max(id) from knobas.sync_run where source_id = $1")
@@ -173,14 +174,22 @@ pub async fn sync_as(state: &SourcesState, source: &str, trigger: SyncTrigger) {
 
 /// One trigger and the wait for its run's ending. Answers the run's id.
 async fn run_once(state: &SourcesState, source: &str, trigger: SyncTrigger) -> i64 {
-    let (sink, wait) = Ending::for_run();
-    let run = state
-        .scheduler
-        .trigger(source, trigger, Some(sink))
-        .await
-        .expect("the run starts");
-    wait.await.expect("the run reports its ending");
-    run
+    loop {
+        let (sink, wait) = Ending::for_run();
+        match state.scheduler.trigger(source, trigger, Some(sink)).await {
+            Ok(run) => {
+                wait.await.expect("the run reports its ending");
+                return run;
+            }
+            Err(knobas_sync::scheduler::TriggerError::RunInFlight) => {
+                let (sink, wait) = Ending::for_run();
+                if state.scheduler.watch(source, sink).await.is_some() {
+                    wait.await.expect("the run reports its ending");
+                }
+            }
+            Err(error) => panic!("the run starts: {error}"),
+        }
+    }
 }
 
 /// One whole UTC day, as the digest's readers ask for it.

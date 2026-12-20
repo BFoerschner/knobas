@@ -53,7 +53,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
 
-  import { ipcErrorMessage } from "../../ipc";
+  import { ipcErrorMessage, isIpcError } from "../../ipc";
   import type {
     ConnectionReport,
     CredentialHealth,
@@ -567,7 +567,8 @@
       await ports.backfillSource(source.id);
       push({ text: `Backfilling ${name}: everything is read again, nothing is lost meanwhile` });
     } catch (cause) {
-      onstopped();
+      // `conflict` says that a sync is running (#3135): the source stays shown as syncing until that sync's own ending.
+      if (!isIpcError(cause) || cause.code !== "conflict") onstopped();
       push({ text: `Could not backfill ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
     }
   }

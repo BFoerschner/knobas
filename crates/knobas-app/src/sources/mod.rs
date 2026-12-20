@@ -615,7 +615,7 @@ pub fn to_ipc(error: &SourcesError, source_id: Option<&str>) -> crate::IpcError 
 
     let code = match error {
         SourcesError::NotFound(_) | SourcesError::Trigger(Te::UnknownSource(_)) => Code::NotFound,
-        SourcesError::Conflict(_) => Code::Conflict,
+        SourcesError::Conflict(_) | SourcesError::Trigger(Te::RunInFlight) => Code::Conflict,
         SourcesError::Invalid(_) | SourcesError::UnknownAdapter(_) => Code::Invalid,
         // A keychain item that is simply not there is the `missing_secret`
         // state the sources view offers *Re-enter* for -- the same offer a
@@ -638,7 +638,15 @@ pub fn to_ipc(error: &SourcesError, source_id: Option<&str>) -> crate::IpcError 
             Code::Internal
         }
     };
-    let mapped = crate::IpcError::new(code, error);
+    let mapped = match error {
+        // The page prints this behind "Could not backfill {name}: ", so it
+        // says what is in the way and what to do (#3135).
+        SourcesError::Trigger(Te::RunInFlight) => crate::IpcError::new(
+            code,
+            "a sync is running. Press Backfill again when it has ended.",
+        ),
+        _ => crate::IpcError::new(code, error),
+    };
     match source_id {
         Some(id) => mapped.with_source(id),
         None => mapped,
