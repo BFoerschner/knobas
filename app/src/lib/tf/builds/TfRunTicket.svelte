@@ -174,11 +174,11 @@
     }
   }
 
-  /** The toast of a ticket sent without its link. */
+  /** The toast of a ticket queued without its link: the loss first, where a long title's cut (`toastLine`) leaves it. */
   function unlinkedWords(title: string): { queued: string; sent: string } {
     return {
-      queued: `Queued: ticket ${title}. It will not be linked to this run, which is no longer in knobas`,
-      sent: `Sent: ticket ${title}. It is not linked to this run, which is no longer in knobas`,
+      queued: `Queued without its link: ticket ${title}. This run is no longer in knobas`,
+      sent: `Sent without its link: ticket ${title}. This run is no longer in knobas`,
     };
   }
 

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 
 import type { DownloadTarget, PipelineRow, Project, PipelineSettings, RunLog, RunRow, SourceView } from "../../ipc/entity";
 import type { QueuedWrite, WriteOpPayload } from "../../ipc/sources";
-import { toasts } from "../../shell/toasts.svelte";
+import { toastLine, toasts } from "../../shell/toasts.svelte";
 
 import { drafts } from "../drafts.svelte";
 import { askAgain, forgetEchoes, echoesOn } from "../queued.svelte";
@@ -540,15 +540,30 @@ test("a run knobas no longer holds: the ticket is sent once more without the lin
     { payload, linkTo: undefined },
   ]);
   expect(toasts.items.map((toast) => toast.text)).toEqual([
-    "Queued: ticket Retries give up one too early. It will not be linked to this run, which is no longer in knobas.",
+    "Queued without its link: ticket Retries give up one too early. This run is no longer in knobas.",
   ]);
   expect(target.querySelector(".tf-problem .tf-acts")?.textContent).toContain("Ticket queued");
   for (const hear of hears) hear(undefined);
   await settle();
   expect(toasts.items.map((toast) => toast.text)).toEqual([
-    "Sent: ticket Retries give up one too early. It is not linked to this run, which is no longer in knobas.",
+    "Sent without its link: ticket Retries give up one too early. This run is no longer in knobas.",
   ]);
   expect(target.querySelector(".tf-problem .tf-acts")?.textContent).toContain("Ticket sent");
+});
+
+test("the lost link is said at the start of the toast, which a long title's cut leaves whole, and the reason at its end", async () => {
+  const { submitWrite } = sends(refusedWith("not_found", `${RUN} is not in the mirror`), queuedAs(41));
+  draw(RUN, undefined, { submitWrite });
+  await settle();
+  button("Create ticket…")!.click();
+  await settle();
+  typeIn("Project the ticket goes in", "jira:WEB");
+  dialogButton("Create ticket")!.click();
+  await settle();
+  expect(toastLine(toasts.items[0]!.text)).toEqual({
+    head: `Queued without its link: ticket ${FILED_TITLE}. `,
+    tail: "This run is no longer in knobas.",
+  });
 });
 
 test("a refusal that may come after the write was queued is not sent again", async () => {
