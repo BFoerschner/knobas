@@ -8,9 +8,10 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 
 import type { DownloadTarget, PipelineRow, Project, PipelineSettings, RunLog, RunRow, SourceView } from "../../ipc/entity";
 import type { QueuedWrite, WriteOpPayload } from "../../ipc/sources";
-import { toasts } from "../../shell/toasts.svelte";
+import { toastLine, toasts } from "../../shell/toasts.svelte";
 
-import { forgetEchoes, echoesOn } from "../queued.svelte";
+import { drafts } from "../drafts.svelte";
+import { askAgain, forgetEchoes, echoesOn } from "../queued.svelte";
 import type { RunPorts } from "./pipeline-ports";
 
 import TfRun from "./TfRun.svelte";
@@ -25,6 +26,7 @@ beforeEach(() => {
   target = document.createElement("div");
   document.body.appendChild(target);
   toasts.items = [];
+  drafts.reset();
 });
 
 afterEach(() => {
@@ -451,6 +453,271 @@ test("filing queues a CreateTicket in the picked project, linked to the run, and
   expect(button("Create ticket…")).toBeUndefined();
   expect(target.querySelector(".tf-problem .tf-acts")?.textContent).toContain("Ticket queued");
   expect(echoesOn("teamcity:build:1187", "ticket").map((m) => m.text)).toEqual([FILED_TITLE]);
+});
+
+// -- a ticket the queue refuses, and a run knobas no longer holds (#3154) --------
+
+const RUN = "teamcity:build:1187";
+const DRAFT = `run-ticket:${RUN}`;
+const TYPED = { project: "jira:WEB", type: "Bug", title: "Retries give up one too early", body: "Seen since the backoff change." };
+
+const field = (label: string) => document.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(`.tf-dialog [aria-label='${label}']`)!;
+
+function typeIn(label: string, words: string) {
+  const at = field(label);
+  at.value = words;
+  at.dispatchEvent(new Event(at instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+  flushSync();
+}
+
+/** *Create ticket…*, and every field of the dialog changed from what the failing test filled in. */
+async function openAndType() {
+  button("Create ticket…")!.click();
+  await settle();
+  typeIn("Project the ticket goes in", TYPED.project);
+  typeIn("Ticket type", TYPED.type);
+  typeIn("Ticket title", TYPED.title);
+  typeIn("Ticket description", TYPED.body);
+}
+
+const inDialog = () => ({
+  project: field("Project the ticket goes in").value,
+  type: field("Ticket type").value,
+  title: field("Ticket title").value,
+  body: field("Ticket description").value,
+});
+
+const dialogOpen = () => document.querySelector(".tf-dialog") !== null;
+
+function pressEscape() {
+  document.querySelector(".tf-dialog")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  flushSync();
+}
+
+/** Every send `submit_write` was asked, answered in turn by `answers`, the last one again once they run out. */
+function sends(...answers: (() => Promise<QueuedWrite>)[]) {
+  const asked: { payload: WriteOpPayload; linkTo: string | undefined }[] = [];
+  const submitWrite: RunPorts["submitWrite"] = (payload, linkTo) => {
+    asked.push({ payload, linkTo });
+    return (answers[asked.length - 1] ?? answers.at(-1)!)();
+  };
+  return { asked, submitWrite };
+}
+
+const queuedAs = (id: number) => () => Promise.resolve({ id } as QueuedWrite);
+const refusedWith = (code: string, message: string) => () => Promise.reject({ code, message, source_id: null });
+
+test("a ticket the queue refuses leaves the dialog open with what was typed, and Esc keeps it for the next Create ticket…", async () => {
+  const { submitWrite } = sends(refusedWith("invalid", "jira offers no create_ticket"));
+  draw(RUN, undefined, { submitWrite });
+  await settle();
+  await openAndType();
+  dialogButton("Create ticket")!.click();
+  await settle();
+  expect(dialogOpen()).toBe(true);
+  expect(inDialog()).toEqual(TYPED);
+  expect(drafts.has(DRAFT)).toBe(true);
+  expect(toasts.items.map((toast) => toast.text)).toEqual(["Could not queue the ticket: jira offers no create_ticket"]);
+  expect(dialogButton("Create ticket")!.disabled).toBe(false);
+  pressEscape();
+  expect(dialogOpen()).toBe(false);
+  button("Create ticket…")!.click();
+  await settle();
+  expect(inDialog()).toEqual(TYPED);
+});
+
+test("a run knobas no longer holds: the ticket is sent once more without the link, and its one toast says so, queued and sent", async () => {
+  const { asked, submitWrite } = sends(refusedWith("not_found", `${RUN} is not in the mirror, so nothing can be linked to it`), queuedAs(41));
+  const hears: ((row: QueuedWrite | undefined) => void)[] = [];
+  draw(RUN, undefined, { submitWrite, follower: () => ({ follow: (_id, hear) => (hears.push(hear), () => {}) }) });
+  await settle();
+  await openAndType();
+  dialogButton("Create ticket")!.click();
+  await settle();
+  const payload = { CreateTicket: { entity: TYPED.project, title: TYPED.title, body: TYPED.body, ticket_type: TYPED.type } };
+  expect(asked).toEqual([
+    { payload, linkTo: RUN },
+    { payload, linkTo: undefined },
+  ]);
+  expect(toasts.items.map((toast) => toast.text)).toEqual([
+    "Queued without its link: ticket Retries give up one too early. This run is no longer in knobas.",
+  ]);
+  expect(target.querySelector(".tf-problem .tf-acts")?.textContent).toContain("Ticket queued");
+  for (const hear of hears) hear(undefined);
+  await settle();
+  expect(toasts.items.map((toast) => toast.text)).toEqual([
+    "Sent without its link: ticket Retries give up one too early. This run is no longer in knobas.",
+  ]);
+  expect(target.querySelector(".tf-problem .tf-acts")?.textContent).toContain("Ticket sent");
+});
+
+test("the lost link is said at the start of the toast, which a long title's cut leaves whole, and the reason at its end", async () => {
+  const { submitWrite } = sends(refusedWith("not_found", `${RUN} is not in the mirror`), queuedAs(41));
+  draw(RUN, undefined, { submitWrite });
+  await settle();
+  button("Create ticket…")!.click();
+  await settle();
+  typeIn("Project the ticket goes in", "jira:WEB");
+  dialogButton("Create ticket")!.click();
+  await settle();
+  expect(toastLine(toasts.items[0]!.text)).toEqual({
+    head: `Queued without its link: ticket ${FILED_TITLE}. `,
+    tail: "This run is no longer in knobas.",
+  });
+});
+
+test("a refusal that may come after the write was queued is not sent again", async () => {
+  const { asked, submitWrite } = sends(refusedWith("internal", "the queue could not be written"));
+  draw(RUN, undefined, { submitWrite });
+  await settle();
+  await openAndType();
+  dialogButton("Create ticket")!.click();
+  await settle();
+  expect(asked).toHaveLength(1);
+  expect(toasts.items.map((toast) => [toast.tone, toast.text])).toEqual([["err", "Could not queue the ticket: the queue could not be written"]]);
+  expect(dialogOpen()).toBe(true);
+});
+
+test("the ticket refused without the link too says that refusal alone, and the dialog stays with what was typed", async () => {
+  const { asked, submitWrite } = sends(refusedWith("not_found", `${RUN} is not in the mirror`), refusedWith("not_found", "no source jira"));
+  draw(RUN, undefined, { submitWrite });
+  await settle();
+  await openAndType();
+  dialogButton("Create ticket")!.click();
+  await settle();
+  expect(asked).toHaveLength(2);
+  expect(toasts.items.map((toast) => [toast.tone, toast.text])).toEqual([["err", "Could not queue the ticket: no source jira"]]);
+  expect(inDialog()).toEqual(TYPED);
+  expect(drafts.has(DRAFT)).toBe(true);
+});
+
+test("a queued ticket ends its draft, as Cancel does, and Esc keeps it", async () => {
+  draw(RUN, undefined, { submitWrite: sends(queuedAs(41)).submitWrite });
+  await settle();
+  await openAndType();
+  pressEscape();
+  expect(drafts.has(DRAFT)).toBe(true);
+  button("Create ticket…")!.click();
+  await settle();
+  dialogButton("Cancel")!.click();
+  await settle();
+  expect(dialogOpen()).toBe(false);
+  expect(drafts.has(DRAFT)).toBe(false);
+  await openAndType();
+  dialogButton("Create ticket")!.click();
+  await settle();
+  expect(dialogOpen()).toBe(false);
+  expect(drafts.has(DRAFT)).toBe(false);
+});
+
+/** A send whose answer waits for `answer`. */
+function heldSend() {
+  let answer = (_: QueuedWrite) => {};
+  const waiting = new Promise<QueuedWrite>((resolve) => (answer = resolve));
+  return { ...sends(() => waiting), answer: () => answer({ id: 41 } as QueuedWrite) };
+}
+
+test("while the answer is out Create ticket is off, in the dialog opened again too, and the queued ticket closes that one", async () => {
+  const { asked, submitWrite, answer } = heldSend();
+  draw(RUN, undefined, { submitWrite });
+  await settle();
+  await openAndType();
+  dialogButton("Create ticket")!.click();
+  await settle();
+  expect(dialogButton("Create ticket")!.disabled).toBe(true);
+  dialogButton("Create ticket")!.click();
+  pressEscape();
+  expect(drafts.has(DRAFT)).toBe(true);
+  button("Create ticket…")!.click();
+  await settle();
+  expect(inDialog()).toEqual(TYPED);
+  expect(dialogButton("Create ticket")!.disabled).toBe(true);
+  dialogButton("Create ticket")!.click();
+  await settle();
+  expect(asked).toHaveLength(1);
+  answer();
+  await settle();
+  expect(dialogOpen()).toBe(false);
+  expect(drafts.has(DRAFT)).toBe(false);
+});
+
+test("a ticket queued after the page was left forgets its draft", async () => {
+  const { submitWrite, answer } = heldSend();
+  draw(RUN, undefined, { submitWrite });
+  await settle();
+  await openAndType();
+  dialogButton("Create ticket")!.click();
+  await settle();
+  unmount(page!);
+  page = null;
+  expect(drafts.has(DRAFT)).toBe(true);
+  answer();
+  await settle();
+  expect(drafts.has(DRAFT)).toBe(false);
+});
+
+test("a dialog opened again after a look at another tab waits for the same answer, and the queued ticket closes it", async () => {
+  const { asked, submitWrite, answer } = heldSend();
+  const drawn = draw(RUN, undefined, { submitWrite });
+  await settle();
+  await openAndType();
+  dialogButton("Create ticket")!.click();
+  pressEscape();
+  drawn.go("changes");
+  await settle();
+  drawn.go();
+  await settle();
+  button("Create ticket…")!.click();
+  await settle();
+  expect(inDialog()).toEqual(TYPED);
+  expect(dialogButton("Create ticket")!.disabled).toBe(true);
+  answer();
+  await settle();
+  expect(dialogOpen()).toBe(false);
+  expect(drafts.has(DRAFT)).toBe(false);
+  expect(asked).toHaveLength(1);
+});
+
+test("Edit and resend over an open dialog brings the queue's words, and the open one's stay its draft", async () => {
+  draw(RUN);
+  await settle();
+  await openAndType();
+  const queued = { project: "jira:PAY", type: "Task", title: "Filed earlier", body: "As it was filed." };
+  askAgain(RUN, "ticket", queued);
+  await settle();
+  expect(inDialog()).toEqual(queued);
+  expect(JSON.parse(drafts.get(DRAFT))).toEqual(TYPED);
+});
+
+test("a ticket queued once the page shows another run leaves that run's dialog and draft alone", async () => {
+  const { submitWrite, answer } = heldSend();
+  const drawn = draw(RUN, undefined, { submitWrite });
+  await settle();
+  await openAndType();
+  dialogButton("Create ticket")!.click();
+  pressEscape();
+  drawn.goRun("teamcity:build:1185");
+  await settle();
+  await openAndType();
+  answer();
+  await settle();
+  expect(inDialog()).toEqual(TYPED);
+  expect(drafts.has("run-ticket:teamcity:build:1185")).toBe(true);
+  expect(drafts.has(DRAFT)).toBe(false);
+  expect(echoesOn(RUN, "ticket")).toHaveLength(1);
+});
+
+test("Edit and resend refused again keeps its dialog and its words, and writes none under the run's draft", async () => {
+  draw(RUN, undefined, { submitWrite: sends(refusedWith("invalid", "jira offers no create_ticket")).submitWrite });
+  await settle();
+  askAgain(RUN, "ticket", TYPED);
+  await settle();
+  dialogButton("Create ticket")!.click();
+  await settle();
+  expect(toasts.items).toHaveLength(1);
+  expect(inDialog()).toEqual(TYPED);
+  typeIn("Ticket title", "Retries give up early");
+  expect(drafts.has(DRAFT)).toBe(false);
 });
 
 // Which runs are in flight, so that a finished one is not refreshed, is `inFlight`'s, held in `runs-in-flight.test.ts`.
