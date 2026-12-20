@@ -295,13 +295,19 @@ const STILL_OPEN: &str = "select exists(select from pg_stat_activity a
 /// A transaction by its backend and when it began.
 type Open = (i32, DateTime<Utc>);
 
-/// What the marks wait for.
+/// What a pass that left marks missing waits for before the next vacuum.
 #[derive(Debug, Clone, Copy)]
-struct HeldBack {
-    /// The transaction the last vacuum for them could mark too little beside.
-    by: Open,
-    /// When the first such vacuum began, by the server's clock.
-    since: DateTime<Utc>,
+enum Waiting {
+    /// Somebody's transaction, beside which the last vacuum could mark too little.
+    For {
+        by: Open,
+        /// When the first such vacuum began, by the server's clock.
+        since: DateTime<Utc>,
+    },
+    /// Nothing but the next look. Marks were missing and nobody was open, so what
+    /// kept them away may be over by then. Once: a file that can't be marked is
+    /// left alone after it, until a run ends.
+    OneMore,
 }
 
 /// What one batch did.
@@ -453,10 +459,10 @@ struct Inner {
     unvacuumed: AtomicU64,
     /// How much of `sync.item` may stand unmarked.
     limit: MarkLimit,
-    /// Until that transaction is over another vacuum for marks would do no
-    /// better. Meanwhile the scheduler's tick asks for passes: it need not be a
+    /// What the next vacuum for marks waits for. As long as something is here the
+    /// scheduler's tick asks for passes: whoever holds the marks back need not be a
     /// run, whose end asks.
-    held_back: Mutex<Option<HeldBack>>,
+    waiting: Mutex<Option<Waiting>>,
 }
 
 impl ExpiredRows {
@@ -487,7 +493,7 @@ impl ExpiredRows {
                 quit,
                 unvacuumed: AtomicU64::new(0),
                 limit,
-                held_back: Mutex::new(None),
+                waiting: Mutex::new(None),
             }),
             passes: Passes::new(),
         }
@@ -512,11 +518,11 @@ impl ExpiredRows {
         self.passes.idle().await;
     }
 
-    /// Whether the mirror's marks wait for somebody's transaction to end, so that
-    /// a pass is to be asked for until it has.
+    /// Whether marks are missing that a later pass may bring, so that one is to be
+    /// asked for: somebody's transaction holds them back, or one more try is owed.
     #[must_use]
     pub fn held_back(&self) -> bool {
-        self.inner.held_back().is_some()
+        self.inner.waiting().is_some()
     }
 
     /// How many passes have finished.
@@ -611,8 +617,7 @@ impl Inner {
     /// transaction is remembered and waited out, and after it there is one more.
     ///
     /// `vacuumed` is whether this pass has just vacuumed for what it deleted
-    /// ([`VACUUM`]), which is of `sync.item` too. Beside somebody's transaction
-    /// that one did all that can be done, and only the remembering is left.
+    /// ([`VACUUM`]), which is of `sync.item` too and counts as this pass's vacuum.
     ///
     /// What is waited for afterwards is what [`mark`](Self::mark) answers, on every
     /// way out of it: the tick asks for passes as long as something is. Only an
@@ -622,21 +627,21 @@ impl Inner {
         conn: &mut PgConnection,
         vacuumed: bool,
     ) -> Result<(), sqlx::Error> {
-        let held_back = self.mark(conn, vacuumed).await?;
-        *self
-            .held_back
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = held_back;
+        let waiting = self.mark(conn, vacuumed).await?;
+        *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = waiting;
         Ok(())
     }
 
-    /// [`mark_where_due`](Self::mark_where_due)'s work. Answers whom the marks wait
-    /// for now, `None` where they are there or nobody's end would bring them.
+    /// [`mark_where_due`](Self::mark_where_due)'s work. Answers what is waited for
+    /// now, `None` where the marks are there or no later pass would bring them.
+    ///
+    /// So a run's stamps cost one vacuum, one for each transaction that was open at
+    /// it, and one more.
     async fn mark(
         &self,
         conn: &mut PgConnection,
         vacuumed: bool,
-    ) -> Result<Option<HeldBack>, sqlx::Error> {
+    ) -> Result<Option<Waiting>, sqlx::Error> {
         let (large, askable): (bool, bool) = sqlx::query_as(ASKABLE)
             .bind(self.limit.at_least)
             .fetch_one(&mut *conn)
@@ -663,8 +668,8 @@ impl Inner {
             }
             Err(error) => return Err(error),
         }
-        let last = self.held_back();
-        if let Some(HeldBack {
+        let last = self.waiting();
+        if let Some(Waiting::For {
             by: (pid, began), ..
         }) = last
             && sqlx::query_scalar(STILL_OPEN)
@@ -676,8 +681,8 @@ impl Inner {
             return Ok(last);
         }
         let since = match last {
-            Some(last) => last.since,
-            None => {
+            Some(Waiting::For { since, .. }) => since,
+            Some(Waiting::OneMore) | None => {
                 sqlx::query_scalar("select clock_timestamp()")
                     .fetch_one(&mut *conn)
                     .await?
@@ -688,8 +693,13 @@ impl Inner {
             .bind(since)
             .fetch_optional(&mut *conn)
             .await?;
-        if vacuumed && let Some(by) = oldest {
-            return Ok(Some(HeldBack { by, since }));
+        // Where marks are still missing after this pass's vacuum.
+        let next = match last {
+            Some(Waiting::OneMore) => None,
+            _ => Some(oldest.map_or(Waiting::OneMore, |by| Waiting::For { by, since })),
+        };
+        if vacuumed {
+            return Ok(next);
         }
         tokio::select! {
             biased;
@@ -697,17 +707,14 @@ impl Inner {
             vacuumed = sqlx::query(MARK).execute(&mut *conn) => vacuumed?,
         };
         Ok(if self.marks_missing(conn).await? {
-            oldest.map(|by| HeldBack { by, since })
+            next
         } else {
             None
         })
     }
 
-    fn held_back(&self) -> Option<HeldBack> {
-        *self
-            .held_back
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn waiting(&self) -> Option<Waiting> {
+        *self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// [`MARKS_MISSING`], past this pass's limit.

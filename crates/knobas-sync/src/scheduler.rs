@@ -3906,7 +3906,8 @@ async fn tick_loop(inner: Arc<Inner>) {
         inner.flush_due.notify_one();
 
         // The mirror's marks wait for a transaction that need not be a run's, whose
-        // end would ask: a backup, or somebody's long read (#3172).
+        // end would ask, such as a backup or somebody's long read, or for one more
+        // try (#3172).
         if inner.expired_rows.held_back() {
             inner.expired_rows.request();
         }
