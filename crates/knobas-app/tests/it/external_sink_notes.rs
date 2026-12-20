@@ -139,7 +139,7 @@ async fn accepted_on_a_refused_cursor(
     let hour = Duration::from_secs(3600);
     let scheduler = Scheduler::start(SchedulerDeps {
         pool: pool.clone(),
-        connections: Arc::new(Connections(connector)),
+        connections: Arc::new(Connections(connector.clone())),
         registry: Arc::new(Registry::with_external(vec![adapter])),
         secrets: Arc::new(knobas_secrets::MemoryStore::new()),
         events: Arc::new(Quiet),
@@ -173,8 +173,10 @@ async fn accepted_on_a_refused_cursor(
     .await
     .expect("the accept's run ends");
     // Past what the run's ending still writes: the health, and an accept it
-    // takes back.
+    // takes back. The shutdown closes the scheduler's pool, so what it left is
+    // read through another.
     scheduler.shutdown().await;
+    let pool = connector.pool(1).await.unwrap();
     let health = knobas_sync::config::health_of(&pool, id).await.unwrap();
     let health = health.expect("the source");
     (
