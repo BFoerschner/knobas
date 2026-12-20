@@ -62,7 +62,7 @@ Move the position only for changes in scope. A sync of two spaces that advanced 
 
 ### A backfill and the cursor it discards
 
-A backfill walks the source from the top and does not resume from the stored cursor. It sweeps nothing (`knobas_sync::run_backfill`), and the cursor it returns is stored, so the next run is incremental again. When a cursor is stored, knobas hands it to you all the same, through `Adapter::sync_anew(discarded, sink)` (1.12.0, #2821):
+A backfill walks the source from the top and does not resume from the stored cursor. It sweeps nothing (`knobas_sync::run_backfill`), and the cursor it returns is stored, so the next run is incremental again, unless a walk from the top was still owed (below). When a cursor is stored, knobas hands it to you all the same, through `Adapter::sync_anew(discarded, sink)` (1.12.0, #2821):
 
 ```rust
 fn sync_anew(&self, discarded: Cursor, sink: &mut Sink) -> Result<Cursor, SourceError>

@@ -2360,7 +2360,7 @@ mod tests {
         assert!(whole.is_empty(), "{whole:?}");
     }
 
-    /// A backfill that discards `position`: the pages it handed, none of them
+    /// A backfill that is handed `discarded`: the pages it handed, none of them
     /// as gone, and the position it returned.
     async fn backfill(
         fake: &Fake,

@@ -1055,7 +1055,7 @@ mod tests {
         assert!(idle.whole.is_empty(), "{:?}", idle.whole);
     }
 
-    /// A backfill that discards `position`: the keys it handed, none of them
+    /// A backfill that is handed `discarded`: the keys it handed, none of them
     /// as gone, and the position it returned.
     async fn backfill(
         api: &dyn JiraApi,

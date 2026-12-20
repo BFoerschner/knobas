@@ -1717,7 +1717,7 @@ async fn an_owner_taken_out_of_the_scope_leaves_the_repositories_walked_whole() 
     assert!(settled.items.is_empty() && settled.whole.is_empty());
 }
 
-/// A backfill that discards `position`: what it handed, and the position it
+/// A backfill that is handed `discarded`: what it handed, and the position it
 /// returned.
 async fn backfill(source: &dyn Source, discarded: &str) -> (Vec<SyncItem>, String) {
     let mut sink = VecSink(Vec::new());
@@ -1795,8 +1795,12 @@ async fn a_backfill_after_an_owner_was_taken_out_keeps_its_repositories_in_the_p
 async fn a_backfill_over_a_position_naming_no_repository_owes_the_whole_walk() {
     let fake = Fake::start(&State::tidewater()).await;
     let source = source(fake.base_url(), serde_json::json!({}));
-    let (every, _) = full(&*source).await;
-    for discarded in [r#"{"v":9,"repos":{}}"#, "not json", r#"{"v":5,"repos":{}}"#] {
+    let (every, cursor) = full(&*source).await;
+    let mut older: serde_json::Value = serde_json::from_str(&cursor).unwrap();
+    older["v"] = serde_json::json!(4);
+    assert!(older["repos"].get("tidewater/payout-service").is_some());
+    let empty = r#"{"v":5,"repos":{}}"#;
+    for discarded in [older.to_string().as_str(), "not json", empty] {
         let mut position = discarded.to_owned();
         for _ in 0..2 {
             let (handed, next) = backfill(&*source, &position).await;

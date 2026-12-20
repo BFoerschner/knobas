@@ -1238,7 +1238,7 @@ mod tests {
         assert!(again.is_empty(), "{again:?}");
     }
 
-    /// A backfill that discards `position`, as `Source::sync_anew` asks it.
+    /// A backfill that is handed `discarded`, as `Source::sync_anew` asks it.
     async fn backfill(api: &Agile, discarded: &str) -> (Vec<(String, bool)>, String) {
         let mut sink = VecSink(Vec::new());
         let next = crate::sync::SyncRun {

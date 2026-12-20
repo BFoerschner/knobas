@@ -112,7 +112,8 @@ pub(crate) struct JiraCursor {
     /// old scope never asked for. Optional, so `CURSOR_VERSION` stayed 4; an
     /// envelope written before the field has no recorded scope and matches
     /// none, so every source walks in full once after the upgrade, which also
-    /// brings in what a scope widened before this build missed.
+    /// brings in what a scope widened before this build missed. A backfill
+    /// leaves it out where the whole walk is still owed (#3142).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
 }

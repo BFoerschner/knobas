@@ -361,9 +361,9 @@ fn keep_owed(config: &crate::config::GiteaConfig, discarded: &str, next: &mut Gi
         next.repos.clear();
         return;
     }
-    let out_of_scope = held.repos.into_iter();
-    next.repos
-        .extend(out_of_scope.filter(|(name, _)| !in_scope(config, name)));
+    let mut out_of_scope = held.repos;
+    out_of_scope.retain(|name, _| !in_scope(config, name));
+    next.repos.extend(out_of_scope);
 }
 
 /// The unit of the walk reading: the UI prints "120 of 300 repositories".
@@ -390,6 +390,9 @@ pub(crate) async fn run(
 ///   it narrowed.
 /// * **An unreadable position, or one naming no repository.** The position
 ///   returned names none either, which every run reads as a full sync.
+///
+/// A branch or a repository in scope that only `discarded` still remembers
+/// is not handed as gone here (#3144).
 pub(crate) async fn run_anew(
     source: &crate::GiteaSource,
     discarded: &str,

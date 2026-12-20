@@ -90,7 +90,8 @@ pub(crate) struct ConfluenceCursor {
     /// a space added -- is read as no cursor, because the watermark says
     /// nothing about pages the old list never asked for. Optional, so the
     /// version stays 3; an envelope written before the field matches no
-    /// list, so every source syncs in full once after the upgrade.
+    /// list, so every source syncs in full once after the upgrade. A
+    /// backfill leaves it out where a full sync is still owed (#3142).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
 }
