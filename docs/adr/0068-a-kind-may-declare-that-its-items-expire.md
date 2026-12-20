@@ -58,7 +58,7 @@ An integration server runs a great many short-lived items, and its source keeps 
 - **An expired parent stays while a live item leaves with it**, so that a later run still finds that item.
 - **An item the source hands again after its rows went comes in as a new one.**
 - **An item that leaves with its parent is not brought in alone.** A refresh, a watch's catch-up or a direct write writes none that the mirror doesn't hold live, under a parent it doesn't hold live either, unless the same read hands the parent. A run that hands such an item alone after its parent was deleted does write it, and it stays until a run hands the parent again. knobas keeps no list of the parents that left, for the reason given above: it would grow as fast as the items did.
-- **An adapter's tombstone for an item that isn't there is nothing.** For a kind that expires or leaves with its parent, one of an item the mirror doesn't hold, or holds expired, is neither written nor counted toward the hold. Otherwise a source that clears its old items would hold its own sync.
+- **An adapter's tombstone for an item that isn't there is nothing.** For a kind that expires or leaves with its parent, one of an item the mirror doesn't hold, or holds expired, is neither written nor counted toward the hold. Written, it would stay for good, since it is not marked as expired. (*Amended by #3195, 2026-12-20: the hold counts no tombstone for an item that was not live, of any kind, so a source that clears its old items never holds its own sync by them.*)
 
 ## Rejected
 

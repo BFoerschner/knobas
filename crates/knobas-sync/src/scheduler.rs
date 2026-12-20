@@ -1846,8 +1846,8 @@ fn state_of_run(
 /// reading status -- while six sources are mid-sync must not be competing for
 /// them. The *runs* hold no pool connection (§10.6(c), [`RunConnections`]), so
 /// this pool is sized for bookkeeping, not for runs. A run borrows one for a
-/// single count once its adapter is done, and only where it may be held
-/// (`knobas_sync`'s tombstone hold, #3112).
+/// few reads of what was live before it, one after the other, once its adapter
+/// is done and only where it may be held (`knobas_sync`'s tombstone hold, #3112).
 pub const SYNC_POOL_SIZE: u32 = 4;
 
 /// Runs allowed at once.
