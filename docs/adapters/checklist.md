@@ -88,6 +88,7 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 - [ ] A unit test holds each of these blocks on the items that carry its unusual cases, which the battery does not open ([pages.md](pages.md#what-knobas-checks)).
 - [ ] If your cursor follows items, `sync_anew` (1.12.0) hands each one the walk from the top no longer lists, as it stands now; it walks from the top whatever cursor it is handed, and one it cannot read is no failure. The battery's clause 40 passes.
 - [ ] If your cursor records its scope, the cursor `sync_anew` returns still owes the whole walk where a run from the discarded one would have walked a kind whole ([sync.md](sync.md#a-backfill-and-the-cursor-it-discards)). The battery can't narrow your scope, so a test of your own holds it.
+- [ ] If your cursor remembers what the source holds, the cursor `sync_anew` returns still lets the next run find a record deleted just before the backfill: it keeps the entry, or, where the cursor is one digest of everything, matches nothing ([sync.md](sync.md#a-backfill-and-the-cursor-it-discards)). The battery can't delete a record of yours, so a test of your own holds it.
 - [ ] `knobas-adapter-check` passes, names the page, and prints a line for each kind you expect a write to be followed on ([testing.md](testing.md#static-what-install-checks)); `knobas-adapter-check … --views instance.json` over a test instance passes too, which holds every view your pages draw, forms included, to the view clauses ([testing.md](testing.md#reading-your-views---views)).
 
 ## The gate

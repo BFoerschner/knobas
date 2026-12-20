@@ -168,9 +168,10 @@ pub fn descriptor_template() -> SourceDescriptor {
             // did stop being published.
             //
             // It is not the *only* thing that retires a monitor, and it is not
-            // the one that usually does. A scheduled poll resumes from the
-            // stored cursor and so never sweeps (`knobas_sync`, limitation 3),
-            // which is why the adapter tombstones a vanished monitor itself --
+            // the one that usually does. The adapter tombstones a vanished
+            // monitor itself, by the name its position holds. A scheduled poll
+            // that hands the roster says it walked it whole, so the sweep
+            // follows it too and retires what no position names (#3144) --
             // see `crate::cursor`.
             full_sync_exhaustive: true,
             refreshes: true,

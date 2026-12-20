@@ -139,7 +139,8 @@ pub(crate) struct RepoCursor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commits_catching_up: Option<CommitsCatchUp>,
     /// Branch name -> head object id, as of the last run that walked this
-    /// repository.
+    /// repository. A backfill also keeps the ones it no longer found listed,
+    /// as they stood, for the next run to hand as gone (#3144).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub branches: BTreeMap<String, String>,
     /// The repository's default branch as of the last run that walked it

@@ -1832,3 +1832,131 @@ async fn a_backfill_under_the_same_scope_keeps_the_position_of_its_own_walk() {
     assert!(idle.is_empty(), "handed twice: {idle:?}");
     assert_eq!(unmoved, position);
 }
+
+const PAYOUT: &str = "tidewater/payout-service";
+const FEATURE: &str = "feature/PAY-231-sepa-retry";
+const FEATURE_ID: &str = "gitea:tidewater/payout-service@refs/heads/feature/PAY-231-sepa-retry";
+
+/// Delete the feature branch at the forge.
+fn delete_feature(state: &mut State) {
+    state
+        .branches
+        .get_mut(PAYOUT)
+        .unwrap()
+        .retain(|b| b["name"] != FEATURE);
+}
+
+/// What `position` keeps of the feature branch: its head, or null.
+fn kept_feature(position: &str) -> serde_json::Value {
+    let position: serde_json::Value = serde_json::from_str(position).unwrap();
+    position["repos"][PAYOUT]["branches"][FEATURE].clone()
+}
+
+/// #3144: on an ordinary run a branch deleted at the forge is found only
+/// among the names the position holds. A backfill hands nothing as gone, so
+/// it keeps the name with the head it had, for the next run to find. That run
+/// finds it again from the same position, which is where a run starts that
+/// was held (#2702).
+#[tokio::test]
+async fn a_backfill_keeps_in_its_position_the_branch_its_walk_did_not_list() {
+    let mut state = State::tidewater();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    delete_feature(&mut state);
+    fake.remount(&state).await;
+
+    let (handed, position) = backfill(&*source, &cursor).await;
+    assert_eq!(
+        ids(&handed, "branch"),
+        ["gitea:tidewater/payout-service@refs/heads/main"]
+    );
+    assert_eq!(
+        kept_feature(&position),
+        "c90d11a3f5e2b7c4d9018e6a2b3c4d5e6f708192",
+        "{position}"
+    );
+
+    let mut after = String::new();
+    for _ in 0..2 {
+        let (found, next) = again(&*source, &position).await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].deleted);
+        assert_eq!(found[0].entity.to_string(), FEATURE_ID);
+        after = next;
+    }
+    assert!(kept_feature(&after).is_null(), "{after}");
+    let (idle, unmoved) = again(&*source, &after).await;
+    assert!(idle.is_empty(), "gone once: {idle:?}");
+    assert_eq!(unmoved, after);
+}
+
+#[tokio::test]
+async fn a_second_backfill_still_keeps_the_branch() {
+    let mut state = State::tidewater();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    delete_feature(&mut state);
+    fake.remount(&state).await;
+    let (_, position) = backfill(&*source, &cursor).await;
+    let (_, position) = backfill(&*source, &position).await;
+    let (found, _) = again(&*source, &position).await;
+    assert_eq!(ids(&found, "branch"), [FEATURE_ID]);
+    assert!(found[0].deleted);
+}
+
+/// A branch kept for the next run may be back by then. It is read by name
+/// before it is called gone, as any name the listing lacks, and is handed
+/// only where its head moved (#3144).
+#[tokio::test]
+async fn a_kept_branch_the_forge_has_again_is_not_handed_gone() {
+    const ELSEWHERE: &str = "2222222222222222222222222222222222222222";
+    let mut state = State::tidewater();
+    let back = state.branches.clone();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    delete_feature(&mut state);
+    fake.remount(&state).await;
+    let (_, position) = backfill(&*source, &cursor).await;
+
+    state.branches = back;
+    fake.remount(&state).await;
+    let (same, unmoved) = again(&*source, &position).await;
+    assert!(same.is_empty(), "{same:?}");
+    assert_eq!(unmoved, position);
+
+    state.branches.get_mut(PAYOUT).unwrap()[1] = branch(
+        FEATURE,
+        ELSEWHERE,
+        "PAY-231: bound the jitter",
+        "2026-08-22T14:05:00Z",
+    );
+    fake.remount(&state).await;
+    let (moved, after) = again(&*source, &position).await;
+    assert_eq!(ids(&moved, "branch"), [FEATURE_ID]);
+    assert!(moved.iter().all(|i| !i.deleted), "{moved:?}");
+    assert_eq!(kept_feature(&after), ELSEWHERE);
+    let (idle, _) = again(&*source, &after).await;
+    assert!(idle.is_empty(), "{idle:?}");
+}
+
+/// A repository the listing no longer names is found by no ordinary run, so a
+/// backfill has nothing to keep of it: no entry, and nothing handed as gone.
+/// It leaves with a whole walk, as without the backfill (#3152).
+#[tokio::test]
+async fn a_backfill_keeps_nothing_of_a_repository_it_did_not_walk() {
+    let mut state = State::tidewater().with_elsewhere();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    assert!(cursor.contains("elsewhere/unrelated"), "{cursor}");
+    state
+        .repos
+        .retain(|repo| repo["full_name"] != "elsewhere/unrelated");
+    fake.remount(&state).await;
+    let (_, position) = backfill(&*source, &cursor).await;
+    assert!(position.contains(PAYOUT), "{position}");
+    assert!(!position.contains("elsewhere/unrelated"), "{position}");
+}

@@ -52,7 +52,17 @@ impl Fake {
     /// The same fake over a body of the caller's choosing -- how a test makes
     /// the remote system change between two sync runs.
     pub async fn serving(body: &str) -> Self {
-        let server = MockServer::builder().start().await;
+        let fake = Self {
+            server: MockServer::builder().start().await,
+        };
+        fake.serve(body).await;
+        fake
+    }
+
+    /// Serve `body` from now on, at the same address.
+    pub async fn serve(&self, body: &str) {
+        let server = &self.server;
+        server.reset().await;
         Mock::given(method("GET"))
             .and(path("/metrics"))
             .and(header("authorization", AUTHORIZATION))
@@ -63,7 +73,7 @@ impl Fake {
                     // text and must not care, which is worth serving honestly.
                     .insert_header("content-type", "text/plain; charset=utf-8"),
             )
-            .mount(&server)
+            .mount(server)
             .await;
         // The fall-through, and it is the shape a wrong key really arrives in:
         // measured on the pinned image, a refused key is a `401` with
@@ -74,9 +84,8 @@ impl Fake {
                     .insert_header("www-authenticate", "Basic")
                     .set_body_string(""),
             )
-            .mount(&server)
+            .mount(server)
             .await;
-        Self { server }
     }
 
     pub fn base_url(&self) -> String {

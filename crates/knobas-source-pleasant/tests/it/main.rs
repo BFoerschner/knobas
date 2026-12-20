@@ -442,3 +442,119 @@ async fn the_writes_send_what_changed_once_and_read_the_entry_back_from_its_fold
         Err(knobas_source::SourceError::Protocol { status: None, .. })
     ));
 }
+
+/// The fixture's tree without the wiki's entry.
+fn tree_without_the_wiki() -> serde_json::Value {
+    let mut tree: serde_json::Value = serde_json::from_str(TREE).unwrap();
+    let platform = &mut tree["Children"][0]["Children"][1];
+    assert_eq!(platform["Name"], "Platform");
+    platform["Credentials"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["Id"] != WIKI);
+    tree
+}
+
+/// Answer `tree` in place of what the server answered before. The lowest
+/// `priority` of those served wins, so a later tree takes a lower one.
+async fn serve_tree(server: &MockServer, priority: u8, tree: serde_json::Value) {
+    Mock::given(method("GET"))
+        .and(path("/api/v5/rest/folders"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(tree))
+        .with_priority(priority)
+        .mount(server)
+        .await;
+}
+
+/// One run from `cursor`: what it handed and said, and where it ended.
+async fn run(source: &dyn Source, cursor: Option<&str>) -> (KeySink, String) {
+    let mut sink = KeySink::default();
+    let next = source
+        .sync(cursor.map(str::to_owned), &mut sink)
+        .await
+        .expect("the run succeeds");
+    (sink, next)
+}
+
+/// A backfill that is handed `discarded`: the keys it handed, none of them as
+/// gone, and the position it returned.
+async fn backfill(source: &dyn Source, discarded: &str) -> (Vec<String>, String) {
+    let mut sink = KeySink::default();
+    let next = source
+        .sync_anew(discarded.to_owned(), &mut sink)
+        .await
+        .expect("the backfill succeeds");
+    assert!(sink.items.iter().all(|i| !i.deleted), "{:?}", sink.items);
+    (keys(&sink), next)
+}
+
+fn keys(sink: &KeySink) -> Vec<String> {
+    sink.items.iter().map(|i| i.entity.key.clone()).collect()
+}
+
+/// The run from `position` walks the tree whole, again after a rollback, and
+/// the run after it is idle: the walk is owed once.
+async fn owes_the_whole_walk(source: &dyn Source, position: &str, every: &[String]) {
+    let mut after = String::new();
+    for _ in 0..2 {
+        let (owed, next) = run(source, Some(position)).await;
+        assert_eq!(keys(&owed), every);
+        assert_eq!(owed.whole, ["password_entry", "password_folder"]);
+        after = next;
+    }
+    let (idle, again) = run(source, Some(&after)).await;
+    assert!(idle.items.is_empty() && idle.whole.is_empty());
+    assert_eq!(again, after);
+}
+
+/// #3144: an entry gone from the server leaves by the sweep after a run that
+/// found another tree than its position names. A backfill sweeps nothing, so
+/// where it found another tree it names none, and the next run walks whole.
+#[tokio::test]
+async fn a_backfill_that_found_another_tree_names_none() {
+    let server = server().await;
+    let source = source(&server.uri());
+    let (full, first) = run(&*source, None).await;
+    assert!(keys(&full).contains(&WIKI.to_owned()));
+    serve_tree(&server, 2, tree_without_the_wiki()).await;
+
+    let (handed, position) = backfill(&*source, &first).await;
+    assert_eq!(handed.len(), full.items.len() - 1);
+    assert!(!handed.contains(&WIKI.to_owned()), "{handed:?}");
+    assert_eq!(position, "tree:");
+    owes_the_whole_walk(&*source, &position, &handed).await;
+}
+
+/// The tree the old position names may come back before the next run. The
+/// mirror then holds what the backfill wrote from the tree in between, so
+/// that run is not idle.
+#[tokio::test]
+async fn a_tree_back_at_its_earlier_state_is_still_walked_whole() {
+    let server = server().await;
+    let source = source(&server.uri());
+    let (full, first) = run(&*source, None).await;
+    let every = keys(&full);
+    serve_tree(&server, 2, tree_without_the_wiki()).await;
+    let (_, position) = backfill(&*source, &first).await;
+    serve_tree(&server, 1, serde_json::from_str(TREE).unwrap()).await;
+    owes_the_whole_walk(&*source, &position, &every).await;
+}
+
+/// The second backfill finds the tree the first one found, and the sweep is
+/// still owed. So it is from a position that is no tree's.
+#[tokio::test]
+async fn a_second_backfill_still_names_no_tree() {
+    let server = server().await;
+    let source = source(&server.uri());
+    let (_, first) = run(&*source, None).await;
+    serve_tree(&server, 2, tree_without_the_wiki()).await;
+    for discarded in [first.as_str(), "not a tree"] {
+        let mut position = discarded.to_owned();
+        let mut handed = Vec::new();
+        for _ in 0..2 {
+            (handed, position) = backfill(&*source, &position).await;
+            assert_eq!(position, "tree:", "{discarded}");
+        }
+        owes_the_whole_walk(&*source, &position, &handed).await;
+    }
+}
