@@ -544,11 +544,12 @@ impl ExpiredRows {
         self.passes.idle().await;
     }
 
-    /// Whether marks are missing that a later pass may bring, so that one is to be
-    /// asked for: somebody's transaction holds them back, or one more try is owed.
+    /// Whether a later pass may bring what this one could not, so that one is to be
+    /// asked for: somebody's transaction holds the marks back, one more try is owed,
+    /// or the pass a run asked for got no connection.
     #[must_use]
     pub fn held_back(&self) -> bool {
-        self.inner.waiting().is_some()
+        self.inner.waiting().is_some() || self.inner.in_full.load(Ordering::Acquire)
     }
 
     /// How many passes have finished.
@@ -573,7 +574,7 @@ impl Inner {
         let mut conn = match self.connections.open().await {
             Ok(conn) => conn,
             Err(error) => {
-                // Still owed to whoever asked.
+                // Still owed to whoever asked, and the tick asks for it.
                 self.in_full.fetch_or(in_full, Ordering::AcqRel);
                 return Err(error);
             }

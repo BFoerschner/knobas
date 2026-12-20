@@ -575,10 +575,15 @@ async fn a_query_beside_the_holder_is_not_taken_for_it() {
     let mut early = f.connector.connect().await.unwrap();
     let mut holder = f.connector.connect().await.unwrap();
     let mut late = f.connector.connect().await.unwrap();
-    sqlx::raw_sql("begin; insert into knobas.entity (id, kind) values ('open:holder', 'run')")
-        .execute(&mut holder)
-        .await
-        .unwrap();
+    // With a snapshot of its own, taken first: one counts what is open in every
+    // database of the server, and a query's could otherwise be older than it.
+    sqlx::raw_sql(
+        "begin isolation level repeatable read; select id from knobas.entity limit 1;
+         insert into knobas.entity (id, kind) values ('open:holder', 'run')",
+    )
+    .execute(&mut holder)
+    .await
+    .unwrap();
     const READS: &str =
         "begin isolation level repeatable read; select id from knobas.entity limit 1";
     for query in [&mut early, &mut late] {
@@ -610,7 +615,11 @@ async fn the_deletes_vacuum_is_made_up_for_when_the_marks_come_by_themselves() {
         .await
         .unwrap();
     stamped(&f, 0, 100).await;
-    let rows = passes(&f, FEW, CancellationToken::new());
+    let connections: Arc<dyn knobas_sync::scheduler::RunConnections> =
+        Arc::new(Conns(f.connector.clone()));
+    let analyzer = Analyzer::new(Arc::clone(&connections));
+    let rows =
+        ExpiredRows::with_mark_limit(connections, analyzer.clone(), CancellationToken::new(), FEW);
     a_pass(&rows).await;
     assert!(rows.held_back());
     execute(
@@ -620,18 +629,22 @@ async fn the_deletes_vacuum_is_made_up_for_when_the_marks_come_by_themselves() {
     )
     .await;
     a_pass(&rows).await;
-    assert!(rows.held_back() && copies(&f).await.1 >= 1_100);
-    // Its transaction stays open, and no snapshot of it.
-    sqlx::raw_sql("close c").execute(&mut holder).await.unwrap();
-    // Until the analyze pass behind the deletes is over as well.
+    assert!(rows.held_back());
+    // The analyze pass the deletes asked for, and their count, which a backend may
+    // keep back until it ends.
+    analyzer.idle().await;
     tokio::time::timeout(PATIENCE, async {
-        while !pages(&f).await.whole() {
-            execute(&f, "vacuum (analyze, index_cleanup on) sync.item").await;
+        while copies(&f).await.1 < 1_100 {
             tokio::time::sleep(Wait::from_millis(10)).await;
         }
     })
     .await
-    .unwrap();
+    .expect("their dead rows are counted");
+    // Its transaction stays open, and no snapshot of it.
+    sqlx::raw_sql("close c").execute(&mut holder).await.unwrap();
+    execute(&f, "vacuum (analyze, index_cleanup on) sync.item").await;
+    let made = pages(&f).await;
+    assert!(made.whole(), "{made:?}");
     a_tick(&rows).await;
     assert!(!rows.held_back());
     assert_eq!(copies(&f).await.1, 0, "the dead rows are gone");
@@ -874,7 +887,6 @@ async fn beside_the_holder_the_deletes_do_not_vacuum_at_every_pass() {
             (0, 2, 1),
             "pass {pass}"
         );
-        assert!(copies.1 >= 1_100, "pass {pass}: {} dead", copies.1);
         assert!(rows.held_back(), "it is waited for all the same");
     }
     let expired: i64 = sqlx::query_scalar("select count(*) from knobas.entity where expired")
@@ -889,6 +901,54 @@ async fn beside_the_holder_the_deletes_do_not_vacuum_at_every_pass() {
     let after = pages(&f).await;
     assert!(after.marked == after.all, "{after:?}");
     assert_eq!(copies(&f).await.1, 0, "what the deletes left is freed");
+}
+
+/// Connections of which the first doesn't open.
+struct AfterOne(Conns, std::sync::atomic::AtomicBool);
+
+#[async_trait::async_trait]
+impl knobas_sync::scheduler::RunConnections for AfterOne {
+    async fn open(&self) -> Result<sqlx::PgConnection, sqlx::Error> {
+        if self.1.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            self.0.open().await
+        } else {
+            Err(sqlx::Error::PoolTimedOut)
+        }
+    }
+}
+
+/// **A pass that got no connection is still owed to the run that asked**, and the
+/// tick asks for it: all of it, what expired is deleted too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_without_a_connection_is_asked_for_again() {
+    let f = filled("marks-connection", 400).await;
+    stamped(&f, 0, 100).await;
+    execute(
+        &f,
+        "update knobas.entity set deleted_at = now(), expired = true where id = 'm:1'",
+    )
+    .await;
+    let connections: Arc<dyn knobas_sync::scheduler::RunConnections> = Arc::new(AfterOne(
+        Conns(f.connector.clone()),
+        std::sync::atomic::AtomicBool::new(false),
+    ));
+    let rows = ExpiredRows::with_mark_limit(
+        Arc::clone(&connections),
+        Analyzer::new(connections),
+        CancellationToken::new(),
+        FEW,
+    );
+    a_pass(&rows).await;
+    assert_eq!(pages(&f).await.marked, 0);
+    assert!(rows.held_back(), "so the tick asks");
+    no_longer_held_back(&rows).await;
+    let after = pages(&f).await;
+    assert!(after.marked == after.all, "{after:?}");
+    let expired: i64 = sqlx::query_scalar("select count(*) from knobas.entity where expired")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(expired, 0);
 }
 
 /// **The quit cuts the deletes' own vacuum short as well.**
