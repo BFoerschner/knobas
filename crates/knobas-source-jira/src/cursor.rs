@@ -165,6 +165,25 @@ impl Tickets {
         self.0.is_empty()
     }
 
+    /// The projects a ticket is named of, in order.
+    pub(crate) fn by_project(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
+    /// The `most` named tickets of `project` with the highest numbers, the
+    /// highest first.
+    pub(crate) fn newest_of(&self, project: &str, most: usize) -> Vec<String> {
+        self.0
+            .get(project)
+            .into_iter()
+            .flatten()
+            .rev()
+            .flat_map(|(first, last)| (*first..=*last).rev())
+            .take(most)
+            .map(|number| format!("{project}-{number}"))
+            .collect()
+    }
+
     /// How many projects a ticket is named of.
     pub(crate) fn projects(&self) -> usize {
         self.0.len()

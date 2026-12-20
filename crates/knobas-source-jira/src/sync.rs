@@ -18,7 +18,8 @@
 //!    did not meet are first read by their key from the database
 //!    ([`SyncRun::missed_a_live_ticket`], #3186). Where Jira still has one in
 //!    scope, the run says nothing whole and nothing is retired. Nor where they
-//!    are more than a run asks for, and then none is asked for (#3206). A day later
+//!    are more than a run asks for, and then none is asked for (#3206). A project
+//!    out of the list is asked whether it was renamed to one in it (#3211). A day later
 //!    the walk is made again and swept, whatever it misses. Where the run was
 //!    started by the reader accepting a held removal, the accept is spent on it
 //!    all the same, and the walk a day later is judged anew. Before the run
@@ -202,7 +203,14 @@ const SWEPT_AFTER_HOURS: i64 = 24;
 /// How many tickets a whole walk missed a run asks Jira for, one after another
 /// (#3206). A project whose key was changed, or a new filter, can leave every
 /// ticket of it unmet. A judgment, not measured: a minute or so of requests.
+///
+/// Also how many projects out of the list it asks about (#3211).
 const READS_AFTER_A_WHOLE_WALK: usize = 500;
+
+/// How many tickets of a project that is out of the list a run asks for, to
+/// learn whether the project was renamed (#3211). One may have been deleted or
+/// moved by itself, and then says nothing of the project.
+const READS_OF_A_PROJECT_OUT_OF_THE_LIST: usize = 3;
 
 /// One issue of a page, read: whether the run delivers it (the overlap
 /// re-delivered it if not) and its `updated`, the watermark's input.
@@ -588,12 +596,38 @@ impl SyncRun<'_> {
     /// **Not asked of more than [`READS_AFTER_A_WHOLE_WALK`]** (#3206). With more
     /// the answer is yes, unread: the rest would be unknown, and the run could
     /// not say whole either way. The walk a day later is swept without a read.
+    ///
+    /// **A project that is out of scope may be in it under a new key** (#3211):
+    /// the reader put the new one in the list, and that is what made this walk.
+    /// Each such project is asked first, and one that was renamed has its names
+    /// judged like any others.
     async fn missed_a_live_ticket(
         &self,
         named: &Tickets,
         met: &Tickets,
     ) -> Result<bool, SourceError> {
-        let unmet = named.missing_from(met, |project| self.may_be_in_scope(project, met));
+        let out: Vec<&str> = named
+            .by_project()
+            .filter(|project| !self.may_be_in_scope(project, met))
+            .collect();
+        if out.len() > READS_AFTER_A_WHOLE_WALK {
+            tracing::warn!(
+                projects = out.len(),
+                "jira: more projects left the scope than a run asks about, so no ticket is \
+                 retired after this whole walk; it is made again a day after the first such walk \
+                 and then counts"
+            );
+            return Ok(true);
+        }
+        let mut renamed = std::collections::BTreeSet::new();
+        for project in out {
+            if self.was_renamed_into_scope(project, named, met).await? {
+                renamed.insert(project);
+            }
+        }
+        let unmet = named.missing_from(met, |project| {
+            renamed.contains(project) || self.may_be_in_scope(project, met)
+        });
         if unmet.len() > READS_AFTER_A_WHOLE_WALK {
             tracing::warn!(
                 unmet = unmet.len(),
@@ -617,9 +651,9 @@ impl SyncRun<'_> {
     }
 
     /// Whether tickets of `project` may be in the source's scope, as far as the
-    /// list and what a whole walk met can tell. One taken out of the list is not,
-    /// and its tickets cost no request. Nor is one the reader lists by its new
-    /// key after a rename, though the index may lack its tickets then (#3211).
+    /// list and what a whole walk met can tell. One taken out of the list is not.
+    /// Nor, by this alone, is one the reader lists by its new key after a rename:
+    /// [`Self::was_renamed_into_scope`] asks about both.
     ///
     /// A project may be listed by a key it had before: Jira goes on accepting
     /// the old one in a search (documented since 6.1, not seen by a run of ours)
@@ -635,6 +669,37 @@ impl SyncRun<'_> {
             || listed.contains(project)
             || met.names_one_of(project)
             || met.projects() < listed.len()
+    }
+
+    /// Whether `project`, which is out of scope by its key, was renamed to one
+    /// that may be in it (#3211).
+    ///
+    /// Its newest named tickets are asked for by their keys, the newest first,
+    /// since it had the least time to be deleted or moved. One that answers under
+    /// its own key says the project still has it. The same number under another
+    /// project's key says the project was renamed: a ticket moved by itself gets
+    /// the next free number there. That one, one that is gone and one Jira refuses
+    /// to read say nothing, and the next is asked for. Where none says anything
+    /// the project is out, as it would be unasked.
+    async fn was_renamed_into_scope(
+        &self,
+        project: &str,
+        named: &Tickets,
+        met: &Tickets,
+    ) -> Result<bool, SourceError> {
+        for key in named.newest_of(project, READS_OF_A_PROJECT_OUT_OF_THE_LIST) {
+            let Some(Some(stamp)) = answered(&key, self.api.issue_stamp(&key).await)? else {
+                continue;
+            };
+            if stamp.key == key {
+                return Ok(false);
+            }
+            let now = Tickets::project_of(&stamp.key);
+            if stamp.key.strip_prefix(now) == key.strip_prefix(project) {
+                return Ok(self.may_be_in_scope(now, met));
+            }
+        }
+        Ok(false)
     }
 
     /// Whether Jira has the ticket `key`, which a whole walk did not meet, in
@@ -1402,9 +1467,10 @@ mod tests {
             "the rest is walked in full: {keys:?}"
         );
         assert_eq!(sink.whole, [crate::KIND_TICKET]);
-        assert!(
-            api.asked_by_key().is_empty(),
-            "a project taken out costs no read"
+        assert_eq!(
+            api.asked_by_key(),
+            ["issue:OPS-77"],
+            "a project taken out is asked whether it was renamed"
         );
         assert_eq!(
             names(&after),
@@ -1625,7 +1691,7 @@ mod tests {
         let (handed, whole, after) = run_at(&api, &pay(), 0, &cursor).await;
         assert_eq!(handed, ["PAY-219", "PAY-231", "PAY-236"]);
         assert!(!whole, "the walk missed a live ticket");
-        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+        assert_eq!(api.asked_by_key(), ["issue:OPS-77", "issue:PAY-228"]);
         let position = crate::cursor::JiraCursor::parse(&after).unwrap();
         assert_eq!(position.scope.as_deref(), Some(r#"project in ("PAY")"#));
         assert!(position.updated_to.is_some());
@@ -1740,7 +1806,7 @@ mod tests {
         api.issues.retain(|i| i["key"] != "PAY-228");
         let (_, whole, after) = run_at(&api, &pay(), 0, &cursor).await;
         assert!(whole);
-        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+        assert_eq!(api.asked_by_key(), ["issue:OPS-77", "issue:PAY-228"]);
         assert!(!names(&after).to_string().contains("228"), "{after}");
     }
 
@@ -1840,7 +1906,7 @@ mod tests {
         let (handed, whole, _) = run_at(&api, &bank, 0, &cursor).await;
         assert_eq!(handed, ["PAY-219", "PAY-231", "PAY-236"]);
         assert!(!whole);
-        assert_eq!(api.asked_by_key(), ["issue:PAY-228"], "and none of OPS");
+        assert_eq!(api.asked_by_key(), ["issue:OPS-77", "issue:PAY-228"]);
     }
 
     #[tokio::test]
@@ -1851,7 +1917,7 @@ mod tests {
         }
         let (_, whole, _) = run_at(&api, &pay(), 0, &cursor).await;
         assert!(!whole);
-        assert_eq!(api.asked_by_key(), ["issue:PAY-219"]);
+        assert_eq!(api.asked_by_key(), ["issue:OPS-77", "issue:PAY-219"]);
     }
 
     /// What is about the source and not the ticket fails the run.
@@ -1947,7 +2013,7 @@ mod tests {
 
         let (_, whole, after) = run_at(&api, &pay(), 0, &position).await;
         assert!(!whole);
-        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+        assert_eq!(api.asked_by_key(), ["issue:OPS-77", "issue:PAY-228"]);
         let (_, position) = backfill(&api, &pay(), &after).await;
         assert_eq!(unswept_since(&position), Some(noon()), "still owed");
         let (_, whole, _) = run_at(&api, &pay(), 24, &position).await;
@@ -2090,15 +2156,15 @@ mod tests {
         assert!(names(&later)["BIG"].is_null());
     }
 
-    /// Out of the list and unmet, with every listed project met: no name of it
-    /// is in question, however many there are.
+    /// Out of the list and unmet, with every listed project met: its newest
+    /// ticket says it still has its key, and no other name of it is in question.
     #[tokio::test]
-    async fn a_large_project_taken_out_of_the_scope_costs_nothing_and_leaves_at_once() {
+    async fn a_large_project_taken_out_of_the_scope_costs_one_read_and_leaves_at_once() {
         let (api, cursor) = synced_with_a_project_of(501).await;
         let both = cfg(json!({ "projects": ["PAY", "OPS"] }));
         let (_, whole, _) = run_at(&api, &both, 0, &cursor).await;
         assert!(whole);
-        assert!(api.asked_by_key().is_empty());
+        assert_eq!(api.asked_by_key(), ["issue:BIG-501"]);
     }
 
     #[tokio::test]
@@ -2201,6 +2267,145 @@ mod tests {
             api.asked_by_key(),
             ["issue:PAY-228", "key:OPS-78 anywhere", "key:OPS-78 scope"]
         );
+    }
+
+    // ---- #3211: a renamed project the reader lists by its new key ----
+
+    fn listing(projects: &[&str]) -> crate::JiraConfig {
+        cfg(json!({ "projects": projects }))
+    }
+
+    /// PAY is BANK now, and the reader put BANK in the list. The index holds a
+    /// part of it, so every listed project was met and PAY is out of the list.
+    #[tokio::test]
+    async fn a_renamed_project_listed_by_its_new_key_that_the_index_holds_part_of_is_kept() {
+        let (mut api, cursor) = synced().await;
+        rename(&mut api, "PAY", "BANK");
+        api.indexed_as.insert("BANK-228", None);
+        let listed = listing(&["BANK", "OPS"]);
+        let (_, whole, after) = run_at(&api, &listed, 0, &cursor).await;
+        assert!(!whole);
+        assert_eq!(
+            api.asked_by_key(),
+            ["issue:PAY-236", "issue:PAY-219", "issue:PAY-228"]
+        );
+        assert_eq!(names(&after)["PAY"], every_name()["PAY"]);
+        assert_eq!(unswept_since(&after), Some(noon()));
+
+        api.indexed_as.clear();
+        let (handed, whole, later) = run_at(&api, &listed, 24, &after).await;
+        assert!(whole);
+        assert!(handed.contains(&"BANK-228".to_owned()), "{handed:?}");
+        assert!(names(&later)["PAY"].is_null());
+    }
+
+    /// With the index whole, the walk met each ticket under its new key, and the
+    /// old rows need not wait a day.
+    #[tokio::test]
+    async fn a_renamed_project_listed_by_its_new_key_leaves_under_its_old_keys_at_once() {
+        let (mut api, cursor) = synced().await;
+        rename(&mut api, "PAY", "BANK");
+        let (_, whole, after) = run_at(&api, &listing(&["BANK", "OPS"]), 0, &cursor).await;
+        assert!(whole);
+        assert_eq!(api.asked_by_key().len(), 5, "one, and then each name");
+        assert!(names(&after)["PAY"].is_null());
+    }
+
+    #[tokio::test]
+    async fn a_renamed_project_whose_newest_ticket_is_gone_is_asked_for_the_next() {
+        let (mut api, cursor) = synced().await;
+        rename(&mut api, "PAY", "BANK");
+        api.issues.retain(|i| i["key"] != "BANK-236");
+        api.indexed_as.insert("BANK-228", None);
+        let (_, whole, _) = run_at(&api, &listing(&["BANK", "OPS"]), 0, &cursor).await;
+        assert!(!whole);
+        assert_eq!(
+            api.asked_by_key(),
+            [
+                "issue:PAY-236",
+                "issue:PAY-231",
+                "issue:PAY-219",
+                "issue:PAY-228"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deleted_project_taken_out_of_the_scope_costs_three_reads() {
+        let (mut api, cursor) = synced_with_a_project_of(5).await;
+        delete_project(&mut api, "BIG");
+        let (_, whole, _) = run_at(&api, &listing(&["PAY", "OPS"]), 0, &cursor).await;
+        assert!(whole);
+        assert_eq!(
+            api.asked_by_key(),
+            ["issue:BIG-5", "issue:BIG-4", "issue:BIG-3"]
+        );
+    }
+
+    /// Moved by itself it got another number, so BIG is not OPS now.
+    #[tokio::test]
+    async fn a_ticket_moved_by_itself_to_a_listed_project_says_nothing_of_the_one_it_left() {
+        let (mut api, cursor) = synced_with_a_project_of(2).await;
+        move_ticket(&mut api, "BIG-2", "OPS-78");
+        let (_, whole, _) = run_at(&api, &listing(&["PAY", "OPS"]), 0, &cursor).await;
+        assert!(whole);
+        assert_eq!(api.asked_by_key(), ["issue:BIG-2", "issue:BIG-1"]);
+    }
+
+    #[tokio::test]
+    async fn a_project_renamed_and_taken_out_of_the_scope_leaves_at_once() {
+        let (mut api, cursor) = synced_with_a_project_of(2).await;
+        rename(&mut api, "BIG", "HUGE");
+        let (_, whole, _) = run_at(&api, &listing(&["PAY", "OPS"]), 0, &cursor).await;
+        assert!(whole);
+        assert_eq!(api.asked_by_key(), ["issue:BIG-2"]);
+    }
+
+    /// A source without a scope gets a list, and one more project than a run
+    /// asks about is not in it.
+    #[tokio::test]
+    async fn more_projects_out_of_the_list_than_a_run_reads_cost_no_request() {
+        let mut issues = five_issues();
+        issues.extend(
+            (1..=501).map(|i| issue(&format!("P{i}-1"), "2026-08-17T10:00:00.000+0000", 0, 0)),
+        );
+        let api = FakeApi {
+            issues,
+            ..FakeApi::default()
+        };
+        let (_, cursor) = keys_of(&api, &cfg(json!({})), None).await;
+        let listed = listing(&["PAY", "OPS"]);
+        let (_, whole, after) = run_at(&api, &listed, 0, &cursor).await;
+        assert!(!whole);
+        let (_, whole, _) = run_at(&api, &listed, 24, &after).await;
+        assert!(whole);
+        assert!(api.asked_by_key().is_empty());
+    }
+
+    /// Nor does it keep the project: one removed together with the account's
+    /// access to it would wait a day for nothing.
+    #[tokio::test]
+    async fn a_refused_read_of_a_project_out_of_the_list_says_nothing() {
+        for status in [403, 500] {
+            let (mut api, cursor) = synced().await;
+            api.issue_status = Some(status);
+            let (_, whole, _) = run_at(&api, &pay(), 0, &cursor).await;
+            assert!(whole, "{status}");
+            assert_eq!(api.asked_by_key(), ["issue:OPS-77"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_renamed_project_listed_by_its_new_key_leaves_a_day_later() {
+        let (mut api, cursor) = synced_with_a_project_of(501).await;
+        rename(&mut api, "BIG", "HUGE");
+        let listed = listing(&["HUGE", "PAY", "OPS"]);
+        let (_, whole, after) = run_at(&api, &listed, 0, &cursor).await;
+        assert!(!whole);
+        assert_eq!(api.asked_by_key(), ["issue:BIG-501"]);
+        let (_, whole, later) = run_at(&api, &listed, 24, &after).await;
+        assert!(whole);
+        assert!(names(&later)["BIG"].is_null());
     }
 
     /// The `ticket` kind claims `full_sync_exhaustive: true`, and the engine

@@ -21,7 +21,7 @@
 //! | [`comments`](JiraApi::comments) | `api/2/issue/{key}/comment` | `startAt`, `maxResults`, `orderBy`, `expand` | `startAt`, `maxResults` |
 //! | [`worklogs`](JiraApi::worklogs) | `api/2/issue/{key}/worklog` | **none at all** | *(none)* |
 //! | [`my_permissions`](JiraApi::my_permissions) | `api/2/mypermissions` | `projectKey`, `projectId`, `issueKey`, `issueId` | `projectKey` (#2052) |
-//! | [`issue_stamp`](JiraApi::issue_stamp) | `api/2/issue/{key}` | `fields`, `expand`, `properties`, `updateHistory` | `fields=updated`: a refresh's probe (#2097), and a whole walk's for a ticket it did not meet (#3186) |
+//! | [`issue_stamp`](JiraApi::issue_stamp) | `api/2/issue/{key}` | `fields`, `expand`, `properties`, `updateHistory` | `fields=updated`: a refresh's probe (#2097), and a whole walk's for a ticket it did not meet (#3186) and for a project out of the list (#3211) |
 //!
 //! Consequences worth naming:
 //!
