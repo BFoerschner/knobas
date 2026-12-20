@@ -35,7 +35,7 @@
 //!    listing lacks is handed when it was edited, since no walk brings it. A
 //!    page that can't be read is owed once the comment walk meets a new comment
 //!    on it, and handed by the first run that reads it (#3184). So is one whose
-//!    comments are refused when it is to be handed here or in step 7. Only a page
+//!    comments are refused when it is to be handed live here or in step 7. Only a page
 //!    the position names can be owed.
 //! 5. Query `lastmodified >= watermark − 2 minutes order by created asc, id
 //!    asc`, each result asked from the last page read, until one offers no
