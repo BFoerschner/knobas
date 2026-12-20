@@ -18,6 +18,7 @@ mod cursor;
 mod dedicated;
 mod delete_during_run;
 mod discovered_config;
+mod expired_rows;
 mod expiry;
 mod hold_floor;
 mod item_read;

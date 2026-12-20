@@ -16,7 +16,8 @@
 //!
 //! * `knobas.entity` is the durable identity. Links, notes and activity point
 //!   at it, so a remote deletion only sets `deleted_at` -- the row itself stays
-//!   and everything referencing it survives.
+//!   and everything referencing it survives. Only an item that **expired** and
+//!   that nothing of the reader's names is deleted, both rows ([`expired_rows`]).
 //! * `sync.item` is the synced mirror: title, body, author, raw payload, and
 //!   the `fts` column search reads (written by a trigger, `0117`). It is refreshed wholesale on
 //!   every run, including for a tombstoned entity, so the UI can still render
@@ -67,12 +68,14 @@ pub mod attach;
 pub mod background;
 pub mod code_files;
 pub mod config;
+pub mod expired_rows;
 pub mod expiry;
 pub mod health;
 pub mod held_read;
 pub mod held_sections;
 pub mod item_read;
 pub mod kind_count;
+mod passes;
 pub mod pipeline_logs;
 pub mod progress;
 pub mod refresh;
@@ -461,8 +464,13 @@ pub async fn run_from_stored_cursor(
 ///   A stale row is the cheap error and a tombstoned corpus is not, which is
 ///   the same trade *(2)* under [`run_once`]'s *Limitations* already makes.
 ///
-/// Reconciliation therefore stays where it was: a source's first sync, and
-/// [`run_once`] with an explicit `None`.
+/// Reconciliation therefore stays where it was: a source's first sync,
+/// [`run_once`] with an explicit `None`, and a run from a stored position whose
+/// adapter walked a kind whole all the same ([`Sink::walked_whole`]), as after a
+/// changed scope. A backfill takes that last one from nobody: where the run from
+/// the position it discards would have walked a kind whole, its own walk swept
+/// nothing, and the adapter returns a position that still owes the whole walk
+/// ([`Source::sync_anew`], #3142).
 ///
 /// That is also why a run started this way is logged under
 /// [`SyncTrigger::Backfill`] rather than `Manual` (`scheduler::Scheduler::backfill`):
@@ -473,8 +481,9 @@ pub async fn run_from_stored_cursor(
 /// [`SyncTrigger::Backfill`]: crate::run_log::SyncTrigger::Backfill
 ///
 /// The position the run comes back with **is** stored, exactly as any other
-/// run's is, so the next scheduled run is incremental again. Clearing the
-/// stored cursor instead -- the obvious spelling of "run without one" -- would
+/// run's is, so the next scheduled run is incremental again, but for a kind
+/// whose whole walk that position still owes (above). Clearing the stored cursor
+/// instead -- the obvious spelling of "run without one" -- would
 /// leave the next scheduled run a full sweeping sync, which is precisely what
 /// the paragraph above refuses.
 ///
@@ -1641,6 +1650,13 @@ impl<'t, 'c> PgSink<'t, 'c> {
         // tombstone or expired on arrival, each is one of these.
         let moved: Vec<String> = batch.keys().cloned().collect();
         let shares = kind_count::Shares::before(self.tx, &self.source_id, &moved).await?;
+        // A tombstone that says nothing the mirror doesn't is not written
+        // (#3138).
+        self.emitted.extend(
+            self.expiry
+                .drop_tombstones_of_nothing(self.tx, &mut batch)
+                .await?,
+        );
         // Expiry on arrival (#2751): an item past its keep time is not
         // written, nor one that leaves with a parent this run refused
         // (#3082). Its kind still arrived, for the sweep's emptiness guard.

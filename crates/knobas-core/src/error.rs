@@ -37,6 +37,12 @@ pub enum CoreError {
     #[error("one of the link's endpoints has no entity")]
     EndpointMissing,
 
+    /// Something was to be written about an item that isn't there: mostly one
+    /// that expired and was deleted while the reader still had it in front of
+    /// them (#3138, [`crate::hold`]). A sentence for the reader.
+    #[error("{0} is not in knobas: it expired, or it was never here")]
+    Gone(String),
+
     /// A read was asked for something it cannot answer as asked: the
     /// request is wrong, not the data. The entity list's tile order with the
     /// withdrawn, or a window too wide to bind (#1317).

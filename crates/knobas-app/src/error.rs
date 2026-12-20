@@ -144,7 +144,8 @@ impl From<knobas_core::CoreError> for IpcError {
             // An endpoint with no mirror row is the same "no such thing" as a
             // link id nothing carries: the entity has not synced yet, which is
             // a normal event and not knobas being broken.
-            | knobas_core::CoreError::EndpointMissing => Self::not_found(error),
+            | knobas_core::CoreError::EndpointMissing
+            | knobas_core::CoreError::Gone(_) => Self::not_found(error),
             knobas_core::CoreError::Db(ref db) => {
                 crate::logging::note_pool_timeout(db);
                 Self::internal(error)
@@ -154,6 +155,19 @@ impl From<knobas_core::CoreError> for IpcError {
 }
 
 impl IpcError {
+    /// The refusal of a row whose foreign key names `id`, in words: the item
+    /// expired and was deleted while the reader had it open (#3138). Any other
+    /// failure is knobas's own.
+    #[must_use]
+    pub fn gone_or_internal(id: &str, error: sqlx::Error) -> Self {
+        match &error {
+            sqlx::Error::Database(db) if db.is_foreign_key_violation() => {
+                knobas_core::CoreError::Gone(id.to_owned()).into()
+            }
+            _ => Self::internal(error),
+        }
+    }
+
     /// A failed run, keeping both the classification and the source it belongs
     /// to.
     ///

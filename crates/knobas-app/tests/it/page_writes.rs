@@ -336,6 +336,102 @@ async fn a_sixth_write_s_follow_stops_the_oldest_of_five() {
     state.scheduler.shutdown().await;
 }
 
+/// **An item that expired and was deleted is still written to** (#3138): the page
+/// draws it from its source, and the reader acts on it there. A failed transfer
+/// the reader no longer keeps leaves with the next run, rows and all. A comment
+/// on it reaches the source, and so does the row's *Retry*, which brings it back
+/// as a new item, for it runs again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_that_expired_and_was_deleted_takes_a_comment_and_its_row_s_action() {
+    let state = movable("page_writes_expired").await;
+    // The fixture comments only for a source with an account.
+    sqlx::query("update knobas.source_config set auth_kind = 'pat' where id = 'yard'")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    state
+        .secrets
+        .put(
+            &knobas_secrets::KeychainAccount::source("yard"),
+            &knobas_secrets::Secret {
+                account: Some(knobas_source::instance::Account {
+                    username: "mara".to_owned(),
+                    password: "a-password".to_owned(),
+                }),
+                ..knobas_secrets::Secret::just(knobas_source::AuthMethod::Pat, "a-token")
+            },
+        )
+        .expect("the credential is stored");
+    let sync = || async {
+        let before = finished_runs(&state.pool, "yard").await;
+        state
+            .scheduler
+            .trigger("yard", knobas_sync::SyncTrigger::Manual, None)
+            .await
+            .expect("a run starts");
+        until("the run ends", || async {
+            finished_runs(&state.pool, "yard").await > before
+        })
+        .await;
+    };
+    sync().await;
+    let first = PageAddress::new(PAGE, "");
+    let failed = rows(&read(&state, &first).await)
+        .into_iter()
+        .find(|r| state_of(r) == "failed")
+        .expect("a failed transfer now");
+    let entity = failed.entity.clone().unwrap();
+    assert_eq!(mirrored(&state, &entity).await.as_deref(), Some("failed"));
+
+    knobas_sync::expiry::set_keep(
+        &state.pool,
+        "yard",
+        "transfer",
+        &knobas_sync::expiry::KeepScope::Source,
+        "failed",
+        Some(knobas_source::expiry::Keep::DoNotKeep),
+    )
+    .await
+    .unwrap();
+    sync().await;
+    let held = || async {
+        sqlx::query_scalar::<_, bool>("select exists (select 1 from knobas.entity where id = $1)")
+            .bind(&entity)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap()
+    };
+    until("its rows are deleted behind the run", || async {
+        !held().await
+    })
+    .await;
+
+    let row = rows(&read(&state, &first).await)
+        .into_iter()
+        .find(|r| r.key == failed.key)
+        .expect("the page still draws it, from its source");
+    assert_eq!(row.actions[0].label, "Retry…");
+    let comment = json!({ "Comment": { "entity": entity, "body": "Looked into it" } });
+    let commented = write_queue::submit_in_background(&state, comment)
+        .await
+        .expect("queued");
+    assert_eq!(settled(&state, commented.id).await, WriteState::Sent);
+    let receipt: Option<String> =
+        sqlx::query_scalar("select remote_id from knobas.write_queue where id = $1")
+            .bind(commented.id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(receipt.as_deref(), Some("comment"), "the source's own");
+
+    retry(&state, &row).await;
+    until("it runs again, as a new item", || async {
+        mirrored(&state, &entity).await.as_deref() == Some("running")
+    })
+    .await;
+    state.scheduler.shutdown().await;
+}
+
 /// **An action the source cannot take now** is refused by the adapter, and
 /// the queue records the refusal, as for any write (battery clause 11's
 /// sibling): a *Resume* on a running transfer.

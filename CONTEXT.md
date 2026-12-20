@@ -216,16 +216,16 @@ _Avoid_: cleanup, purge, garbage collection
 <a id="purge"></a>
 **Purge**:
 Dropping a deleted source's items from the [mirror](#mirror) and tombstoning the entities they named, which is what *Remove source and its items* asks for. Applied inside the delete and again when a run in flight at delete time settles. Not a [sweep](#sweep): a sweep reconciles what a full sync no longer emitted; a purge carries out a deletion.
-_Avoid_: sweep, cleanup, delete (entities are tombstoned, never deleted)
+_Avoid_: sweep, cleanup, delete (a purge tombstones the entities; only an [expired](#expiry) item's entity is ever deleted)
 
 <a id="expiry"></a>
 **Expiry**:
-An item leaving the [mirror](#mirror) because it has rested in a state longer than the reader keeps that state for, though its source still has it. Only for a [kind](#kind) whose adapter declares that its items expire, such as a short-lived process. The reader says how long each state is kept, for the source, for a parent under it and for a group inside that parent, and the nearest setting wins. A kind may also declare that its items leave with their parent, as a process's kept messages do: such an item expires once its parent has expired or is a [tombstone](#tombstone), whatever its own state (#2855), and one whose parent the same run refuses on arrival, past its keep time, leaves or is not written at all (#3082). An item that is [linked](#link) or sits in a [job](#job) does not expire. Not a [sweep](#sweep), which follows what the source no longer has, and never held by the [tombstone hold](#tombstone-hold). Decided in the grilling of 2026-11-30 for [adapter pages](#adapter-page) (ADR-0068), built with spec #2719 (#2751).
+An item leaving the [mirror](#mirror) because it has rested in a state longer than the reader keeps that state for, though its source still has it. Only for a [kind](#kind) whose adapter declares that its items expire, such as a short-lived process. The reader says how long each state is kept, for the source, for a parent under it and for a group inside that parent, and the nearest setting wins. A kind may also declare that its items leave with their parent, as a process's kept messages do: such an item expires once its parent has expired or is a [tombstone](#tombstone), whatever its own state (#2855), and one whose parent the same run refuses on arrival, past its keep time, leaves or is not written at all (#3082). An item that is [linked](#link) or sits in a [job](#job) does not expire. An expired item is **deleted** behind the run that expired it (#3138), unless something the reader made still names it, such as tracked time or a withdrawn link: then it stays hidden until that is gone. If its source hands it again later, it is a new item. Not a [sweep](#sweep), which follows what the source no longer has, and never held by the [tombstone hold](#tombstone-hold). Decided in the grilling of 2026-11-30 for [adapter pages](#adapter-page) (ADR-0068), built with spec #2719 (#2751).
 _Avoid_: retention, TTL, cleanup, purge (a removed source's items), sweep
 
 <a id="tombstone"></a>
 **Tombstone**:
-Marking an item deleted-at-source while keeping the row. Tombstoned items leave every reader's view but the ones [Live item](#live-item) names.
+Marking an item deleted-at-source while keeping the row. Only an [expired](#expiry) item's tombstone is temporary: its rows are deleted soon after (#3138). Tombstoned items leave every reader's view but the ones [Live item](#live-item) names.
 _Avoid_: delete, remove
 
 <a id="tombstone-hold"></a>

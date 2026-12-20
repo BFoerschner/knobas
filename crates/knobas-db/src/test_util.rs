@@ -563,6 +563,50 @@ async fn create_database(server: &crate::embedded::Connector, name: &str, templa
     let _ = admin.close().await;
 }
 
+/// Until some connection to `pool`'s database waits for a lock: how a test
+/// knows that what it started has come to the row it holds.
+///
+/// # Panics
+///
+/// Panics when the database cannot be asked, or nothing waits for 20 s.
+pub async fn until_one_waits(pool: &PgPool) {
+    let waits = "select exists (select 1 from pg_locks l
+       join pg_stat_activity a on a.pid = l.pid
+      where not l.granted and a.datname = current_database())";
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !sqlx::query_scalar::<_, bool>(waits)
+            .fetch_one(pool)
+            .await
+            .expect("the locks can be read")
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("somebody waits for a lock");
+}
+
+/// Run `write` while a batch deletes the entity `id`, as the pass that deletes
+/// expired items does (`knobas_sync::expired_rows`): the batch has the row, the
+/// write waits for it, and then the batch commits.
+///
+/// # Panics
+///
+/// As [`until_one_waits`], and when the entity cannot be deleted.
+pub async fn while_deleted<T>(pool: &PgPool, id: &str, write: impl Future<Output = T>) -> T {
+    let mut batch = pool.begin().await.expect("a transaction");
+    sqlx::query("delete from knobas.entity where id = $1")
+        .bind(id)
+        .execute(&mut *batch)
+        .await
+        .expect("the entity can be deleted");
+    let commit = async {
+        until_one_waits(pool).await;
+        batch.commit().await.expect("the batch commits");
+    };
+    tokio::join!(write, commit).0
+}
+
 /// Connections a test pool gets. The same five the application pool has, so a
 /// test that exhausts one is exhausting what the app would.
 const TEST_POOL_SIZE: u32 = 5;

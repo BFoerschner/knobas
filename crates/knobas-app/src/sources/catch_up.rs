@@ -27,8 +27,9 @@
 //!   or the row's word for its state is not the mirror's) is remembered with
 //!   the state the row showed ([`Tried`]), and asked again only once the row
 //!   shows another. An expired item (`knobas.entity.expired`, ADR-0068) is
-//!   held: it is compared by its state as a live one is, so a row that still
-//!   lists a finished item past its keep time asks nothing.
+//!   held until its rows are deleted (#3138): it is compared by its state as a
+//!   live one is, so a row that still lists it asks nothing. After that the row
+//!   asks once, and the refresh writes nothing.
 //!
 //! The watch writes nothing itself: the refresh is the one path that puts a
 //! single item into the mirror outside a run.

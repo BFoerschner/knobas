@@ -130,6 +130,7 @@ async fn a_dismissed_offer_is_gone_and_the_next_reads_do_not_offer_it_again() {
 #[tokio::test]
 async fn only_an_offered_block_can_be_dismissed() {
     let pool = scratch("day-dismiss-refused").await;
+    crate::support::there(&pool, &on(TICKET)).await;
     let mine = time::day::create(&pool, at(9, 0), at(9, 30), on(TICKET))
         .await
         .expect("a block");
@@ -164,6 +165,7 @@ async fn the_days_open_stretches_are_focused_time_no_block_covers() {
     let pool = scratch("day-open").await;
     time::passive::set_enabled(&pool, true).await.unwrap();
     beats(&pool, None, at(9, 0), 21).await;
+    crate::support::there(&pool, &on(TICKET)).await;
     time::day::create(&pool, at(9, 2), at(9, 4), on(TICKET))
         .await
         .expect("a block");

@@ -1726,6 +1726,20 @@ pub async fn detect_rule_paced(
     run_rule(conn, rule, pacing).await
 }
 
+/// How often a detection statement another writer overtook is tried.
+const ATTEMPTS: usize = 3;
+
+/// Whether `error` says another writer got in between: a row this statement
+/// read was written since (`40001`), or an item it read expired and was deleted
+/// before the proposal's key looked for it (`23503`, #3138). Either way the same
+/// statement, asked again, reads the mirror as it is now.
+fn overtaken(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(sqlx::error::DatabaseError::code)
+        .is_some_and(|code| code == "40001" || code == "23503")
+}
+
 /// One rule on one connection. Concrete rather than generic over
 /// [`sqlx::Acquire`], so a caller can hold the future across a
 /// `tokio::spawn` -- the generic one is not `Send` for every lifetime.
@@ -1736,14 +1750,20 @@ async fn run_rule(
 ) -> Result<u64, CoreError> {
     match rule.scope {
         Scope::Mirror => {
-            let written = sqlx::query(rule.sql)
-                .bind(rule.origin.as_str())
-                .bind(DETECTOR)
-                .bind(rule.name)
-                .bind(rule.class.as_str())
-                .execute(&mut *conn)
-                .await?;
-            Ok(written.rows_affected())
+            let mut attempt = 1;
+            loop {
+                let written = sqlx::query(rule.sql)
+                    .bind(rule.origin.as_str())
+                    .bind(DETECTOR)
+                    .bind(rule.name)
+                    .bind(rule.class.as_str())
+                    .execute(&mut *conn)
+                    .await;
+                match written {
+                    Err(error) if attempt < ATTEMPTS && overtaken(&error) => attempt += 1,
+                    written => return Ok(written?.rows_affected()),
+                }
+            }
         }
         Scope::ChangedProse => {
             // The words too common to count, from the corpus as it stands;
@@ -1840,7 +1860,6 @@ async fn compare_batch(
     ids: &[String],
     pacing: &Pacing,
 ) -> Result<u64, sqlx::Error> {
-    const ATTEMPTS: usize = 3;
     let mut attempt = 1;
     loop {
         let outcome = if pacing.stall.as_ref().is_some_and(|stall| stall(ids)) {
@@ -1849,15 +1868,7 @@ async fn compare_batch(
             compare_batch_once(conn, rule, ids).await
         };
         match outcome {
-            Err(error)
-                if attempt < ATTEMPTS
-                    && error
-                        .as_database_error()
-                        .and_then(sqlx::error::DatabaseError::code)
-                        .is_some_and(|code| code == "40001") =>
-            {
-                attempt += 1;
-            }
+            Err(error) if attempt < ATTEMPTS && overtaken(&error) => attempt += 1,
             outcome => return outcome,
         }
     }

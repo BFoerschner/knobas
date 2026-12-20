@@ -10,6 +10,7 @@ mod checkout_scan;
 mod contexts;
 mod detail;
 mod inbox;
+mod item_gone;
 mod mini_board;
 mod notes;
 mod payload_paths;

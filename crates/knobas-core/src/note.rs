@@ -273,14 +273,15 @@ struct DrawnLink {
 /// field on the note"*).
 ///
 /// **Which case that is, exactly**, because the obvious guess is wrong: an id
-/// *no row ever carried*. An entity a source dropped still **has** its row --
+/// *no row carries*. An entity a source dropped still **has** its row --
 /// a purge tombstones and never deletes (`knobas_sync::config`'s
 /// `PURGE_ITEMS` is an `update ... set deleted_at`; `CONTEXT.md`'s **Purge**
 /// carries *delete* on its *Avoid* list for this reason), and a context is
 /// never deleted at all -- so a born link to one **is** drawn, and the panel
 /// shows it marked ([`crate::link::LinkEnd`]'s `deleted_at`). What reaches this
-/// clause is a caller handing an id it did not read from a row, or one
-/// remembered across a database that changed under it. Ruled by the deputy on
+/// clause is a caller handing an id it did not read from a row, one
+/// remembered across a database that changed under it, or an item that
+/// expired and was deleted meanwhile (`knobas_sync::expired_rows`, #3138). Ruled by the deputy on
 /// 2026-09-08 (#502); ADR-0011 is why the earlier wording here was corrected
 /// rather than left standing.
 ///
@@ -395,6 +396,7 @@ async fn draw_born_links(
              select $1, e.id, $2, $3, $4
                from knobas.entity e
               where e.id = $5 and e.id <> $1
+                for key share of e
              on conflict do nothing
              returning id, to_id, relation",
         )
@@ -656,7 +658,9 @@ fn named(title: &str) -> &str {
 /// 0. hand over every ref link whose target the body no longer names **but
 ///    whose target is a note that names this one** -- see the module header;
 /// 1. withdraw every ref link whose target the body no longer names;
-/// 2. draw a link for every named target that has an entity row.
+/// 2. draw a link for every named target that has an entity row. Held as its
+///    key would hold it (`for key share`), so one that is being deleted this
+///    instant is skipped, and its key never refuses the note (#3138).
 ///
 /// Step 2 is what resolves: the join to `knobas.entity` is the only thing that
 /// decides whether a ref is a link, so an unresolved ref -- a typo, or
@@ -708,6 +712,7 @@ async fn reconcile_refs(
          select $1, e.id, $2, $3, $4
            from knobas.entity e
           where e.id = any($5) and e.id <> $1
+            for key share of e
          on conflict do nothing",
     )
     .bind(note_id)

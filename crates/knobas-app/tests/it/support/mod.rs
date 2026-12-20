@@ -91,3 +91,17 @@ pub async fn await_lock_waiter(conn: &mut sqlx::PgConnection, relation: &str) {
         "nothing waited on a lock of {relation} in a minute"
     );
 }
+
+/// The item `target` names, as the mirror holds it: time is put on nothing
+/// that isn't there (#3138). It has no title of its own.
+pub async fn there(pool: &PgPool, target: &knobas_app::time::TimerTarget) {
+    if let knobas_app::time::TimerTarget::Entity { entity_id } = target {
+        sqlx::query(
+            "insert into knobas.entity (id, kind) values ($1, 'ticket') on conflict (id) do nothing",
+        )
+        .bind(entity_id)
+        .execute(pool)
+        .await
+        .expect("an item to put time on");
+    }
+}

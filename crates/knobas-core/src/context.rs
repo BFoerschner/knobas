@@ -259,6 +259,10 @@ pub async fn promote(
         .bind(&anchor_id)
         .execute(&mut *tx)
         .await?;
+    // Held, so the context's key finds it (#3138).
+    if crate::hold::hold(&mut tx, &[&anchor_id]).await?.is_empty() {
+        return Ok(None);
+    }
     let Some((title, epic, done)) = sqlx::query_as::<_, (String, bool, bool)>(ANCHOR_SHAPE)
         .bind(&anchor_id)
         .bind(declarations.as_param())

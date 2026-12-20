@@ -336,6 +336,20 @@ async fn an_expired_transfer_is_found_by_searching_the_page_read_from_the_source
         .await
         .unwrap();
     assert!(expired, "{key} left the mirror as expired");
+    // And its rows are deleted behind the run (#3138): nothing of it is left
+    // here, and all below is the source's answer.
+    let mut conn = yard.connector.connect().await.unwrap();
+    let deleted = knobas_sync::expired_rows::delete_batch(&mut conn, "", 1_000)
+        .await
+        .unwrap()
+        .deleted;
+    assert!(deleted > 0);
+    let left: i64 = sqlx::query_scalar("select count(*) from knobas.entity where id = $1")
+        .bind(format!("yard:{key}"))
+        .fetch_one(&yard.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "{key} is deleted");
 
     // The server's own search: from the fixture's 1.17.0 build the words typed narrow the rows held, and `ask` is the
     // read that searches the source (#2974).

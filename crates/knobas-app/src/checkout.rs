@@ -227,7 +227,7 @@ pub async fn set_override(
             .bind(value)
             .execute(pool)
             .await
-            .map_err(IpcError::internal)?;
+            .map_err(|error| IpcError::gone_or_internal(&repo_id, error))?;
         }
         None => {
             sqlx::query("delete from knobas.checkout_override where entity_id = $1")
