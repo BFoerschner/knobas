@@ -331,7 +331,7 @@ async fn a_linked_transfer_stays_and_a_run_that_expires_most_of_the_yard_is_not_
 /// The source's keep times (#2752): its page lists each resting state of
 /// the yard's transfers with the adapter's suggestion; *do not keep* for
 /// done means the next run writes no done transfer; a state that does not
-/// rest is refused; and the times go with their source.
+/// rest is refused; and the times go with their source's items.
 #[tokio::test]
 async fn the_source_s_keep_times_are_listed_set_applied_and_dropped_with_it() {
     use knobas_app::sources::keeps::{set_source_keep, source_keeps};
