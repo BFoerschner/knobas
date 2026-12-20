@@ -33,18 +33,23 @@
 //! # Why it also carries the names, and why a vanished monitor is tombstoned
 //!
 //! A monitor deleted in Kuma must leave the mirror on the next run (spec #427,
-//! story 54: *the roster never shows ghosts*). The engine's own sweep cannot do
-//! it: the sweep is gated on a **cursor-less** run (`knobas_sync`, limitation
-//! 3), and a scheduled poll always resumes from the stored position, so a
-//! deleted monitor would sit in the mirror until somebody cleared the cursor.
-//! The adapter therefore reports the deletion itself, as `SyncItem::deleted` --
-//! which needs the monitor's *name*, since a tombstone still has to render.
-//! That is what the stored names are for, and they are the only reason this is
-//! a map of entries rather than one hash of everything.
+//! story 54: *the roster never shows ghosts*). The adapter reports the deletion
+//! itself, as `SyncItem::deleted` -- which needs the monitor's *name*, since a
+//! tombstone still has to render. That is what the stored names are for, and
+//! they are the only reason this is a map of entries rather than one hash of
+//! everything.
 //!
-//! Both mechanisms stay in place and agree: a cursor-less run emits the whole
-//! corpus, so the engine's sweep retires whatever is missing, and every other
-//! run tombstones it here.
+//! The engine's sweep stands behind it. Every run that emits a monitor emits
+//! all of them and says so (`Sink::walked_whole`, #3144), so the sweep retires
+//! what the mirror holds and neither the document nor the position names: a
+//! monitor deleted while the stored position could not be read, or one a
+//! refresh brought in and Kuma dropped before the next run. A run over a
+//! document without a monitor says nothing whole, and tombstones only what the
+//! position names.
+//!
+//! A **backfill** reports nothing as gone and is not swept after. Its position
+//! keeps what it found missing, for the next run
+//! ([`Position::after_a_backfill`]).
 //!
 //! **A paused monitor is tombstoned too, and that is not a bug in this
 //! module.** Measured on the pinned image: pausing a monitor removes every one
@@ -118,18 +123,10 @@ impl Position {
     /// no idea what the last one saw. It emits everything and stores a cursor
     /// it *can* read.
     ///
-    /// **What that costs is one poll for the upserts and, for deletions, more
-    /// than that.** A run with no readable previous corpus has nothing to
-    /// compare against, so it emits no tombstone -- and it is not a cursor-less
-    /// run either, so the engine does not sweep for it. A monitor deleted in
-    /// the window between the last readable cursor and this run is therefore
-    /// **not retired at all**, and stays in the mirror until something runs
-    /// that source cursor-less (a first sync, a backfill, or a cleared cursor).
-    /// The window is one run per cursor-format change, and there is no cheaper
-    /// honest answer: an adapter that tombstoned on an unreadable cursor would
-    /// be tombstoning the whole mirror on the strength of not knowing anything.
-    /// Recorded because "self-healing" is what this looked like before the
-    /// deletion half was thought through.
+    /// **A monitor deleted since the last readable cursor** is in nothing this
+    /// run can compare with, so the adapter emits no tombstone for it. The run
+    /// emits every monitor and says so, and the engine's sweep retires it
+    /// (#3144).
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         let parsed: Self = serde_json::from_str(raw).ok()?;
         (parsed.version == VERSION).then_some(parsed)
@@ -138,6 +135,25 @@ impl Position {
     /// This position as the cursor to store.
     pub(crate) fn encode(&self) -> String {
         serde_json::to_string(self).expect("a position is plain data and always serializes")
+    }
+
+    /// The position a backfill stores: where its walk ended (`walked`), and
+    /// what the position it discards still owed (#3144).
+    ///
+    /// * Each monitor only `discarded` names stays, name and digest as they
+    ///   stood. The next run finds it [vanished](Self::vanished).
+    /// * Where `discarded` can't be read or names no monitor, the position
+    ///   names none. A run from one like that emits every monitor and is
+    ///   swept after, and so is the run after the backfill.
+    pub(crate) fn after_a_backfill(walked: &str, discarded: &str) -> Self {
+        let held = Self::parse(discarded).filter(|held| !held.monitors.is_empty());
+        let (Some(mut position), Some(held)) = (Self::parse(walked), held) else {
+            return Self::of([]);
+        };
+        for (id, entry) in held.monitors {
+            position.monitors.entry(id).or_insert(entry);
+        }
+        position
     }
 
     /// The monitors this position knows that `current` no longer holds, with

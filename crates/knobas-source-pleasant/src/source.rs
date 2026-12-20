@@ -27,6 +27,11 @@ pub const API: &str = "api/v5/rest";
 /// The oldest server REST v5 runs on.
 const OLDEST: (u32, u32, u32) = (7, 9, 7);
 
+/// What a position starts with, before the tree's fingerprint. Alone it names
+/// no tree, so a run from it walks whole: what a backfill leaves where the
+/// sweep is still owed (#3144).
+const TREE: &str = "tree:";
+
 /// How long a token is kept when the server does not say: under any
 /// expiry a server would set, and a 401 drops it sooner anyway.
 const TOKEN_DEFAULT: Duration = Duration::from_secs(15 * 60);
@@ -669,7 +674,8 @@ impl Source for PleasantSource {
     /// One request for the whole tree. A tree whose fingerprint is the
     /// cursor's emits nothing and hands the cursor back; any other emits
     /// everything, its code keys to the sink's side channel, and says both
-    /// kinds were walked whole so the engine sweeps what is gone.
+    /// kinds were walked whole so the engine sweeps what is gone. `tree:`
+    /// alone, which a backfill may leave ([`Self::sync_anew`]), is no tree's.
     async fn sync(
         &self,
         cursor: Option<Cursor>,
@@ -679,7 +685,7 @@ impl Source for PleasantSource {
             Walk::Tree => self.tree().await?,
             Walk::Folders => self.tree_by_folders().await?,
         };
-        let next = format!("tree:{print}");
+        let next = format!("{TREE}{print}");
         let walked = crate::map::walk(&self.id, &tree);
         let keys = |walked: crate::map::Walked| {
             walked.keys.into_iter().map(|(entity, key)| {
@@ -717,6 +723,25 @@ impl Source for PleasantSource {
         sink.walked_whole(passwords::ENTRY_KIND).await;
         sink.walked_whole(passwords::FOLDER_KIND).await;
         Ok(next)
+    }
+
+    /// A backfill's walk, after which nothing is swept. Where it found the
+    /// tree `discarded` names, nothing is owed and that position stands. Where
+    /// it found another, a run from `discarded` would have walked whole and the
+    /// sweep would have retired what is gone, so the position it returns names
+    /// no tree and the next run does that (#3144). Not `discarded` itself: the
+    /// tree may go back to it, and the mirror then holds what this walk wrote.
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        let walked = self.sync(None, sink).await?;
+        Ok(if walked == discarded {
+            walked
+        } else {
+            TREE.to_owned()
+        })
     }
 
     async fn write(&self, op: WriteOp) -> Result<WriteReceipt, SourceError> {
