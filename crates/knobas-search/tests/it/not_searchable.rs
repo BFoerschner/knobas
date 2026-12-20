@@ -268,6 +268,32 @@ async fn a_browse_counts_no_item_of_a_kind_kept_out_of_search() {
     assert_eq!(hits(&response), ["other:o/r:kept-in"]);
 }
 
+/// **A word only in a run log does not find a pipeline of a kind kept out of
+/// search** (#3166), and counts none: its log is stored as any pipeline's is.
+#[tokio::test]
+async fn a_run_log_finds_no_item_of_a_kind_kept_out_of_search() {
+    let pool = pool("not_searchable_log").await;
+    Searcher::declaring(pool.clone(), [gitea(false)])
+        .await
+        .unwrap();
+    items(&pool).await;
+    for id in [PR, BRANCH] {
+        sqlx::query(
+            "insert into sync.pipeline_log (pipeline_id, run_id, first_line, body)
+             values ($1, $1 || ':run', 1, 'Step 1/1: moleskine refused')",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let response = Searcher::new(pool.clone())
+        .search(query("gitea", "moleskine", false))
+        .await
+        .unwrap();
+    assert_eq!((response.total, hits(&response)), (1, vec![PR.to_owned()]));
+}
+
 /// **A source removed with its items kept keeps its kinds out of a browse too**
 /// (#3150). Its declarations are no longer its own, so they say nothing of the
 /// items that stay, which have no search copy still.
