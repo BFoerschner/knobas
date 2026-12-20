@@ -3525,15 +3525,19 @@ mod tests {
     }
 
     /// A browse reads no run log beside the mirror, whose rows its pipelines
-    /// already are (#3166), and reads them where they are all it is asked of.
+    /// already are (#3166). `tests/it/sql_shape.rs` holds what it reads where the
+    /// logs are all it is asked of.
     #[test]
-    fn a_browse_reads_the_run_logs_only_without_the_mirror() {
-        let browse = |corpora: &[&Corpus]| {
-            let built = search_sql(corpora, None, false, &filters(&[], &[], None, &[]), 10, 40);
-            built.sql().contains("sync.pipeline_log")
-        };
-        assert!(!browse(crate::corpus::ALL));
-        assert!(browse(&[&crate::corpus::PIPELINE_LOG]));
+    fn a_browse_beside_the_mirror_reads_no_run_log() {
+        let built = search_sql(
+            crate::corpus::ALL,
+            None,
+            false,
+            &filters(&[], &[], None, &[]),
+            10,
+            40,
+        );
+        assert!(!built.sql().contains("sync.pipeline_log"));
     }
 
     #[test]
