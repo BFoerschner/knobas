@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# #3172: one mutant per wrong implementation. Ends red if one survives.
+set -uo pipefail
+cat > /tmp/mut.py <<'PY'
+import sys
+E="crates/knobas-sync/src/expired_rows.rs"; C="crates/knobas-sync/src/scheduler.rs"
+OFF="greatest(f.pages - m.all_visible, abs(c.relallvisible - m.all_visible)) as off"
+CALL="if let Err(error) = self.mark_where_due(conn, held, vacuumed).await {"
+M={
+ "a:without-the-step-as-before":[(E,CALL,"if vacuumed && !vacuumed && let Err(error) = self.mark_where_due(conn, held, vacuumed).await {")],
+ "a:asks-the-dead-rows":[(E,OFF,"(select s.n_dead_tup from pg_stat_user_tables s where s.relid = c.oid) as off")],
+ "a:asks-the-planner-alone":[(E,OFF,"(f.pages - c.relallvisible) as off")],
+ "a:asks-the-map-alone":[(E,OFF,"(f.pages - m.all_visible) as off")],
+ "a:analyzes-only":[(E,'const MARK: &str = "vacuum (analyze) sync.item";','const MARK: &str = "analyze sync.item";')],
+ "a:vacuums-only":[(E,'const MARK: &str = "vacuum (analyze) sync.item";','const MARK: &str = "vacuum sync.item";')],
+ "a:vacuums-the-copies-too":[(E,'const MARK: &str = "vacuum (analyze) sync.item";','const MARK: &str = "vacuum (analyze) sync.item, sync.item_search";')],
+ "a:the-run-awaits-it":[(C,"        self.expired_rows.request();\n        let ending","        self.expired_rows.request();\n        self.expired_rows.idle().await;\n        let ending")],
+ "a:only-a-run-that-went-well-asks":[(C,"        self.expired_rows.request();\n        let ending","        if result.outcome == SyncOutcome::Ok {\n            self.expired_rows.request();\n        }\n        let ending")],
+ "b:vacuums-at-every-pass-beside-a-run":[(E,'select exists(select from pg_stat_activity a\n  where a.pid = $1 and a.xact_start = $2)','select false and exists(select from pg_stat_activity a\n  where a.pid = $1 and a.xact_start = $2)')],
+ "b:lists-no-holder":[(E,"and a.xact_start is not null\n    and greatest","and a.xact_start is null\n    and greatest")],
+ "b:waits-for-the-connection-not-the-transaction":[(E,"where a.pid = $1 and a.xact_start = $2)","where a.pid = $1 and $2 is not null)")],
+ "b:no-least-number":[(E,"select off >= $1 and off","select $1 > 0 and off")],
+ "b:no-share":[(E,"and off >= $2 * pages","and $2 > 0")],
+ "b:a-high-share":[(E,"    share: 0.02,\n};","    share: 0.5,\n};")],
+ "b:a-high-number":[(E,"    at_least: 1_000,\n","    at_least: 5_000,\n")],
+ "a:the-tick-asks-for-none":[(C,"        if inner.expired_rows.held_back() {","        if inner.cancel.is_cancelled() && inner.expired_rows.held_back() {")],
+ "b:remembers-who-began-later":[(E,"> age($1::bigint::text::xid8::xid)","> age($1::bigint::text::xid8::xid) - 1000000")],
+ "b:forgets-when-it-first-tried":[(E,"            Some(Waiting::For { before, .. }) => before,\n            Some(Waiting::OneMore) | None => {","            _ => {")],
+ "b:no-tie-break":[(E,"desc,\n           age(a.backend_xid) desc nulls last","desc")],
+ "b:the-last-finished-id-and-one":[(E,"select x.seen::text::bigint + age(x.seen::xid)","select x.seen::text::bigint")],
+ "a:leaves-the-deleted-rows-when-the-marks-came":[(E,"        if held && self.waiting().is_none() {","        if held && !held && self.waiting().is_none() {")],
+ "b:leaves-out-a-later-snapshot":[(E,"    and greatest(age(a.backend_xid), age(a.backend_xmin)) > age(","    and age(a.backend_xid) > age(")],
+ "a:forgets-a-pass-without-a-connection":[(E,"self.inner.waiting().is_some() || self.inner.in_full.load(Ordering::Acquire)","self.inner.waiting().is_some()")],
+ "a:a-tick-starts-over":[(E,"        if !in_full && self.waiting().is_none() {","        if !in_full && self.quit.is_cancelled() {")],
+ "a:a-failed-vacuum-is-tried-for-ever":[(E,"                    return Ok(next);","                    return Ok(last.or(next));")],
+ "a:the-quit-waits-for-the-deletes-vacuum":[(E,"        if self.quit.is_cancelled() {\n            return Ok(());\n        }\n        if let Err(error) = self.mark_where_due","        if let Err(error) = self.mark_where_due")],
+ "a:the-tick-leaves-out-the-one-more":[(E,"self.inner.waiting().is_some() ||","matches!(self.inner.waiting(), Some(Waiting::For { .. })) ||")],
+ "b:keeps-a-holder-when-the-marks-are-there":[(E,"            Ok(false) => return Ok(None),","            Ok(false) => return Ok(self.waiting()),")],
+ "b:waits-for-the-first-to-begin":[(E,"order by greatest(age(a.backend_xid), age(a.backend_xmin)) desc,\n           age(a.backend_xid) desc nulls last","order by a.xact_start")],
+ "b:a-quit-does-not-cut-the-vacuum":[(E,"            () = self.quit.cancelled() => return Ok(last),\n            vacuumed = sqlx::query(MARK)","            () = std::future::pending::<()>() => return Ok(last),\n            vacuumed = sqlx::query(MARK)")],
+ "b:ignores-the-quit":[(E,"        if self.quit.is_cancelled() {\n            return Ok(());\n        }\n        // A tick during","        // A tick during"),(E,"        if self.quit.is_cancelled() {\n            return Ok(());\n        }\n        if let Err(error) = self.mark_where_due","        if let Err(error) = self.mark_where_due"),(E,"            () = self.quit.cancelled() => return Ok(last),\n            vacuumed = sqlx::query(MARK)","            () = std::future::pending::<()>() => return Ok(last),\n            vacuumed = sqlx::query(MARK)")],
+ "b:again-behind-the-deletes-vacuum":[(E,CALL,"if let Err(error) = self.mark_where_due(conn, held, vacuumed && false).await {")],
+ "b:forgets-what-the-deletes-vacuum-left":[(E,"        if vacuumed {\n            return Ok(next);","        if vacuumed {\n            return Ok(None);")],
+ "b:the-deletes-vacuum-does-not-look-at-the-holder":[(E,"        let vacuumed = !held\n            && match","        let vacuumed = (held || !held)\n            && match")],
+ "b:never-asks-again":[(E,"            _ => Some(oldest.map_or(Waiting::OneMore, |by| Waiting::For { by, before })),","            _ => oldest.map(|by| Waiting::For { by, before }),")],
+ "b:asks-for-ever":[(E,"            Some(Waiting::OneMore) => None,\n            _ => Some(","            _ => Some(")],
+ "b:creates-no-extension":[(E,'sqlx::query("create extension if not exists pg_visibility")','sqlx::query("select \'pg_visibility\'::regnamespace")')],
+}
+if sys.argv[1]=="list":
+    print("\n".join(k for k in M if k.startswith(sys.argv[2]))); sys.exit()
+for path,old,new in M[sys.argv[1]]:
+    s=open(path).read()
+    if s.count(old)!=1: sys.exit(f"NOT APPLIED: {s.count(old)} places for {old[:60]!r}")
+    open(path,"w").write(s.replace(old,new))
+
+PY
+its() { cargo test -p knobas-sync --test it -- marked_pages > /tmp/o.log 2>&1; code=$?; [ $code != 0 ] || { cargo test -p knobas-sync --test it -- --exact marked_pages::a_file_that_can_not_be_marked_costs_one_more_vacuum > /tmp/o.log 2>&1; code=$?; }; grep -E '^error|^test .* FAILED|panicked|^  left|^ right|Pages \{|^test result' /tmp/o.log | cut -c1-260; return $code; }
+red=0; killed=0
+echo "== unmutated"; its || { echo "== RED BEFORE ANY MUTANT: no kill below would count"; exit 1; }
+for m in $(python3 /tmp/mut.py list "a:"); do
+  echo "== mutant $m"
+  if python3 /tmp/mut.py "$m"; then
+    git --no-pager diff -U0 crates/knobas-sync/src | grep -E '^[-+] '
+    if its; then echo "-- SURVIVED"; red=1
+    elif grep -q '^test result: FAILED' /tmp/o.log; then echo "-- killed by $(grep -cE '^test .* FAILED' /tmp/o.log)"; killed=$((killed+1))
+    else echo "-- NO KILL, it doesn't run"; red=1; fi
+  else echo "-- NOT APPLIED"; red=1; fi
+  git checkout -q -- crates/knobas-sync/src
+done
+echo "== killed $killed, red $red"; exit $red
