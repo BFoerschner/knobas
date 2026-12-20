@@ -267,3 +267,23 @@ async fn a_walk_of_its_repository_hands_a_kept_branch_gone_and_drops_it() {
     let (idle, _) = again(&*source, &moved).await;
     assert!(idle.is_empty(), "{:?}", ids(&idle));
 }
+
+/// Nor does it store that a read is owed for the issues (#3227). The battery holds
+/// that such a walk moves no position, and the next run sees the same one.
+#[tokio::test]
+async fn a_walk_of_its_repository_that_hands_nothing_moves_no_position_past_the_present() {
+    let fake = Fake::start(&State::tidewater()).await;
+    let source = source(fake.base_url(), json!({}));
+    let far = "2099-01-01T00:00:00Z";
+    let past = |cursor: &str| {
+        let mut cursor = position(cursor);
+        cursor["repos"]["tidewater/payout-service"]["issues_updated_to"] = json!(far);
+        cursor.to_string()
+    };
+    let cursor = full(&*source).await;
+    // Read again once, so that the day is not over.
+    let (_, fresh) = again(&*source, &past(&cursor)).await;
+    let (items, moved) = walked(&*source, REPO, &past(&fresh)).await;
+    assert!(items.is_empty(), "{items:?}");
+    assert!(moved.is_none(), "{moved:?}");
+}

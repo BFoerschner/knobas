@@ -1855,9 +1855,10 @@ _require-live-env SOURCE +NAMES:
 # it: no run stops Gitea, only `just live-down gitea` does (#698) -- another
 # worktree's run may be using it by then.
 #
-# WHAT IT CREATES AND WHAT IT REMOVES. The suite is not read-only: three of its
-# tests open a branch through Gitea's own API, two of those a pull request on
-# it, and one of those 51 comments. That is deliberate -- exit criterion B is
+# WHAT IT CREATES AND WHAT IT REMOVES. The suite is not read-only: five of its
+# tests open a branch through Gitea's own API, three of those a pull request on
+# it, one of those 51 comments, and one pushes a commit dated in 2099 (#3239).
+# That is deliberate -- exit criterion B is
 # about what the real server does with something it has just been told -- and
 # all of it is deleted again when each test ends, passing or panicking alike
 # (`live_env::Litter`, whose Drop also checks the removal really happened).

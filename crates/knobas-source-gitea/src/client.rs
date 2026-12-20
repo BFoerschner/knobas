@@ -618,6 +618,30 @@ impl GiteaClient {
             .map(|(body, _)| body)
     }
 
+    /// [`Self::current_user`], and when the server says it answered: the `Date`
+    /// header, or `None` where it sends none that can be read. No body this crate
+    /// reads carries the forge's clock (#3239). Behind a proxy it may be the
+    /// proxy's.
+    pub(crate) async fn current_user_dated(
+        &self,
+    ) -> Result<(crate::model::UserRef, Option<DateTime<Utc>>), SourceError> {
+        let path = format!("{API_ROOT}/user");
+        let request = self.http.request(Method::GET, &path);
+        let response = self.http.send(request).await?;
+        let answered_at = response
+            .headers()
+            .get(knobas_http::header::DATE)
+            .and_then(|date| date.to_str().ok())
+            .and_then(|date| DateTime::parse_from_rfc2822(date).ok())
+            .map(|date| date.with_timezone(&Utc));
+        let user = response.json().await.map_err(|error| {
+            SourceError::protocol(format!(
+                "gitea: {path} answered an unreadable body: {error}"
+            ))
+        })?;
+        Ok((user, answered_at))
+    }
+
     /// The same request, keeping Gitea's `X-Total-Count` alongside the body.
     ///
     /// The header exists only while the response does, and

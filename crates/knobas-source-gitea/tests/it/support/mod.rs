@@ -163,6 +163,9 @@ pub struct State {
     /// what the rest of the state implies: a transient server fault on the one
     /// read that decides "deleted" (issue #724). Only a 404 there may skip.
     pub confirm_status: BTreeMap<String, u16>,
+    /// The `Date` `GET /user` answers with, which is the forge's clock to the
+    /// adapter (#3239). `None` is the real time, as the server stamps it.
+    pub answered_at: Option<&'static str>,
 }
 
 pub fn repo(owner: &str, name: &str, updated: &str) -> Value {
@@ -414,6 +417,7 @@ impl State {
             confirm_status: BTreeMap::new(),
             discussion_status: BTreeMap::new(),
             discussion_total: BTreeMap::new(),
+            answered_at: None,
         }
     }
 
@@ -703,10 +707,13 @@ impl Fake {
             .respond_with(ok(json!({ "version": "1.24.3" })))
             .mount(&self.server)
             .await;
+        let user = ok(json!({ "login": "mara", "id": 7, "full_name": "Mara Lindqvist" }));
+        let user = match state.answered_at {
+            Some(date) => user.insert_header("Date", date),
+            None => user,
+        };
         identity(Mock::given(method("GET")).and(path("/api/v1/user")))
-            .respond_with(ok(
-                json!({ "login": "mara", "id": 7, "full_name": "Mara Lindqvist" }),
-            ))
+            .respond_with(user)
             .mount(&self.server)
             .await;
         for (old, new) in &state.renamed {
