@@ -1846,3 +1846,20 @@ fn fuzzy_held_ipc_keeps_more_than_four_simultaneous_lists_without_eviction() {
         IpcErrorCode::NotFound
     );
 }
+
+/// Each command makes a searcher of its own, and all of them remember in one place
+/// (#3118): a live item one search had to read a source whole for is there for the next.
+#[tokio::test]
+async fn every_command_s_searcher_remembers_in_one_place() {
+    let pool = pool().await;
+    let registry = Registry::for_process();
+    let remembers = async || {
+        let searcher = knobas_app::commands::search::searcher(&pool, &registry)
+            .await
+            .unwrap();
+        searcher.vouchers().expect("a place to remember in").clone()
+    };
+    let source = token("vouchers");
+    remembers().await.keep(&source, format!("{source}:1"));
+    assert_eq!(remembers().await.held(&source), [format!("{source}:1")]);
+}

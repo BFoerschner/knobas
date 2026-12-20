@@ -889,8 +889,8 @@ clippy-libs *PKGS:
 # is taken before this recipe does anything else, a gate that finds them all
 # held prints one line naming the holders and polls up to
 # `KNOBAS_GATE_SLOT_WAIT` seconds, and the slot is released by the same EXIT,
-# INT and TERM traps that close the pipe. SysV shared memory would allow two
-# (one gate peaks at 13 of macOS's 32 segments); the cores allow one, and the
+# INT and TERM traps that close the pipe. SysV shared memory no longer allows two
+# for certain (one gate can hold 17 of macOS's 32 segments); the cores allow one, and the
 # test threads per binary below bound what that one costs (#1892).
 #
 # Portability: plain bash 3.2, jq, xargs with `-P`/`-I` (both BSD and GNU),
@@ -1924,23 +1924,28 @@ gitea-live forge="gitea":
     . testenv/live-lib.sh
     live_session {{ forge }} gitea-live
     just _require-live-env {{ quote(gitea_live_env) }} KNOBAS_GITEA_URL KNOBAS_GITEA_TOKEN
-    env -u RUSTUP_TOOLCHAIN cargo test -p knobas-source-gitea --test live_gitea \
+    # Every suite runs, also after a red one, and the red ones are named at the
+    # end (#3212): the recipe used to stop at the first and hid the rest.
+    red=
+    suite() { env -u RUSTUP_TOOLCHAIN cargo test "$@" || red+="  cargo test $*"$'\n'; }
+    suite -p knobas-source-gitea --test live_gitea \
       -- --ignored --nocapture --test-threads=1
-    env -u RUSTUP_TOOLCHAIN cargo test -p knobas-app --test start_work_live \
+    suite -p knobas-app --test start_work_live \
       -- --ignored --nocapture --test-threads=1 --exact a_write_answers_on_queue_and_lands_behind_the_reader \
       a_commit_over_a_file_that_moved_is_held_with_both_versions_at_gitea
-    env -u RUSTUP_TOOLCHAIN cargo test -p knobas-app --test start_work_live \
+    suite -p knobas-app --test start_work_live \
       -- --ignored --nocapture --test-threads=1 --exact back_to_back_comments_land_in_order_unheld_and_a_merge_between_holds_the_second
-    env -u RUSTUP_TOOLCHAIN cargo test -p knobas-app --test start_work_live \
+    suite -p knobas-app --test start_work_live \
       -- --ignored --nocapture --test-threads=1 --exact a_gitea_issue_is_on_the_tickets_board_beside_a_jira_ticket
-    env -u RUSTUP_TOOLCHAIN cargo test -p knobas-app --test start_work_live \
+    suite -p knobas-app --test start_work_live \
       -- --ignored --nocapture --test-threads=1 --exact each_landed_write_is_in_the_mirror_as_gitea_holds_it_before_the_follow_up_run
-    env -u RUSTUP_TOOLCHAIN cargo test -p knobas-app --test start_work_live \
+    suite -p knobas-app --test start_work_live \
       -- --ignored --nocapture --test-threads=1 --exact under_each_seeded_repository_finds_its_branches_and_pulls_and_its_commits_name_it
-    env -u RUSTUP_TOOLCHAIN cargo test -p knobas-app --test clone_live \
+    suite -p knobas-app --test clone_live \
       -- --ignored --nocapture --test-threads=1
-    env -u RUSTUP_TOOLCHAIN cargo test -p knobas-app --test read_cache_live \
+    suite -p knobas-app --test read_cache_live \
       -- --ignored --nocapture --test-threads=1
+    [ -z "$red" ] || { printf 'gitea-live: red:\n%s' "$red" >&2; exit 1; }
 
 # The same real container, reconfigured to answer FEWER records than the adapter
 # asked for: `testenv/docker-compose.capped.yml` sets Gitea's

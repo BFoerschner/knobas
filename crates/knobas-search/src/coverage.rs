@@ -58,8 +58,8 @@
 //! # What it costs
 //!
 //! Nothing for an ordinary keystroke: all of it is asked only for a query that
-//! filtered by author or by parent. A query that did pays up to four reads, and
-//! the first two exist so that the third is usually not asked.
+//! filtered by author or by parent. A query that did pays up to five reads, and
+//! the first three exist so that the fourth is usually not asked.
 //!
 //! 1. **[`NAMED_SQL`], a look at who the sources name**, for `author:` alone. The
 //!    newest items that carry an author, 64 of each kind, off `item_named_idx`
@@ -68,17 +68,20 @@
 //! 2. **[`KEPT_SQL`], the same look at what they hold at all**, off
 //!    `item_kind_newest_idx`, over the sources the first did not answer for. It is
 //!    what tells a source that names nobody from one with nothing in this corpus.
-//! 3. **[`AUTHOR_COVERAGE_SQL`], one grouped read over the sources still open**, each
-//!    read whole. Nearly always there are none, and it is skipped. What leaves one
-//!    open is below.
-//! 4. **[`UNDER_COVERAGE_SQL`], for `under:` alone.** An index range per source,
+//! 3. **[`VOUCHED_SQL`], the live items an earlier whole read met** in the sources
+//!    still open ([`Vouchers`]). Nearly always no source is open, and this and the
+//!    next are skipped. What leaves one open is below.
+//! 4. **[`AUTHOR_COVERAGE_SQL`], one grouped read over the sources open after that**,
+//!    each read whole.
+//! 5. **[`UNDER_COVERAGE_SQL`], for `under:` alone.** An index range per source,
 //!    looked at from its far end first.
 //!
 //! The looks cost some buffers for each kind a source holds, however many items it
 //! has and however old the one that answers. Withdrawn items at the head of a kind
 //! cost about five each, 64 at most. `tests/it/coverage_looks.rs` holds a source to 150,
-//! and to 500 more for a kind with a run of withdrawn named items. Until #3115 the looks were at each source's newest 64 items and
-//! each kind's, where an absence proves nothing, so a source that names nobody was
+//! to 500 more for a kind with a run of withdrawn named items, and to 40 more for one
+//! item it is vouched for by, which is looked up by its key. Until #3115 the looks were
+//! at each source's newest 64 items and each kind's, where an absence proves nothing, so a source that names nobody was
 //! read whole on every `author:` keystroke: 55,869 buffers for 302,000 items of an
 //! Orchestra server.
 //!
@@ -86,8 +89,16 @@
 //! kind, and in one of them stopped at 64 withdrawn ones with more behind. The index
 //! holds a withdrawn item, because a sweep keeps the mirror's row, and only the
 //! entity says it is withdrawn. A look that stopped short says so and is never
-//! taken for a proof. Ending that takes the live state stored per source and kind,
-//! with a move in every writer of an item and of its tombstone.
+//! taken for a proof. The read remembers a live item behind the withdrawn ones, and the
+//! next search asks for that item in its place (#3118), for as long as it is kept, live,
+//! of a kind asked for and, where somebody may be named, names somebody.
+//!
+//! Two cases are read whole each time, because no item proves an absence: a source with
+//! no live item in scope, and one whose live items name nobody while over 64 withdrawn
+//! ones of a kind named somebody. An index of the live entities by kind and id would end
+//! the first, and PostgreSQL keeps an index right by itself. A live state stored by every
+//! writer would end both, and a writer that is missed is then a wrong verdict that
+//! stays (#3118 has the rulings).
 //!
 //! **What a look walks past** is an index entry whose item no search can see yet or
 //! any more: those of a source's first sync until it commits, and those of deleted
@@ -108,6 +119,9 @@
 //! runner is a coin flip, which is `tests/perf.rs`'s reasoning and the same trade. It
 //! is a measurement anyone can re-run, not a promise CI keeps. What the gate does
 //! hold is the buffers, with no clock.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use sqlx::PgPool;
 
@@ -262,8 +276,9 @@ pub(crate) const NAMED_SQL: &str = look_sql!(
 pub(crate) const KEPT_SQL: &str =
     look_sql!("", "", "coalesce(i.item_updated_at, i.changed_at) desc");
 
-/// One row per named source that put **anything** into this query's corpus. Asked
-/// only for the sources the looks left open, because it reads all their rows.
+/// One row per named source that put **anything** into this query's corpus, over all its
+/// rows ([`AUTHOR_COVERAGE_SQL`]) or over a few of them ([`VOUCHED_SQL`]). Asked only for
+/// the sources the looks left open.
 ///
 /// A source with nothing in scope contributes no row, and [`coverage_of`] leaves
 /// it out of the report entirely: the grouping saying "there was nothing here to
@@ -283,26 +298,104 @@ pub(crate) const KEPT_SQL: &str =
 /// "no user" must not read as able to answer a question it cannot.
 ///
 /// **`$4` is the sources already known to be in the corpus**, for which only an
-/// authored row can change anything: its other rows stay out of the join to the
-/// entities. A source it does not name passes every row in scope, since the
+/// authored row can change anything: in the whole read its other rows stay out of
+/// the join to the entities. ([`VOUCHED_SQL`] has joined by then, and is spared
+/// nothing.) A source it does not name passes every row in scope, since the
 /// corpus question is still open. A known source has a row here only if it is
-/// authored, so its `authored` is true whenever it appears, and [`report`] keeps
-/// what the looks said when it does not.
+/// authored, so its `authored` is true whenever it appears, and [`merge`] keeps
+/// what was known when it does not.
 ///
 /// `sync.live_item`, never `sync.item` -- see the module docs for what that
 /// costs and why it is worth it. The columns are named rather than `select *`ed:
 /// the view carries a `tsvector` and reading one into a `FromRow` struct panics
 /// at run time (interfaces §1).
-const AUTHOR_COVERAGE_SQL: &str = r"
+///
+/// **`kept` and `named` are one live item each**, any and one that names somebody,
+/// for [`Vouchers`].
+macro_rules! coverage_sql {
+    ($items:literal) => {
+        concat!(
+            r"
 select i.source_id                            as source_id,
-       count(nullif(i.author, '')) > 0        as authored
-  from sync.live_item i
+       count(nullif(i.author, '')) > 0        as authored,
+       min(i.entity_id)                       as kept,
+       min(i.entity_id) filter (where nullif(i.author, '') is not null) as named
+  from ",
+            $items,
+            r" i
  where i.source_id = any($1)
    and (cardinality($2::text[]) = 0 or i.kind = any($2))
    and i.kind <> all($3::text[])
    and (i.source_id <> all($4::text[]) or nullif(i.author, '') is not null)
  group by i.source_id
-";
+"
+        )
+    };
+}
+
+/// The grouped read over every item of the sources, for those still open after
+/// [`VOUCHED_SQL`].
+const AUTHOR_COVERAGE_SQL: &str = coverage_sql!("sync.live_item");
+
+/// The same read over the items `$5` alone, the ones [`Vouchers`] holds. Its conditions
+/// are the same text, so a row of it says what the whole read would say of those items:
+/// none for one that was withdrawn, deleted or moved out of the kinds asked for, and for
+/// one that was blanked a row that names nobody, or none where `$4` names its source.
+///
+/// **Each item is looked up by its key, by itself**, before any condition is asked of it.
+/// With `entity_id = any($5)` beside the conditions on the source, the planner may walk
+/// `item_kind_newest_idx` over the source, or over its items of the kinds asked for, and
+/// look for the id on the way: up to 51 buffers for one item of a source of 4,000, and
+/// 200 of one of 40,000 (#3118, [run](https://github.com/BFoerschner/knobas/actions/runs/50615268106)). `offset 0`
+/// keeps the lookup from being read through to them. It costs 8 to 20 at either size.
+pub(crate) const VOUCHED_SQL: &str = coverage_sql!(
+    "(select kept.source_id, kept.kind, kept.author, kept.entity_id
+          from unnest($5::text[]) vouched(id)
+         cross join lateral (
+               select l.source_id, l.kind, l.author, l.entity_id
+                 from sync.live_item l
+                where l.entity_id = vouched.id
+               offset 0) kept)"
+);
+
+/// A few live items of each source that a search had to read whole (#3118): what the
+/// next one asks for before it reads the source again.
+///
+/// **Nothing here is believed.** [`VOUCHED_SQL`] reads each item again, as it stands now
+/// and for the kinds now asked for, so no writer has to tell this store anything. An item
+/// that no longer vouches costs its probe, and the source is read whole as if nothing
+/// had been kept.
+///
+/// A cheap clone, as [`Picker`](crate::picker::Picker) is: the app keeps one for as long
+/// as it runs and hands it to every searcher
+/// ([`Searcher::with_vouchers`](crate::Searcher::with_vouchers)).
+#[derive(Debug, Clone, Default)]
+pub struct Vouchers(Arc<Mutex<HashMap<String, Vec<String>>>>);
+
+impl Vouchers {
+    /// How many items of one source are kept. A search asks for a kind or for all of
+    /// them, by author or not, so a source has a few that answer; more only cost probes.
+    pub const BOUND: usize = 8;
+
+    /// Keep `entity` for `source` as its newest, and drop the oldest past
+    /// [`Self::BOUND`].
+    pub fn keep(&self, source: &str, entity: String) {
+        let mut sources = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = sources.entry(source.to_owned()).or_default();
+        held.retain(|kept| *kept != entity);
+        held.push(entity);
+        if held.len() > Self::BOUND {
+            held.remove(0);
+        }
+    }
+
+    /// What is kept for `source`, the oldest first.
+    #[must_use]
+    pub fn held(&self, source: &str) -> Vec<String> {
+        let sources = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        sources.get(source).cloned().unwrap_or_default()
+    }
+}
 
 /// The sources among `$1` that have synced something naming a parent: a live
 /// item with a **child-arm** row in `sync.item_parent` (migration `0029`) under
@@ -413,6 +506,24 @@ pub(crate) struct SourceProbe {
     authored: bool,
 }
 
+/// One row of the grouped read, and the items of it that vouch for its answer.
+#[derive(Debug, sqlx::FromRow)]
+struct Covered {
+    #[sqlx(flatten)]
+    probe: SourceProbe,
+    kept: Option<String>,
+    named: Option<String>,
+}
+
+/// A source whose verdict may lie past where a look stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Open {
+    source_id: String,
+    /// Whether it may name somebody all the same: the look at the named stopped short.
+    /// Where it ran out nobody is named, and any live item settles the source.
+    may_name: bool,
+}
+
 /// One source's row of a look ([`NAMED_SQL`], [`KEPT_SQL`]).
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 struct Look {
@@ -428,12 +539,13 @@ struct Look {
 /// * Any other is in the corpus if `kept` saw a live item of it, and out of it, with no
 ///   probe at all, if that look ran out: that is how [`coverage_of`] knows to leave it
 ///   out.
-/// * A look that stopped short proves no absence, so the source goes to the grouped
-///   read. If `kept` saw a live item of it, it has a probe already, which says nobody is
-///   named until that read says otherwise.
+/// * A look that stopped short proves no absence, so the source is left open, for the
+///   items it is vouched for by ([`vouch`]) and then the grouped read. If `kept` saw a
+///   live item of it, it has a probe already, which says nobody is named until one of
+///   those says otherwise.
 ///
 /// For `under:` alone nobody is looked for, and `named` is empty.
-fn settle(ids: &[String], named: &[Look], kept: &[Look]) -> (Vec<SourceProbe>, Vec<String>) {
+fn settle(ids: &[String], named: &[Look], kept: &[Look]) -> (Vec<SourceProbe>, Vec<Open>) {
     let of = |looks: &[Look], id: &String| {
         looks
             .iter()
@@ -441,7 +553,7 @@ fn settle(ids: &[String], named: &[Look], kept: &[Look]) -> (Vec<SourceProbe>, V
             .map_or((false, false), |look| (look.live, look.more))
     };
     let mut probes = Vec::new();
-    let mut unsettled = Vec::new();
+    let mut open = Vec::new();
     for id in ids {
         let (names_somebody, more_named) = of(named, id);
         let (holds_one, more_held) = of(kept, id);
@@ -452,10 +564,48 @@ fn settle(ids: &[String], named: &[Look], kept: &[Look]) -> (Vec<SourceProbe>, V
             });
         }
         if !names_somebody && (more_named || (!holds_one && more_held)) {
-            unsettled.push(id.clone());
+            open.push(Open {
+                source_id: id.clone(),
+                may_name: more_named,
+            });
         }
     }
-    (probes, unsettled)
+    (probes, open)
+}
+
+/// Ask for the items `vouchers` holds of the sources a look left open, and drop each
+/// source they settle: one they name somebody for, and one they show to be in the corpus
+/// where nobody is named. On the looks' own transaction, under [`LOOK_PLANNING`].
+async fn vouch(
+    tx: &mut sqlx::PgTransaction<'_>,
+    (kinds, hidden): (&[String], &[String]),
+    vouchers: &Vouchers,
+    probes: &mut Vec<SourceProbe>,
+    open: &mut Vec<Open>,
+) -> Result<(), SearchError> {
+    let held: Vec<String> = open
+        .iter()
+        .flat_map(|source| vouchers.held(&source.source_id))
+        .collect();
+    if held.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = open.iter().map(|o| o.source_id.as_str()).collect();
+    let read: Vec<Covered> = sqlx::query_as(VOUCHED_SQL)
+        .bind(ids)
+        .bind(kinds)
+        .bind(hidden)
+        .bind(sources_of(probes))
+        .bind(&held)
+        .fetch_all(&mut **tx)
+        .await?;
+    merge(probes, read.into_iter().map(|row| row.probe).collect());
+    open.retain(|source| {
+        !probes.iter().any(|probe| {
+            probe.source_id == source.source_id && (probe.authored || !source.may_name)
+        })
+    });
+    Ok(())
 }
 
 /// Ask one of the looks about these sources, on a transaction that has set
@@ -478,15 +628,16 @@ async fn look(
         .await?)
 }
 
-/// What the looks settle before anything has to read a source whole: a probe for
-/// every source they saw in the corpus, and the sources left for
-/// [`AUTHOR_COVERAGE_SQL`].
+/// What the looks and the items `vouchers` holds settle before anything has to read a
+/// source whole: a probe for every source they saw in the corpus, and the sources left
+/// for [`AUTHOR_COVERAGE_SQL`].
 pub(crate) async fn look_at_sources(
     pool: &PgPool,
     ids: &[String],
     kinds: &[String],
     hidden: &[String],
     by_author: bool,
+    vouchers: &Vouchers,
 ) -> Result<(Vec<SourceProbe>, Vec<String>), SearchError> {
     let mut tx = pool.begin().await?;
     sqlx::query(LOOK_PLANNING).execute(&mut *tx).await?;
@@ -501,18 +652,22 @@ pub(crate) async fn look_at_sources(
         .cloned()
         .collect();
     let kept = look(&mut tx, KEPT_SQL, &rest, kinds, hidden).await?;
+    let (mut probes, mut open) = settle(ids, &named, &kept);
+    vouch(&mut tx, (kinds, hidden), vouchers, &mut probes, &mut open).await?;
     tx.commit().await?;
-    Ok(settle(ids, &named, &kept))
+    let unsettled = open.into_iter().map(|source| source.source_id).collect();
+    Ok((probes, unsettled))
 }
 
-/// The grouped read's rows over what the looks already said: a source it
-/// names takes its answer, and a source it does not name keeps theirs.
+/// The rows of the grouped read, or of the same read over a few items ([`vouch`]), over
+/// what is known already: a source it names takes its answer, and a source it does not
+/// name keeps what it had.
 ///
-/// The assertion is the gate's only witness that [`report`] binds `$4`. An unbound
-/// `$4` changes no answer, only the cost. No lock can show it
+/// The assertion is the gate's only witness that [`report`] and [`vouch`] bind `$4`. An
+/// unbound `$4` changes no answer, only what the whole read costs. No lock can show it
 /// either, because both read the same relations. But without it a known source
 /// with no authored row comes back as a row saying so, and that row is what `$4`
-/// exists to keep out of the join.
+/// exists to keep out of the whole read's join.
 fn merge(probes: &mut Vec<SourceProbe>, read: Vec<SourceProbe>) {
     for row in read {
         match probes.iter_mut().find(|p| p.source_id == row.source_id) {
@@ -553,6 +708,7 @@ pub(crate) async fn report(
     pool: &PgPool,
     vocab: &Vocabulary,
     filters: &EffectiveFilters,
+    vouchers: &Vouchers,
 ) -> Result<Vec<FilterCoverage>, SearchError> {
     let by_author = filters.filters_by_author();
     let by_under = filters.filters_by_under();
@@ -566,17 +722,29 @@ pub(crate) async fn report(
 
     let ids: Vec<String> = scoped.iter().map(|source| source.id.clone()).collect();
     let kinds = filters.kind_scope();
-    let (mut probes, unsettled) =
-        look_at_sources(pool, &ids, &kinds, &filters.hidden_kinds, by_author).await?;
+    let (mut probes, unsettled) = look_at_sources(
+        pool,
+        &ids,
+        &kinds,
+        &filters.hidden_kinds,
+        by_author,
+        vouchers,
+    )
+    .await?;
     if !unsettled.is_empty() {
-        let read: Vec<SourceProbe> = sqlx::query_as(AUTHOR_COVERAGE_SQL)
+        let read: Vec<Covered> = sqlx::query_as(AUTHOR_COVERAGE_SQL)
             .bind(&unsettled)
             .bind(&kinds)
             .bind(&filters.hidden_kinds)
             .bind(sources_of(&probes))
             .fetch_all(pool)
             .await?;
-        merge(&mut probes, read);
+        for row in &read {
+            for item in [&row.kept, &row.named].into_iter().flatten() {
+                vouchers.keep(&row.probe.source_id, item.clone());
+            }
+        }
+        merge(&mut probes, read.into_iter().map(|row| row.probe).collect());
     }
 
     let mut report = Vec::new();
@@ -714,7 +882,7 @@ mod tests {
     #[test]
     fn only_a_look_that_ran_out_proves_an_absence() {
         let ids = ["named", "nobody", "out", "short", "held-short"].map(str::to_owned);
-        let (probes, unsettled) = settle(
+        let (probes, open) = settle(
             &ids,
             &[
                 seen("named", true, true),
@@ -736,7 +904,29 @@ mod tests {
                 probe("short", false)
             ]
         );
-        assert_eq!(unsettled, ["short", "held-short"]);
+        let open: Vec<(&str, bool)> = open
+            .iter()
+            .map(|source| (source.source_id.as_str(), source.may_name))
+            .collect();
+        assert_eq!(open, [("short", true), ("held-short", false)]);
+    }
+
+    /// The newest few of each source, and one kept again is the newest.
+    #[test]
+    fn a_source_keeps_its_newest_items_and_no_more() {
+        let vouchers = Vouchers::default();
+        for n in 1..=Vouchers::BOUND {
+            vouchers.keep("jira", format!("jira:{n}"));
+        }
+        vouchers.keep("gitea", "gitea:1".to_owned());
+        vouchers.keep("jira", "jira:1".to_owned());
+        vouchers.keep("jira", "jira:9".to_owned());
+        assert_eq!(
+            vouchers.held("jira"),
+            [3, 4, 5, 6, 7, 8, 1, 9].map(|n| format!("jira:{n}"))
+        );
+        assert_eq!(vouchers.held("gitea"), ["gitea:1"]);
+        assert!(vouchers.held("teamcity").is_empty());
     }
 
     #[test]
