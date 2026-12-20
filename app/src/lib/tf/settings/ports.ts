@@ -111,8 +111,8 @@ export interface SettingsPorts {
   listSyncRuns: (sourceId: string, limit: number) => Promise<SyncRunRow[]>;
   updateSource: (id: string, patch: SourcePatch) => Promise<SourceSummary>;
   backfillSource: (sourceId: string) => Promise<number>;
-  /** *Accept removal* on a run the tombstone hold held back (#2702): accepts it once and starts the next run. */
-  acceptTombstones: (sourceId: string) => Promise<number>;
+  /** *Accept removal* on a run the tombstone hold held back (#2702): accepts the one shown and starts the one run that may carry it out. */
+  acceptTombstones: (sourceId: string, kind: string, tombstones: number) => Promise<number>;
   deleteSource: (id: string, purgeItems: boolean) => Promise<void>;
   setSourceSecret: (id: string, secret: SecretInput) => Promise<CredentialHealth>;
   testSource: (draft: SourceDraft) => Promise<ConnectionReport>;
@@ -176,7 +176,7 @@ export const realSettingsPorts: SettingsPorts = {
   listSyncRuns: (sourceId, limit) => listSyncRuns(sourceId, limit),
   updateSource: (id, patch) => updateSource(id, patch),
   backfillSource: (sourceId) => backfillSource(sourceId),
-  acceptTombstones: (sourceId) => acceptTombstones(sourceId),
+  acceptTombstones: (sourceId, kind, tombstones) => acceptTombstones(sourceId, kind, tombstones),
   deleteSource: (id, purgeItems) => deleteSource(id, purgeItems),
   setSourceSecret: (id, secret) => setSourceSecret(id, secret),
   testSource: (draft) => testSource(draft),

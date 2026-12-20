@@ -28,11 +28,11 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 use crate::scheduler::SchedulerDeps;
 use crate::{
-    Before, Declared, HOLD_AT_LEAST, PerItem, PgSink, SyncError, check_source_id, hold_accepted,
+    Before, Declared, HOLD_AT_LEAST, PerItem, PgSink, SyncError, check_source_id,
     item_read::{self, Compare},
     keep_hold,
     kind_count::Shares,
-    live_per_kind, per_item_work, role_check, would_hold,
+    live_per_kind, per_item_work, role_check, standing_hold, would_hold,
 };
 
 /// What a refresh did.
@@ -132,6 +132,11 @@ pub async fn of_entity(
     let outcome = refresh_item_under(&mut conn, source.as_ref(), entity_id, lock).await;
     if let Err(error) = Connection::close(conn).await {
         tracing::debug!(entity_id, %error, "closing the refresh's connection failed");
+    }
+    // A walk that was held replaced the hold the reader knows of, if one stood
+    // (#3137): they accept what they were shown.
+    if let Err(SyncError::Held(_)) = &outcome {
+        crate::scheduler::tell_health(deps, &cfg.id).await;
     }
     Ok(outcome?)
 }
@@ -357,9 +362,9 @@ async fn refresh_locked(
             // the source no longer has, with what stood under it), so it is
             // held as a run is (#2702; the final review of #2638, finding
             // 1): counted against what was live before it, rolled back past
-            // the threshold unless the reader accepted. Only a run spends
-            // the accept, so the hold is still there for the run's own
-            // tombstones. A walk that hands fewer than the hold's floor is
+            // the threshold unless the reader accepted as many of that kind
+            // (#3137). Only a run spends the accept, so the hold is still
+            // there for the run's own tombstones. A walk that hands fewer than the hold's floor is
             // never held, and counts nothing (#3112).
             let tombstones = || items.iter().filter(|item| item.deleted);
             let live_before = if tombstones().count() as u64 >= HOLD_AT_LEAST {
@@ -381,9 +386,11 @@ async fn refresh_locked(
             )
             .await?;
             if let Some(live_before) = live_before
-                && !hold_accepted(tx, source_id).await?
                 && let Some(hold) =
                     would_hold(tx, source_id, Before::Counted(&live_before), &plurals).await?
+                && !standing_hold(tx, source_id)
+                    .await?
+                    .is_some_and(|accepted| accepted.covers(&hold))
             {
                 return Err(SyncError::Held(hold));
             }

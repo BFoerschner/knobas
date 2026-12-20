@@ -536,18 +536,27 @@
     }
   }
 
-  /** *Accept removal* (#2702): the held run's removal, once; the run it starts carries it out. */
+  /** A sync is running, which the backend answers with `conflict` (#3135): the source stays shown as syncing until that sync's own ending. */
+  const meetsASync = (cause: unknown) => isIpcError(cause) && cause.code === "conflict";
+
+  /**
+   * *Accept removal* (#2702): the held run's removal, once; the run it starts carries it out. That the hold is accepted,
+   * and what that run made of it, comes on `source:health`, which may tell both before the answer is here (#3137).
+   */
   async function acceptRemoval() {
     const hold = health?.hold;
-    if (!hold || hold.accepted || accepting) return;
+    if (!hold || hold.accepted || accepting || status?.running) return;
     accepting = true;
+    let syncing = false;
     onstarted();
     const run = createSourceSyncs({
       syncStatus: ports.syncStatus,
       listen: ports.listen,
       syncNow: async (id) => {
-        const started = await ports.acceptTombstones(id);
-        onhealth({ ...health!, hold: { ...hold, accepted: true } });
+        const started = await ports.acceptTombstones(id, hold.kind, hold.tombstones).catch((cause: unknown) => {
+          syncing = meetsASync(cause);
+          throw cause;
+        });
         push({ text: `Removal accepted. Syncing ${name}…`, subject: `sync:${id}` });
         return started;
       },
@@ -555,20 +564,22 @@
     await run.start(name);
     accepting = false;
     if (run.failed !== null) {
-      onstopped();
+      if (!syncing) onstopped();
       push({ text: `Could not accept the removal for ${name}: ${run.failed}`, tone: "err" });
     }
   }
   let accepting = $state(false);
 
+  /** Why *Backfill* is off, if it is. While a removal waits it would be refused (#3137). */
+  const noBackfill = $derived(status?.running ? `${name} is syncing` : health?.hold ? "A removal waits for your answer" : undefined);
   async function backfill() {
+    if (noBackfill !== undefined) return;
     onstarted();
     try {
       await ports.backfillSource(source.id);
       push({ text: `Backfilling ${name}: everything is read again, nothing is lost meanwhile` });
     } catch (cause) {
-      // `conflict` says that a sync is running (#3135): the source stays shown as syncing until that sync's own ending.
-      if (!isIpcError(cause) || cause.code !== "conflict") onstopped();
+      if (!meetsASync(cause)) onstopped();
       push({ text: `Could not backfill ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
     }
   }
@@ -650,7 +661,7 @@
     <span class="tf-dot tf-err"></span><span>{alert}</span>
     <button class="tf-btn tf-sm tf-primary" onclick={openReenter}>{credentialFix(source.auth_kind, health?.state)}…</button>
     {#if health?.hold && !health.hold.accepted}
-      <button class="tf-btn tf-sm" aria-disabled={accepting ? "true" : undefined} onclick={() => void acceptRemoval()}>Accept removal</button>
+      <button class="tf-btn tf-sm" aria-disabled={accepting || status?.running ? "true" : undefined} title={status?.running ? `${name} is syncing` : undefined} onclick={() => void acceptRemoval()}>Accept removal</button>
     {/if}
   </div>
 {/if}
@@ -939,7 +950,7 @@
       Fetch everything again<small>{BACKFILL_HINT}</small>
     </div>
     <div class="tf-stg-c">
-      <button class="tf-btn tf-sm" disabled={status?.running === true} onclick={() => void backfill()}>Backfill</button>
+      <button class="tf-btn tf-sm" aria-disabled={noBackfill === undefined ? undefined : "true"} title={noBackfill} onclick={() => void backfill()}>Backfill</button>
     </div>
   </div>
   <div class="tf-stg-row">

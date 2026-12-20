@@ -19,7 +19,7 @@ use knobas_sync::config::{self, AuthKind, InsertConfig};
 use knobas_sync::progress::{ProgressSink, SyncPhase, SyncProgress};
 use knobas_sync::run_log::{self, SyncTrigger};
 use knobas_sync::scheduler::{
-    AdapterRegistry, Purge, RunConnections, SYNC_CONCURRENCY, Scheduler, SchedulerDeps,
+    Accepted, AdapterRegistry, Purge, RunConnections, SYNC_CONCURRENCY, Scheduler, SchedulerDeps,
     SchedulerTiming, SourceSyncStatus, SyncEvents, TriggerError,
 };
 use sqlx::PgPool;
@@ -669,6 +669,155 @@ async fn the_ticker_runs_a_due_source_by_itself() {
     retire(&pool, &ids).await;
 }
 
+/// A look at what is due that comes to a source late: it found the source due
+/// while its run was going, and that run is over by the
+/// time the ticker gets to it (#3136). Answers that run, and any after it.
+/// `found_as` is the ticker's spelling for the source it found: a first run
+/// where none has finished yet, a scheduled one after.
+///
+/// The gap is made, not waited for. The ticker triggers what it found due one
+/// after the other, in id order, and is held at the first of three sources
+/// until the run of the second is over. That the third one has a run says the
+/// ticker has been past the second.
+async fn a_tick_that_comes_late(
+    found_as: SyncTrigger,
+    fault: Option<fn() -> SourceError>,
+) -> Vec<run_log::SyncRunRow> {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let mut ids = seed_quiet(&pool, 3).await;
+    ids.sort();
+    let [first, late, last] = ids.as_slice() else {
+        unreachable!("three were seeded")
+    };
+    let (mut deps, held) = held_deps(sched_pool).await;
+    deps.registry = Arc::new(SlowRegistry {
+        inside: Arc::clone(&held.inside),
+        peak: Arc::new(AtomicUsize::new(0)),
+        door: Some(Arc::clone(&held.door)),
+        dwell: Duration::ZERO,
+        fault,
+    });
+    let (start, let_go) = HoldsAt::the_start_of(first);
+    deps.events = Arc::clone(&start) as Arc<dyn SyncEvents>;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+
+    if found_as == SyncTrigger::Schedule {
+        held.door.admit(1);
+        a_run_an_hour_ago(&pool, &scheduler, late).await;
+    }
+    let heard = Heard::new();
+    let run = scheduler
+        .trigger(late, SyncTrigger::Schedule, Some(heard.sink()))
+        .await
+        .unwrap();
+    await_inside(&held.inside).await;
+    // All three in one statement, so the look that finds the first due finds
+    // the other two with it, the second one's run still going.
+    sqlx::query("update knobas.source_config set backoff_until = null where id = any($1)")
+        .bind(&ids)
+        .execute(&pool)
+        .await
+        .unwrap();
+    start.a_run_is_held().await;
+    let due = config::due(&pool).await.unwrap();
+    let found = due.iter().find(|d| d.id == *late).expect("due as it runs");
+    assert_eq!(found.first_run, found_as == SyncTrigger::FirstRun);
+
+    // The run ends, and its ending is sent as its source is let go.
+    held.door.open();
+    assert_eq!(await_ending(&heard).await.run_id, run);
+    if fault.is_some() {
+        // Past its interval, so the backoff alone holds the source off.
+        an_hour_ago(&pool, run).await;
+    }
+    assert!(
+        config::due(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .all(|d| d.id != *late),
+        "its run is over, so it is not due"
+    );
+    let_go.send(()).expect("the ticker is still held");
+    await_source_idle(&pool, last).await;
+    await_source_idle(&pool, first).await;
+    scheduler.shutdown().await;
+    let mut runs = run_log::list(&pool, Some(late), 10).await.unwrap();
+    runs.retain(|r| r.id >= run);
+    retire(&pool, &ids).await;
+    runs
+}
+
+/// Run `source` to its end and set the run back an hour, past the interval.
+async fn a_run_an_hour_ago(pool: &PgPool, scheduler: &Scheduler, source: &str) {
+    let heard = Heard::new();
+    let run = scheduler
+        .trigger(source, SyncTrigger::Manual, Some(heard.sink()))
+        .await
+        .unwrap();
+    await_ending(&heard).await;
+    an_hour_ago(pool, run).await;
+}
+
+/// Set a finished run back an hour.
+async fn an_hour_ago(pool: &PgPool, run: i64) {
+    sqlx::query(
+        "update knobas.sync_run
+            set started_at = started_at - interval '1 hour',
+                finished_at = finished_at - interval '1 hour'
+          where id = $1",
+    )
+    .bind(run)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// **A source whose run ended after the ticker found it due is not run again**
+/// (#3136): its next run is an interval away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tick_that_comes_after_the_run_it_saw_going_starts_no_second_one() {
+    for found_as in [SyncTrigger::FirstRun, SyncTrigger::Schedule] {
+        let runs = a_tick_that_comes_late(found_as, None).await;
+        assert_eq!(runs.len(), 1, "{found_as:?}, a second run: {runs:?}");
+    }
+}
+
+/// **Nor is one whose run failed**: that run has just set the backoff, and a
+/// second one would ask a source that is down again at once (P7).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tick_that_comes_after_a_failed_run_waits_out_its_backoff() {
+    for found_as in [SyncTrigger::FirstRun, SyncTrigger::Schedule] {
+        let down = || SourceError::protocol("it is down");
+        let runs = a_tick_that_comes_late(found_as, Some(down)).await;
+        assert_eq!(runs.len(), 1, "{found_as:?}, past the backoff: {runs:?}");
+    }
+}
+
+/// **A source that has run is run again once it falls due**: what the ticker
+/// leaves alone is a source whose interval has not passed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_ticker_runs_a_source_again_once_it_falls_due() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    let (deps, held) = held_deps(sched_pool).await;
+    held.door.open();
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    // Its run ended ok, which lifts the hold `seed_quiet` put on it.
+    a_run_an_hour_ago(&pool, &scheduler, &ids[0]).await;
+    let mut newest = run_log::list(&pool, Some(&ids[0]), 1).await.unwrap();
+    let deadline = tokio::time::Instant::now() + HANG_GUARD;
+    while newest[0].trigger != SyncTrigger::Schedule && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        newest = run_log::list(&pool, Some(&ids[0]), 1).await.unwrap();
+    }
+    assert_eq!(newest[0].trigger, SyncTrigger::Schedule, "{newest:?}");
+    scheduler.shutdown().await;
+    retire(&pool, &ids).await;
+}
+
 /// Carry-over: "quitting mid-sync stalls on `pool.close()` until the run's
 /// transaction drains". A 30-second Jira page would be a 30-second hang on
 /// Cmd-Q. Shutdown must be bounded, and the interrupted run must not be left
@@ -1128,39 +1277,55 @@ async fn a_sync_after_a_write_with_nothing_in_flight_starts_one_run_and_no_more(
 
 // -- #3127: a run that is over takes nobody in --------------------------------
 
-/// Holds the first run that ends inside its own ending: after its row is
-/// closed, and before its source is let go. `sync:state` is told in between, so
-/// a listener that does not return keeps the gap open for as long as a test
-/// needs it, where it is 3 to 64 ms by itself.
-struct HoldsTheEnding {
+/// Holds whoever tells the first `sync:state` that `when` picks, by not
+/// returning: a gap of milliseconds stays open for as long as a test needs it.
+struct HoldsAt {
+    when: Box<dyn Fn(&SourceSyncStatus) -> bool + Send + Sync>,
     inside: tokio::sync::Semaphore,
     let_go: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
-impl HoldsTheEnding {
-    /// The listener, and what lets the run it holds go.
-    fn new() -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
+impl HoldsAt {
+    /// Holds the first run that ends inside its own ending: after its row is
+    /// closed, and before its source is let go (3 to 64 ms by itself).
+    fn the_ending() -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
+        Self::holding(|s| !s.running)
+    }
+
+    /// Holds the trigger that starts a run of `source`, after the run's row is
+    /// opened: where the ticker started it, the ticker, with the rest of what
+    /// it found due still in its hands.
+    fn the_start_of(source: &str) -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
+        let source = source.to_owned();
+        Self::holding(move |s| s.running && s.source_id == source)
+    }
+
+    /// The listener, and what lets the one it holds go.
+    fn holding(
+        when: impl Fn(&SourceSyncStatus) -> bool + Send + Sync + 'static,
+    ) -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
         let (go, let_go) = std::sync::mpsc::channel();
         let held = Self {
+            when: Box::new(when),
             inside: tokio::sync::Semaphore::new(0),
             let_go: std::sync::Mutex::new(Some(let_go)),
         };
         (Arc::new(held), go)
     }
 
-    /// Wait until a run is held in its ending.
+    /// Wait until a run is held.
     async fn a_run_is_held(&self) {
         tokio::time::timeout(HANG_GUARD, self.inside.acquire())
             .await
-            .expect("a run ends")
+            .expect("a run gets to where it is held")
             .expect("never closed")
             .forget();
     }
 }
 
-impl SyncEvents for HoldsTheEnding {
+impl SyncEvents for HoldsAt {
     fn sync_state(&self, s: SourceSyncStatus) {
-        if s.running {
+        if !(self.when)(&s) {
             return;
         }
         let held = self.let_go.lock().unwrap().take();
@@ -1201,7 +1366,7 @@ async fn a_run_being_closed(trigger: SyncTrigger) -> BeingClosed {
     let (pool, sched_pool) = pools().await;
     let id = seed_quiet(&pool, 1).await.remove(0);
     let (mut deps, held) = held_deps(sched_pool).await;
-    let (ending, let_go) = HoldsTheEnding::new();
+    let (ending, let_go) = HoldsAt::the_ending();
     deps.events = Arc::clone(&ending) as Arc<dyn SyncEvents>;
     let scheduler = Scheduler::start(deps).await.unwrap();
     // This run and no other passes the adapter's door.
@@ -1426,11 +1591,12 @@ async fn a_backfill_pressed_while_a_sync_reads_is_refused_and_starts_nothing() {
     t.done().await;
 }
 
-/// **Whatever is pressed while a backfill reads is joined to it.** A second
+/// **A sync asked for while a backfill reads is joined to it.** A second
 /// *Backfill* is the double-click that must not start two full re-reads, and a
-/// *Sync now* asks for nothing a backfill doesn't read.
+/// *Sync now* asks for nothing a backfill doesn't read. An accept is not a
+/// sync: `an_accept_pressed_while_a_sync_reads_is_refused_and_stores_nothing`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn whatever_is_pressed_while_a_backfill_reads_is_joined_to_it() {
+async fn a_sync_asked_for_while_a_backfill_reads_is_joined_to_it() {
     let t = Reading::idle().await;
     let backfill = t.scheduler.backfill(&t.id).await.unwrap();
     await_inside(&t.held.inside).await;
@@ -1760,6 +1926,331 @@ async fn a_deleted_sources_run_ending_leaves_the_new_sources_run_to_be_joined() 
     let runs = run_log::list(&pool, Some(&id), 10).await.unwrap();
     assert_eq!(runs.len(), 2, "{runs:?}");
     retire(&pool, &ids).await;
+}
+
+// -- #3137: an accept is one run's, and a backfill waits for a hold -----------
+
+/// Keep a hold on `id` as a run that was held back leaves one, accepted or not.
+async fn keep_a_hold(pool: &PgPool, id: &str, accepted: bool) {
+    sqlx::query(
+        "update knobas.source_config
+            set auth_state = 'unauthorized',
+                tombstone_hold = jsonb_build_object(
+                    'kind', 'ticket', 'plural', 'tickets',
+                    'tombstones', 15, 'live', 20, 'accepted', $2::boolean)
+          where id = $1",
+    )
+    .bind(id)
+    .bind(accepted)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Press *Accept removal* on a page that shows what [`keep_a_hold`] keeps.
+async fn accept(scheduler: &Scheduler, id: &str) -> Result<Accepted, TriggerError> {
+    scheduler.accept_tombstones(id, "ticket", 15).await
+}
+
+/// [`accept`], where it starts a run. Answers that run.
+async fn accept_runs(scheduler: &Scheduler, id: &str) -> i64 {
+    match accept(scheduler, id).await {
+        Ok(Accepted::Run(run)) => run,
+        other => panic!("the accept started no run: {other:?}"),
+    }
+}
+
+/// What is stored of the source that a refusal must leave as it was.
+async fn stored(pool: &PgPool, id: &str) -> (Option<String>, String, Option<serde_json::Value>) {
+    sqlx::query_as(
+        "select cursor, auth_state, tombstone_hold from knobas.source_config where id = $1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Every `source:health` a scheduler emitted: whether a hold stood in it, and
+/// whether it was accepted.
+#[derive(Default)]
+struct HealthTold(std::sync::Mutex<Vec<Option<bool>>>);
+
+impl SyncEvents for HealthTold {
+    fn sync_state(&self, _s: SourceSyncStatus) {}
+    fn source_health(&self, h: knobas_sync::config::CredentialHealth) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(h.hold.map(|hold| hold.accepted));
+    }
+    fn activity_new(&self, _r: knobas_core::activity::ActivityRow) {}
+}
+
+/// **A backfill of a held source is refused, and reads nothing**: it could not
+/// carry the removal out, and the position it would store is one from which
+/// the removal may not be found again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_backfill_of_a_held_source_is_refused_and_reads_nothing() {
+    let t = Reading::idle().await;
+    keep_a_hold(&t.pool, &t.id, false).await;
+    let before = stored(&t.pool, &t.id).await;
+    let refused = t.scheduler.backfill(&t.id).await;
+    assert!(
+        matches!(refused, Err(TriggerError::HoldStands)),
+        "{refused:?}"
+    );
+    assert!(t.runs().await.is_empty(), "{:?}", t.runs().await);
+    assert_eq!(t.held.inside.load(Ordering::SeqCst), 0);
+    assert_eq!(stored(&t.pool, &t.id).await, before);
+    t.done().await;
+}
+
+/// **An accept pressed while a run reads is refused, and nothing is stored**:
+/// that run can't carry the removal out, and an accept left for later is given
+/// to a run the reader knows nothing of. A backfill is no exception.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_pressed_while_a_sync_reads_is_refused_and_stores_nothing() {
+    for trigger in [SyncTrigger::Manual, SyncTrigger::Backfill] {
+        let t = Reading::idle().await;
+        t.scheduler.trigger(&t.id, trigger, None).await.unwrap();
+        await_inside(&t.held.inside).await;
+        keep_a_hold(&t.pool, &t.id, false).await;
+        let before = stored(&t.pool, &t.id).await;
+        let refused = accept(&t.scheduler, &t.id).await;
+        assert!(
+            matches!(refused, Err(TriggerError::RunInFlight)),
+            "{trigger:?}: {refused:?}"
+        );
+        assert_eq!(t.runs().await.len(), 1, "{:?}", t.runs().await);
+        assert_eq!(stored(&t.pool, &t.id).await, before, "{trigger:?}");
+        t.done().await;
+    }
+}
+
+/// **The accept's own run takes the second press in**, and a *Sync now*. A
+/// *Backfill* is refused while it reads, as while any sync does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_accept_is_joined_to_the_accepts_own_run() {
+    let t = Reading::idle().await;
+    keep_a_hold(&t.pool, &t.id, false).await;
+    let own = accept_runs(&t.scheduler, &t.id).await;
+    await_inside(&t.held.inside).await;
+    assert_eq!(accept_runs(&t.scheduler, &t.id).await, own);
+    let sync = t.scheduler.trigger(&t.id, SyncTrigger::Manual, None).await;
+    assert_eq!(sync.unwrap(), own);
+    let backfill = t.scheduler.backfill(&t.id).await;
+    assert!(
+        matches!(backfill, Err(TriggerError::RunInFlight)),
+        "{backfill:?}"
+    );
+    let runs = t.runs().await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].trigger, SyncTrigger::Manual, "{runs:?}");
+    t.done().await;
+}
+
+/// Nothing is held, so there is nothing to accept and nothing to run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_where_nothing_is_held_starts_nothing() {
+    let t = Reading::idle().await;
+    let nothing = accept(&t.scheduler, &t.id).await.unwrap();
+    assert_eq!(nothing, Accepted::NothingHeld);
+    assert!(t.runs().await.is_empty(), "{:?}", t.runs().await);
+    t.done().await;
+}
+
+/// **An accept is for the removal the reader was shown** (#3137). Where a walk
+/// put another one in its place since, one of another kind or of more, nothing
+/// is accepted and nothing starts, and the page is told what stands now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_for_a_hold_that_was_replaced_starts_nothing() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    let (mut deps, _held) = held_deps(sched_pool).await;
+    let told = Arc::new(HealthTold::default());
+    deps.events = Arc::clone(&told) as Arc<dyn SyncEvents>;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    for (kind, tombstones) in [("branch", 40), ("ticket", 40), ("branch", 3)] {
+        keep_a_hold(&pool, &ids[0], false).await;
+        sqlx::query(
+            "update knobas.source_config
+                set tombstone_hold = tombstone_hold
+                    || jsonb_build_object('kind', $2::text, 'tombstones', $3::int)
+              where id = $1",
+        )
+        .bind(&ids[0])
+        .bind(kind)
+        .bind(tombstones)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let before = stored(&pool, &ids[0]).await;
+        let answer = accept(&scheduler, &ids[0]).await.unwrap();
+        assert_eq!(answer, Accepted::Another, "{tombstones} of {kind}");
+        assert_eq!(stored(&pool, &ids[0]).await, before);
+        let told = std::mem::take(&mut *told.0.lock().unwrap());
+        assert_eq!(told, [Some(false)], "{tombstones} of {kind}");
+    }
+    let runs = run_log::list(&pool, Some(&ids[0]), 10).await.unwrap();
+    assert!(runs.is_empty(), "{runs:?}");
+    scheduler.shutdown().await;
+    retire(&pool, &ids).await;
+}
+
+/// **The accept is told before what its run makes of it**: the other way
+/// round, a page shows a removal as accepted that is done with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_is_told_before_what_its_run_makes_of_it() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    keep_a_hold(&pool, &ids[0], false).await;
+    let (mut deps, held) = held_deps(sched_pool).await;
+    held.door.open();
+    let told = Arc::new(HealthTold::default());
+    deps.events = Arc::clone(&told) as Arc<dyn SyncEvents>;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    let run = accept_runs(&scheduler, &ids[0]).await;
+    await_finish(&pool, run).await;
+    // The quit waits for the rest of the run's ending.
+    scheduler.shutdown().await;
+    assert_eq!(*told.0.lock().unwrap(), [Some(true), None]);
+    assert_eq!(
+        stored(&pool, &ids[0]).await.2,
+        None,
+        "the commit settled it"
+    );
+    retire(&pool, &ids).await;
+}
+
+/// **An accept ends with its run where the quit ends that run**: nothing else
+/// of the source's health moves then, so the withdrawal can't hang on that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_whose_run_the_quit_ends_is_withdrawn() {
+    let t = Reading::idle().await;
+    keep_a_hold(&t.pool, &t.id, false).await;
+    let before = stored(&t.pool, &t.id).await;
+    let own = accept_runs(&t.scheduler, &t.id).await;
+    await_inside(&t.held.inside).await;
+    t.scheduler.shutdown().await;
+    let row = run_log::get(&t.pool, own).await;
+    let row = row.unwrap().expect("the run");
+    assert!(row.finished_at.is_some(), "ended by the quit: {row:?}");
+    assert_eq!(stored(&t.pool, &t.id).await, before);
+    retire(&t.pool, std::slice::from_ref(&t.id)).await;
+}
+
+/// **Or where the adapter panics**, and the page is told last that the removal
+/// waits again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_whose_run_panics_is_withdrawn() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    keep_a_hold(&pool, &ids[0], false).await;
+    let before = stored(&pool, &ids[0]).await;
+    let (mut deps, held) = held_deps(sched_pool).await;
+    held.door.open();
+    deps.registry = Arc::new(SlowRegistry {
+        inside: Arc::clone(&held.inside),
+        peak: Arc::new(AtomicUsize::new(0)),
+        door: None,
+        dwell: Duration::ZERO,
+        fault: Some(|| panic!("the adapter blew up")),
+    });
+    let told = Arc::new(HealthTold::default());
+    deps.events = Arc::clone(&told) as Arc<dyn SyncEvents>;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    let run = accept_runs(&scheduler, &ids[0]).await;
+    await_finish(&pool, run).await;
+    // The quit waits for the rest of the run's ending.
+    scheduler.shutdown().await;
+    assert_eq!(stored(&pool, &ids[0]).await, before);
+    let told = told.0.lock().unwrap().clone();
+    assert_eq!(told.first(), Some(&Some(true)), "{told:?}");
+    assert_eq!(told.last(), Some(&Some(false)), "{told:?}");
+    retire(&pool, &ids).await;
+}
+
+/// **An accept left by a process that is gone is withdrawn at the start**: no
+/// run is in flight then, so it would be given to whatever run comes first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_left_by_an_earlier_process_is_withdrawn_at_start() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    keep_a_hold(&pool, &ids[0], true).await;
+    let (deps, _held) = held_deps(sched_pool).await;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    let hold = stored(&pool, &ids[0]).await.2.expect("the hold stands");
+    assert_eq!(hold["accepted"], false, "{hold}");
+    assert_eq!(hold["tombstones"], 15, "{hold}");
+    scheduler.shutdown().await;
+    retire(&pool, &ids).await;
+}
+
+/// **Accept and Backfill pressed while a run is being closed never share a
+/// run**, whichever gets there first: the accept's run starts, an ordinary
+/// one, and the backfill is refused, for that run or for the hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn accept_and_backfill_pressed_while_a_run_is_being_closed() {
+    for accept_first in [true, false] {
+        let t = a_run_being_closed(SyncTrigger::Manual).await;
+        keep_a_hold(&t.pool, &t.id, false).await;
+        let accept = || {
+            let (scheduler, id) = (t.scheduler.clone(), t.id.clone());
+            tokio::spawn(async move { accept_runs(&scheduler, &id).await })
+        };
+        let backfill = || {
+            let (scheduler, id) = (t.scheduler.clone(), t.id.clone());
+            tokio::spawn(async move { scheduler.backfill(&id).await })
+        };
+        let (accepted, backfilled) = if accept_first {
+            let accepted = accept();
+            await_watching(&t.scheduler, &t.id, 1).await;
+            (accepted, backfill())
+        } else {
+            let backfilled = backfill();
+            await_watching(&t.scheduler, &t.id, 1).await;
+            (accept(), backfilled)
+        };
+        await_watching(&t.scheduler, &t.id, 2).await;
+        t.let_go();
+        let own = tokio::time::timeout(HANG_GUARD, accepted)
+            .await
+            .expect("the accept answers")
+            .unwrap();
+        assert_ne!(own, t.over);
+        let refused = answer(backfilled).await;
+        assert!(
+            matches!(
+                refused,
+                Err(TriggerError::RunInFlight | TriggerError::HoldStands)
+            ),
+            "{refused:?}"
+        );
+        let runs = t.runs().await;
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert_eq!(
+            (runs[0].id, runs[0].trigger),
+            (own, SyncTrigger::Manual),
+            "{runs:?}"
+        );
+        // Now that no press is left to race, each refusal has one answer.
+        await_inside(&t.held.inside).await;
+        let refused = t.scheduler.backfill(&t.id).await;
+        assert!(
+            matches!(refused, Err(TriggerError::RunInFlight)),
+            "{refused:?}"
+        );
+        t.held.door.open();
+        await_finish(&t.pool, own).await;
+        let hold = stored(&t.pool, &t.id).await.2;
+        assert_eq!(hold, None, "the accept's run settled it");
+        t.done().await;
+    }
 }
 
 /// **A run whose adapter panics is recorded, and its source stops running**

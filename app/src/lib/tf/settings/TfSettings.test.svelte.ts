@@ -550,6 +550,9 @@ test("Remove asks whether to keep what the source synced, and keeps it unless to
   expect(second.p.deleteSource).toHaveBeenLastCalledWith("jira", true);
 });
 
+/** Whether a button is off, the way one that keeps its focus is: by `aria-disabled`. */
+const off = (text: string) => button(text).getAttribute("aria-disabled") === "true";
+
 /** Opens Jira's page with a *Backfill* that is refused once `meanwhile` events have reached the window. */
 async function refusedBackfill(code: string, meanwhile: { running: boolean }[]) {
   const heard: ((event: { payload: unknown }) => void)[] = [];
@@ -578,28 +581,53 @@ async function refusedBackfill(code: string, meanwhile: { running: boolean }[]) 
 // #3135: `conflict` means that a sync is running, which this page had not heard of when *Backfill* was pressed.
 test("a refused Backfill leaves the running sync shown, until that sync ends (#3135)", async () => {
   const { say } = await refusedBackfill("conflict", [{ running: true }]);
-  expect(button("Backfill").disabled).toBe(true);
+  expect(off("Backfill")).toBe(true);
   say(false);
   await settle();
-  expect(button("Backfill").disabled).toBe(false);
+  expect(off("Backfill")).toBe(false);
 });
 
 test("a refused Backfill whose sync ended meanwhile shows it ended (#3135)", async () => {
   await refusedBackfill("conflict", [{ running: true }, { running: false }]);
-  expect(button("Backfill").disabled).toBe(false);
+  expect(off("Backfill")).toBe(false);
 });
 
-test("a Backfill that fails otherwise is marked as stopped", async () => {
-  await refusedBackfill("not_ready", []);
-  expect(button("Backfill").disabled).toBe(false);
+test.each(["not_ready", "unauthorized"])("a Backfill that fails with %s is marked as stopped", async (code) => {
+  await refusedBackfill(code, []);
+  expect(off("Backfill")).toBe(false);
 });
+
+const HOLD = { kind: "build", plural: "builds", tombstones: 16, live: 20, accepted: false };
+
+/** TeamCity's page with a removal held back (#2702), and the accept answered by `accept`, which also tells the health. */
+async function heldPage(accept: (tell: (hold: typeof HOLD | null) => void) => Promise<number>) {
+  const held = summary("teamcity", "TeamCity", "unauthorized", { health: { ...healthOf("teamcity", "unauthorized"), hold: HOLD } });
+  const health = createHealthStub();
+  const heard: ((event: { payload: unknown }) => void)[] = [];
+  const p = ports({
+    listSources: vi.fn(() => Promise.resolve([SOURCES[0]!, held])),
+    listen: vi.fn((event: string, tell: (event: { payload: unknown }) => void) => {
+      if (event === "sync:state") heard.push(tell);
+      return Promise.resolve(() => {});
+    }) as unknown as SettingsPorts["listen"],
+    acceptTombstones: vi.fn(() =>
+      accept((hold) => health.patch(hold ? { ...healthOf("teamcity", "unauthorized"), hold } : healthOf("teamcity", "ok"))),
+    ),
+  });
+  await open(["source", "teamcity"], p, health);
+  const say = (running: boolean) => {
+    const status = { source_id: "teamcity", running, run_id: 7, started_at: running ? AGO(0) : null, last_finished_at: AGO(4) };
+    for (const tell of heard) tell({ payload: { ...status, last_outcome: "unauthorized", backoff_until: null, next_run_at: null } });
+    flushSync();
+  };
+  return { p, say, alert: () => target.querySelector('[role="alert"]')?.textContent ?? "" };
+}
 
 test("a run held back for removing most of a kind says so on top, and Accept removal accepts it once and syncs (#2702)", async () => {
-  const hold = { kind: "build", plural: "builds", tombstones: 16, live: 20, accepted: false };
-  const held = summary("teamcity", "TeamCity", "unauthorized", { health: { ...healthOf("teamcity", "unauthorized"), hold } });
-  const p = ports({ listSources: vi.fn(() => Promise.resolve([SOURCES[0]!, held])) });
-  const { health } = await open(["source", "teamcity"], p);
-  const alert = () => target.querySelector('[role="alert"]')?.textContent ?? "";
+  const { p, alert } = await heldPage((tell) => {
+    tell({ ...HOLD, accepted: true });
+    return Promise.resolve(43);
+  });
   expect(alert()).toContain(
     "A sync of TeamCity would have removed 16 of 20 builds, so nothing changed. If the password changed or stopped working, re-enter it; if they were removed in TeamCity, accept the removal.",
   );
@@ -610,11 +638,67 @@ test("a run held back for removing most of a kind says so on top, and Accept rem
   await settle();
 
   expect(p.acceptTombstones).toHaveBeenCalledTimes(1);
-  expect(p.acceptTombstones).toHaveBeenCalledWith("teamcity");
+  expect(p.acceptTombstones).toHaveBeenCalledWith("teamcity", "build", 16);
   expect(p.syncNow).not.toHaveBeenCalled();
-  expect(health.patched.at(-1)).toMatchObject({ source_id: "teamcity", hold: { ...hold, accepted: true } });
   expect(alert()).toContain("Removal accepted. The next sync of TeamCity removes the 16 builds it no longer finds.");
   expect([...target.querySelectorAll("button")].some((el) => el.textContent?.trim() === "Accept removal")).toBe(false);
+});
+
+// #3137: an accept ends with its run, and that run can be over before the command's answer is read.
+test("an accept whose run failed at once is asked for again", async () => {
+  const { alert } = await heldPage((tell) => {
+    tell({ ...HOLD, accepted: true });
+    tell(HOLD);
+    return Promise.resolve(43);
+  });
+  button("Accept removal").click();
+  await settle();
+  expect(alert()).toContain("accept the removal");
+  expect(button("Accept removal")).toBeTruthy();
+});
+
+test("a refused accept for a changed removal shows the new one (#3137)", async () => {
+  const { alert } = await heldPage((tell) => {
+    tell({ ...HOLD, kind: "branch", plural: "branches", tombstones: 40, live: 50 });
+    return Promise.reject({ code: "not_found", message: "what would be removed has changed", source_id: "teamcity" });
+  });
+  button("Accept removal").click();
+  await settle();
+  expect(alert()).toContain("would have removed 40 of 50 branches");
+  expect(off("Accept removal")).toBe(false);
+  expect(off("Sync now")).toBe(false);
+});
+
+test("a refused Accept removal leaves the running sync shown, until that sync ends (#3137)", async () => {
+  let refuse: (cause: unknown) => void = () => {};
+  const { say } = await heldPage(() => new Promise((_, reject) => (refuse = reject)));
+  button("Accept removal").click();
+  await settle();
+  say(true);
+  refuse({ code: "conflict", message: "a sync is running. Press Accept removal again when it has ended.", source_id: "teamcity" });
+  await settle();
+  expect(off("Sync now")).toBe(true);
+  expect(off("Accept removal")).toBe(true);
+  say(false);
+  await settle();
+  expect(off("Accept removal")).toBe(false);
+});
+
+test("while a removal waits for an answer Backfill is off and says why, and Accept removal is off while a sync runs (#3137)", async () => {
+  const { p, say } = await heldPage(() => Promise.resolve(43));
+  expect(off("Backfill")).toBe(true);
+  expect(button("Backfill").title).toBe("A removal waits for your answer");
+  button("Backfill").click();
+  await settle();
+  expect(p.backfillSource).not.toHaveBeenCalled();
+
+  expect(off("Accept removal")).toBe(false);
+  say(true);
+  expect(off("Accept removal")).toBe(true);
+  expect(button("Accept removal").title).toBe("TeamCity is syncing");
+  button("Accept removal").click();
+  await settle();
+  expect(p.acceptTombstones).not.toHaveBeenCalled();
 });
 
 test("Add a source shows a refused install with its reason, and offers nothing new (#1202)", async () => {

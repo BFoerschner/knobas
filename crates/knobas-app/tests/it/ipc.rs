@@ -304,7 +304,7 @@ fn every_sources_command_is_registered_and_reachable() {
         ("backfill_source", serde_json::json!({ "sourceId": "mock" })),
         (
             "accept_tombstones",
-            serde_json::json!({ "sourceId": "mock" }),
+            serde_json::json!({ "sourceId": "mock", "kind": "page", "tombstones": 15 }),
         ),
         ("sync_all", serde_json::json!({})),
         ("sync_status", serde_json::json!({})),
@@ -1042,60 +1042,179 @@ async fn unlinking_announces_its_line_and_an_already_withdrawn_link_announces_no
     assert_eq!(lines_written, 1, "the second unlink wrote a second line");
 }
 
+/// The mock source behind a managed app, its runs stalled before they read: by
+/// the source's lock, the way
+/// [`watch_sync_joins_the_run_in_flight_and_hears_its_ending`] stalls its run.
+struct Stalled {
+    app: tauri::App<MockRuntime>,
+    pool: sqlx::PgPool,
+    scheduler: knobas_sync::scheduler::Scheduler,
+    holder: sqlx::Transaction<'static, sqlx::Postgres>,
+}
+
+impl Stalled {
+    /// `hold`: a removal was held back and waits for the reader (#2702).
+    async fn new(label: &str, hold: bool) -> Stalled {
+        let db = knobas_db::test_util::scratch_database(label).await;
+        let pool = db
+            .pool(5)
+            .await
+            .expect("a pool onto this test's own database");
+        knobas_app::sources::demo::demo_load_inner(&pool)
+            .await
+            .unwrap();
+        if hold {
+            sqlx::query(
+                "update knobas.source_config
+                    set auth_state = 'unauthorized',
+                        tombstone_hold = jsonb_build_object(
+                            'kind', 'page', 'plural', 'pages',
+                            'tombstones', 15, 'live', 20, 'accepted', false)
+                  where id = 'mock'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("mock app");
+        app.manage(ready_over(pool.clone()));
+        let state = sources_state(&app, db, pool.clone());
+        let scheduler = state.scheduler.clone();
+        app.manage(state);
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("select pg_advisory_xact_lock(hashtext($1::text))")
+            .bind("mock")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        Stalled {
+            app,
+            pool,
+            scheduler,
+            holder,
+        }
+    }
+
+    async fn newest(&self) -> Option<i64> {
+        knobas_sync::run_log::list(&self.pool, Some("mock"), 1)
+            .await
+            .unwrap()
+            .first()
+            .map(|run| run.id)
+    }
+
+    async fn sync(&self) -> i64 {
+        self.scheduler
+            .trigger("mock", knobas_sync::SyncTrigger::Manual, None)
+            .await
+            .expect("a sync starts")
+    }
+
+    async fn done(self) {
+        self.holder.rollback().await.unwrap();
+        self.scheduler.shutdown().await;
+    }
+}
+
+/// What a refusal of one of `mock`'s commands looks like on the wire.
+#[track_caller]
+fn refused(answer: Result<i64, knobas_app::IpcError>, code: &str, message: &str) {
+    let refused = answer.expect_err("answered with a run");
+    assert_eq!(
+        serde_json::to_value(&refused).unwrap(),
+        serde_json::json!({ "code": code, "message": message, "source_id": "mock" })
+    );
+}
+
 /// A *Backfill* pressed while an ordinary sync reads is answered `conflict`,
 /// in words the page prints as they are, and starts nothing (#3135). Answered
 /// with the sync's id, the page said that everything is read again.
-///
-/// The sync is held the way
-/// [`watch_sync_joins_the_run_in_flight_and_hears_its_ending`] holds its run.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backfill_pressed_while_a_sync_reads_is_a_conflict() {
-    let db = knobas_db::test_util::scratch_database("backfill_conflict").await;
-    let pool = db
-        .pool(5)
-        .await
-        .expect("a pool onto this test's own database");
-    knobas_app::sources::demo::demo_load_inner(&pool)
-        .await
-        .unwrap();
-    let app = tauri::test::mock_builder()
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .expect("mock app");
-    app.manage(ready_over(pool.clone()));
-    let state = sources_state(&app, db, pool.clone());
-    let scheduler = state.scheduler.clone();
-    app.manage(state);
-
-    let mut holder = pool.begin().await.unwrap();
-    sqlx::query("select pg_advisory_xact_lock(hashtext($1::text))")
-        .bind("mock")
-        .execute(&mut *holder)
-        .await
-        .unwrap();
-    let sync = scheduler
-        .trigger("mock", knobas_sync::SyncTrigger::Manual, None)
-        .await
-        .expect("a sync starts");
-
-    let answer =
-        knobas_app::commands::sources::backfill_source(app.handle().clone(), "mock".to_owned())
-            .await;
-    let refused = answer.expect_err("answered with a run that reads nothing again");
-    assert_eq!(
-        serde_json::to_value(&refused).unwrap(),
-        serde_json::json!({
-            "code": "conflict",
-            "message": "a sync is running. Press Backfill again when it has ended.",
-            "source_id": "mock",
-        })
+    let t = Stalled::new("backfill_conflict", false).await;
+    let sync = t.sync().await;
+    refused(
+        knobas_app::commands::sources::backfill_source(t.app.handle().clone(), "mock".to_owned())
+            .await,
+        "conflict",
+        "a sync is running. Press Backfill again when it has ended.",
     );
-    let newest = knobas_sync::run_log::list(&pool, Some("mock"), 1)
-        .await
-        .unwrap();
-    assert_eq!(newest[0].id, sync, "the refusal started a run: {newest:?}");
+    assert_eq!(t.newest().await, Some(sync), "the refusal started a run");
+    t.done().await;
+}
 
-    holder.rollback().await.unwrap();
-    scheduler.shutdown().await;
+/// A *Backfill* of a source with a held removal is answered `unauthorized`, as
+/// a held run is, and not `conflict`, which the page reads as "a sync is
+/// running" (#3137).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backfill_of_a_held_source_is_unauthorized() {
+    let t = Stalled::new("backfill_held", true).await;
+    let before = t.newest().await;
+    refused(
+        knobas_app::commands::sources::backfill_source(t.app.handle().clone(), "mock".to_owned())
+            .await,
+        "unauthorized",
+        "a removal on this source waits for your answer. Accept it, or re-enter the credential \
+         and press Sync now. When that sync has ended, press Backfill again.",
+    );
+    assert_eq!(t.newest().await, before, "the refusal started a run");
+    t.done().await;
+}
+
+/// *Accept removal* names the removal the page showed, and another one is not
+/// accepted unseen (#3137). That the three arguments decode by their wire names
+/// is [`every_sources_command_is_registered_and_reachable`]'s.
+#[tokio::test(flavor = "multi_thread")]
+async fn accept_tombstones_names_the_removal_it_accepts() {
+    let t = Stalled::new("accept_another", true).await;
+    let before = t.newest().await;
+    for (kind, tombstones) in [("page", 14), ("ticket", 15)] {
+        refused(
+            knobas_app::commands::sources::accept_tombstones(
+                t.app.handle().clone(),
+                "mock".to_owned(),
+                kind.to_owned(),
+                tombstones,
+            )
+            .await,
+            "not_found",
+            "what would be removed has changed since this page showed it. Look at the new \
+             numbers and press Accept removal again.",
+        );
+    }
+    assert_eq!(t.newest().await, before, "the refusal started a run");
+    t.done().await;
+}
+
+/// *Accept removal* pressed while a sync reads is answered `conflict`, and
+/// nothing is accepted (#3137).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accept_pressed_while_a_sync_reads_is_a_conflict() {
+    let t = Stalled::new("accept_conflict", true).await;
+    let sync = t.sync().await;
+    refused(
+        knobas_app::commands::sources::accept_tombstones(
+            t.app.handle().clone(),
+            "mock".to_owned(),
+            "page".to_owned(),
+            15,
+        )
+        .await,
+        "conflict",
+        "a sync is running. Press Accept removal again when it has ended.",
+    );
+    assert_eq!(t.newest().await, Some(sync), "the refusal started a run");
+    let accepted: bool = sqlx::query_scalar(
+        "select (tombstone_hold->>'accepted')::boolean
+           from knobas.source_config where id = 'mock'",
+    )
+    .fetch_one(&t.pool)
+    .await
+    .unwrap();
+    assert!(!accepted, "stored for a run that will not carry it out");
+    t.done().await;
 }
 
 /// The source's settings page joins a run it did not start: `watch_sync`

@@ -635,20 +635,26 @@ export function watchSync(sourceId: string, progress: Channel<SyncProgress>): Pr
  *
  * Rejects with `conflict` while an ordinary sync of the source is reading
  * (#3135): nothing is started, and the id is always a backfill's.
+ * Rejects with `unauthorized` while a held removal waits for the reader's
+ * answer (#3137), and starts nothing then either.
  */
 export function backfillSource(sourceId: string): Promise<number> {
   return invoke<number>("backfill_source", { sourceId });
 }
 
 /**
- * Accept the run the tombstone hold held back (#2702), once, and start the
- * next run, which removes what the held one would have; the run after that is
- * guarded again. Resolves with that run's id at once, as {@link syncNow}
+ * Accept the removal a run was held back for (#2702), and start the one run
+ * that may carry it out, up to what the hold says; the run after that is
+ * guarded again. `kind` and `tombstones` are the removal the page shows. Resolves with that run's id at once, as {@link syncNow}
  * does. The source's health, its `hold` now `accepted`, arrives on
- * `EVENTS.sourceHealth` first. A source with no held run rejects `not_found`.
+ * `EVENTS.sourceHealth` first, and what the run made of the hold after it,
+ * perhaps before this resolves (#3137). A source with no held run rejects
+ * `not_found`, and so does one whose held removal is of another kind or of
+ * more than the page shows, which then arrives on `EVENTS.sourceHealth`. One
+ * that another run is reading rejects `conflict`. Nothing is accepted then.
  */
-export function acceptTombstones(sourceId: string): Promise<number> {
-  return invoke<number>("accept_tombstones", { sourceId });
+export function acceptTombstones(sourceId: string, kind: string, tombstones: number): Promise<number> {
+  return invoke<number>("accept_tombstones", { sourceId, kind, tombstones });
 }
 
 /**

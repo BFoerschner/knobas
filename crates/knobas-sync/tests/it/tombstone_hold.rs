@@ -10,6 +10,7 @@
 //! empty kind, a backfill, a budgeted kind) do not see it, because a guest
 //! usually sees something.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -35,9 +36,11 @@ struct Next {
     gone: Vec<String>,
     /// Whether it says it walked `page` whole.
     whole: bool,
-    /// Presses *Accept removal* on this pool while the run is in flight,
-    /// after the run read whether a hold was accepted.
-    accept_mid_run: Option<PgPool>,
+    /// Keeps a hold on the source through this pool while the run is in
+    /// flight, after the run looked whether one stands.
+    hold_mid_run: Option<PgPool>,
+    /// Fails the run, after what it hands.
+    fails: bool,
     /// The pages a refresh under a parent (ADR-0047) hands as deleted.
     walk_gone: Vec<String>,
 }
@@ -47,6 +50,22 @@ struct Next {
 struct Wiki {
     id: String,
     next: Arc<Mutex<Next>>,
+    /// How many runs asked it.
+    asked: Arc<AtomicUsize>,
+}
+
+/// Keep a hold on `id`, as a run or a walk that was held back does.
+async fn keep(pool: &PgPool, id: &str, kind: &str, tombstones: u64, accepted: bool) {
+    let hold = serde_json::json!({
+        "kind": kind, "plural": format!("{kind}s"), "tombstones": tombstones, "live": 20,
+        "accepted": accepted,
+    });
+    sqlx::query("update knobas.source_config set tombstone_hold = $2 where id = $1")
+        .bind(id)
+        .bind(hold)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 fn page(id: &str, key: &str, deleted: bool) -> SyncItem {
@@ -127,10 +146,9 @@ impl Source for Wiki {
         sink: &mut (dyn Sink + Send),
     ) -> Result<Cursor, SourceError> {
         let next = self.next.lock().unwrap().clone();
-        if let Some(pool) = &next.accept_mid_run {
-            config::accept_tombstones(pool, &self.id)
-                .await
-                .expect("the accept is a statement of its own");
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if let Some(pool) = &next.hold_mid_run {
+            keep(pool, &self.id, "page", 12, false).await;
         }
         for key in &next.live {
             sink.item(page(&self.id, key, false)).await?;
@@ -140,6 +158,9 @@ impl Source for Wiki {
         }
         if next.whole {
             sink.walked_whole("page").await;
+        }
+        if next.fails {
+            return Err(SourceError::Unreachable("no route".to_owned()));
         }
         let run: u64 = cursor
             .as_deref()
@@ -216,6 +237,7 @@ struct Fixture {
     deps: SchedulerDeps,
     id: String,
     next: Arc<Mutex<Next>>,
+    asked: Arc<AtomicUsize>,
     told: Arc<Told>,
 }
 
@@ -248,9 +270,11 @@ impl Fixture {
             )
             .unwrap();
         let next = Arc::new(Mutex::new(Next::default()));
+        let asked = Arc::new(AtomicUsize::new(0));
         let wiki = Wiki {
             id: id.clone(),
             next: Arc::clone(&next),
+            asked: Arc::clone(&asked),
         };
         let told = Arc::new(Told::default());
         let deps = SchedulerDeps {
@@ -267,6 +291,7 @@ impl Fixture {
             deps,
             id,
             next,
+            asked,
             told,
         }
     }
@@ -275,6 +300,7 @@ impl Fixture {
         Wiki {
             id: self.id.clone(),
             next: Arc::clone(&self.next),
+            asked: Arc::clone(&self.asked),
         }
     }
 
@@ -305,6 +331,11 @@ impl Fixture {
 
     /// One scheduled run: logged, judged and settled as the scheduler does.
     async fn scheduled_run(&self) -> SyncOutcome {
+        self.scheduled_run_in(RunMode::Incremental).await
+    }
+
+    /// [`scheduled_run`](Self::scheduled_run), in a chosen mode.
+    async fn scheduled_run_in(&self, mode: RunMode) -> SyncOutcome {
         let run_id = run_log::start(&self.pool, &self.id, SyncTrigger::Manual)
             .await
             .unwrap();
@@ -312,7 +343,7 @@ impl Fixture {
             &self.deps,
             &self.id,
             run_id,
-            RunMode::Incremental,
+            mode,
             None,
             std::time::Instant::now(),
         )
@@ -344,6 +375,31 @@ impl Fixture {
             .into_iter()
             .find(|h| h.source_id == self.id)
             .unwrap()
+    }
+
+    /// What a guest sees of the wiki: `n` pages, and it says that is all.
+    fn shows_a_guest(&self, n: usize) {
+        self.hands(Next {
+            live: keys("P", n),
+            whole: true,
+            ..Next::default()
+        });
+    }
+
+    /// Accept the hold that stands, as a reader who sees it does.
+    async fn accept(&self) {
+        let shown = self.health().await.hold.expect("a hold to show");
+        config::accept_tombstones(&self.pool, &self.id, &shown.kind, shown.tombstones)
+            .await
+            .unwrap()
+            .expect("a hold to accept");
+    }
+
+    /// The hold that stands: how much it would have removed, and whether the
+    /// reader accepted it.
+    async fn standing(&self) -> Option<(u64, bool)> {
+        let hold = self.health().await.hold;
+        hold.map(|hold| (hold.tombstones, hold.accepted))
     }
 
     /// The wiki's first sync: `n` pages, live.
@@ -448,12 +504,7 @@ async fn accepting_once_lets_the_next_run_commit_and_the_one_after_is_guarded_ag
         ..Next::default()
     });
     held(wiki.engine_run().await);
-    assert!(
-        config::accept_tombstones(&wiki.pool, &wiki.id)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    wiki.accept().await;
 
     let report = wiki.engine_run().await.expect("the accepted run commits");
     assert_eq!(report.swept, 15);
@@ -495,40 +546,116 @@ async fn a_tombstone_handed_again_for_a_dead_page_is_not_counted() {
     assert_eq!(wiki.live().await, 10);
 }
 
-/// The reader presses *Accept removal* while a run is in flight: the press
-/// joins that run (the scheduler dedupes a trigger against the run in
-/// flight), which read no accept and is held again. The accept outlives it,
-/// so the next run goes through instead of answering the press with the
-/// same hold.
+/// **A backfill reads nothing while a hold stands** (#3137), accepted or not:
+/// it sweeps nothing, and the position it would store is one from which the
+/// removal may not be found again. The hold it met is still there, and so is
+/// the position, for the run that carries the removal out.
 #[tokio::test]
-async fn an_accept_pressed_while_a_held_run_is_in_flight_outlives_it() {
+async fn a_backfill_that_meets_a_hold_reads_nothing() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.shows_a_guest(5);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    let (before, asked) = (wiki.cursor().await, wiki.asked.load(Ordering::SeqCst));
+    for accepted in [false, true] {
+        if accepted {
+            wiki.accept().await;
+        }
+        assert_eq!(
+            wiki.scheduled_run_in(RunMode::Backfill).await,
+            SyncOutcome::Unauthorized
+        );
+        assert_eq!(wiki.asked.load(Ordering::SeqCst), asked, "{accepted}");
+        assert_eq!(wiki.standing().await, Some((15, false)), "{accepted}");
+        assert_eq!(wiki.health().await.state, AuthState::Unauthorized);
+        assert_eq!(wiki.cursor().await, before);
+        assert_eq!(wiki.live().await, 20);
+    }
+    wiki.accept().await;
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live().await, 5, "the accepted removal is carried out");
+    assert_eq!(wiki.standing().await, None);
+}
+
+/// **A hold kept while a backfill ran outlives it**: the backfill judged
+/// nothing, so neither its commit nor the scheduler after it drops one.
+#[tokio::test]
+async fn a_hold_kept_while_a_backfill_ran_outlives_it() {
     let wiki = Fixture::seeded(20).await;
     wiki.hands(Next {
-        live: keys("P", 5),
-        whole: true,
+        live: keys("P", 20),
+        hold_mid_run: Some(wiki.pool.clone()),
         ..Next::default()
     });
-    held(wiki.engine_run().await);
-
-    wiki.hands(Next {
-        live: keys("P", 5),
-        whole: true,
-        accept_mid_run: Some(wiki.pool.clone()),
-        ..Next::default()
-    });
-    assert!(!held(wiki.engine_run().await).accepted);
-    assert!(
-        wiki.health().await.hold.is_some_and(|h| h.accepted),
-        "the held run overwrote the accept pressed while it ran"
+    assert_eq!(
+        wiki.scheduled_run_in(RunMode::Backfill).await,
+        SyncOutcome::Ok
     );
+    assert_eq!(wiki.standing().await, Some((12, false)));
+}
 
+/// **An accept ends with the run it was given to** (#3137), also where that
+/// run failed: left standing, it would let a removal through hours later that
+/// the reader was never shown. The source's health says that it waits again.
+#[tokio::test]
+async fn an_accept_whose_run_fails_is_withdrawn() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.shows_a_guest(5);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    wiki.accept().await;
+    wiki.told.0.lock().unwrap().clear();
     wiki.hands(Next {
-        live: keys("P", 5),
-        whole: true,
+        fails: true,
         ..Next::default()
     });
-    let report = wiki.engine_run().await.expect("the accepted run commits");
-    assert_eq!(report.swept, 15);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unreachable);
+    assert_eq!(wiki.standing().await, Some((15, false)));
+    let told = wiki.told.0.lock().unwrap().clone();
+    let last = told.last().and_then(|health| health.hold.clone());
+    assert!(last.is_some_and(|hold| !hold.accepted), "{told:?}");
+
+    wiki.shows_a_guest(5);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.live().await, 20, "held again, and nothing removed");
+}
+
+/// **An accept covers what the reader was shown**: no more of that kind, and
+/// nothing of another. What goes past it is held again, with its own numbers
+/// and unaccepted.
+#[tokio::test]
+async fn an_accept_does_not_cover_a_larger_removal() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.shows_a_guest(5);
+    held(wiki.engine_run().await);
+    wiki.accept().await;
+    wiki.shows_a_guest(4);
+    let hold = held(wiki.engine_run().await);
+    assert_eq!((hold.tombstones, hold.accepted), (16, false));
+    assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
+    assert_eq!(wiki.standing().await, Some((16, false)));
+}
+
+#[tokio::test]
+async fn an_accept_does_not_cover_another_kind() {
+    let wiki = Fixture::seeded(20).await;
+    keep(&wiki.pool, &wiki.id, "space", 19, true).await;
+    wiki.shows_a_guest(5);
+    assert_eq!(held(wiki.engine_run().await).kind, "page");
+    assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
+    assert_eq!(wiki.standing().await, Some((15, false)));
+}
+
+/// Some came back since, so fewer go than the reader agreed to.
+#[tokio::test]
+async fn an_accept_covers_a_smaller_removal_of_its_kind() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.shows_a_guest(5);
+    held(wiki.engine_run().await);
+    wiki.accept().await;
+    wiki.shows_a_guest(8);
+    let report = wiki.engine_run().await.expect("covered, so it commits");
+    assert_eq!(report.swept, 12);
+    assert_eq!(wiki.live().await, 8);
+    assert_eq!(wiki.standing().await, None);
 }
 
 /// The scheduler's run: the source's health line names the count and the
@@ -557,12 +684,7 @@ async fn a_held_run_shows_on_the_source_s_health_line_until_a_run_commits() {
     );
     assert_eq!(wiki.live().await, 20);
 
-    assert!(
-        config::accept_tombstones(&wiki.pool, &wiki.id)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    wiki.accept().await;
     assert!(wiki.health().await.hold.is_some_and(|h| h.accepted));
     assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
     let health = wiki.health().await;
@@ -611,10 +733,7 @@ async fn a_refresh_under_a_parent_that_would_retire_most_of_a_kind_is_held() {
     );
 
     // Accepted, the same walk commits; the accept is the next run's to spend.
-    config::accept_tombstones(&wiki.pool, &wiki.id)
-        .await
-        .unwrap()
-        .expect("a hold to accept");
+    wiki.accept().await;
     assert_eq!(
         wiki.refresh("P-1")
             .await
@@ -625,10 +744,67 @@ async fn a_refresh_under_a_parent_that_would_retire_most_of_a_kind_is_held() {
     assert!(wiki.health().await.hold.is_some_and(|h| h.accepted));
 }
 
+/// **The hold a walk keeps is told**, or the page goes on showing the one
+/// before it, and the reader accepts another removal than they read (#3137).
+#[tokio::test]
+async fn a_walk_that_is_held_tells_the_health() {
+    let wiki = Fixture::seeded(20).await;
+    keep(&wiki.pool, &wiki.id, "space", 15, false).await;
+    wiki.hands(Next {
+        walk_gone: keys("P", 20)[1..12].to_vec(),
+        ..Next::default()
+    });
+    let entity = knobas_core::entity::EntityRef::new(&wiki.id, "P-1").to_string();
+    let lock = knobas_sync::refresh::Lock::Wait;
+    let walked = knobas_sync::refresh::of_entity(&wiki.deps, &entity, lock).await;
+    assert!(walked.is_err(), "{walked:?}");
+    let told = wiki.told.0.lock().unwrap().clone();
+    let hold = told.last().and_then(|health| health.hold.clone());
+    let hold = hold.expect("the health is told with the hold");
+    assert_eq!((hold.kind.as_str(), hold.tombstones), ("page", 11));
+}
+
+/// A hold with fewer of the same kind than the reader was shown is accepted,
+/// and as it is stored: the run may remove no more than that one says. How many
+/// are live is not compared, since every write moves it.
+#[tokio::test]
+async fn an_accept_takes_a_smaller_hold_of_its_kind_as_stored() {
+    let wiki = Fixture::seeded(20).await;
+    keep(&wiki.pool, &wiki.id, "page", 12, false).await;
+    let health = config::accept_tombstones(&wiki.pool, &wiki.id, "page", 15)
+        .await
+        .unwrap();
+    assert!(health.is_some_and(|health| health.hold.is_some_and(|hold| hold.accepted)));
+    assert_eq!(wiki.standing().await, Some((12, true)));
+    wiki.shows_a_guest(7);
+    assert_eq!(held(wiki.engine_run().await).tombstones, 13);
+    assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
+}
+
+/// A walk under a parent is let through by an accept only as a run is: where
+/// the reader was shown as many pages (#3137).
+#[tokio::test]
+async fn a_walk_is_not_let_through_by_an_accept_for_another_removal() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        walk_gone: keys("P", 20)[1..12].to_vec(),
+        ..Next::default()
+    });
+    for (kind, tombstones) in [("page", 10), ("space", 19)] {
+        keep(&wiki.pool, &wiki.id, kind, tombstones, true).await;
+        match wiki.refresh("P-1").await {
+            Err(SyncError::Held(hold)) => assert_eq!(hold.tombstones, 11),
+            other => panic!("{kind}: the walk went through: {other:?}"),
+        }
+        assert_eq!(wiki.live().await, 20, "{kind}: nothing is tombstoned");
+        assert_eq!(wiki.standing().await, Some((11, false)), "{kind}");
+    }
+}
+
 /// The accepted run's own commit drops the hold it spent (the final
 /// whole-branch review of #2638, finding 12), so nothing offers *Accept
-/// removal* again for a hold that no longer stands, whether or not the
-/// scheduler's release after it ran.
+/// removal* again for a hold that no longer stands, whatever becomes of the
+/// scheduler's part after it.
 #[tokio::test]
 async fn an_accepted_run_drops_its_hold_in_its_own_commit() {
     let wiki = Fixture::seeded(20).await;
@@ -638,10 +814,7 @@ async fn an_accepted_run_drops_its_hold_in_its_own_commit() {
         ..Next::default()
     });
     held(wiki.engine_run().await);
-    config::accept_tombstones(&wiki.pool, &wiki.id)
-        .await
-        .unwrap()
-        .expect("a hold to accept");
+    wiki.accept().await;
     wiki.engine_run().await.expect("the accepted run commits");
     assert!(
         wiki.health().await.hold.is_none(),
@@ -662,10 +835,7 @@ async fn the_accepted_run_tells_the_health_without_the_hold_it_spent() {
         ..Next::default()
     });
     assert!(matches!(wiki.refresh("P-1").await, Err(SyncError::Held(_))));
-    config::accept_tombstones(&wiki.pool, &wiki.id)
-        .await
-        .unwrap()
-        .expect("a hold to accept");
+    wiki.accept().await;
     wiki.told.0.lock().unwrap().clear();
     wiki.hands(Next {
         live: keys("P", 20),
