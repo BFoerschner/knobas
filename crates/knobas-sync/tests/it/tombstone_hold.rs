@@ -616,7 +616,7 @@ impl Fixture {
 
 fn held(result: Result<knobas_sync::SyncReport, SyncError>) -> knobas_sync::health::TombstoneHold {
     match result {
-        Err(SyncError::Held(hold)) => hold,
+        Err(SyncError::Held(hold)) => *hold,
         other => panic!("the run was not held: {other:?}"),
     }
 }

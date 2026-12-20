@@ -260,8 +260,9 @@ pub enum SyncError {
     /// source never handed (#3249); or a backfill met such a hold, and read nothing
     /// (#3137). Rolled back like any failure: nothing is tombstoned and the cursor
     /// does not move. The hold is stored for the source's health line (`0108`).
+    /// Boxed: it is by far the largest of these, and every result carries its size.
     #[error("{}", .0.sentence())]
-    Held(TombstoneHold),
+    Held(Box<TombstoneHold>),
 }
 
 /// Reject a source id that cannot serve as an entity namespace.
@@ -1052,7 +1053,7 @@ async fn run_locked(
     // which the removal may never be found again. The press is refused before
     // it gets here (`Scheduler::trigger`); this is for what does.
     if !settles_a_hold && let Some(hold) = standing {
-        return Err(SyncError::Held(hold));
+        return Err(SyncError::Held(Box::new(hold)));
     }
 
     // What is kept of the source's roles, and whether this run judges them:
@@ -1251,12 +1252,12 @@ async fn run_locked(
             .as_ref()
             .is_some_and(|accepted| accepted.covers(&hold))
     {
-        return Err(SyncError::Held(TombstoneHold {
+        return Err(SyncError::Held(Box::new(TombstoneHold {
             no_position,
             never_handed: !never_handed.is_empty(),
             left_out,
             ..hold
-        }));
+        })));
     }
     // The run read from the top because its position was refused (#3145): its
     // row says so, and where fewer went than were held back. Before anything

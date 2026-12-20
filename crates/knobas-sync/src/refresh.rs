@@ -433,7 +433,7 @@ async fn refresh_locked(
                 )
                 .await?
             {
-                return Err(SyncError::Held(hold));
+                return Err(SyncError::Held(Box::new(hold)));
             }
             // The parent's position moves with its rows, in this transaction:
             // Gitea's change gates compare the forge with the position, so
