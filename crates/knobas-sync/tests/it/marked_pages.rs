@@ -1459,6 +1459,53 @@ async fn the_deletes_vacuums_that_fail_end_too() {
     five_and_no_more("marks-five-deletes-fail", true, true).await;
 }
 
+/// **The deletes' own vacuum that fails is the pass's vacuum**: no second one follows
+/// it at once. Here somebody holds the search copies, which it vacuums first, so one of
+/// `sync.item` alone would go through. The one more try makes up for both.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_second_vacuum_follows_the_deletes_own_that_failed() {
+    let f = filled("marks-deletes-fail", 1_500).await;
+    execute(
+        &f,
+        "update knobas.entity set deleted_at = now(), expired = true
+          where id in (select 'm:' || g from generate_series(1, 1100) g)",
+    )
+    .await;
+    execute(
+        &f,
+        "do $$ begin execute format('alter database %I set lock_timeout = 50', current_database()); end $$",
+    )
+    .await;
+    let mut holder = f.pool.begin().await.unwrap();
+    sqlx::query("lock table sync.item_search in share update exclusive mode")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let connections: Arc<dyn knobas_sync::scheduler::RunConnections> =
+        Arc::new(Conns(f.connector.clone()));
+    let analyzer = Analyzer::new(Arc::clone(&connections));
+    let rows =
+        ExpiredRows::with_mark_limit(connections, analyzer.clone(), CancellationToken::new(), FEW);
+    a_pass(&rows).await;
+    // The analyze pass the deletes asked for is somebody to wait for as well.
+    analyzer.idle().await;
+    let failed = pages(&f).await;
+    assert!(
+        failed.marked < failed.all,
+        "the deletes took marks: {failed:?}"
+    );
+    assert_eq!(failed.vacuums, 1, "only the fixture's");
+    assert!(rows.held_back(), "one more is owed");
+
+    holder.rollback().await.unwrap();
+    undisturbed(&f).await;
+    a_tick(&rows).await;
+    let after = pages(&f).await;
+    assert!(after.marked == after.all, "{after:?}");
+    assert_eq!(copies(&f).await.1, 0, "what the deletes left is freed");
+    assert!(!rows.held_back());
+}
+
 async fn five_and_no_more(label: &str, deletes: bool, fails: bool) {
     let _turn = TURN.lock().await;
     let f = filled(label, 1_500).await;
