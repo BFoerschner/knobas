@@ -1540,7 +1540,8 @@ impl Reading {
         let serial = serially().await;
         let (pool, sched_pool) = pools().await;
         let id = seed_quiet(&pool, 1).await.remove(0);
-        let (deps, held) = held_deps(sched_pool).await;
+        let (mut deps, held) = held_deps(sched_pool).await;
+        deps.timing.shutdown_grace = PATIENT_GRACE;
         let scheduler = Scheduler::start(deps).await.unwrap();
         Reading {
             pool,
@@ -2099,6 +2100,14 @@ async fn an_accept_for_a_hold_that_was_replaced_starts_nothing() {
     retire(&pool, &ids).await;
 }
 
+/// Quit, and wait for the rest of every run's ending however long it takes: the
+/// scheduler's grace is [`PATIENT_GRACE`], so none is cut off.
+async fn quit(scheduler: &Scheduler) {
+    tokio::time::timeout(HANG_GUARD, scheduler.shutdown())
+        .await
+        .expect("the quit returns");
+}
+
 /// **The accept is told before what its run makes of it**: the other way
 /// round, a page shows a removal as accepted that is done with.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2109,13 +2118,13 @@ async fn an_accept_is_told_before_what_its_run_makes_of_it() {
     keep_a_hold(&pool, &ids[0], false).await;
     let (mut deps, held) = held_deps(sched_pool).await;
     held.door.open();
+    deps.timing.shutdown_grace = PATIENT_GRACE;
     let told = Arc::new(HealthTold::default());
     deps.events = Arc::clone(&told) as Arc<dyn SyncEvents>;
     let scheduler = Scheduler::start(deps).await.unwrap();
     let run = accept_runs(&scheduler, &ids[0]).await;
     await_finish(&pool, run).await;
-    // The quit waits for the rest of the run's ending.
-    scheduler.shutdown().await;
+    quit(&scheduler).await;
     assert_eq!(*told.0.lock().unwrap(), [Some(true), None]);
     assert_eq!(
         stored(&pool, &ids[0]).await.2,
@@ -2134,7 +2143,7 @@ async fn an_accept_whose_run_the_quit_ends_is_withdrawn() {
     let before = stored(&t.pool, &t.id).await;
     let own = accept_runs(&t.scheduler, &t.id).await;
     await_inside(&t.held.inside).await;
-    t.scheduler.shutdown().await;
+    quit(&t.scheduler).await;
     let row = run_log::get(&t.pool, own).await;
     let row = row.unwrap().expect("the run");
     assert!(row.finished_at.is_some(), "ended by the quit: {row:?}");
@@ -2153,6 +2162,7 @@ async fn an_accept_whose_run_panics_is_withdrawn() {
     let before = stored(&pool, &ids[0]).await;
     let (mut deps, held) = held_deps(sched_pool).await;
     held.door.open();
+    deps.timing.shutdown_grace = PATIENT_GRACE;
     deps.registry = Arc::new(SlowRegistry {
         inside: Arc::clone(&held.inside),
         peak: Arc::new(AtomicUsize::new(0)),
@@ -2165,12 +2175,33 @@ async fn an_accept_whose_run_panics_is_withdrawn() {
     let scheduler = Scheduler::start(deps).await.unwrap();
     let run = accept_runs(&scheduler, &ids[0]).await;
     await_finish(&pool, run).await;
-    // The quit waits for the rest of the run's ending.
-    scheduler.shutdown().await;
+    quit(&scheduler).await;
     assert_eq!(stored(&pool, &ids[0]).await, before);
     let told = told.0.lock().unwrap().clone();
     assert_eq!(told.first(), Some(&Some(true)), "{told:?}");
     assert_eq!(told.last(), Some(&Some(false)), "{told:?}");
+    retire(&pool, &ids).await;
+}
+
+/// **The end of an accept is told even where nothing is left to withdraw**: a
+/// walk put another hold in its place, unaccepted, while the accept's run went.
+/// The page was told of the accept, so it must hear that it is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_whose_hold_was_replaced_is_told_to_be_over() {
+    let _serial = serially().await;
+    let (pool, sched_pool) = pools().await;
+    let ids = seed_quiet(&pool, 1).await;
+    keep_a_hold(&pool, &ids[0], false).await;
+    let (mut deps, held) = held_deps(sched_pool).await;
+    deps.timing.shutdown_grace = PATIENT_GRACE;
+    let told = Arc::new(HealthTold::default());
+    deps.events = Arc::clone(&told) as Arc<dyn SyncEvents>;
+    let scheduler = Scheduler::start(deps).await.unwrap();
+    accept_runs(&scheduler, &ids[0]).await;
+    await_inside(&held.inside).await;
+    keep_a_hold(&pool, &ids[0], false).await;
+    quit(&scheduler).await;
+    assert_eq!(*told.0.lock().unwrap(), [Some(true), Some(false)]);
     retire(&pool, &ids).await;
 }
 

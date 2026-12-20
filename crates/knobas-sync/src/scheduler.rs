@@ -1998,7 +1998,7 @@ pub enum TriggerError {
 pub enum Accepted {
     /// The run that may carry the removal out, by its id.
     Run(i64),
-    /// Nothing is held back on the source.
+    /// Nothing is held back on the source, whose health was told.
     NothingHeld,
     /// Another removal is held back than the one the reader was shown. The
     /// source's health was told with it, and nothing was accepted.
@@ -3377,12 +3377,17 @@ impl Inner {
         let pool = &self.deps.pool;
         let Some(health) = config::accept_tombstones(pool, source_id, kind, tombstones).await?
         else {
-            let standing = config::health_of(pool, source_id).await?;
-            let Some(health) = standing.filter(|health| health.hold.is_some()) else {
+            // Told either way: the page that pressed showed something else.
+            let Some(health) = config::health_of(pool, source_id).await? else {
                 return Ok(Accepted::NothingHeld);
             };
+            let another = health.hold.is_some();
             self.deps.events.source_health(health);
-            return Ok(Accepted::Another);
+            return Ok(if another {
+                Accepted::Another
+            } else {
+                Accepted::NothingHeld
+            });
         };
         self.start_run(
             at,

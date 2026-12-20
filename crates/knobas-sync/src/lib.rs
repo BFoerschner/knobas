@@ -1277,9 +1277,8 @@ fn past_threshold(tombstones: u64, live: u64) -> bool {
 /// is what the caller reports, and a hold that was not kept only loses the
 /// accept button, never a tombstone.
 ///
-/// Kept **unaccepted**, whatever the one before it was (#3137): the reader
-/// accepted that one, and this one was not covered by it, or was met by a
-/// backfill, which carries none out.
+/// Kept **unaccepted** (#3137): an accept was for the hold before this one, and
+/// the run or the walk that got here was not let through by it.
 pub(crate) async fn keep_hold<'c>(
     db: impl sqlx::PgExecutor<'c>,
     source_id: &str,
