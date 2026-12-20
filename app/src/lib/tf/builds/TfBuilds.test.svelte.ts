@@ -246,6 +246,37 @@ test("a run page stays up with its open ticket dialog when its pipeline leaves t
   }
 });
 
+test("a run page that never drew its run isn't kept when its pipeline leaves the list (#3156)", async () => {
+  let left = false;
+  const props = $state({ syncRevision: 0 });
+  const ports: BuildsPorts = {
+    recent: QUIET_RECENT,
+    pipelines: () => Promise.resolve(left ? LIST.slice(0, 1) : LIST),
+    runs: (id) => Promise.resolve(runsOf(id)),
+  };
+  page = mount(TfBuilds, {
+    target,
+    props: {
+      ready: true,
+      head: "build",
+      job: null,
+      ports,
+      rest: ["teamcity:buildType:Payout_IntegrationTests", "teamcity:build:1"],
+      get syncRevision() {
+        return props.syncRevision;
+      },
+    },
+  });
+  await settle();
+  const empty = () => target.querySelector(".tf-bmain .tf-empty");
+  expect(empty()?.textContent).toContain("This pipeline's runs could not be read");
+  left = true;
+  props.syncRevision += 1;
+  await settle();
+  expect(empty()?.textContent).toContain("knobas does not hold this run.");
+  expect(empty()?.querySelector("a")?.getAttribute("href")).toBe("#/builds");
+});
+
 test("Builds draws every pipeline the read answers and drops none by the source list (#1295)", async () => {
   const relay: RailPipeline = {
     ...pipeline("Rocket_Build", "Rocket_Build", [run("relay:run:7", "ok")]),

@@ -40,7 +40,8 @@
   - **Refresh** (#2137, after #2107): the run as `get_entity` reads it draws
     *Refresh* or *Sync now* at the end of the header's actions
     (`TfDetailRefresh`), and the withdrawn and turned-off banners under the
-    header (`TfDetailBanners`). A refresh reads the run again as a finished
+    header (`TfDetailBanners`; on a run that left, the line below stands in for
+    the withdrawn one). A refresh reads the run again as a finished
     sync does, over what the page drew. The Builds view's *Sync now*
     (`sync`, #2287) comes after it, last, unless the detail's
     button is itself a *Sync now* (its source reads no one item).
@@ -138,6 +139,7 @@
     crumbs,
     sync: syncNow,
     ports = RUN_BRIDGE,
+    ondrawn,
   }: {
     pipeline: PipelineRow;
     /** What follows `build` in the address: the pipeline, the run, then the tab. */
@@ -150,6 +152,8 @@
     /** The Builds view's *Sync now* (#2106), last in the header (#2287). */
     sync?: Snippet | undefined;
     ports?: RunPorts;
+    /** The page has its run to draw: from here on it stays up if the run's pipeline leaves Builds' list (#3156). */
+    ondrawn?: (() => void) | undefined;
   } = $props();
 
   const pipelineId = $derived(pipeline.entity_id);
@@ -166,7 +170,7 @@
    * dialogs stay as they were, under a line that says so, until a read finds it again or the address changes.
    */
   let gone = $state(false);
-  /** The runs as last answered, where `held` may be older: a run queued here is newer than the first of them. */
+  /** The last runs a read answered, where `held` may be older: a run queued here is newer than the first of them. */
   let newest: RunRow[] | null = null;
   let runsFailed = $state<string | null>(null);
   let view = $state<ShownView | SourceView | null>(null);
@@ -354,8 +358,14 @@
       if (mine !== token) return;
       settleEchoes(pipe, runLanded(rows));
       if (rows.length > 0) newest = rows;
+      const was = gone;
       gone = run !== null && !rows.some((r) => r.entity_id === id);
       if (!gone) held = rows;
+      if (was && !gone) {
+        // Found again: what was read of it while it was gone goes now. The reads beside this one say what holds.
+        if (view !== null) viewFailed = null;
+        if (detail !== null && detail.deleted_at !== null) detail = { ...detail, deleted_at: null };
+      }
       runsFailed = null;
     } catch (cause) {
       if (mine === token) runsFailed = ipcErrorMessage(cause);
@@ -459,8 +469,11 @@
   });
 
   const run = $derived(held?.find((r) => r.entity_id === runId) ?? null);
+  $effect(() => {
+    if (run !== null) untrack(() => ondrawn?.());
+  });
   /** Why the view could not be read, unless the run is gone and the page still holds its view: the line above says it. */
-  const viewMissing = $derived(gone && view !== null ? null : viewFailed);
+  const whyNoView = $derived(gone && view !== null ? null : viewFailed);
 
   /** The run, refreshed by id when the page is shown while it is in flight (the TeamCity run fix). */
   const inFlightReads = new InFlightReads(untrack(() => ports.follow));
@@ -481,12 +494,13 @@
         (entity) => entity === wanted.runId,
         () => {
           const mine = token;
-          const was = phase(held?.find((r) => r.entity_id === wanted.runId) ?? null);
+          // A run that left has no phase, so one found again is read whole.
+          const phaseNow = () => phase(gone ? null : (held?.find((r) => r.entity_id === wanted.runId) ?? null));
+          const was = phaseNow();
           const runs = findRun(wanted.pipelineId, wanted.runId, mine);
           void Promise.all([runs, readDetail(wanted.runId, mine, runs)]).then(() => {
             if (mine !== token) return;
-            const is = phase(held?.find((r) => r.entity_id === wanted.runId) ?? null);
-            if (is !== was) void reread(wanted.pipelineId, wanted.runId);
+            if (phaseNow() !== was) void reread(wanted.pipelineId, wanted.runId);
           });
         },
       ),
@@ -715,8 +729,8 @@
 
   <div class="tf-runbody" class:tf-heldbelow={!drawnHead.shown}>
     {#if view !== null && !noTab && (tab === "overview" || tab === "changes" || tab === "params")}<TfHeldNote heldAt={"held_at" in view ? view.held_at : null} source={pipeline.source_name} failed={heldFailed} />{/if}
-    {#if viewMissing !== null && !noTab && (tab === "overview" || tab === "changes" || tab === "params")}
-      <p class="tf-dim">The run could not be read from {pipeline.source_name}: {viewMissing}</p>
+    {#if whyNoView !== null && !noTab && (tab === "overview" || tab === "changes" || tab === "params")}
+      <p class="tf-dim">The run could not be read from {pipeline.source_name}: {whyNoView}</p>
     {/if}
     {#if noTab}
       <TfNothingHere message="A run has no such tab." href={runTabHash(pipelineId, runId, "overview")} action="Overview" />
@@ -792,7 +806,7 @@
         </div>
       </div>
     {:else if tab === "changes"}
-      {#if viewRead && viewMissing === null && changes.length === 0}
+      {#if viewRead && whyNoView === null && changes.length === 0}
         <div class="tf-empty"><p>No changes in this run.</p></div>
       {:else if changes.length > 0}
         <table class="tf-tbl" aria-label="Changes">
@@ -811,7 +825,7 @@
         </table>
       {/if}
     {:else if tab === "params"}
-      {#if viewRead && viewMissing === null}
+      {#if viewRead && whyNoView === null}
         <table class="tf-tbl" aria-label="Parameters">
           <thead><tr><th>Parameter</th><th>Value in this run</th><th>Default</th></tr></thead>
           <tbody>

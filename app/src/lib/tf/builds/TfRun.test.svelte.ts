@@ -206,8 +206,8 @@ interface Drawn {
   next: RunRow[] | { code: string; message: string } | Promise<RunRow[]>;
   /** Fire `sync:state` as the shell hears it, to every listener the page holds. */
   sync: (payload: unknown) => void;
-  /** Fire `view:fresh` likewise (ADR-0042). */
-  fresh: (payload: unknown) => void;
+  /** Fire another event the page hears: `view:fresh` (ADR-0042), `item:refreshed`. */
+  fire: (event: string, payload: unknown) => void;
   /** How many `sync:state` listeners the page holds. */
   listening: () => number;
 }
@@ -221,7 +221,7 @@ function draw(
 ): Drawn {
   const props = $state({ rest: [PIPE, runId, ...(tab ? [tab] : [])] });
   const handlers = new Set<(event: { payload: unknown }) => void>();
-  const freshHandlers = new Set<(event: { payload: unknown }) => void>();
+  const others = new Set<{ event: string; handler: (event: { payload: unknown }) => void }>();
   const drawn: Drawn = {
     downloads: [],
     writes: [],
@@ -234,8 +234,8 @@ function draw(
     sync: (payload) => {
       for (const handler of [...handlers]) handler({ payload });
     },
-    fresh: (payload) => {
-      for (const handler of [...freshHandlers]) handler({ payload });
+    fire: (event, payload) => {
+      for (const one of [...others]) if (one.event === event) one.handler({ payload });
     },
     listening: () => handlers.size,
   };
@@ -275,11 +275,11 @@ function draw(
       return Promise.resolve(viewOf(id === "teamcity:build:1188"));
     },
     listen: (event, handler) => {
-      if (event === "view:fresh") {
-        freshHandlers.add(handler);
-        return Promise.resolve(() => void freshHandlers.delete(handler));
+      if (event !== "sync:state") {
+        const other = { event, handler };
+        others.add(other);
+        return Promise.resolve(() => void others.delete(other));
       }
-      if (event !== "sync:state") return Promise.resolve(() => {});
       const mine = (e: { payload: unknown }) => handler(e);
       handlers.add(mine);
       return Promise.resolve(() => void handlers.delete(mine));
@@ -799,10 +799,6 @@ test("the last read is kept for the address and the page it was drawn on, and no
   await settle();
   await syncEnds(drawn, WITHOUT);
   expect(banners()).toEqual([NO_LONGER]);
-  drawn.goRun("teamcity:build:1");
-  await settle();
-  expect(target.textContent).toContain(NOT_HELD);
-  expect(banners()).toEqual([]);
   drawn.goRun("teamcity:build:1185");
   await settle();
   expect(heading()).toContain("#1185");
@@ -810,6 +806,15 @@ test("the last read is kept for the address and the page it was drawn on, and no
   drawn.goRun(RUN);
   await settle();
   expect(target.textContent).toContain(NOT_HELD);
+  expect(banners()).toEqual([]);
+  // From the state straight to a run knobas doesn't hold.
+  await syncEnds(drawn, RUNS);
+  await syncEnds(drawn, WITHOUT);
+  expect(banners()).toEqual([NO_LONGER]);
+  drawn.goRun("teamcity:build:1");
+  await settle();
+  expect(target.textContent).toContain(NOT_HELD);
+  expect(banners()).toEqual([]);
   // A page opened on a run knobas doesn't hold has no last read to keep.
   unmount(page!);
   page = null;
@@ -827,6 +832,49 @@ test("a run a later read finds again is drawn as that read says, without the lin
   await syncEnds(drawn, RUNS.map((one) => (one.entity_id === RUN ? run(1187, "ok", FEATURE) : one)));
   expect(banners()).toEqual([]);
   expect(target.querySelector(".tf-run-chip")?.textContent?.trim()).toBe("Passed");
+});
+
+test("a run found again drops what was said of it while it was gone at once, not when its slow reads answer", async () => {
+  let gone = false;
+  let back = false;
+  const never = new Promise<never>(() => {});
+  const drawn = draw(RUN, undefined, {
+    getEntity: (id) => (back ? never : Promise.resolve(detailOf(id, gone ? { deleted_at: "2026-10-16T09:00:00Z" } : {}))),
+    view: (_id, section) =>
+      back ? never : gone ? Promise.reject({ code: "not_found", message: "no such build", source_id: null }) : Promise.resolve(section === "tests" ? TESTS : viewOf(false)),
+  });
+  await settle();
+  gone = true;
+  await syncEnds(drawn, WITHOUT);
+  expect(banners()).toEqual([NO_LONGER]);
+  back = true;
+  await syncEnds(drawn, RUNS);
+  expect(heading()).toContain("#1187");
+  expect(banners()).toEqual([]);
+  expect(target.textContent).not.toContain("could not be read");
+});
+
+test("a run in flight that left and that a refresh finds again is read whole, as one that moved on", async () => {
+  const IN_FLIGHT = "teamcity:build:1188";
+  let gone = false;
+  const drawn = draw(IN_FLIGHT, undefined, {
+    view: () => {
+      drawn.views.push("");
+      return gone ? Promise.reject({ code: "not_found", message: "no such build", source_id: null }) : Promise.resolve(viewOf(true));
+    },
+  });
+  await settle();
+  gone = true;
+  await syncEnds(drawn, RUNS.slice(1));
+  expect(banners()).toEqual([NO_LONGER]);
+  gone = false;
+  drawn.next = RUNS;
+  const views = drawn.views.length;
+  drawn.fire("item:refreshed", { entity_id: IN_FLIGHT, write_id: null, ended: "refreshed" });
+  await settle();
+  expect(banners()).toEqual([]);
+  expect(drawn.views.length).toBe(views + 1);
+  expect(target.textContent).not.toContain("could not be read");
 });
 
 test("a read of the runs that fails is no run gone: the last answer stays, and the page says the read failed", async () => {
@@ -863,7 +911,7 @@ test("what knobas held of the view keeps its own note beside the line, with the 
   });
   await settle();
   await syncEnds(drawn, WITHOUT);
-  drawn.fresh({ entity_id: RUN, section: null, failed: "no such build" });
+  drawn.fire("view:fresh", { entity_id: RUN, section: null, failed: "no such build" });
   await settle();
   expect(banners()).toEqual([NO_LONGER]);
   expect(target.querySelector(".tf-heldnote")?.textContent).toBe("As knobas read it 10 min ago. TeamCity did not answer: no such build");
