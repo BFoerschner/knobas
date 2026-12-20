@@ -205,28 +205,41 @@ async fn what_a_held_run_would_have_expired_is_not_deleted() {
     assert_eq!(f.live().await.len(), 13);
 }
 
-/// **A source that is turned off keeps its expired items** until it is on
-/// again. One that was removed keeps nothing of them: the purge leaves an
-/// entity with the mark and no item, as a restored backup does.
+/// **A source that is turned off changes nothing.** What expired goes, as it
+/// does where the source was removed, whose purge leaves an entity with the
+/// mark and no item, as a restored backup does. What is only hidden because the
+/// source is off, live or swept, never expired and stays.
 #[tokio::test]
-async fn a_turned_off_source_keeps_its_expired_items_and_a_removed_one_does_not() {
+async fn a_turned_off_source_loses_what_expired_and_nothing_else() {
     let f = Fixture::alone("expired-off").await;
-    mirrored(&f, &["a", "b"]).await;
+    *f.source.lanes.lock().unwrap() = vec!["kept", "swept"];
+    f.hands([done(&["a", "b"]), vec![run("on", "running", None)]].concat());
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    *f.source.lanes.lock().unwrap() = vec!["kept"];
     two_days_on(&f).await;
-    let enable = "update knobas.source_config set enabled = not enabled where id = $1";
-    execute(&f, enable, &f.source.id).await;
-    assert_eq!(clear(&f).await, 0, "the source is off");
-    assert_eq!(f.written().await, ["a", "b"]);
-    execute(&f, enable, &f.source.id).await;
+    execute(
+        &f,
+        "update knobas.source_config set enabled = false where id = $1",
+        &f.source.id,
+    )
+    .await;
     execute(&f, "delete from sync.item where entity_id = $1", &f.id("a")).await;
-    assert_eq!(clear(&f).await, 2, "on again, with and without an item row");
 
-    mirrored(&f, &["c"]).await;
+    assert_eq!(clear(&f).await, 2, "with and without an item row");
+    assert_eq!(f.written().await, ["lane-kept", "lane-swept", "on"]);
+
+    f.hands(done(&["c"]));
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
     two_days_on(&f).await;
     config::delete(&f.pool, &f.source.id, true).await.unwrap();
-    assert_eq!(f.written().await, ["c"], "the purge leaves the entity");
     assert_eq!(clear(&f).await, 1);
-    assert_eq!(f.written().await, Vec::<String>::new());
+    assert_eq!(
+        f.written().await,
+        ["lane-kept", "lane-swept", "on"],
+        "a purge's tombstones are no expiry"
+    );
 }
 
 /// What a reader makes that names an item (`$1`), each with how it is taken
@@ -333,6 +346,64 @@ const THE_READERS: &[(&str, &str, &str)] = &[
         "a monitor that was hidden",
         "insert into knobas.monitor_hidden (entity_id) values ($1)",
         "delete from knobas.monitor_hidden where entity_id = $1",
+    ),
+];
+
+/// What names an item (`$1`) and keeps nothing, each with the table and column
+/// it stands in and whether it is still there once the item went.
+const KEEP_NOTHING: &[(&str, &str, &str, bool)] = &[
+    (
+        "insert into knobas.favourite (position, entity_id) values (1, $1)",
+        "knobas.favourite",
+        "entity_id",
+        true,
+    ),
+    (
+        "insert into knobas.link_set_hidden (ticket_id, member_id) values ('any:ticket', $1)",
+        "knobas.link_set_hidden",
+        "member_id",
+        true,
+    ),
+    (
+        "insert into knobas.run_read (entity_id, read_at) values ($1, '2026-12-01T12:00:00Z')",
+        "knobas.run_read",
+        "entity_id",
+        true,
+    ),
+    (
+        "insert into knobas.inbox_state (item_key, done_at) values ($1, '2026-12-01T12:00:00Z')",
+        "knobas.inbox_state",
+        "item_key",
+        true,
+    ),
+    (
+        "insert into knobas.activity (actor, verb, entity_id) values ('user', 'commented', $1)",
+        "knobas.activity",
+        "entity_id",
+        true,
+    ),
+    (
+        "insert into knobas.monitor_sample (entity_id, taken_at, state)
+         values ($1, '2026-12-01T12:00:00Z', 'up')",
+        "knobas.monitor_sample",
+        "entity_id",
+        false,
+    ),
+    (
+        "insert into knobas.monitor_alert (entity_id, opened_at, state)
+         values ($1, '2026-12-01T12:00:00Z', 'down')",
+        "knobas.monitor_alert",
+        "entity_id",
+        false,
+    ),
+    (
+        "insert into knobas.link
+                (from_id, to_id, origin, created_by, confirmed_at, rule, rule_class, reason)
+         select $1, id, 'suggested', 'knobas', null, 'branch_name_key', 'exact_key', 'a key'
+           from knobas.entity where kind = 'note'",
+        "knobas.link",
+        "from_id",
+        false,
     ),
 ];
 
@@ -788,10 +859,12 @@ async fn a_pass_goes_past_what_somebody_holds() {
     assert_eq!(clear(&f).await, 2);
 }
 
-/// **A mirror from before this.** Its expired items are still there after the
-/// migration, which deletes nothing itself, and go with the first pass.
+/// **A mirror as the migration before this one leaves it**, with one expired
+/// item for each thing the ruling names, two hundred plain ones, and beside
+/// them what never expired. The migration deletes nothing. The first pass after
+/// it takes exactly those that nothing of the reader's names.
 #[tokio::test]
-async fn what_expired_before_the_migration_goes_with_the_first_pass() {
+async fn the_first_pass_after_the_update_takes_exactly_what_may_go() {
     let f = Fixture::alone("expired-before").await;
     for undo in [
         "drop index knobas.entity_expired_idx",
@@ -801,19 +874,96 @@ async fn what_expired_before_the_migration_goes_with_the_first_pass() {
         let undone = sqlx::query(undo).execute(&f.pool).await;
         undone.unwrap_or_else(|error| panic!("{undo}: {error}"));
     }
-    let keys: Vec<String> = (0..250).map(|n| format!("r{n:03}")).collect();
-    mirrored(&f, &keys.iter().map(String::as_str).collect::<Vec<_>>()).await;
-    f.hands(vec![run("on", "running", None)]);
+    execute(
+        &f,
+        "insert into knobas.entity (id, kind, title) values ($1, 'note', 'A note')",
+        "note:other-end",
+    )
+    .await;
+    let kept: Vec<String> = (0..THE_READERS.len())
+        .map(|n| format!("kept-{n:02}"))
+        .collect();
+    let goes: Vec<String> = (0..KEEP_NOTHING.len())
+        .map(|n| format!("goes-{n:02}"))
+        .collect();
+    let plain: Vec<String> = (0..200).map(|n| format!("plain-{n:03}")).collect();
+    let all: Vec<&str> = [&kept, &goes, &plain]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    *f.source.lanes.lock().unwrap() = vec!["kept", "swept"];
+    f.hands([done(&all), vec![run("on", "running", None)]].concat());
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    *f.source.lanes.lock().unwrap() = vec!["kept"];
     two_days_on(&f).await;
+    for (key, (_, made, _)) in kept.iter().zip(THE_READERS) {
+        execute(&f, made, &f.id(key)).await;
+    }
+    for (key, (made, ..)) in goes.iter().zip(KEEP_NOTHING) {
+        execute(&f, made, &f.id(key)).await;
+    }
+    let before = f.written().await;
 
     knobas_db::migrate::run(&f.pool).await.unwrap();
+    assert_eq!(f.written().await, before, "the migration deletes nothing");
     assert_eq!(
-        f.written().await.len(),
-        251,
-        "the migration deletes nothing"
+        clear(&f).await,
+        (goes.len() + plain.len()).try_into().unwrap()
     );
-    assert_eq!(clear(&f).await, 250);
-    assert_eq!(f.written().await, ["on"]);
+    let mut stay = kept.clone();
+    stay.extend(["lane-kept", "lane-swept", "on"].map(str::to_owned));
+    assert_eq!(f.written().await, stay);
+    for (key, (_, table, column, stands)) in goes.iter().zip(KEEP_NOTHING) {
+        assert_eq!(
+            rows(&f, table, column, &f.id(key)).await,
+            i64::from(*stands),
+            "{table}"
+        );
+    }
+}
+
+/// A write checked against an item that expires and is deleted before it is
+/// queued is refused in words, and queues nothing of its command.
+#[tokio::test]
+async fn a_write_to_an_item_deleted_since_it_was_checked_is_refused() {
+    use knobas_sync::write_queue::{FlushError, check, queue_checked};
+    let f = Fixture::alone("expired-write").await;
+    mirrored(&f, &["a", "b"]).await;
+    let scheduler = scheduler(&f, Wait::from_secs(3_600)).await;
+    let comment = |key: &str| knobas_source::WriteOp::Comment {
+        entity: f.id(key),
+        body: "Looked into it".to_owned(),
+    };
+    let mut checked = Vec::new();
+    for key in ["a", "b"] {
+        checked.push(
+            check(scheduler.deps(), &f.source.id, &comment(key), &[])
+                .await
+                .unwrap(),
+        );
+    }
+    two_days_on(&f).await;
+    assert_eq!(clear(&f).await, 2);
+
+    let refused = queue_checked(scheduler.deps(), checked).await.unwrap_err();
+    let FlushError::Store(gone @ knobas_core::CoreError::Gone(_)) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(
+        gone.to_string(),
+        format!(
+            "{} is no longer in knobas: its keep time is over",
+            f.id("a")
+        )
+    );
+    let queued: i64 = sqlx::query_scalar("select count(*) from knobas.write_queue")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(queued, 0);
+    scheduler.shutdown().await;
 }
 
 struct Conns(Connector);

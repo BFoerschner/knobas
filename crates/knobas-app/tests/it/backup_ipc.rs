@@ -1224,6 +1224,10 @@ async fn a_dismissed_offer_crosses_the_time_part_still_dismissed() {
     };
 
     let (sharer, sharer_dir) = service("sharedismissed").await;
+    sqlx::query("insert into knobas.entity (id, kind) values ('jira:PAY-231', 'ticket')")
+        .execute(&sharer.pool)
+        .await
+        .expect("the ticket the time was on");
     time::passive::set_enabled(&sharer.pool, true)
         .await
         .expect("passive attribution on");

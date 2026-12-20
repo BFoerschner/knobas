@@ -234,14 +234,16 @@ pub fn advance(steps: &[FlowStep]) -> Advance<'_> {
 /// # Errors
 ///
 /// [`CoreError::Duplicate`] if the ticket already has a flow -- the crate-wide
-/// classifier lifts the unique violation out for us; [`CoreError::Db`] if the
-/// insert fails for any other reason.
+/// classifier lifts the unique violation out for us; [`CoreError::Gone`] if the
+/// ticket is no longer there; [`CoreError::Db`] if the insert fails for any
+/// other reason.
 pub async fn plan(
     pool: &PgPool,
     ticket: &EntityRef,
     steps: &[PlannedStep],
 ) -> Result<Vec<FlowStep>, CoreError> {
     let mut tx = pool.begin().await?;
+    crate::hold::hold_one(&mut tx, &ticket.to_string()).await?;
     let mut written = Vec::with_capacity(steps.len());
     for (position, planned) in steps.iter().enumerate() {
         let row = sqlx::query_as::<_, FlowStep>(concat!(

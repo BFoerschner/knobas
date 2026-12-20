@@ -396,6 +396,7 @@ async fn draw_born_links(
              select $1, e.id, $2, $3, $4
                from knobas.entity e
               where e.id = $5 and e.id <> $1
+                for key share of e
              on conflict do nothing
              returning id, to_id, relation",
         )
@@ -657,7 +658,9 @@ fn named(title: &str) -> &str {
 /// 0. hand over every ref link whose target the body no longer names **but
 ///    whose target is a note that names this one** -- see the module header;
 /// 1. withdraw every ref link whose target the body no longer names;
-/// 2. draw a link for every named target that has an entity row.
+/// 2. draw a link for every named target that has an entity row. Held as its
+///    key would hold it (`for key share`), so one that is being deleted this
+///    instant is skipped, and its key never refuses the note (#3138).
 ///
 /// Step 2 is what resolves: the join to `knobas.entity` is the only thing that
 /// decides whether a ref is a link, so an unresolved ref -- a typo, or
@@ -709,6 +712,7 @@ async fn reconcile_refs(
          select $1, e.id, $2, $3, $4
            from knobas.entity e
           where e.id = any($5) and e.id <> $1
+            for key share of e
          on conflict do nothing",
     )
     .bind(note_id)

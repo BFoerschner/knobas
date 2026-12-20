@@ -522,18 +522,28 @@ pub async fn record_at(
 /// `focused` is left to the column's default, which is `true`, because that
 /// is the only value anything writes (see [`Observation::focused`]): the shell
 /// sends no beat from an unfocused window.
+///
+/// A foreground that is no longer in knobas, as a panel left open on an item
+/// past its keep time, is written as none: losing the attribution is honest,
+/// losing the observation is not (#3138).
 async fn write(
     pool: &PgPool,
     at: DateTime<Utc>,
     foreground: Option<&TimerTarget>,
 ) -> Result<(), IpcError> {
     let (entity_id, label) = foreground.map_or((None, None), TimerTarget::columns);
-    sqlx::query("insert into knobas.heartbeat (at, entity_id, label) values ($1, $2, $3)")
-        .bind(at)
-        .bind(entity_id)
-        .bind(label)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "with held as materialized (
+           select e.id from knobas.entity e where e.id = $2 for key share
+         )
+         insert into knobas.heartbeat (at, entity_id, label)
+         select $1, (select held.id from held), $3",
+    )
+    .bind(at)
+    .bind(entity_id)
+    .bind(label)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

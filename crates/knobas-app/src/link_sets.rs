@@ -1016,6 +1016,25 @@ pub async fn save(
         }
     }
     let mut tx = pool.begin().await?;
+    // The members, and what a rule names by its id, stay until this commits
+    // (#3138). One read above and gone now is refused as an unknown one is. A
+    // rule may name what knobas never had.
+    let rules: Vec<&str> = draft.rules.iter().map(|rule| rule.value.as_str()).collect();
+    let named: Vec<String> =
+        sqlx::query_scalar("select id from knobas.entity where id = any($1) or id = any($2)")
+            .bind(&ids)
+            .bind(&rules)
+            .fetch_all(pool)
+            .await?;
+    let held = knobas_core::hold::hold(&mut tx, &named).await?;
+    if let Some(gone) = ids
+        .iter()
+        .copied()
+        .chain(named.iter().map(String::as_str))
+        .find(|id| !held.contains(*id))
+    {
+        return Err(knobas_core::CoreError::Gone(gone.to_owned()).into());
+    }
     // One writer at a time picks ids, so two saves cannot take the same slug.
     sqlx::query("lock table knobas.link_set in share row exclusive mode")
         .execute(&mut *tx)

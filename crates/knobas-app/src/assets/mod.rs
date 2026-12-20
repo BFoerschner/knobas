@@ -2524,7 +2524,8 @@ pub async fn set_monitor_hidden(
         )
         .bind(monitor_id)
         .execute(pool)
-        .await?;
+        .await
+        .map_err(|error| IpcError::gone_or_internal(monitor_id, error))?;
     } else {
         sqlx::query("delete from knobas.monitor_hidden where entity_id = $1")
             .bind(monitor_id)

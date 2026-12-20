@@ -52,6 +52,20 @@ fn on(entity_id: &str) -> TimerTarget {
     }
 }
 
+/// The item `target` names, as the mirror holds it: time is put on nothing
+/// that isn't there (#3138). It has no title of its own.
+async fn there(pool: &PgPool, target: &TimerTarget) {
+    if let TimerTarget::Entity { entity_id } = target {
+        sqlx::query(
+            "insert into knobas.entity (id, kind) values ($1, 'ticket') on conflict (id) do nothing",
+        )
+        .bind(entity_id)
+        .execute(pool)
+        .await
+        .expect("an item to put time on");
+    }
+}
+
 /// An instant on [`DAY`], the day every worklog fixture below is on.
 fn at(hour: u32, minute: u32) -> DateTime<Utc> {
     use chrono::TimeZone;
@@ -97,6 +111,7 @@ async fn a_started_timer_is_what_the_next_read_answers_with() {
         "a fresh profile has no timer"
     );
 
+    there(&pool, &on(TICKET)).await;
     let started = time::start(&pool, on(TICKET), None)
         .await
         .expect("it starts");
@@ -143,6 +158,7 @@ async fn a_stored_context_is_refused_as_a_target() {
 #[tokio::test]
 async fn a_second_start_is_refused_and_leaves_the_first_running() {
     let pool = scratch("time-second").await;
+    there(&pool, &on(TICKET)).await;
     let first = time::start(&pool, on(TICKET), None)
         .await
         .expect("it starts");
@@ -164,6 +180,7 @@ async fn a_second_start_is_refused_and_leaves_the_first_running() {
 #[tokio::test]
 async fn stopping_closes_a_block_over_the_time_the_timer_ran() {
     let pool = scratch("time-stop").await;
+    there(&pool, &on(TICKET)).await;
     time::start(&pool, on(TICKET), None)
         .await
         .expect("it starts");
@@ -200,6 +217,7 @@ async fn stopping_closes_a_block_over_the_time_the_timer_ran() {
 #[tokio::test]
 async fn stopping_a_stopped_timer_is_a_success_that_writes_nothing() {
     let pool = scratch("time-stop-twice").await;
+    there(&pool, &on(TICKET)).await;
     time::start(&pool, on(TICKET), None)
         .await
         .expect("it starts");
@@ -243,6 +261,7 @@ async fn a_foreground_the_timer_could_never_run_on_does_not_cost_the_beat() {
     let context = knobas_core::context::create_adhoc(&pool, "SEPA migration")
         .await
         .expect("a stored context");
+    there(&pool, &on(TICKET)).await;
     time::start(&pool, on(TICKET), None)
         .await
         .expect("it starts");
@@ -278,6 +297,7 @@ async fn a_foreground_the_timer_could_never_run_on_does_not_cost_the_beat() {
 #[tokio::test]
 async fn relaunch_closes_a_stranded_timer_at_its_last_heartbeat() {
     let pool = scratch("time-relaunch").await;
+    there(&pool, &on(TICKET)).await;
     time::start(&pool, on(TICKET), None)
         .await
         .expect("it starts");
@@ -364,6 +384,7 @@ async fn the_schema_refuses_a_target_that_is_both_halves_or_neither() {
 #[tokio::test]
 async fn the_schema_refuses_a_second_timer_row() {
     let pool = scratch("time-singleton").await;
+    there(&pool, &on(TICKET)).await;
     time::start(&pool, on(TICKET), None)
         .await
         .expect("it starts");
@@ -448,12 +469,15 @@ async fn block_at(
 
 /// Put a row in the mirror, so a block's target has a name.
 async fn mirrored(pool: &PgPool, entity_id: &str, title: &str) {
-    sqlx::query("insert into knobas.entity (id, kind, title) values ($1, 'ticket', $2)")
-        .bind(entity_id)
-        .bind(title)
-        .execute(pool)
-        .await
-        .expect("a mirrored ticket");
+    sqlx::query(
+        "insert into knobas.entity (id, kind, title) values ($1, 'ticket', $2)
+         on conflict (id) do update set kind = excluded.kind, title = excluded.title",
+    )
+    .bind(entity_id)
+    .bind(title)
+    .execute(pool)
+    .await
+    .expect("a mirrored ticket");
 }
 
 /// Stamp a block as logged, by writing the worklog it was logged into, and
@@ -542,6 +566,7 @@ async fn a_blocks_start_end_and_target_can_all_be_moved() {
     mirrored(&pool, TICKET, "Retry failed SEPA payouts").await;
     let id = block_at(&pool, at(9, 0), at(10, 0), &labelled(LABEL)).await;
 
+    there(&pool, &on(TICKET)).await;
     let edited = time::day::update(&pool, id, at(9, 30), at(11, 15), on(TICKET))
         .await
         .expect("a manual block is editable");
@@ -572,6 +597,7 @@ async fn extending_a_relaunch_ended_block_moves_its_end_and_drops_the_marker() {
     // A real stranded block, closed by the sweep, rather than one this test
     // flagged by hand: the marker is what the sweep writes, and a fixture that
     // set the column itself would not witness that the two agree.
+    there(&pool, &on(TICKET)).await;
     time::start(&pool, on(TICKET), None)
         .await
         .expect("it starts");
@@ -612,6 +638,7 @@ async fn editing_or_deleting_a_block_that_is_not_there_says_so() {
     let pool = scratch("time-day-missing").await;
     let at = Utc.with_ymd_and_hms(2026, 9, 3, 9, 0, 0).unwrap();
 
+    there(&pool, &on(TICKET)).await;
     let refusal = time::day::update(&pool, 4242, at, at + Duration::hours(1), on(TICKET))
         .await
         .expect_err("there is no block 4242");
@@ -760,6 +787,9 @@ async fn beats(
     count: i64,
     every: Duration,
 ) {
+    if let Some(target) = target {
+        there(pool, target).await;
+    }
     for step in 0..count {
         let at = from + every * i32::try_from(step).expect("a test fixture is small");
         time::passive::record_at(pool, at, target)
@@ -1992,13 +2022,16 @@ async fn every_comment_but_the_withdrawn_one_is_a_candidate() {
 /// fixtures is that the block's own target is *not* something a worklog can go
 /// to.
 async fn entity_named(pool: &PgPool, entity_id: &str, kind: &str, title: &str) {
-    sqlx::query("insert into knobas.entity (id, kind, title) values ($1, $2, $3)")
-        .bind(entity_id)
-        .bind(kind)
-        .bind(title)
-        .execute(pool)
-        .await
-        .expect("an entity row");
+    sqlx::query(
+        "insert into knobas.entity (id, kind, title) values ($1, $2, $3)
+         on conflict (id) do update set kind = excluded.kind, title = excluded.title",
+    )
+    .bind(entity_id)
+    .bind(kind)
+    .bind(title)
+    .execute(pool)
+    .await
+    .expect("an entity row");
 }
 
 /// A second configured source, so "a ticket" can be told from "an item of some
@@ -2118,6 +2151,7 @@ async fn logged_at(pool: &PgPool, entity: &str, when: DateTime<Utc>) {
 /// The real writers, so that the column `0016` adds is filled the way it is in
 /// the app and not by the fixture.
 async fn timed(pool: &PgPool, target: TimerTarget, room: Option<&str>) -> i64 {
+    there(pool, &target).await;
     time::start(pool, target, room.map(str::to_owned))
         .await
         .expect("it starts");

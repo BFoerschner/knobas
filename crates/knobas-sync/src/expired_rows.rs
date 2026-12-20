@@ -7,7 +7,7 @@
 //! at a time ([`delete_batch`]). What expired before is deleted the same way.
 //!
 //! **Only what expired.** A tombstone a sweep or an adapter made is not
-//! marked, and stays.
+//! marked, and stays. Nor is an item that is hidden because its source is off.
 //!
 //! **Nothing a reader made is lost.** An expired item that something of the
 //! reader's still names keeps both its rows ([`DELETABLE`] lists what), hidden
@@ -96,12 +96,17 @@ const BUSY: &str = "with free as materialized (
 /// * **What the cascade would take without a word**: a checkout's path set by
 ///   hand and a monitor somebody hid.
 /// * **A live item that leaves with it**, by the parent a run stored.
-/// * **A source that is turned off**: its items stay as they are until it is on
-///   again. One with no configuration row was removed, or never had one.
+///
+/// Its source's state is no part of it. What expired goes whether the source is
+/// on, off or removed; an item that is only hidden because its source is off
+/// never expired.
 ///
 /// What else is keyed by an item's id (a favourite, *Hide here*, an inbox
 /// decision, a read run, *Viewed* files) has no title to lose: it stays where
 /// it is, and holds again if the item comes back.
+///
+/// A record with no foreign key is kept from naming a deleted item by its
+/// writer, which holds the item first ([`knobas_core::hold`]).
 ///
 /// A table that gains a foreign key to an item has to be judged here:
 /// `every_key_to_an_item_is_judged` fails until it is.
@@ -126,10 +131,7 @@ const DELETABLE: &str = "select e.id from knobas.entity e
     and not exists (select 1 from sync.item_leaves_with w
                       join knobas.entity child on child.id = w.entity_id
                                               and child.deleted_at is null
-                     where w.parent_id = e.id)
-    and not exists (select 1 from knobas.source_config c
-                     where c.id = split_part(e.id, ':', 1) collate \"C\"
-                       and not c.enabled)";
+                     where w.parent_id = e.id)";
 
 /// What goes before the entities `$1`: the proposals nobody answered, which
 /// are knobas's own and whose key would refuse the delete, and what the engine

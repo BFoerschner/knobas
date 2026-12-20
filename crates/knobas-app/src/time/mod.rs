@@ -260,11 +260,10 @@ pub struct Block {
 /// ad-hoc target, it is a target nobody named, and the day review would draw
 /// it as a blank row.
 ///
-/// **What is deliberately not checked: whether the entity exists.** No table
-/// here has a foreign key on `entity_id`, for the reason migration `0013`
-/// records -- an afternoon survives a purged mirror -- and a check on the way
-/// in that the read side does not enforce would only mean a timer can be
-/// started on something that stops existing a second later.
+/// **What is not checked here: whether the entity exists.** No table here has
+/// a foreign key on `entity_id`, for the reason migration `0013` records -- an
+/// afternoon survives a purged mirror. The writers ask instead
+/// ([`still_there`]), since an expired item is deleted (#3138).
 fn vet(target: TimerTarget) -> Result<TimerTarget, IpcError> {
     match target {
         TimerTarget::Entity { entity_id } => {
@@ -288,6 +287,19 @@ fn vet(target: TimerTarget) -> Result<TimerTarget, IpcError> {
             Ok(TimerTarget::Label { label })
         }
     }
+}
+
+/// Hold the entity `target` names until `conn`'s transaction ends, or refuse it
+/// in words where it is gone.
+///
+/// Time draws its title from the entity, and an entity that time names is never
+/// deleted (`knobas_sync::expired_rows`). So what has to be kept out is time on
+/// one that went before: a panel can stay open on an item past its keep time.
+async fn still_there(conn: &mut sqlx::PgConnection, target: &TimerTarget) -> Result<(), IpcError> {
+    if let TimerTarget::Entity { entity_id } = target {
+        knobas_core::hold::hold_one(conn, entity_id).await?;
+    }
+    Ok(())
 }
 
 /// The stored context a timer is being started in, or the refusal.
@@ -450,8 +462,8 @@ pub async fn current(pool: &PgPool) -> Result<Option<RunningTimer>, IpcError> {
 ///
 /// # Errors
 /// `invalid` for a target [`vet`] refuses or a room [`in_room`] refuses,
-/// `conflict` when a timer is already running, [`IpcError`] if the write
-/// fails.
+/// `not_found` for an entity that is no longer there, `conflict` when a timer
+/// is already running, [`IpcError`] if the write fails.
 pub async fn start(
     pool: &PgPool,
     target: TimerTarget,
@@ -461,12 +473,15 @@ pub async fn start(
     let context = self::in_room(in_room)?;
     let (entity_id, label) = target.columns();
 
+    let mut tx = pool.begin().await?;
+    still_there(&mut tx, &target).await?;
     let row = sqlx::query(START_TIMER)
         .bind(entity_id)
         .bind(label)
         .bind(context.as_deref())
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await?;
+    tx.commit().await?;
     let Some(row) = row else {
         return Err(IpcError::conflict(
             "a timer is already running -- stop it before starting another",

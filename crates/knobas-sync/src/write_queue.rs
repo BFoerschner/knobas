@@ -208,6 +208,10 @@ pub struct Checked {
     op: &'static str,
     payload: serde_json::Value,
     snapshot: serde_json::Value,
+    /// Whether its target was an entity as it was checked. One that isn't is no
+    /// fault: a write may be addressed to a place, such as a project to make a
+    /// ticket in.
+    known: bool,
 }
 
 /// [`queue`]'s first half (#2797): whether `op` can be queued at all, and the
@@ -242,12 +246,17 @@ pub async fn check(
         .map(|write| &write.payload)
         .collect();
     let snapshot = snapshot(deps, op, &entity, &payload, None, &ahead).await?;
+    let known = sqlx::query_scalar("select exists (select 1 from knobas.entity where id = $1)")
+        .bind(entity.to_string())
+        .fetch_one(&deps.pool)
+        .await?;
     Ok(Checked {
         source_id: source_id.to_owned(),
         entity,
         op: op.identifier(),
         payload,
         snapshot,
+        known,
     })
 }
 
@@ -260,7 +269,9 @@ pub async fn check(
 /// # Errors
 ///
 /// [`FlushError::Store`] or [`FlushError::Db`] if the queue's own writes
-/// fail; nothing is then queued.
+/// fail, with [`CoreError::Gone`](knobas_core::CoreError::Gone) for a target
+/// that expired and was deleted since it was checked (#3138); nothing is then
+/// queued.
 pub async fn queue_checked(
     deps: &SchedulerDeps,
     writes: Vec<Checked>,
@@ -268,6 +279,9 @@ pub async fn queue_checked(
     let mut tx = deps.pool.begin().await?;
     let mut queued = Vec::with_capacity(writes.len());
     for write in writes {
+        if write.known {
+            knobas_core::hold::hold_one(&mut tx, &write.entity.to_string()).await?;
+        }
         queued.push(
             store::queue(
                 &mut *tx,

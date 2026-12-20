@@ -12,6 +12,7 @@ pub mod entity_list;
 mod error;
 pub mod evidence;
 pub(crate) mod fill;
+pub mod hold;
 pub mod inbox;
 pub mod item_card;
 mod item_field;

@@ -355,7 +355,8 @@ async fn refusal(pool: &PgPool, id: i64) -> IpcError {
 /// # Errors
 /// [`Invalid`](crate::IpcErrorCode::Invalid) for a target [`vet`] refuses, for
 /// an end before its start, and for a block that has been logged;
-/// [`NotFound`](crate::IpcErrorCode::NotFound) for a block that is not there;
+/// [`NotFound`](crate::IpcErrorCode::NotFound) for a block that is not there,
+/// and for a new target that is no longer in knobas;
 /// [`IpcError`] if the write fails.
 pub async fn update(
     pool: &PgPool,
@@ -376,14 +377,29 @@ pub async fn update(
     }
     let (entity_id, label) = target.columns();
 
+    let mut tx = pool.begin().await?;
+    if let Err(gone) = super::still_there(&mut tx, &target).await {
+        // A block that names it already may still be moved: only new time on
+        // what is gone is refused.
+        let own: Option<String> =
+            sqlx::query_scalar("select entity_id from knobas.block where id = $1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
+        if own.as_deref() != entity_id {
+            return Err(gone);
+        }
+    }
     let row = sqlx::query(UPDATE)
         .bind(id)
         .bind(started_at)
         .bind(ended_at)
         .bind(entity_id)
         .bind(label)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await?;
+    tx.commit().await?;
     match row {
         Some(row) => day_block_of(&row),
         None => Err(refusal(pool, id).await),
@@ -406,7 +422,8 @@ pub async fn update(
 ///
 /// # Errors
 /// [`Invalid`](crate::IpcErrorCode::Invalid) for a target [`vet`] refuses and
-/// for an end before its start; [`IpcError`] if the write fails.
+/// for an end before its start, [`NotFound`](crate::IpcErrorCode::NotFound) for
+/// one that is no longer in knobas; [`IpcError`] if the write fails.
 pub async fn create(
     pool: &PgPool,
     started_at: DateTime<Utc>,
@@ -421,13 +438,16 @@ pub async fn create(
     }
     let (entity_id, label) = target.columns();
 
+    let mut tx = pool.begin().await?;
+    super::still_there(&mut tx, &target).await?;
     let row = sqlx::query(CREATE)
         .bind(started_at)
         .bind(ended_at)
         .bind(entity_id)
         .bind(label)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
+    tx.commit().await?;
     day_block_of(&row)
 }
 
