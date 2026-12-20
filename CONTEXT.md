@@ -228,6 +228,11 @@ _Avoid_: retention, TTL, cleanup, purge (a removed source's items), sweep
 Marking an item deleted-at-source while keeping the row. Only an [expired](#expiry) item's tombstone is temporary: its rows are deleted soon after (#3138). Tombstoned items leave every reader's view but the ones [Live item](#live-item) names.
 _Avoid_: delete, remove
 
+<a id="not-stored"></a>
+**Not stored**:
+An item a run was handed and the [mirror](#mirror) could not take, because PostgreSQL can't index something in it, such as a text of more than 1 MiB of words (#3231, [ADR-0075](docs/adr/0075-an-item-postgresql-cannot-take-is-left-out-with-a-word.md)). The run goes on, the copy the mirror held stays, and the source's health line names the item until the next run.
+_Avoid_: left out (what an adapter says its source refused), skipped, dropped
+
 <a id="tombstone-hold"></a>
 **Tombstone hold**:
 The engine rolling back a run that would [tombstone](#tombstone) at least ten of a kind's live items and more than half of them, by its [sweep](#sweep) or by the adapter's own tombstones (#2702). Each item counts for the kind the mirror held it live in, whatever kind its tombstone names, and a tombstone for an item that was not live counts for nothing (#3195). Nothing is tombstoned and the cursor stays; the source's health line says what the run would have removed, and the reader re-enters the credential or accepts the removal once. The accept starts the one run it is given to, from the position the held run read. The hold names every kind that would lose that much, and an accept is for all of them, each up to the number the reader was shown; it ends with that run, also where the run fails or knobas quits (#3137). Where the adapter says that it cannot go on from that position, the same run reads the source from the top and sweeps. That walk removes nothing the accept does not cover: it is held for a single item, whatever the share ([ADR-0074](docs/adr/0074-an-adapter-says-when-it-cannot-go-on-from-its-position.md), #3145). Nor does it ask for an item a refresh brought in: the next run does (#3205). A refresh under a parent never uses an accept. A [backfill](#backfill) is refused while a hold stands. The hold is for a credential the product now answers as an anonymous guest, with a 200 and less in it. A first sync and an empty kind have nothing live and are never held.
