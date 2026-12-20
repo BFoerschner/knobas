@@ -164,7 +164,7 @@ pub(crate) struct RepoCursor {
     /// by each walk from the top, at most
     /// [`AHEAD_CAP`](knobas_source::watermark::AHEAD_CAP) of them.
     ///
-    /// This and the three fields below are left out where nothing is dated ahead,
+    /// This and the four fields below are left out where nothing is dated ahead,
     /// so the version stayed 5. An older build drops them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pulls_seen_ahead: BTreeMap<u64, String>,
@@ -179,9 +179,35 @@ pub(crate) struct RepoCursor {
     /// When a run last read a kind of this repository again because its position
     /// stood past the forge's clock (#3239), by knobas' clock. None does for a
     /// day, or two proxies whose clocks differ would start the walk over before
-    /// it ends.
+    /// it ends. Written only by a run that read one again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead_walked_at: Option<DateTime<Utc>>,
+    /// The kinds such a read is owed for (#3227): a run found their position past
+    /// the forge's clock and resumed from it, because the day was not over, a
+    /// catch-up stood, or it did not read the kind. The clock may pass the position
+    /// before the read is made, and what changed until then would stay unread for
+    /// good. A kind leaves once it was read again.
+    #[serde(default, skip_serializing_if = "Kinds::is_none")]
+    pub ahead_owed: Kinds,
+}
+
+/// Some of the three kinds whose position is a date. One that is not among them is
+/// left out of the cursor.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Kinds {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pulls: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub issues: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commits: bool,
+}
+
+impl Kinds {
+    /// `&self` because serde calls it on a reference.
+    pub(crate) fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Where an incremental pull-request walk the budget stopped picks up
@@ -210,6 +236,10 @@ pub(crate) struct RepoCursor {
 /// One may stand beside no [`RepoCursor::pulls_updated_to`] (#3239): the position
 /// was past the forge's clock, so what changed since is unread with no bound
 /// known, and the window reaches to the end of the listing.
+///
+/// `newest` rises to a later record the window meets, and is lowered to the
+/// watermark where it stands past the forge's clock and the watermark does not
+/// (#3239).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PullsCatchUp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,6 +266,8 @@ pub(crate) struct PullsCatchUp {
 /// window, rather than re-reading every page the cut walk delivered (see
 /// `sync::walk_commits`). Absent in a catch-up written before #2039, which
 /// is read from the branch head as before, so no version bump.
+///
+/// `newest` is lowered as the pull requests' is (#3239).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CommitsCatchUp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -368,6 +400,10 @@ mod tests {
                     at("2099-01-01T00:00:00Z"),
                 )]),
                 ahead_walked_at: Some(at("2026-08-22T15:00:00Z")),
+                ahead_owed: Kinds {
+                    issues: true,
+                    ..Kinds::default()
+                },
             },
         );
         cursor
@@ -375,6 +411,19 @@ mod tests {
 
     fn at(s: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    /// #3239 and #3227 added fields that a position without a date ahead leaves out.
+    #[test]
+    fn a_position_that_owes_no_walk_encodes_as_it_did() {
+        let raw = concat!(
+            r#"{"v":5,"repos":{"tidewater/payout-service":{"#,
+            r#""pulls_updated_to":"2026-08-22T13:50:00Z","#,
+            r#""commits_since":"2026-08-22T11:42:00Z"}}}"#,
+        );
+        let cursor = GiteaCursor::parse(Some(raw)).expect("a position from before");
+        assert!(cursor.repo("tidewater/payout-service").ahead_owed.is_none());
+        assert_eq!(cursor.to_json(), raw);
     }
 
     /// Every watermark field has to survive the trip: a field dropped in
