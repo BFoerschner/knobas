@@ -533,6 +533,8 @@ impl SyncRun<'_> {
         let mut unswept_since = stood.and_then(|c| c.unswept_since);
         let mut swept = since.is_none() && walked > 0;
         if swept && !backfill && !overdue && self.missed_a_live_ticket(&tickets, &met).await? {
+            // The first time, kept: without a watermark each run is a whole walk,
+            // and a day begun anew by each would never end.
             unswept_since = unswept_since.or(Some(self.now));
             swept = false;
         }
@@ -1881,6 +1883,32 @@ mod tests {
         assert_eq!(again, after);
         let (_, whole, _) = run_at(&api, &every, 29, &after).await;
         assert!(whole);
+    }
+
+    /// No ticket carries a readable `updated`, so the position gets no watermark
+    /// and each run walks whole. Counted from the last one, the day would never
+    /// end and nothing that left the scope would ever be swept.
+    #[tokio::test]
+    async fn the_day_ends_though_each_run_walks_whole() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        for key in ["OPS-77", "PAY-219", "PAY-228", "PAY-231", "PAY-236"] {
+            api.field_of(key)["updated"] = json!(null);
+        }
+        let (_, whole, mut after) = run_at(&api, &pay(), 0, &cursor).await;
+        assert!(!whole);
+        for hours in [1, 23] {
+            let (handed, whole, next) = run_at(&api, &pay(), hours, &after).await;
+            assert_eq!(handed, ["PAY-219", "PAY-231", "PAY-236"], "a whole walk");
+            assert!(!whole);
+            assert_eq!(unswept_since(&next), Some(noon()));
+            after = next;
+        }
+        api.asked_by_key();
+        let (_, whole, after) = run_at(&api, &pay(), 24, &after).await;
+        assert!(whole);
+        assert!(api.asked_by_key().is_empty());
+        assert_eq!(unswept_since(&after), None);
     }
 
     /// #3221: the app was closed for three days, and the reader changed the
