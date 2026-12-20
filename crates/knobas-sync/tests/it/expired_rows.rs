@@ -1164,13 +1164,25 @@ async fn a_pass_with_nothing_to_delete_reads_little_and_locks_nothing() {
             walked <= at_most,
             "{walked} blocks to delete nothing beside {kept} kept items, {at_most} allowed"
         );
-        let locked: i64 = sqlx::query_scalar(
-            "select count(*) from knobas.entity where expired and xmax <> 0 and xmin <> xmax",
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-        assert_eq!(locked, 0, "a kept item's row is not even locked");
+        // With the batches' transaction still open, somebody else can have every
+        // kept item's row: no batch holds one. The last one is taken here, so
+        // that the question is seen to find a lock.
+        let free = async |nowait: &'static str, most: i64| {
+            sqlx::query_scalar::<_, String>(nowait)
+                .bind(most)
+                .fetch_all(&f.pool)
+                .await
+        };
+        const NOWAIT: &str = "select id from knobas.entity where expired
+           order by id limit $1 for update nowait";
+        let taken = free(NOWAIT, kept).await.expect("no kept item is locked");
+        assert_eq!(i64::try_from(taken.len()).unwrap(), kept);
+        sqlx::query("select from knobas.entity where id = $1 for key share")
+            .bind(taken.last().unwrap())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert!(free(NOWAIT, kept).await.is_err(), "a lock would be found");
         tx.rollback().await.unwrap();
     }
 }
