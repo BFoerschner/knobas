@@ -528,7 +528,9 @@ struct Inner {
     /// ([`FRUITLESS_AT_MOST`]).
     fruitless: AtomicU32,
     /// How often the last pass a run asked for may still be made again, for it broke off
-    /// ([`AGAIN_AT_MOST`]). 0 where it went through.
+    /// ([`AGAIN_AT_MOST`]). 0 where it went through, and while a pass is under way: the
+    /// tick would ask for one more meanwhile, which would follow at once and not at a
+    /// later look.
     again: AtomicU32,
 }
 
@@ -639,14 +641,14 @@ impl Inner {
                 return Err(error);
             }
         };
+        // How often this one may be made again, if it breaks off.
+        let mut left = self.again.swap(0, Ordering::AcqRel).saturating_sub(1);
         if asked {
             self.fruitless.store(0, Ordering::Relaxed);
-            self.again.store(AGAIN_AT_MOST, Ordering::Release);
-        } else if again {
-            // The count goes on: a connection that dies in every vacuum would otherwise
-            // get round its end.
-            self.again.fetch_sub(1, Ordering::AcqRel);
+            left = AGAIN_AT_MOST;
         }
+        // Made again, the count of fruitless vacuums goes on: a connection that dies in
+        // every one would otherwise get round its end.
         let (deleted, ended) = if asked || again {
             // The run has just made stamps of its own, and the try that is owed belongs
             // to the ones before, or to a pass that could not ask who holds these back.
@@ -667,12 +669,13 @@ impl Inner {
             tracing::warn!(%error, "marking the mirror's pages all visible failed");
             broke_off = true;
         }
-        if !broke_off {
-            self.again.store(0, Ordering::Release);
-        } else if again && self.again.load(Ordering::Acquire) == 0 {
-            tracing::warn!(
-                "the pass behind a sync broke off each time: left until the next sync ends"
-            );
+        if broke_off && (asked || again) {
+            self.again.store(left, Ordering::Release);
+            if left == 0 {
+                tracing::warn!(
+                    "the pass behind a sync broke off each time: not made again in full until the next sync ends"
+                );
+            }
         }
         if deleted > 0 {
             tracing::info!(deleted, "deleted expired items");

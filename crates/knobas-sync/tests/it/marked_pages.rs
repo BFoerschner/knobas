@@ -1254,6 +1254,24 @@ async fn a_pass_whose_connection_broke_is_made_again() {
     assert!(!rows.held_back(), "and no more");
 }
 
+/// **The tick asks for nothing while such a pass is under way**, for it may well go
+/// through: one more asked for meanwhile would follow at once, and the one more try that
+/// may be owed then is for a later look.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_pass_is_owed_while_the_first_one_is_under_way() {
+    let f = filled(400).await;
+    stamped(&f, 0, 100).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    let holder = held(&f).await;
+    rows.request();
+    answers(&f, 1, VACUUM_WAITS).await;
+    assert!(!rows.held_back(), "it has not broken off");
+    holder.rollback().await.unwrap();
+    tokio::time::timeout(PATIENCE, rows.idle()).await.unwrap();
+    assert!(pages(&f).await.whole());
+    assert_eq!(rows.passes(), 1);
+}
+
 /// **Twice at most**, and then it is left until a run ends, whose pass is made again
 /// as well.
 #[tokio::test(flavor = "multi_thread")]
@@ -1281,6 +1299,8 @@ async fn a_pass_that_always_breaks_is_made_three_times() {
 /// **A pass made again doesn't start the count of vacuums again**: five that left marks
 /// missing, though the first three of them are passes in full. Here a batch fails each
 /// time, and a query is open whenever the pass looks, as old as a writer elsewhere.
+/// Passes that never repeat end at five as well, so this fails only where a repeat sets
+/// the count back: two more vacuums then.
 #[tokio::test(flavor = "multi_thread")]
 async fn passes_made_again_end_at_five_vacuums_too() {
     let f = filled(400).await;
