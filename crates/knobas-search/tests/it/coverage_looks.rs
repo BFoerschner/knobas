@@ -20,7 +20,7 @@ const ONE_SOURCE: i64 = 150;
 /// What one kind's 64 withdrawn named rows may add to it.
 const WITHDRAWN_KIND: i64 = 500;
 
-/// What asking for the items a source is vouched for by may add (#3118).
+/// What asking for the item a source is vouched for by may add to the looks (#3118).
 const VOUCHED: i64 = 50;
 
 /// An Orchestra's kinds by how many of a thousand items are of them
@@ -188,7 +188,8 @@ async fn held(pool: &PgPool, cases: &[Case]) {
     held_by(pool, cases, &Vouchers::default()).await;
 }
 
-/// [`held`], with the live items `vouchers` remembers, which may cost [`VOUCHED`].
+/// [`held`], with the live items `vouchers` remembers. What asking for them adds to the
+/// looks is held to [`VOUCHED`] by itself, so that no slack of the looks hides it.
 async fn held_by(pool: &PgPool, cases: &[Case], vouchers: &Vouchers) {
     let mut over = Vec::new();
     for (state, sql) in STATES {
@@ -206,12 +207,19 @@ async fn held_by(pool: &PgPool, cases: &[Case], vouchers: &Vouchers) {
                 for by_author in [true, false] {
                     let (buffers, left) =
                         reads(pool, &one, sources, kinds, by_author, vouchers).await;
+                    let added = if vouched.is_empty() {
+                        0
+                    } else {
+                        let none = Vouchers::default();
+                        buffers - reads(pool, &one, sources, kinds, by_author, &none).await.0
+                    };
                     let line = format!(
                         "{sources:?} kinds {kinds:?}, by author {by_author}, {state}, {mode}: \
-                         {buffers} buffers of {most}, left to read whole {left:?}"
+                         {buffers} buffers of {most}, {added} for what vouches, left to read \
+                         whole {left:?}"
                     );
                     println!("{line}");
-                    if buffers > most || !left.is_empty() {
+                    if buffers > most || added > VOUCHED || !left.is_empty() {
                         over.push(line);
                         let (ids, kinds, hidden) =
                             (owned(sources), owned(kinds), owned(&["commit"]));
@@ -353,7 +361,8 @@ async fn withdraw_the_newest_processes(pool: &PgPool, source: &str, named: bool)
 /// **A source read whole once is settled by the live item that read met**
 /// (#3118), however many withdrawn ones a look meets before it: one whose newest
 /// named processes are withdrawn under live ones that name nobody, and one that
-/// names nobody whose newest processes are all withdrawn.
+/// names nobody whose newest processes are all withdrawn. By `under:` alone the first is
+/// settled by its live ones, and asks for nothing more.
 #[tokio::test]
 async fn a_live_item_behind_the_withdrawn_spares_the_source_the_next_read() {
     let pool = pool("coverage-vouched").await;

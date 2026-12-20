@@ -920,13 +920,19 @@ async fn the_verdict_follows_the_first_named_item_and_the_last_one() {
     }
 }
 
-/// A source whose newest tickets, more than a look reads, named somebody and are all
+/// A source whose newest tickets, more than a look reads, are by `author` and all
 /// withdrawn, with one unnamed live row of another kind beside them where `beside`. So
-/// nothing but a read of it all, or an item kept from one, can say who is named.
-async fn seed_withdrawn_on_top(pool: &sqlx::PgPool, t: &str, name: &str, beside: bool) -> String {
+/// nothing but a read of it all, or an item kept from one, can say what lies behind them.
+async fn seed_withdrawn_on_top(
+    pool: &sqlx::PgPool,
+    t: &str,
+    name: &str,
+    author: Option<&str>,
+    beside: bool,
+) -> String {
     let source = format!("{name}-{t}");
     seed_source(pool, &source, "teamcity", "Source", None).await;
-    seed_newest_rows(pool, &source, "ticket", Some("mara.lindqvist"), PAST_A_LOOK).await;
+    seed_newest_rows(pool, &source, "ticket", author, PAST_A_LOOK).await;
     sqlx::query("update knobas.entity set deleted_at = now() where id like $1")
         .bind(format!("{source}:newest-%"))
         .execute(pool)
@@ -961,9 +967,9 @@ async fn a_remembered_item_vouches_only_for_what_it_is_now() {
     use FilterAnswer::{Answered, NoValues};
     let pool = pool().await;
     let t = token("vouched");
-    let source = seed_withdrawn_on_top(&pool, &t, "src", true).await;
-    let id = format!("{source}:older");
     let author = Some("mara.lindqvist");
+    let source = seed_withdrawn_on_top(&pool, &t, "src", author, true).await;
+    let id = format!("{source}:older");
     seed_item(&pool, &id, "ticket", &source, &format!("{t} older"), author).await;
     let vouchers = Vouchers::default();
     let s = searcher(&pool).with_vouchers(vouchers.clone());
@@ -1023,9 +1029,9 @@ async fn a_remembered_item_vouches_only_for_what_it_is_now() {
 async fn a_remembered_item_of_another_kind_vouches_for_nothing() {
     let pool = pool().await;
     let t = token("otherkind");
-    let source = seed_withdrawn_on_top(&pool, &t, "src", false).await;
-    let id = format!("{source}:build");
     let author = Some("mara.lindqvist");
+    let source = seed_withdrawn_on_top(&pool, &t, "src", author, false).await;
+    let id = format!("{source}:build");
     seed_item(&pool, &id, "build", &source, &format!("{t} build"), author).await;
     let vouchers = Vouchers::default();
     vouchers.keep(&source, id);
@@ -1043,7 +1049,8 @@ async fn a_remembered_item_of_another_kind_vouches_for_nothing() {
 async fn a_remembered_item_that_names_nobody_does_not_speak_for_the_named() {
     let pool = pool().await;
     let t = token("unnamed");
-    let source = seed_withdrawn_on_top(&pool, &t, "src", false).await;
+    let author = Some("mara.lindqvist");
+    let source = seed_withdrawn_on_top(&pool, &t, "src", author, false).await;
     let unnamed = format!("{source}:unnamed");
     seed_item(&pool, &unnamed, "ticket", &source, &format!("{t} a"), None).await;
     sqlx::query(
@@ -1061,7 +1068,6 @@ async fn a_remembered_item_that_names_nobody_does_not_speak_for_the_named() {
     assert_eq!(vouchers.held(&source), [unnamed]);
 
     let named = format!("{source}:named");
-    let author = Some("mara.lindqvist");
     seed_item(&pool, &named, "ticket", &source, &format!("{t} b"), author).await;
     let response = s.search(q(&format!("{t} author:nobody.at.all source:{source}")));
     assert_eq!(
@@ -1072,13 +1078,15 @@ async fn a_remembered_item_that_names_nobody_does_not_speak_for_the_named() {
 }
 
 /// Two sources read whole side by side keep an item each, and each gets its own verdict,
-/// the first time and from what is kept.
+/// the first time and from what is kept. The one whose withdrawn tickets named nobody is
+/// settled by an item that names nobody either.
 #[tokio::test]
 async fn two_sources_read_whole_are_each_vouched_for_by_their_own() {
     let pool = pool().await;
     let t = token("pair");
-    let named = seed_withdrawn_on_top(&pool, &t, "named", false).await;
-    let nobody = seed_withdrawn_on_top(&pool, &t, "nobody", false).await;
+    let author = Some("mara.lindqvist");
+    let named = seed_withdrawn_on_top(&pool, &t, "named", author, false).await;
+    let nobody = seed_withdrawn_on_top(&pool, &t, "nobody", None, false).await;
     for (source, author) in [(&named, Some("mara.lindqvist")), (&nobody, None)] {
         let id = format!("{source}:older");
         seed_item(&pool, &id, "ticket", source, &format!("{t} older"), author).await;
@@ -1094,6 +1102,7 @@ async fn two_sources_read_whole_are_each_vouched_for_by_their_own() {
         ] {
             assert_eq!(answer_for(&response, source), Some(expected), "{time}");
             assert_eq!(vouchers.held(source), [format!("{source}:older")], "{time}");
+            assert!(!is_read_whole(&pool, source, &vouchers).await, "{time}");
         }
     }
 }

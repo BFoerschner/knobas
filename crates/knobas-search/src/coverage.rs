@@ -58,8 +58,8 @@
 //! # What it costs
 //!
 //! Nothing for an ordinary keystroke: all of it is asked only for a query that
-//! filtered by author or by parent. A query that did pays up to four reads, and
-//! the first two exist so that the third is usually not asked.
+//! filtered by author or by parent. A query that did pays up to five reads, and
+//! the first three exist so that the fourth is usually not asked.
 //!
 //! 1. **[`NAMED_SQL`], a look at who the sources name**, for `author:` alone. The
 //!    newest items that carry an author, 64 of each kind, off `item_named_idx`
@@ -68,17 +68,19 @@
 //! 2. **[`KEPT_SQL`], the same look at what they hold at all**, off
 //!    `item_kind_newest_idx`, over the sources the first did not answer for. It is
 //!    what tells a source that names nobody from one with nothing in this corpus.
-//! 3. **[`AUTHOR_COVERAGE_SQL`], one grouped read over the sources still open**, each
-//!    read whole. Nearly always there are none, and it is skipped. What leaves one
-//!    open is below. Where an earlier such read met a live item of the source,
-//!    [`VOUCHED_SQL`] asks for that item first ([`Vouchers`]).
-//! 4. **[`UNDER_COVERAGE_SQL`], for `under:` alone.** An index range per source,
+//! 3. **[`VOUCHED_SQL`], the live items an earlier whole read met** in the sources
+//!    still open ([`Vouchers`]). Nearly always no source is open, and this and the
+//!    next are skipped. What leaves one open is below.
+//! 4. **[`AUTHOR_COVERAGE_SQL`], one grouped read over the sources open after that**,
+//!    each read whole.
+//! 5. **[`UNDER_COVERAGE_SQL`], for `under:` alone.** An index range per source,
 //!    looked at from its far end first.
 //!
 //! The looks cost some buffers for each kind a source holds, however many items it
 //! has and however old the one that answers. Withdrawn items at the head of a kind
 //! cost about five each, 64 at most. `tests/it/coverage_looks.rs` holds a source to 150,
-//! and to 500 more for a kind with a run of withdrawn named items. Until #3115 the looks were at each source's newest 64 items and
+//! to 500 more for a kind with a run of withdrawn named items, and to 50 more for the
+//! item it is vouched for by. Until #3115 the looks were at each source's newest 64 items and
 //! each kind's, where an absence proves nothing, so a source that names nobody was
 //! read whole on every `author:` keystroke: 55,869 buffers for 302,000 items of an
 //! Orchestra server.
@@ -87,13 +89,16 @@
 //! kind, and in one of them stopped at 64 withdrawn ones with more behind. The index
 //! holds a withdrawn item, because a sweep keeps the mirror's row, and only the
 //! entity says it is withdrawn. A look that stopped short says so and is never
-//! taken for a proof. Such a source is read whole once (#3118): the read remembers a
-//! live item behind the withdrawn ones, and the next search asks for that item. Two
-//! cases have none to remember and are read whole each time, because only reading
-//! proves an absence: a source with no live item in scope, and one whose live items
-//! name nobody while over 64 withdrawn ones of a kind named somebody. Ending those
-//! takes the live state stored per source and kind, where a writer that is missed is
-//! a wrong verdict that stays.
+//! taken for a proof. The read remembers a live item behind the withdrawn ones, and the
+//! next search asks for that item in its place (#3118), for as long as the app runs and
+//! the item is live, named as it was and of a kind asked for.
+//!
+//! Two cases are read whole each time, because no item proves an absence: a source with
+//! no live item in scope, and one whose live items name nobody while over 64 withdrawn
+//! ones of a kind named somebody. An index of the live entities by kind and id would end
+//! the first, and PostgreSQL keeps an index right by itself. A live state stored by every
+//! writer would end both, and a writer that is missed is then a wrong verdict that
+//! stays (#3118 has the rulings).
 //!
 //! **What a look walks past** is an index entry whose item no search can see yet or
 //! any more: those of a source's first sync until it commits, and those of deleted
@@ -271,8 +276,9 @@ pub(crate) const NAMED_SQL: &str = look_sql!(
 pub(crate) const KEPT_SQL: &str =
     look_sql!("", "", "coalesce(i.item_updated_at, i.changed_at) desc");
 
-/// One row per named source that put **anything** into this query's corpus. Asked
-/// only for the sources the looks left open, because it reads all their rows.
+/// One row per named source that put **anything** into this query's corpus, over all its
+/// rows ([`AUTHOR_COVERAGE_SQL`]) or over a few of them ([`VOUCHED_SQL`]). Asked only for
+/// the sources the looks left open.
 ///
 /// A source with nothing in scope contributes no row, and [`coverage_of`] leaves
 /// it out of the report entirely: the grouping saying "there was nothing here to
@@ -326,13 +332,15 @@ select i.source_id                            as source_id,
     };
 }
 
-/// The grouped read over every item of the sources.
+/// The grouped read over every item of the sources, for those still open after
+/// [`VOUCHED_SQL`].
 const AUTHOR_COVERAGE_SQL: &str = coverage_sql!("");
 
 /// The same read over the items `$5` alone, the ones [`Vouchers`] holds. It is the same
-/// text, so a row of it says what the whole read would say of that item, and an item that
-/// was withdrawn, blanked, moved out of the kinds asked for or deleted has none.
-/// `entity_id` is `sync.item`'s key, so it costs a probe for each item.
+/// text, so a row of it says what the whole read would say of those items: none for one
+/// that was withdrawn, deleted or moved out of the kinds asked for, and for one that was
+/// blanked a row that names nobody, or none where `$4` names its source. `entity_id` is
+/// `sync.item`'s key, so it costs a probe for each item.
 pub(crate) const VOUCHED_SQL: &str = coverage_sql!(
     "
    and i.entity_id = any($5)"
@@ -519,8 +527,8 @@ struct Look {
 /// * Any other is in the corpus if `kept` saw a live item of it, and out of it, with no
 ///   probe at all, if that look ran out: that is how [`coverage_of`] knows to leave it
 ///   out.
-/// * A look that stopped short proves no absence, so the source goes to the grouped
-///   read. If `kept` saw a live item of it, it has a probe already, which says nobody is
+/// * A look that stopped short proves no absence, so the source is left open, for the
+///   items it is vouched for by ([`vouch`]) and then the grouped read. If `kept` saw a live item of it, it has a probe already, which says nobody is
 ///   named until that read says otherwise.
 ///
 /// For `under:` alone nobody is looked for, and `named` is empty.
@@ -638,10 +646,11 @@ pub(crate) async fn look_at_sources(
     Ok((probes, unsettled))
 }
 
-/// The grouped read's rows over what the looks already said: a source it
-/// names takes its answer, and a source it does not name keeps theirs.
+/// The rows of the grouped read, or of the same read over a few items ([`vouch`]), over
+/// what is known already: a source it names takes its answer, and a source it does not
+/// name keeps what it had.
 ///
-/// The assertion is the gate's only witness that [`report`] binds `$4`. An unbound
+/// The assertion is the gate's only witness that [`report`] and [`vouch`] bind `$4`. An unbound
 /// `$4` changes no answer, only the cost. No lock can show it
 /// either, because both read the same relations. But without it a known source
 /// with no authored row comes back as a row saying so, and that row is what `$4`

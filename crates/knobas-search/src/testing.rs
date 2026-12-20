@@ -332,7 +332,8 @@ pub async fn under_coverage_plan(
 }
 
 /// The plans of the coverage's two looks over these sources, the one at who they
-/// name first, and last of the read of the items `vouched`.
+/// name first, and last of the read of the items `vouched`, with none of the sources
+/// known to be in the corpus yet, which is the read with the most to pass.
 ///
 /// # Errors
 ///
