@@ -1335,9 +1335,8 @@ pub(crate) const LIVE_ITEM_PICKED: Corpus = Corpus {
 /// with no page marked all visible, in a file that held far more items than it does.
 /// No index then answers alone, and the planner reads the whole table, 50,000
 /// buffers for 100,000 items that were 300,000. A pass that deleted expired items
-/// leaves it so until its vacuum. A full sync, which stamps every row, leaves it so
-/// until enough rows are dead for a vacuum to come due, and the searches after the
-/// sync clear the dead ones away (#3172). A browse with a ticket key few items hold reads up to two and a half
+/// leaves it so until its vacuum, and a full sync, which stamps every row, until the
+/// pass behind it has marked the pages again (`knobas_sync::expired_rows`, #3172). A browse with a ticket key few items hold reads up to two and a half
 /// times there what it read through [`LIVE_ITEM`].
 ///
 /// **What a browse of few items pays** is the set of withdrawn entities, read whole
