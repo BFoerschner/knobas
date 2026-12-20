@@ -194,6 +194,22 @@ async fn push_file(
     path: &str,
     message: &str,
 ) -> String {
+    let body = serde_json::json!({
+        "branch": branch,
+        "content": "a25vYmFzIGxpdmUgY2hlY2sK",
+        "message": message,
+    });
+    push_file_as(http, env, path, body).await
+}
+
+/// [`push_file`] with the request's whole body, for a commit that carries more
+/// than a message.
+async fn push_file_as(
+    http: &reqwest::Client,
+    env: &Env,
+    path: &str,
+    body: serde_json::Value,
+) -> String {
     let wrote = http
         .post(format!(
             "{}/api/v1/repos/{}/contents/{path}",
@@ -201,11 +217,7 @@ async fn push_file(
             env.full_name()
         ))
         .header("Authorization", format!("token {}", env.token))
-        .json(&serde_json::json!({
-            "branch": branch,
-            "content": "a25vYmFzIGxpdmUgY2hlY2sK",
-            "message": message,
-        }))
+        .json(&body)
         .send()
         .await
         .expect("write the file");
@@ -2380,6 +2392,122 @@ async fn a_commit_pushed_through_the_api_arrives_once_and_only_once_and_so_does_
         onward, same,
         "the position must move when something was emitted"
     );
+}
+
+/// **A commit dated ahead does not silence the commits after it** (#3239). A
+/// commit's date is written by the machine of the person who made it, so one wrong
+/// clock is enough. Before, the second push below never arrived: the position stood
+/// in 2099, where Gitea's `since=` lists nothing and Forgejo's walk skips
+/// everything.
+///
+/// The contents call takes the date, and the commit is read back first, so a forge
+/// that dropped it fails here and not in an assertion that means something else.
+/// Nothing rests on this machine's clock agreeing with the forge's, nor on two
+/// pushes landing in different seconds. The branch goes with [`Litter`].
+#[tokio::test]
+#[ignore = "needs testenv's seeded Gitea container"]
+async fn a_commit_dated_ahead_does_not_silence_the_commits_after_it() {
+    let env = env();
+    let mut litter = Litter::new(&env).await;
+    let source = env.one_repo();
+    let (_, cursor) = full(&*source).await;
+
+    // Leftovers of an earlier run are cleared by now, so this is unique enough.
+    let stamp = std::process::id();
+    let branch = format!("knobas-ahead-{stamp}");
+    let http = reqwest::Client::new();
+    litter.branch_off_main(&branch).await;
+
+    let far = "2099-01-01T00:00:00Z";
+    let ahead = push_file_as(
+        &http,
+        &env,
+        &format!("knobas-ahead-{stamp}.txt"),
+        serde_json::json!({
+            "branch": branch,
+            "content": "a25vYmFzIGxpdmUgY2hlY2sK",
+            "message": format!("knobas live check {stamp}, dated ahead"),
+            "dates": { "author": far, "committer": far },
+        }),
+    )
+    .await;
+    let full_name = env.full_name();
+    let held = api_json(&env, &format!("repos/{full_name}/git/commits/{ahead}")).await;
+    let dated = held["commit"]["committer"]["date"]
+        .as_str()
+        .expect("a commit carries its committer's date");
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(dated).expect("RFC 3339"),
+        chrono::DateTime::parse_from_rfc3339(far).expect("RFC 3339"),
+        "the forge did not keep the date this test is about"
+    );
+
+    let key = |sha: &str| format!("{full_name}@{sha}");
+    let mut position = cursor;
+    let mut expected = ahead;
+    for step in ["dated ahead", "after it", "after that"] {
+        if step != "dated ahead" {
+            let path = format!("knobas-ahead-{stamp}-{}.txt", step.replace(' ', "-"));
+            expected = push_file(&http, &env, &branch, &path, step).await;
+        }
+        let mut sink = VecSink(Vec::new());
+        position = source
+            .sync(Some(position), &mut sink)
+            .await
+            .expect("incremental sync");
+        let arrived: Vec<&str> = of_kind(&sink.0, "commit")
+            .iter()
+            .map(|item| item.entity.key.as_str())
+            .collect();
+        assert_eq!(arrived, [key(&expected).as_str()], "the push {step}");
+    }
+}
+
+/// **The forge's `Date` is its own clock, and no older than what it just
+/// stamped** (#3239). The adapter doesn't believe a stamp after that `Date`, so a
+/// clock that ran behind the stamps would have it hold every position back.
+#[tokio::test]
+#[ignore = "needs testenv's seeded Gitea container"]
+async fn the_forges_date_is_not_behind_what_it_just_stamped() {
+    let env = env();
+    let mut litter = Litter::new(&env).await;
+    // Leftovers of an earlier run are cleared by now, so this is unique enough.
+    let stamp = std::process::id();
+    let branch = format!("knobas-date-{stamp}");
+    let http = reqwest::Client::new();
+    litter.branch_off_main(&branch).await;
+    let path = format!("knobas-date-{stamp}.txt");
+    push_file(&http, &env, &branch, &path, "knobas live check, the date").await;
+    let auth = format!("token {}", env.token);
+    let opened: serde_json::Value = http
+        .post(format!("{}/api/v1/repos/{}/pulls", env.url, env.full_name()))
+        .header("Authorization", &auth)
+        .json(&serde_json::json!({ "title": "knobas live check, the date", "head": branch, "base": "main" }))
+        .send()
+        .await
+        .expect("open the pull request")
+        .json()
+        .await
+        .expect("a pull request");
+    let updated = opened["updated_at"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no pull request was opened: {opened}"));
+    let response = http
+        .get(format!("{}/api/v1/user", env.url))
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .expect("GET /user");
+    let date = response
+        .headers()
+        .get(reqwest::header::DATE)
+        .expect("a Date header")
+        .to_str()
+        .expect("a readable header");
+    let date = chrono::DateTime::parse_from_rfc2822(date)
+        .unwrap_or_else(|e| panic!("{date:?} is not a date this adapter parses: {e}"));
+    let updated = chrono::DateTime::parse_from_rfc3339(updated).expect("RFC 3339");
+    assert!(date >= updated, "{date} is behind {updated}");
 }
 
 /// Exit criterion B's last clause. Also the one thing the docker-free fake
