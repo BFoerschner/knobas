@@ -932,7 +932,7 @@ async fn an_item_not_stored_that_is_gone_by_the_end_is_not_named() {
 #[tokio::test]
 async fn each_thing_too_large_to_index_leaves_only_its_item_out() {
     let (pool, id) = fixture().await;
-    let words: String = (0..130_000).map(|_| format!("w{} ", &noise(9))).collect();
+    let words: String = (0..130_000).map(|_| format!("w{} ", noise(9))).collect();
     let plain = |key: &str| item(&id, key, key, false);
     let items = vec![
         plain("a"),
@@ -997,7 +997,7 @@ async fn a_nul_is_removed_and_the_item_is_stored() {
         title: "Ber\0th".to_owned(),
         body_text: "north\0 quay".to_owned(),
         author: Some("ma\0ra".to_owned()),
-        web_url: Some("https://example.com/\01".to_owned()),
+        web_url: Some("https://example.com/\x001".to_owned()),
         payload: serde_json::json!({
             "key": "N", "a\0b": ["x\0y", { "deep\0er": "\0" }], "written": "\\u0000", "n": 1.5,
         }),
@@ -1135,8 +1135,8 @@ async fn items_not_stored_are_not_counted_by_the_hold() {
         .await
         .unwrap();
     let mut items = many(&id, 20);
-    for at in 0..11 {
-        items[at] = too_large(items[at].clone());
+    for item in items.iter_mut().take(11) {
+        *item = too_large(item.clone());
     }
     let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, items), None)
         .await
