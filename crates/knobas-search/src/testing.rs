@@ -332,7 +332,7 @@ pub async fn under_coverage_plan(
 }
 
 /// The plans of the coverage's two looks over these sources, the one at who they
-/// name first.
+/// name first, and last of the read of the items `vouched`.
 ///
 /// # Errors
 ///
@@ -342,19 +342,28 @@ pub async fn coverage_look_plans(
     ids: &[String],
     kinds: &[String],
     hidden: &[String],
+    vouched: &[String],
     cache: PlanCache,
-) -> Result<[String; 2], sqlx::Error> {
+) -> Result<[String; 3], sqlx::Error> {
     let arrays = [ids, kinds, hidden];
     let (mode, under) = (cache.mode(), Some(crate::coverage::LOOK_PLANNING));
     let [named, kept] = [crate::coverage::NAMED_SQL, crate::coverage::KEPT_SQL];
     Ok([
         crate::sql::explain_prepared(pool, named, &arrays, mode, under).await?,
         crate::sql::explain_prepared(pool, kept, &arrays, mode, under).await?,
+        crate::sql::explain_prepared(
+            pool,
+            crate::coverage::VOUCHED_SQL,
+            &[ids, kinds, hidden, &[], vouched],
+            mode,
+            under,
+        )
+        .await?,
     ])
 }
 
-/// The sources the coverage's looks leave for the grouped read, which reads
-/// each of them whole. What a query pays depends on who is in this
+/// The sources the coverage's looks, and the items `vouchers` holds, leave for
+/// the grouped read, which reads each of them whole. What a query pays depends on who is in this
 /// list, and no answer does, so no verdict test can see it.
 ///
 /// # Errors
@@ -366,9 +375,10 @@ pub async fn left_for_the_grouped_read(
     kinds: &[String],
     hidden: &[String],
     by_author: bool,
+    vouchers: &crate::Vouchers,
 ) -> Result<Vec<String>, SearchError> {
     let (_, unsettled) =
-        crate::coverage::look_at_sources(pool, ids, kinds, hidden, by_author).await?;
+        crate::coverage::look_at_sources(pool, ids, kinds, hidden, by_author, vouchers).await?;
     Ok(unsettled)
 }
 

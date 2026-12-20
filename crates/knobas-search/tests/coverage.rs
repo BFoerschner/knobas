@@ -13,7 +13,7 @@
 //! may assume which of the others have already run.
 
 use knobas_search::{
-    FilterAnswer, FilterDimension, KindCatalog, SearchFilters, SearchQuery, Searcher,
+    FilterAnswer, FilterDimension, KindCatalog, SearchFilters, SearchQuery, Searcher, Vouchers,
 };
 
 fn q(raw: &str) -> SearchQuery {
@@ -920,6 +920,184 @@ async fn the_verdict_follows_the_first_named_item_and_the_last_one() {
     }
 }
 
+/// A source whose newest tickets, more than a look reads, named somebody and are all
+/// withdrawn, with one unnamed live row of another kind beside them where `beside`. So
+/// nothing but a read of it all, or an item kept from one, can say who is named.
+async fn seed_withdrawn_on_top(pool: &sqlx::PgPool, t: &str, name: &str, beside: bool) -> String {
+    let source = format!("{name}-{t}");
+    seed_source(pool, &source, "teamcity", "Source", None).await;
+    seed_newest_rows(pool, &source, "ticket", Some("mara.lindqvist"), PAST_A_LOOK).await;
+    sqlx::query("update knobas.entity set deleted_at = now() where id like $1")
+        .bind(format!("{source}:newest-%"))
+        .execute(pool)
+        .await
+        .unwrap();
+    if beside {
+        let id = format!("{source}:beside");
+        seed_item(pool, &id, "pr", &source, &format!("{t} beside"), None).await;
+    }
+    source
+}
+
+/// Whether the source would be read whole, with what `vouchers` holds of it.
+async fn is_read_whole(pool: &sqlx::PgPool, source: &str, vouchers: &Vouchers) -> bool {
+    let left = knobas_search::testing::left_for_the_grouped_read(
+        pool,
+        &[source.to_owned()],
+        &[],
+        &["commit".to_owned()],
+        true,
+        vouchers,
+    );
+    !left.await.unwrap().is_empty()
+}
+
+/// **What a whole read remembers is read again before it vouches** (#3118). One store
+/// throughout, and the item it keeps is withdrawn, blanked, moved to a kind left out and
+/// purged between two searches, with nobody telling the store. Each verdict is the
+/// mirror's as it stands.
+#[tokio::test]
+async fn a_remembered_item_vouches_only_for_what_it_is_now() {
+    use FilterAnswer::{Answered, NoValues};
+    let pool = pool().await;
+    let t = token("vouched");
+    let source = seed_withdrawn_on_top(&pool, &t, "src", true).await;
+    let id = format!("{source}:older");
+    let author = Some("mara.lindqvist");
+    seed_item(&pool, &id, "ticket", &source, &format!("{t} older"), author).await;
+    let vouchers = Vouchers::default();
+    let s = searcher(&pool).with_vouchers(vouchers.clone());
+    assert!(is_read_whole(&pool, &source, &vouchers).await);
+
+    let steps: [(&str, &str, FilterAnswer); 8] = [
+        ("read whole", "select $1", Answered),
+        ("remembered", "select $1", Answered),
+        (
+            "withdrawn",
+            "update knobas.entity set deleted_at = now() where id = $1",
+            NoValues,
+        ),
+        (
+            "back",
+            "update knobas.entity set deleted_at = null where id = $1",
+            Answered,
+        ),
+        (
+            "blanked",
+            "update sync.item set author = '' where entity_id = $1",
+            NoValues,
+        ),
+        (
+            "named again, of a kind left out",
+            "update sync.item set author = 'jonas.k', kind = 'commit' where entity_id = $1",
+            NoValues,
+        ),
+        (
+            "of a kind kept",
+            "update sync.item set kind = 'incident' where entity_id = $1",
+            Answered,
+        ),
+        (
+            "purged",
+            "delete from sync.item where entity_id = $1",
+            NoValues,
+        ),
+    ];
+    for (step, sql, expected) in steps {
+        sqlx::query(sql).bind(&id).execute(&pool).await.unwrap();
+        let response = s.search(q(&format!("{t} author:nobody.at.all source:{source}")));
+        let response = response.await.unwrap();
+        assert_eq!(answer_for(&response, &source), Some(expected), "{step}");
+        assert!(vouchers.held(&source).contains(&id), "{step}: it was kept");
+        assert_eq!(
+            is_read_whole(&pool, &source, &vouchers).await,
+            expected == NoValues,
+            "{step}: read whole next time only where nothing vouches"
+        );
+    }
+}
+
+/// A kept item vouches for its own kind alone: asked for a kind of which the source holds
+/// nothing but withdrawn items, it is no corpus, and the source gets no verdict.
+#[tokio::test]
+async fn a_remembered_item_of_another_kind_vouches_for_nothing() {
+    let pool = pool().await;
+    let t = token("otherkind");
+    let source = seed_withdrawn_on_top(&pool, &t, "src", false).await;
+    let id = format!("{source}:build");
+    let author = Some("mara.lindqvist");
+    seed_item(&pool, &id, "build", &source, &format!("{t} build"), author).await;
+    let vouchers = Vouchers::default();
+    vouchers.keep(&source, id);
+    let s = searcher(&pool).with_vouchers(vouchers);
+    let response = s.search(q(&format!(
+        "kind:ticket {t} author:nobody.at.all source:{source}"
+    )));
+    assert_eq!(answer_for(&response.await.unwrap(), &source), None);
+}
+
+/// **An item that names nobody can't say that nobody is named.** An `under:` search reads
+/// the source whole and keeps its one live item, which names nobody. Then one that does
+/// arrives, behind as many withdrawn ones, and an author search has to find it.
+#[tokio::test]
+async fn a_remembered_item_that_names_nobody_does_not_speak_for_the_named() {
+    let pool = pool().await;
+    let t = token("unnamed");
+    let source = seed_withdrawn_on_top(&pool, &t, "src", false).await;
+    let unnamed = format!("{source}:unnamed");
+    seed_item(&pool, &unnamed, "ticket", &source, &format!("{t} a"), None).await;
+    sqlx::query(
+        "update sync.item set item_updated_at = now() - interval '1 day' where entity_id = $1",
+    )
+    .bind(&unnamed)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let vouchers = Vouchers::default();
+    let s = searcher(&pool).with_vouchers(vouchers.clone());
+    s.search(q(&format!("{t} under:nothing source:{source}")))
+        .await
+        .unwrap();
+    assert_eq!(vouchers.held(&source), [unnamed]);
+
+    let named = format!("{source}:named");
+    let author = Some("mara.lindqvist");
+    seed_item(&pool, &named, "ticket", &source, &format!("{t} b"), author).await;
+    let response = s.search(q(&format!("{t} author:nobody.at.all source:{source}")));
+    assert_eq!(
+        answer_for(&response.await.unwrap(), &source),
+        Some(FilterAnswer::Answered)
+    );
+    assert!(vouchers.held(&source).contains(&named));
+}
+
+/// Two sources read whole side by side keep an item each, and each gets its own verdict,
+/// the first time and from what is kept.
+#[tokio::test]
+async fn two_sources_read_whole_are_each_vouched_for_by_their_own() {
+    let pool = pool().await;
+    let t = token("pair");
+    let named = seed_withdrawn_on_top(&pool, &t, "named", false).await;
+    let nobody = seed_withdrawn_on_top(&pool, &t, "nobody", false).await;
+    for (source, author) in [(&named, Some("mara.lindqvist")), (&nobody, None)] {
+        let id = format!("{source}:older");
+        seed_item(&pool, &id, "ticket", source, &format!("{t} older"), author).await;
+    }
+    let vouchers = Vouchers::default();
+    let s = searcher(&pool).with_vouchers(vouchers.clone());
+    for time in ["read whole", "from what is kept"] {
+        let raw = format!("{t} author:nobody.at.all source:{named} source:{nobody}");
+        let response = s.search(q(&raw)).await.unwrap();
+        for (source, expected) in [
+            (&named, FilterAnswer::Answered),
+            (&nobody, FilterAnswer::NoValues),
+        ] {
+            assert_eq!(answer_for(&response, source), Some(expected), "{time}");
+            assert_eq!(vouchers.held(source), [format!("{source}:older")], "{time}");
+        }
+    }
+}
+
 /// What the rule says of every source, read the plain way: every live row in
 /// scope, grouped. `commit` is left out, as the launcher does.
 async fn read_whole(
@@ -1015,6 +1193,7 @@ async fn every_verdict_is_what_reading_the_whole_mirror_says() {
         &[],
         &["commit".to_owned()],
         true,
+        &Vouchers::default(),
     )
     .await
     .unwrap();
@@ -1023,7 +1202,10 @@ async fn every_verdict_is_what_reading_the_whole_mirror_says() {
         "looks that stop short are drawn: {short:?}"
     );
 
-    let s = searcher(&pool);
+    // Each is asked twice on one store (#3118), so what the first kept vouches in the
+    // second, of these kinds and of the others.
+    let vouchers = Vouchers::default();
+    let s = searcher(&pool).with_vouchers(vouchers.clone());
     let mut seen = std::collections::BTreeMap::new();
     for kind in [None, Some("ticket"), Some("pr"), Some("build")] {
         let whole = read_whole(&pool, &t, kind).await;
@@ -1033,6 +1215,8 @@ async fn every_verdict_is_what_reading_the_whole_mirror_says() {
             let response = s.search(q(&raw)).await.unwrap();
             let answer = answer_for(&response, source);
             assert_eq!(answer, whole.get(source).copied(), "{raw}");
+            let again = s.search(q(&raw)).await.unwrap();
+            assert_eq!(answer_for(&again, source), answer, "{raw}, again");
             let how = if short.contains(source) {
                 "short"
             } else {
@@ -1052,6 +1236,12 @@ async fn every_verdict_is_what_reading_the_whole_mirror_says() {
             .collect();
         assert_eq!(together, whole, "every source at once, kind {kind:?}");
     }
+    assert!(
+        sources
+            .iter()
+            .any(|source| !vouchers.held(source).is_empty()),
+        "some were read whole and kept"
+    );
     // A fixture that drew only the easy ones would prove nothing.
     assert_eq!(seen.len(), 6, "every verdict is drawn, both ways: {seen:?}");
 }

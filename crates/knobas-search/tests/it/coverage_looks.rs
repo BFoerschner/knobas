@@ -10,6 +10,7 @@
 //! end: 4,000 items read whole are some 800 buffers without their entities.
 //! Each test has a scratch database, since a plan is the whole database's.
 
+use knobas_search::Vouchers;
 use knobas_search::testing::{self, PlanCache};
 use sqlx::PgPool;
 
@@ -18,6 +19,9 @@ const ONE_SOURCE: i64 = 150;
 
 /// What one kind's 64 withdrawn named rows may add to it.
 const WITHDRAWN_KIND: i64 = 500;
+
+/// What asking for the items a source is vouched for by may add (#3118).
+const VOUCHED: i64 = 50;
 
 /// An Orchestra's kinds by how many of a thousand items are of them
 /// (`testing::seed_orchestra`).
@@ -133,13 +137,14 @@ async fn reads(
     sources: &[&str],
     kinds: &[&str],
     by_author: bool,
+    vouchers: &Vouchers,
 ) -> (i64, Vec<String>) {
     let (ids, kinds, hidden) = (owned(sources), owned(kinds), owned(&["commit"]));
-    testing::left_for_the_grouped_read(one, &ids, &kinds, &hidden, by_author)
+    testing::left_for_the_grouped_read(one, &ids, &kinds, &hidden, by_author, vouchers)
         .await
         .unwrap();
     let before = touched(pool, one).await;
-    let left = testing::left_for_the_grouped_read(one, &ids, &kinds, &hidden, by_author)
+    let left = testing::left_for_the_grouped_read(one, &ids, &kinds, &hidden, by_author, vouchers)
         .await
         .unwrap();
     (touched(pool, one).await - before, left)
@@ -180,6 +185,11 @@ const STATES: [(&str, &str); 5] = [
 /// [`STATES`], with custom plans and generic ones. #2500 is the other reason: a
 /// probe that held without statistics became a scan of the table with them.
 async fn held(pool: &PgPool, cases: &[Case]) {
+    held_by(pool, cases, &Vouchers::default()).await;
+}
+
+/// [`held`], with the live items `vouchers` remembers, which may cost [`VOUCHED`].
+async fn held_by(pool: &PgPool, cases: &[Case], vouchers: &Vouchers) {
     let mut over = Vec::new();
     for (state, sql) in STATES {
         sqlx::query(sql).execute(pool).await.unwrap();
@@ -189,10 +199,13 @@ async fn held(pool: &PgPool, cases: &[Case]) {
         ] {
             let one = one_connection(pool, mode).await;
             for (sources, kinds, withdrawn) in cases {
-                let most =
-                    ONE_SOURCE * i64::try_from(sources.len()).unwrap() + WITHDRAWN_KIND * withdrawn;
+                let vouched: Vec<String> = sources.iter().flat_map(|s| vouchers.held(s)).collect();
+                let most = ONE_SOURCE * i64::try_from(sources.len()).unwrap()
+                    + WITHDRAWN_KIND * withdrawn
+                    + if vouched.is_empty() { 0 } else { VOUCHED };
                 for by_author in [true, false] {
-                    let (buffers, left) = reads(pool, &one, sources, kinds, by_author).await;
+                    let (buffers, left) =
+                        reads(pool, &one, sources, kinds, by_author, vouchers).await;
                     let line = format!(
                         "{sources:?} kinds {kinds:?}, by author {by_author}, {state}, {mode}: \
                          {buffers} buffers of {most}, left to read whole {left:?}"
@@ -202,8 +215,9 @@ async fn held(pool: &PgPool, cases: &[Case]) {
                         over.push(line);
                         let (ids, kinds, hidden) =
                             (owned(sources), owned(kinds), owned(&["commit"]));
-                        let plans =
-                            testing::coverage_look_plans(&one, &ids, &kinds, &hidden, cache);
+                        let plans = testing::coverage_look_plans(
+                            &one, &ids, &kinds, &hidden, &vouched, cache,
+                        );
                         for plan in plans.await.unwrap() {
                             println!("{plan}");
                         }
@@ -286,8 +300,7 @@ async fn withdraw_the_named(pool: &PgPool, source: &str) {
 
 /// A source whose every named item is withdrawn is proved to name nobody by
 /// reading those items, up to 64 of a kind. With more of them the look can't
-/// tell, and says so: the source is read whole, as it was before (#3115 names
-/// what would end that).
+/// tell, and says so: the source is read whole, as it was before.
 #[tokio::test]
 async fn withdrawn_named_items_are_looked_at_up_to_a_bound() {
     let pool = pool("coverage-withdrawn").await;
@@ -300,8 +313,71 @@ async fn withdrawn_named_items_are_looked_at_up_to_a_bound() {
     held(&pool, &[(&["within"], &[], 1)]).await;
 
     let one = one_connection(&pool, "auto").await;
-    let (_, left) = reads(&pool, &one, &["past", "within"], &[], true).await;
+    let (_, left) = reads(
+        &pool,
+        &one,
+        &["past", "within"],
+        &[],
+        true,
+        &Vouchers::default(),
+    )
+    .await;
     assert_eq!(left, ["past"], "a look that stopped short is no proof");
+}
+
+/// Withdraw the newest hundred processes of `source`, the named of them alone or
+/// all, and answer a live one behind them.
+async fn withdraw_the_newest_processes(pool: &PgPool, source: &str, named: bool) -> String {
+    const OF_THE_SOURCE: &str = "from sync.item i
+          where i.source_id = $1 and i.kind = 'process' and (i.author is not null or not $2)
+          order by i.item_updated_at desc";
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "update knobas.entity set deleted_at = timestamptz '2026-12-02 00:00:00+00'
+          where id in (select i.entity_id {OF_THE_SOURCE} limit 100)"
+    )))
+    .bind(source)
+    .bind(named)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select i.entity_id {OF_THE_SOURCE} limit 1 offset 100"
+    )))
+    .bind(source)
+    .bind(named)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// **A source read whole once is settled by the live item that read met**
+/// (#3118), however many withdrawn ones a look meets before it: one whose newest
+/// named processes are withdrawn under live ones that name nobody, and one that
+/// names nobody whose newest processes are all withdrawn.
+#[tokio::test]
+async fn a_live_item_behind_the_withdrawn_spares_the_source_the_next_read() {
+    let pool = pool("coverage-vouched").await;
+    seed(&pool, "named", 4_000, 2_000).await;
+    seed(&pool, "nobody", 4_000, 0).await;
+    let named = withdraw_the_newest_processes(&pool, "named", true).await;
+    let nobody = withdraw_the_newest_processes(&pool, "nobody", false).await;
+    let vouchers = Vouchers::default();
+    let one = one_connection(&pool, "auto").await;
+    for source in ["named", "nobody"] {
+        let (_, left) = reads(&pool, &one, &[source], &["process"], true, &vouchers).await;
+        assert_eq!(left, [source], "nothing is kept yet");
+    }
+    vouchers.keep("named", named);
+    vouchers.keep("nobody", nobody);
+    held_by(
+        &pool,
+        &[
+            (&["named"], &["process"], 1),
+            (&["nobody"], &["process"], 1),
+        ],
+        &vouchers,
+    )
+    .await;
 }
 
 /// Blocks of `item_named_idx` that running `sql` touches for its own sake.
