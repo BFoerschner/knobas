@@ -1,0 +1,61 @@
+# Throwaway (run of 2026-12-18): the parts of `just check` on Apple silicon, one job each, on a scratch-mac-* branch.
+# Never merged. gh-mac.sh fills in which parts run. No Rust cache is saved: the repository's caches hold 10 GB in all,
+# and a macOS target would push out the Linux gates' ones.
+name: scratch-mac
+on:
+  push:
+    branches: ['scratch-mac-*']
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: ${{ matrix.part }}
+    runs-on: macos-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [cargo-test]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The machine, and room on its disk
+        run: bash .scratch/mac-room.sh ${{ matrix.part }}
+
+      - id: toolchain
+        name: Read the pinned toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 (same commit as master)
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: rustfmt, clippy
+          targets: wasm32-wasip2
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: taiki-e/install-action@40895b01b2f2cea6a044171e57070a91013b8dd3 # just (the tool tag; no release tag shares this commit)
+
+      - name: ${{ matrix.part }}
+        run: bash .scratch/run.sh ${{ matrix.part }}
+        env:
+          # For postgresql_embedded, which asks api.github.com for its archive, as in check.yml.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mac-${{ matrix.part }}
+          path: .scratch/out
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 7
