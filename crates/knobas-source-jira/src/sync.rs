@@ -23,7 +23,7 @@
 //!    projects are more than a run asks for, and then none is asked for (#3206).
 //!    A day later
 //!    the walk is made again and swept, whatever it misses, unless the scope
-//!    changed: then it is the first of that scope, and asks (#3221). Where the run was
+//!    changed: then it is the first of that scope and judged as such (#3221). Where the run was
 //!    started by the reader accepting a held removal, the accept is spent on it
 //!    all the same, and the walk a day later is judged anew. A failed read fails
 //!    the run only where Jira doesn't say who the account is either (#3220). Before the run
@@ -201,10 +201,12 @@ const WORKLOG_READS_IN_FLIGHT: usize = 8;
 /// The unit of the walk reading: the UI prints "120 of 300 issues".
 const ISSUES: &str = "issues";
 
-/// How long a whole walk of one scope is not swept after because the search index lacks a
-/// ticket Jira still has (#3186), or because the walk missed more than a run
-/// asks for (#3206). Then it is made again and swept, so a ticket
-/// the index never lists can't keep what left the scope in the mirror for good.
+/// How long a whole walk of one scope is not swept after because the search
+/// index lacks a ticket Jira still has (#3186), because the walk missed more
+/// than a run asks for (#3206), or because Jira didn't say what became of a
+/// ticket or a project (#3211, #3220). Then it is made again and swept, so a
+/// ticket the index never lists can't keep what left the scope in the mirror for
+/// good.
 const SWEPT_AFTER_HOURS: i64 = 24;
 
 /// How many tickets a whole walk missed a run asks Jira for, one after another
@@ -715,7 +717,10 @@ impl SyncRun<'_> {
     ///   that fails would be asked for three tickets of every project while the
     ///   run holds the source's lock.
     ///
-    /// Where none says anything the project is out, as it would be unasked.
+    /// Where none says anything the project is out, as it would be unasked. A
+    /// ticket moved by itself to a listed project is noticed only if it is asked
+    /// for before the first answer that settles the project. Another one leaves
+    /// with it, though the index may lack it under its new key. That is accepted.
     async fn was_renamed_into_scope(
         &self,
         project: &str,
@@ -2139,6 +2144,9 @@ mod tests {
             assert!(!whole, "{status}");
             assert_eq!(unswept_since(&after), Some(noon()));
             assert_eq!(names(&after), every_name());
+            // Jira answered, so nobody asks whether it is there. It might fail
+            // that too, and the run would store nothing.
+            assert_eq!(api.count("myself"), 1);
             api.asked_by_key();
             let (idle, whole, again) = run_at(&api, &listed, 1, &after).await;
             assert!(idle.is_empty() && !whole, "{idle:?}");

@@ -139,7 +139,7 @@ pub(crate) struct JiraCursor {
     ///
     /// Left out of the JSON when empty, and `CURSOR_VERSION` stayed 7: a
     /// position written before the field names nothing, so its first whole walk
-    /// compares nothing and writes the names. A bump would force that walk on
+    /// compares only what ordinary runs have met since, and writes the names. A bump would force that walk on
     /// every source at once.
     #[serde(default, skip_serializing_if = "Tickets::is_empty")]
     pub tickets: Tickets,
