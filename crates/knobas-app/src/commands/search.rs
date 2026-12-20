@@ -561,6 +561,7 @@ pub async fn searcher(
             .await?
             .with_notes_shown(notes_shown)
             .with_everything(everything)
+            .with_vouchers(VOUCHERS.clone())
             .planned_as_windows(knobas_db::embedded::plans_as_windows()),
     )
 }
@@ -969,6 +970,12 @@ pub fn fuzzy_rank(text: String, haystacks: Vec<String>) -> Vec<FuzzyRanked> {
 /// long as it runs.
 static HELD: std::sync::LazyLock<std::sync::Mutex<knobas_search::picker::HeldLists>> =
     std::sync::LazyLock::new(std::sync::Mutex::default);
+
+/// The live items that spare a source from being read whole on each `author:`
+/// search ([`knobas_search::Vouchers`], #3118), in the app process for as long as
+/// it runs: every command makes a searcher of its own ([`searcher`]).
+static VOUCHERS: std::sync::LazyLock<knobas_search::Vouchers> =
+    std::sync::LazyLock::new(knobas_search::Vouchers::default);
 
 /// Holds a page's list for ranking (ux31, the API explorer's filter): its
 /// texts are sent once, at open, and each key then sends only what was

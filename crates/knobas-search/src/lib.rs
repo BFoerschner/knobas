@@ -65,6 +65,7 @@ use std::time::Instant;
 
 use sqlx::PgPool;
 
+pub use coverage::Vouchers;
 pub use favourites::FavouriteTarget;
 pub use group::RawHit;
 pub use home::LauncherBoard;
@@ -232,6 +233,9 @@ pub struct Searcher {
     /// ([`Self::with_picker`]). `None`, and a picker that holds no name yet,
     /// answer exactly as before it.
     picker: Option<picker::Picker>,
+    /// The live items that spare a source from being read whole for its
+    /// coverage ([`Self::with_vouchers`]). `None` remembers nothing.
+    vouchers: Option<Vouchers>,
     /// What *Everything* matches beyond names and keys (Settings › Search,
     /// the everything-search decisions, D13): every box on unless
     /// [`Self::with_everything`] says otherwise.
@@ -263,6 +267,7 @@ impl Searcher {
             bounds: (sql::RANKED_WHOLE, sql::WALK),
             windows: cfg!(windows),
             picker: None,
+            vouchers: None,
             everything: EverythingMatches::default(),
             files: None,
             now: None,
@@ -278,6 +283,22 @@ impl Searcher {
     pub fn with_picker(mut self, picker: picker::Picker) -> Self {
         self.picker = Some(picker);
         self
+    }
+
+    /// The same searcher, remembering in `vouchers` a live item of each source
+    /// an `author:` or `under:` search had to read whole, so that the next one
+    /// asks for that item instead (#3118). It changes what a search costs and
+    /// no answer.
+    #[must_use]
+    pub fn with_vouchers(mut self, vouchers: Vouchers) -> Self {
+        self.vouchers = Some(vouchers);
+        self
+    }
+
+    /// What this searcher remembers in ([`Self::with_vouchers`]).
+    #[must_use]
+    pub fn vouchers(&self) -> Option<&Vouchers> {
+        self.vouchers.as_ref()
     }
 
     /// The same searcher, its statements planned as on Windows where
@@ -432,6 +453,7 @@ impl Searcher {
             bounds: (sql::RANKED_WHOLE, sql::WALK),
             windows: cfg!(windows),
             picker: None,
+            vouchers: None,
             everything: EverythingMatches::default(),
             files: None,
             now: None,
@@ -1044,7 +1066,8 @@ impl Searcher {
         // cannot: the match set says which rows came back, never whether a
         // source *could have* contributed one -- and those two are what an
         // empty `author:` result has to be told apart by.
-        let coverage = coverage::report(&self.pool, &vocab, &filters).await?;
+        let vouchers = self.vouchers.clone().unwrap_or_default();
+        let coverage = coverage::report(&self.pool, &vocab, &filters, &vouchers).await?;
 
         Ok(SearchResponse {
             interpreted,
