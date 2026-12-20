@@ -3885,6 +3885,25 @@ mod tests {
         assert!(whole);
     }
 
+    /// The hourly read of the boards stores a position, though the index was empty.
+    #[tokio::test]
+    async fn a_walk_that_met_no_ticket_starts_no_day() {
+        let (mut api, cursor) = synced().await;
+        for key in ["OPS-77", "PAY-219", "PAY-228", "PAY-231", "PAY-236"] {
+            api.indexed_as.insert(key, None);
+        }
+        let past = taken_to_2099(&cursor);
+        let all = cfg(json!({}));
+        let (_, whole, after) = run_at(&api, &all, 2, &past).await;
+        assert!(!whole);
+        assert_ne!(after, past, "the boards were read");
+        let position = crate::cursor::JiraCursor::parse(&after).unwrap();
+        assert_eq!(position.ahead_walked_at, None);
+        api.indexed_as.clear();
+        let (_, whole, _) = run_at(&api, &all, 3, &after).await;
+        assert!(whole);
+    }
+
     /// It hands every ticket it meets.
     #[tokio::test]
     async fn a_backfill_pays_the_walk_a_position_owed() {
