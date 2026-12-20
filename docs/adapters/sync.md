@@ -92,7 +92,7 @@ There are two ways a deleted record leaves the mirror.
 
 The engine starts a run without a cursor for a source's first run, when there is nothing to sweep, for a backfill, which deliberately sweeps nothing (`knobas_sync::run_backfill`; it is handed the cursor it discards, [above](#a-backfill-and-the-cursor-it-discards)), and for the first run after a backup is restored, which clears every source's cursor. Otherwise the sweep runs for an established source in two cases: the adapter says it walked a kind whole, or it refused its cursor while a removal was held back, and the run then read the source from the top ([below](#a-cursor-you-cannot-go-on-from)).
 
-**An item a refresh brought in is spared for a day** (#3183). After a write lands, knobas reads the new item by its id, and your next run may not meet it yet if your listing lags. Your cursor can't name it either, since a refresh moves no cursor. So knobas keeps it in mind until a run hands it. For a day the sweep leaves it alone, and each run asks for it again ([Refresh](#refresh)).
+**An item a refresh brought in is spared for a day** (#3183). After a write lands, knobas reads the new item by its id, and your next run may not meet it yet if your listing lags. Your cursor can't name it either, since a refresh moves no cursor. So knobas keeps it in mind until a run hands it. For a day the sweep leaves it alone, and a run asks for it again ([Refresh](#refresh)).
 
 ### Saying you walked a kind whole
 
@@ -133,7 +133,7 @@ let Some(changes) = self.changes_since(&cursor)? else {
 
 The run fails with your error, and the reader's way on is *Backfill*, which asks `sync_anew`.
 
-While knobas holds a removal back, *Backfill* is refused, because it sweeps nothing and could lose the removal. The note is what gets the reader out. knobas drops what your walk handed and asks `sync_anew` in the same run, and sweeps. That walk removes nothing the reader has not accepted: with no accept, or with one item more or another kind going than they were shown, it is held again and shows its own numbers. Where fewer go than they accepted, the source's row gives both numbers. So hand from `sync_anew` what you still can of the cursor it is given.
+While knobas holds a removal back, *Backfill* is refused, because it sweeps nothing and could lose the removal. The note is what gets the reader out. knobas drops what your walk handed and asks `sync_anew` in the same run, and sweeps. That walk removes nothing the reader has not accepted: with no accept, or with one item more or another kind going than they were shown, it is held again and shows its own numbers. Your `refresh` isn't asked after this walk for an item a refresh brought in ([Refresh](#refresh)). The next run asks. Where fewer go than they accepted, the source's row gives both numbers. So hand from `sync_anew` what you still can of the cursor it is given.
 
 This walk is swept, and a backfill's is not. A record that your listing missed and that you only kept in the cursor you return is safe in a backfill. Here, if its kind is `full_sync_exhaustive`, the sweep takes it: the reader is asked to accept its removal, and it is retired if they do. Where your listing lags behind the source, as a search index does, read each missing record by its id before you leave it out.
 
@@ -216,7 +216,7 @@ After a write lands, knobas reads the item back so the mirror shows the change b
 1. declares `Capability::Refresh`, and `refreshes: true` on each kind it reads;
 2. implements `Adapter::refresh(entity)`, answering `RefreshAnswer::Item` (exactly what `sync` would hand over for that id: same kind, title and payload), `Gone` (the source no longer has it), or `NotOffered` (not this kind).
 
-**`refresh` is also asked after a run.** Where a refresh brought an item into the mirror and no run has handed it yet, knobas asks for it again once your `sync` has returned (#3183). It asks up to eight times, one after another and under the run's lock, so answer quickly, and it stops at the first read that fails. `Gone` retires the item. Any other answer, and a failed read, change nothing. Answer `Gone` for an item your configured scope no longer covers too, since `sync` would not hand it: such an item is otherwise kept when the reader narrows the scope.
+**`refresh` is also asked after a run.** Where a refresh brought an item into the mirror and no run has handed it yet, knobas asks for it again once your `sync` has returned (#3183). Not after a backfill, and not after the `sync_anew` of [a cursor you cannot go on from](#a-cursor-you-cannot-go-on-from). The next run asks then. It asks up to eight times, one after another and under the run's lock, so answer quickly, and it stops at the first read that fails. `Gone` retires the item. Any other answer, and a failed read, change nothing. Answer `Gone` for an item your configured scope no longer covers too, since `sync` would not hand it: such an item is otherwise kept when the reader narrows the scope.
 
 A failed read is an error with `sync`'s classification, never `Gone`. Clause 13 refreshes every item the full sync handed over and compares, so build both through one function. The XWiki adapter's `Run::item` is called by both; it is also why a refresh lists the synced spaces first, since a page's payload names the titles of the pages it links to.
 
