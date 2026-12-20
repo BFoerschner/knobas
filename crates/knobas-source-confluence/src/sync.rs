@@ -886,6 +886,14 @@ impl SyncRun<'_> {
         owed.extend(commented.owed);
         // The pages this run asked for and could not read.
         let mut unread = commented.unread;
+        // Where the position names no page, nothing tells whether the mirror holds
+        // one of those that failed: every row is without a name, and the index may
+        // lack the page. So such a walk is not swept after (#3204). One that answered
+        // 404 or 403 is left to the sweep, as ever (#3199), and where there are names
+        // a page without one is a rare leftover.
+        if since.is_none() && commented.failed && names.is_none() {
+            unsettled = true;
+        }
 
         // The places among siblings (#1138). A full sync read them off the
         // walk; an incremental run sweeps them, because a reorder makes no
@@ -1626,6 +1634,7 @@ impl SyncRun<'_> {
             }
         }
         skipped.warn("confluence: pages with a new comment could not be read");
+        commented.failed = failed > 0;
         Ok(commented)
     }
 
@@ -1958,6 +1967,8 @@ struct Commented {
     owed: Pages,
     /// The pages whose read failed (#3199, #3204). This read names none of them.
     unread: Pages,
+    /// Whether one of them failed with anything but a 404 or 403.
+    failed: bool,
 }
 
 /// The pages an ordinary run found its listing to lack.
@@ -5995,6 +6006,38 @@ mod tests {
         fake.content_fails_for = vec![("200", 401)];
         let error = failure_of_the_comment_walk(&fake, &first).await;
         assert_eq!(error.status(), Some(401));
+    }
+
+    /// The mirror may hold 200, and the index lacks it. No name says so after a
+    /// position this build can't read, nor after one without `pages`. Where there are
+    /// names, a page without one is a rare leftover, and the walk is swept.
+    #[tokio::test]
+    async fn a_page_a_comment_leads_to_that_fails_after_a_position_without_names_stops_the_sweep() {
+        let all = cfg(json!({}));
+        for from in ["unreadable", "without pages", "with names"] {
+            for (status, is_swept) in [(500, false), (0, false), (403, true)] {
+                let is_swept = is_swept || from == "with names";
+                let (mut fake, first) = a_comment_on_an_unnamed_page().await;
+                fake.content_fails_for = vec![("200", status)];
+                let mut position: Value = serde_json::from_str(&due(&first)).unwrap();
+                match from {
+                    "unreadable" => position["v"] = json!(4),
+                    "without pages" => {
+                        let position = position.as_object_mut().unwrap();
+                        for field in ["pages", "scope", "unswept"] {
+                            position.remove(field);
+                        }
+                    }
+                    _ => {}
+                }
+                let (walked, after) = run_at(&fake, &all, &position.to_string(), noon()).await;
+                assert_eq!(ids(&walked.items), EVERY);
+                assert_eq!(reads_by_id(&fake), ["content 200"]);
+                assert_eq!(!walked.whole.is_empty(), is_swept, "{from}, {status}");
+                assert_eq!(field(&after, "unswept") == json!(true), !is_swept);
+                assert_eq!(pages_of(&after), EVERY);
+            }
+        }
     }
 
     /// The next run would meet the same comment (#3204).
