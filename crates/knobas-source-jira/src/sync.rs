@@ -19,8 +19,9 @@
 //!    ([`SyncRun::missed_a_live_ticket`], #3186). A project out of the
 //!    list is asked first whether it was renamed to one in it (#3211). Where Jira
 //!    still has a ticket in scope, the run says nothing whole and nothing is
-//!    retired. Nor where the tickets are more than a run asks for, and then none
-//!    is asked for (#3206). A day later
+//!    retired. Nor where Jira fails to answer, or where the tickets or the
+//!    projects are more than a run asks for, and then none is asked for (#3206).
+//!    A day later
 //!    the walk is made again and swept, whatever it misses. Where the run was
 //!    started by the reader accepting a held removal, the accept is spent on it
 //!    all the same, and the walk a day later is judged anew. Before the run
@@ -514,7 +515,8 @@ impl SyncRun<'_> {
         //
         // Not where the walk met no ticket, which the engine never sweeps
         // after. Nor, for a day, where it missed more than a run asks for
-        // (#3206), or where Jira still has a ticket that its index lacks
+        // (#3206), where Jira didn't say what became of a project or a ticket,
+        // or where Jira still has a ticket that its index lacks
         // (#3186): nothing can be handed for it, because an item is made
         // of the search's record alone, so only a run that isn't swept after
         // keeps it. A backfill is never swept after and asks nothing.
@@ -911,7 +913,7 @@ fn answered<T>(key: &str, read: Result<T, SourceError>) -> Result<Option<T>, Sou
             }),
         ) => Err(error),
         Err(error) => {
-            tracing::warn!(key, %error, "jira: a ticket a whole walk missed could not be read");
+            tracing::warn!(key, %error, "jira: a ticket asked for after a whole walk could not be read");
             Ok(None)
         }
     }
@@ -2559,6 +2561,54 @@ mod tests {
         let (_, whole, _) = run_at(&api, &listing(&["PAY", "OPS"]), 0, &cursor).await;
         assert!(whole);
         assert_eq!(api.asked_by_key(), ["issue:BIG-2", "issue:BIG-1"]);
+    }
+
+    /// Renamed is said of the one project and not of the other: BIG-1 and BIG-2
+    /// answer under their own keys, and would hold the run if they were judged.
+    #[tokio::test]
+    async fn a_project_taken_out_beside_a_renamed_one_leaves_at_once() {
+        let (mut api, cursor) = synced_with_a_project_of(2).await;
+        rename(&mut api, "PAY", "BANK");
+        let (_, whole, after) = run_at(&api, &listing(&["BANK", "OPS"]), 0, &cursor).await;
+        assert!(whole);
+        assert_eq!(
+            api.asked_by_key(),
+            [
+                "issue:BIG-2",
+                "issue:PAY-236",
+                "issue:PAY-219",
+                "issue:PAY-228",
+                "issue:PAY-231",
+                "issue:PAY-236"
+            ]
+        );
+        assert!(names(&after)["BIG"].is_null());
+    }
+
+    /// Both were renamed, and the index lacks a ticket of the second alone.
+    #[tokio::test]
+    async fn a_second_renamed_project_is_asked_about_too() {
+        let (mut api, cursor) = synced_with_a_project_of(2).await;
+        rename(&mut api, "BIG", "HUGE");
+        rename(&mut api, "PAY", "BANK");
+        for (former, now) in [("BIG-1", "HUGE-1"), ("BIG-2", "HUGE-2")] {
+            api.moved.insert(former, now);
+        }
+        api.indexed_as.insert("BANK-228", None);
+        let listed = listing(&["HUGE", "BANK", "OPS"]);
+        let (_, whole, _) = run_at(&api, &listed, 0, &cursor).await;
+        assert!(!whole);
+        assert_eq!(
+            api.asked_by_key(),
+            [
+                "issue:BIG-2",
+                "issue:PAY-236",
+                "issue:BIG-1",
+                "issue:BIG-2",
+                "issue:PAY-219",
+                "issue:PAY-228"
+            ]
+        );
     }
 
     /// The first answer shows the walk missed a ticket, so no name is read.
