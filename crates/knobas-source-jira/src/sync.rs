@@ -13,7 +13,9 @@
 //!    Taken under another ticket scope (`projects` / `jql_filter`) ⇒ a full
 //!    walk of this one, the views kept (#2181). A walk from no watermark
 //!    tells the sink it walked the tickets whole, so the engine retires what
-//!    it did not return: a project taken out of the scope (#2186).
+//!    it did not return: a project taken out of the scope (#2186). A backfill
+//!    sweeps nothing, so the position it returns still owes that walk where
+//!    the one it discards did ([`SyncRun::run_anew`], #3142).
 //! 4. Query `updated >= watermark − 2 minutes ORDER BY created ASC, id ASC`,
 //!    paging with `startAt` until `total` is reached -- ordered by keys an
 //!    edit cannot move (`id` breaks ties on `created`, #1720), each page
@@ -202,6 +204,40 @@ impl SyncRun<'_> {
         cursor: Option<String>,
         sink: &mut (dyn Sink + Send),
     ) -> Result<String, SourceError> {
+        self.walk(cursor, None, sink).await
+    }
+
+    /// A **backfill**'s walk from the top, handed the position it discards
+    /// (`Source::sync_anew`). It hands what `run(None)` does and nothing as
+    /// gone. What a run from the discarded position would have found gone, the
+    /// position it returns leaves to the next run, which the engine judges
+    /// (#2702, #3142):
+    ///
+    /// * **The whole walk.** Where a run from `discarded` would have walked
+    ///   the tickets whole, the engine would have retired what it did not
+    ///   return. A backfill sweeps nothing, so the position returned records
+    ///   no scope. That matches none, and the next run walks whole.
+    /// * **The views.** They are never said to be walked whole, so one Jira no
+    ///   longer lists is found only against the position, which goes on
+    ///   holding it. Such a position has no board stamp: the next run reads
+    ///   the boards, also inside the hour, and so does the run that carries a
+    ///   held removal out. A walk of one view is not offered from it.
+    pub(crate) async fn run_anew(
+        &self,
+        discarded: &str,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<String, SourceError> {
+        self.walk(None, Some(discarded), sink).await
+    }
+
+    /// The walk both share. `discarded` is a backfill's, whose `cursor` is
+    /// `None`.
+    async fn walk(
+        &self,
+        cursor: Option<String>,
+        discarded: Option<&str>,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<String, SourceError> {
         // Who answers, before anything is read (#2704, `crate::identity`).
         crate::identity::confirm(self.api, self.cfg).await?;
         let server: ServerInfo = self.api.server_info().await?;
@@ -215,7 +251,14 @@ impl SyncRun<'_> {
             .as_ref()
             .is_some_and(|c| c.scope.as_deref() != Some(scope.as_str()));
         let previous = parsed.map(|c| c.under(&scope));
-        let since = previous.as_ref().and_then(|c| c.since(offset));
+        let since = JiraCursor::lower_bound(previous.as_ref(), offset);
+        // What a run from the position a backfill discards would have started
+        // from, and whether it would have walked whole.
+        let backfill = discarded.is_some();
+        let discarded = discarded
+            .and_then(JiraCursor::parse)
+            .map(|c| c.under(&scope));
+        let still_owed = backfill && JiraCursor::lower_bound(discarded.as_ref(), offset).is_none();
         let jql = build_jql(self.cfg, since, offset);
         let fields = self.fields();
 
@@ -338,8 +381,11 @@ impl SyncRun<'_> {
                 server_now,
                 self.cfg,
             );
+        // What the mirror was last handed, as the stored position says, the
+        // one a backfill discards included.
         let delivered = previous
             .as_ref()
+            .or(discarded.as_ref())
             .map(|c| c.views.as_slice())
             .unwrap_or_default();
         let mut views_emitted = 0_usize;
@@ -356,7 +402,7 @@ impl SyncRun<'_> {
                 })
                 .collect();
             for (view, seen) in views.iter().zip(&now) {
-                if delivered.contains(seen) {
+                if !backfill && delivered.contains(seen) {
                     continue;
                 }
                 sink.item(crate::views::item(self.source_id, view)).await?;
@@ -374,16 +420,24 @@ impl SyncRun<'_> {
                         .cloned(),
                 );
             }
+            // The views gone from Jira that a backfill leaves to the next run.
+            let mut kept: Vec<crate::cursor::SeenView> = Vec::new();
             for old in delivered {
-                if !now.iter().any(|seen| seen.k == old.k) {
-                    sink.item(crate::views::gone(self.source_id, &old.k))
-                        .await?;
-                    views_emitted += 1;
+                if now.iter().any(|seen| seen.k == old.k) {
+                    continue;
                 }
+                if backfill {
+                    kept.push(old.clone());
+                    continue;
+                }
+                sink.item(crate::views::gone(self.source_id, &old.k))
+                    .await?;
+                views_emitted += 1;
             }
             // A refused listing read no board, so the hour does not restart
-            // on it: the next run asks again.
-            let board_read = if boards_refused {
+            // on it: the next run asks again. Nor on a read that left a view
+            // to the next run.
+            let board_read = if boards_refused || !kept.is_empty() {
                 previous.as_ref().and_then(|c| c.board_read.clone())
             } else {
                 server_now
@@ -393,6 +447,7 @@ impl SyncRun<'_> {
                         scope: crate::views::scope(self.cfg),
                     })
             };
+            now.extend(kept);
             (now, board_read)
         } else {
             (
@@ -444,7 +499,7 @@ impl SyncRun<'_> {
         };
         next.views = now;
         next.board_read = board_read;
-        next.scope = Some(scope);
+        next.scope = (!still_owed).then_some(scope);
         Ok(next.encode())
     }
 
@@ -1011,6 +1066,130 @@ mod tests {
         run(&api, &pay, Some(after), &mut idle).await.unwrap();
         assert!(idle.items.is_empty(), "{:?}", idle.items);
         assert!(idle.whole.is_empty(), "{:?}", idle.whole);
+    }
+
+    /// A backfill that is handed `discarded`: the keys it handed, none of them
+    /// as gone, and the position it returned.
+    async fn backfill(
+        api: &dyn JiraApi,
+        cfg: &crate::JiraConfig,
+        discarded: &str,
+    ) -> (Vec<String>, String) {
+        let mut sink = Walking::default();
+        let next = SyncRun {
+            api,
+            cfg,
+            source_id: "jira",
+            base_url: "https://jira.example",
+        }
+        .run_anew(discarded, &mut sink)
+        .await
+        .expect("the backfill succeeds");
+        assert!(sink.items.iter().all(|i| !i.deleted), "{:?}", sink.items);
+        (sorted_keys(&sink.items), next)
+    }
+
+    fn sorted_keys(items: &[knobas_source::SyncItem]) -> Vec<String> {
+        let mut keys: Vec<String> = items.iter().map(|i| i.entity.key.clone()).collect();
+        keys.sort();
+        keys
+    }
+
+    /// The run from `position` walks the tickets whole and hands `every`, and
+    /// the one after it is idle: the walk is owed once, not for ever (#3142).
+    async fn owes_the_whole_walk(
+        api: &dyn JiraApi,
+        cfg: &crate::JiraConfig,
+        position: String,
+        every: &[&str],
+    ) {
+        let mut owed = Walking::default();
+        let after = run(api, cfg, Some(position), &mut owed).await.unwrap();
+        assert_eq!(sorted_keys(&owed.items), every, "every ticket in scope");
+        assert_eq!(owed.whole, [crate::KIND_TICKET]);
+
+        let mut idle = Walking::default();
+        let again = run(api, cfg, Some(after.clone()), &mut idle).await.unwrap();
+        assert!(idle.items.is_empty(), "{:?}", idle.items);
+        assert!(idle.whole.is_empty(), "{:?}", idle.whole);
+        assert_eq!(again, after);
+    }
+
+    const PAY_ISSUES: [&str; 4] = ["PAY-219", "PAY-228", "PAY-231", "PAY-236"];
+
+    /// #3142: a backfill sweeps nothing, so one that comes before the first
+    /// run under a narrowed scope must leave that run its whole walk, or the
+    /// project taken out stays in the mirror.
+    #[tokio::test]
+    async fn a_backfill_after_a_project_was_taken_out_owes_the_whole_walk() {
+        let api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        let both = cfg(serde_json::json!({ "projects": ["PAY", "OPS"] }));
+        let (_, cursor) = keys_of(&api, &both, None).await;
+        let pay = cfg(serde_json::json!({ "projects": ["PAY"] }));
+        let (handed, position) = backfill(&api, &pay, &cursor).await;
+        assert_eq!(handed, PAY_ISSUES, "the backfill walks from the top");
+        owes_the_whole_walk(&api, &pay, position, &PAY_ISSUES).await;
+    }
+
+    /// The debt outlives any number of backfills: only an ordinary run sweeps.
+    #[tokio::test]
+    async fn a_second_backfill_still_owes_the_walk() {
+        let api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        let both = cfg(serde_json::json!({ "projects": ["PAY", "OPS"] }));
+        let (_, cursor) = keys_of(&api, &both, None).await;
+        let pay = cfg(serde_json::json!({ "projects": ["PAY"] }));
+        let (_, first) = backfill(&api, &pay, &cursor).await;
+        let (_, second) = backfill(&api, &pay, &first).await;
+        owes_the_whole_walk(&api, &pay, second, &PAY_ISSUES).await;
+    }
+
+    /// A position no run can resume from owes a whole walk too: garbage, and
+    /// one of another version, as an upgrade leaves it.
+    #[tokio::test]
+    async fn a_backfill_over_a_position_it_cannot_read_owes_the_whole_walk() {
+        let api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        let pay = cfg(serde_json::json!({ "projects": ["PAY"] }));
+        let (_, cursor) = keys_of(&api, &pay, None).await;
+        let mut older: serde_json::Value = serde_json::from_str(&cursor).unwrap();
+        older["v"] = serde_json::json!(1);
+        for unreadable in ["tidewater-v1".to_owned(), older.to_string()] {
+            let (_, position) = backfill(&api, &pay, &unreadable).await;
+            owes_the_whole_walk(&api, &pay, position, &PAY_ISSUES).await;
+        }
+    }
+
+    /// A scope narrowed to a project without a ticket: the run under it hands
+    /// nothing, so the engine sweeps nothing, and its position has the new
+    /// scope and no watermark. Every run from it walks whole until a ticket
+    /// comes, and a backfill that brings the first one must not end that.
+    #[tokio::test]
+    async fn a_backfill_over_a_position_without_a_watermark_owes_the_whole_walk() {
+        let mut api = FakeApi {
+            issues: vec![issue("PAY-219", "2026-08-18T10:00:00.000+0000", 0, 0)],
+            ..FakeApi::default()
+        };
+        let both = cfg(serde_json::json!({ "projects": ["PAY", "OPS"] }));
+        let (_, cursor) = keys_of(&api, &both, None).await;
+        let ops = cfg(serde_json::json!({ "projects": ["OPS"] }));
+        let (none, empty) = keys_of(&api, &ops, Some(cursor)).await;
+        assert!(none.is_empty(), "{none:?}");
+        let held = crate::cursor::JiraCursor::parse(&empty).unwrap();
+        assert!(held.updated_to.is_none() && held.scope.is_some(), "{empty}");
+
+        api.issues
+            .push(issue("OPS-77", "2026-08-19T10:00:00.000+0000", 0, 0));
+        let (handed, position) = backfill(&api, &ops, &empty).await;
+        assert_eq!(handed, ["OPS-77"]);
+        owes_the_whole_walk(&api, &ops, position, &["OPS-77"]).await;
     }
 
     /// The `ticket` kind claims `full_sync_exhaustive: true`, and the engine

@@ -95,14 +95,18 @@ pub(crate) struct JiraCursor {
     pub seen: Vec<Seen>,
     /// The Jira views the last run delivered (#877), each with the
     /// fingerprint of what it delivered: an unchanged view is not delivered
-    /// again, and one no longer here is delivered as gone. Left out of the
+    /// again, and one no longer here is delivered as gone. A backfill also
+    /// keeps the ones it found gone, for the next run to deliver so (#3142).
+    /// Left out of the
     /// JSON when empty, so a source with no boards keeps the bytes it had --
     /// and an older cursor without the field reads as one with no views.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<SeenView>,
     /// The last run that read the boards (#1700, ruling
     /// D6). Optional with a default, so `CURSOR_VERSION` stayed 4 and an
-    /// envelope written before the field reads as "never read".
+    /// envelope written before the field reads as "never read". So does one a
+    /// backfill left a view gone from Jira in: the next run reads the boards
+    /// (#3142).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_read: Option<BoardRead>,
     /// The ticket scope the watermark was taken under (#2181): the JQL
@@ -112,7 +116,8 @@ pub(crate) struct JiraCursor {
     /// old scope never asked for. Optional, so `CURSOR_VERSION` stayed 4; an
     /// envelope written before the field has no recorded scope and matches
     /// none, so every source walks in full once after the upgrade, which also
-    /// brings in what a scope widened before this build missed.
+    /// brings in what a scope widened before this build missed. A backfill
+    /// leaves it out where the whole walk is still owed (#3142).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
 }
@@ -182,6 +187,19 @@ impl JiraCursor {
             self.scope = Some(scope.to_owned());
         }
         self
+    }
+
+    /// The lower bound of a run from `position`, which is what
+    /// [`parse`](Self::parse) and [`under`](Self::under) left of the stored
+    /// one. `None` is a walk of the whole scope: no position, one taken
+    /// under another scope, one that never delivered a ticket. A run says it
+    /// walked the tickets whole on it, and a backfill reads off it whether
+    /// the position it discards owed that walk (#3142).
+    pub(crate) fn lower_bound(
+        position: Option<&Self>,
+        current_offset_secs: i32,
+    ) -> Option<DateTime<Utc>> {
+        position.and_then(|c| c.since(current_offset_secs))
     }
 
     /// `None` for anything this version does not recognise -- which the caller

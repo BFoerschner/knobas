@@ -176,6 +176,16 @@ impl Source for ConfluenceSource {
         self.sync_run().run(cursor, sink).await
     }
 
+    /// A backfill's walk from the top: the position it returns still owes
+    /// the whole walk `discarded` owed ([`SyncRun::run_anew`], #3142).
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        self.sync_run().run_anew(&discarded, sink).await
+    }
+
     /// One page read by id ([`SyncRun::refresh`], ADR-0031): what a landed
     /// write is followed by, so the mirror holds the page as Confluence does
     /// before the run after the write starts.
