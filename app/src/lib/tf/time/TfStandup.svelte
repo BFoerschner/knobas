@@ -576,8 +576,8 @@
   }
 
   /**
-   * What a press in an open dialog is refused for (#3157): a toast, which stands above the dialog, where the panel's line
-   * is under it. The line is for what is refused with no dialog open.
+   * What fails in an open dialog (#3157): a toast, which stands above the dialog, where the panel's line is under it. The
+   * line is for what fails with no dialog open, and for a save, which is still undone once the dialog has gone.
    */
   function refusedInDialog(what: string, reason: string) {
     push({ text: `Could not ${what}: ${reason}`, tone: "err" });

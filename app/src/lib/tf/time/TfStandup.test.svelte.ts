@@ -1,7 +1,7 @@
 /**
  * What Standup says when something is refused (#829, #3154, #3157): a toast
  * for a press in one of its dialogs, the line in the Protocol panel where no
- * dialog is open. The bridge is injected; what the backend does with the calls
+ * dialog is open, and both for a save that fails under one. The bridge is injected; what the backend does with the calls
  * is `crates/knobas-app/tests/it/protocol.rs`'s.
  */
 import { flushSync, mount, unmount, type ComponentProps } from "svelte";
