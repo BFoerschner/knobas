@@ -1150,6 +1150,43 @@ where
         panic!("descriptor.payload_paths: {error}");
     }
     check_drawn_unread(&*s, &d, &sink.0);
+    // 60. A position it cannot go on from is said (#3145, interface 1.22.0):
+    //     handed one it did not write, `sync` succeeds, walking without it,
+    //     or says `Sink::position_refused`, worded, before it fails. Unsaid,
+    //     a source whose removal is held back on such a position can neither
+    //     carry the removal out nor be read again.
+    check_unknown_position(&*s).await;
+}
+
+/// A position no adapter wrote, for clause 60.
+const NO_POSITION: &str = "knobas-battery: no position";
+
+/// Clause 60: `sync` goes on without a position it did not write, or says
+/// that it cannot.
+async fn check_unknown_position(s: &dyn crate::Source) {
+    /// Keeps the line said of the position.
+    #[derive(Default)]
+    struct Refused(Option<String>);
+
+    #[async_trait::async_trait]
+    impl crate::Sink for Refused {
+        async fn item(&mut self, _item: crate::SyncItem) -> Result<(), crate::SourceError> {
+            Ok(())
+        }
+
+        async fn position_refused(&mut self, why: &str) {
+            self.0 = Some(why.to_owned());
+        }
+    }
+
+    let mut sink = Refused::default();
+    if let Err(error) = s.sync(Some(NO_POSITION.to_owned()), &mut sink).await {
+        assert!(
+            sink.0.is_some_and(|why| !why.trim().is_empty()),
+            "clause 60: sync, handed a position it did not write, fails ({error}) and does not \
+             say Sink::position_refused first, with a line for the reader"
+        );
+    }
 }
 
 /// What a walk of a source's pages read ([`walk_page_views`]): every address
@@ -4744,6 +4781,13 @@ mod tests {
         /// position rather than from the top, and so hands nothing on a
         /// source nothing changed (#2821).
         BackfillsFromTheDiscardedPosition,
+        /// Fails on a position it did not write, and says nothing of it
+        /// (clause 60, #3145).
+        FailsOnAPositionUnsaid,
+        /// The same, saying a blank line of it (clause 60).
+        RefusesAPositionBlankly,
+        /// The same, and says why: conforming (clause 60).
+        RefusesAPosition,
         /// Claims `test:thing` with a page drawn from its tickets, whose rail
         /// drawn from the mirror counts them, from the counts where it is
         /// handed them (#2826): conforming.
@@ -6607,6 +6651,20 @@ mod tests {
                 self.behavior == Behavior::MisclassifiesReachOnSync,
             ) {
                 return Err(err);
+            }
+            if cursor.as_deref() == Some(super::NO_POSITION) {
+                let says = match self.behavior {
+                    Behavior::FailsOnAPositionUnsaid => Some(None),
+                    Behavior::RefusesAPositionBlankly => Some(Some(" ")),
+                    Behavior::RefusesAPosition => Some(Some("no such journal")),
+                    _ => None,
+                };
+                if let Some(says) = says {
+                    if let Some(why) = says {
+                        sink.position_refused(why).await;
+                    }
+                    return Err(SourceError::protocol("410"));
+                }
             }
             let quiet = self.behavior == Behavior::Null
                 || (cursor.is_some() && self.behavior != Behavior::IgnoresCursor);
@@ -9987,6 +10045,29 @@ mod tests {
             "sync_anew, handed the position the full sync returned, must hand test:1 again",
         )
         .await;
+    }
+
+    /// A position the adapter cannot go on from is said, with a reason
+    /// (#3145, clause 60).
+    #[tokio::test]
+    async fn rejects_a_position_refused_without_a_word() {
+        for behavior in [
+            Behavior::FailsOnAPositionUnsaid,
+            Behavior::RefusesAPositionBlankly,
+        ] {
+            rejects(
+                behavior,
+                "clause 60: sync, handed a position it did not write, fails",
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_a_position_refused_with_a_word() {
+        run(Behavior::RefusesAPosition)
+            .await
+            .expect("it says why before it fails");
     }
 
     #[tokio::test]

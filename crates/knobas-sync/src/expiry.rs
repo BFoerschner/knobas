@@ -762,9 +762,9 @@ impl Enforce {
     /// same.
     ///
     /// * **Of an item the mirror doesn't hold**, of a kind whose items knobas
-    ///   lets go itself. Written, it would be a new tombstone: not marked as
-    ///   expired, so it would stay for good, and counted by the tombstone hold,
-    ///   so a source that clears its old items would hold its own sync.
+    ///   lets go itself. Written, it would be a new tombstone, not marked as
+    ///   expired, so it would stay for good. (The tombstone hold doesn't count it
+    ///   either way: the item was not live, #3195.)
     /// * **Of an item still marked as expired**, of any kind. The mark says it
     ///   already, and the pass that deletes the item may be at it: between the
     ///   two upserts of this batch it would leave the second without its entity.

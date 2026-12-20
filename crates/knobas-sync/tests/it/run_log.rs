@@ -27,7 +27,6 @@ fn ok_counts(upserted: i64) -> RunCounts {
         upserted,
         deleted: 0,
         swept: 0,
-        cursor_after: Some(r#"{"v":1,"updated_to":"2026-08-24T09:14:00Z"}"#.to_owned()),
     }
 }
 
@@ -90,7 +89,6 @@ async fn a_run_is_open_while_it_runs_and_closed_with_its_counts() {
                 upserted: 42,
                 deleted: 1,
                 swept: 3,
-                cursor_after: Some("c-9".to_owned()),
             },
             error: None,
             left_out: None,
@@ -108,7 +106,6 @@ async fn a_run_is_open_while_it_runs_and_closed_with_its_counts() {
         (42, 1, 3)
     );
     assert!(done[0].finished_at.is_some());
-    assert_eq!(done[0].cursor_after.as_deref(), Some("c-9"));
     assert!(done[0].error.is_none());
 }
 

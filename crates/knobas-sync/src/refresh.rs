@@ -7,7 +7,9 @@
 //! entity writes (`PgSink`), and with a run's per-item work for its one item
 //! (the role check, a monitor's sample, alerts and attachments, the
 //! saved-view projection, the job contexts' follow). It moves no cursor,
-//! sweeps nothing and writes no "synced" activity line.
+//! sweeps nothing and writes no "synced" activity line. An item new to the
+//! mirror by its read is noted, since no run has met it (#3183,
+//! `crate::brought_in`).
 //!
 //! **Serialized, not versioned.** The read happens inside the lock, so a
 //! refresh that arrives while a run of its source is in flight waits for that
@@ -28,11 +30,12 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 use crate::scheduler::SchedulerDeps;
 use crate::{
-    Before, Declared, HOLD_AT_LEAST, HeldBy, PerItem, PgSink, SyncError, check_source_id,
+    Before, Declared, HOLD_AT_LEAST, HeldBy, HoldAt, LiveBefore, PerItem, PgSink, SyncError,
+    check_source_id,
     item_read::{self, Compare},
     keep_hold,
     kind_count::Shares,
-    live_per_kind, per_item_work, role_check, would_hold,
+    per_item_work, role_check, would_hold,
 };
 
 /// What a refresh did.
@@ -265,9 +268,28 @@ async fn wait_at_most(
     }
 }
 
-/// Tombstone one entity, keeping a tombstone's first time.
-const TOMBSTONE: &str =
-    "update knobas.entity set deleted_at = now() where id = $1 and deleted_at is null";
+/// Tombstone the entities `ids`, which the source says are gone, keeping a
+/// tombstone's first time. The kinds' counts move with them (#2828). Answers how
+/// many it tombstoned.
+pub(crate) async fn tombstone(
+    tx: &mut Transaction<'_, Postgres>,
+    source_id: &str,
+    ids: &[String],
+) -> Result<u64, sqlx::Error> {
+    let shares = Shares::before(tx, source_id, ids).await?;
+    let tombstoned = sqlx::query(
+        "update knobas.entity set deleted_at = now() where id = any($1) and deleted_at is null",
+    )
+    .bind(ids)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    shares.settle(tx, source_id, ids).await?;
+    if tombstoned > 0 {
+        crate::source_changed::stamp(tx, source_id).await?;
+    }
+    Ok(tombstoned)
+}
 
 async fn refresh_locked(
     tx: &mut Transaction<'_, Postgres>,
@@ -368,18 +390,20 @@ async fn refresh_locked(
             // The walk may hand any number of tombstones (ADR-0047: a parent
             // the source no longer has, with what stood under it), so it is
             // held as a run is (#2702; the final review of #2638, finding
-            // 1): counted against what was live before it, and rolled back
-            // past the threshold. Also where the reader accepted a removal
-            // (#3137): the accept is for the one run it starts, and a walk
+            // 1): counted against what was live before it, each item for the
+            // kind the mirror held it in, read before the write (#3195), and
+            // rolled back past the threshold. Also where the reader accepted
+            // a removal (#3137): the accept is for the one run it starts, and a walk
             // that used it too would let as many go again. A walk that hands
             // fewer than the hold's floor is never held, and counts nothing
             // (#3112).
-            let tombstones = || items.iter().filter(|item| item.deleted);
-            let live_before = if tombstones().count() as u64 >= HOLD_AT_LEAST {
-                let mut kinds: Vec<String> = tombstones().map(|item| item.kind.clone()).collect();
-                kinds.sort();
-                kinds.dedup();
-                Some(live_per_kind(&mut **tx, source_id, &kinds).await?)
+            let handed: Vec<String> = items
+                .iter()
+                .filter(|item| item.deleted)
+                .map(|item| item.entity.to_string())
+                .collect();
+            let live_before = if handed.len() as u64 >= HOLD_AT_LEAST {
+                Some(LiveBefore::read(tx, source_id, &handed).await?)
             } else {
                 None
             };
@@ -394,8 +418,14 @@ async fn refresh_locked(
             )
             .await?;
             if let Some(live_before) = live_before
-                && let Some(hold) =
-                    would_hold(tx, source_id, Before::Counted(&live_before), &plurals).await?
+                && let Some(hold) = would_hold(
+                    tx,
+                    source_id,
+                    Before::Read(&live_before),
+                    &plurals,
+                    HoldAt::MostOfAKind,
+                )
+                .await?
             {
                 return Err(SyncError::Held(hold));
             }
@@ -421,18 +451,7 @@ async fn refresh_locked(
             }
         }
         RefreshAnswer::Gone => {
-            // The kinds' counts move with the tombstone (#2828).
-            let ids = [entity.to_owned()];
-            let shares = Shares::before(tx, source_id, &ids).await?;
-            let tombstoned = sqlx::query(TOMBSTONE)
-                .bind(entity)
-                .execute(&mut **tx)
-                .await?
-                .rows_affected();
-            shares.settle(tx, source_id, &ids).await?;
-            if tombstoned > 0 {
-                crate::source_changed::stamp(tx, source_id).await?;
-            }
+            tombstone(tx, source_id, &[entity.to_owned()]).await?;
             RefreshOutcome::Gone
         }
         RefreshAnswer::Item(item) => {
@@ -443,6 +462,7 @@ async fn refresh_locked(
                 ))));
             }
             let deleted = item.deleted;
+            let held_live = payload.is_some();
             let rewritten = write_items(
                 tx,
                 source_id,
@@ -453,6 +473,11 @@ async fn refresh_locked(
                 vec![item],
             )
             .await?;
+            // New to the mirror by this read alone: no run has handed it, so
+            // no position names it (#3183).
+            if !held_live && tombstoned(tx, entity).await? == Some(false) {
+                crate::brought_in::note(tx, source_id, entity).await?;
+            }
             if deleted || (rewritten == 0 && tombstoned(tx, entity).await? == Some(true)) {
                 // Answered deleted, or past its keep time on arrival and so
                 // not written (#2751): either way the mirror holds no live

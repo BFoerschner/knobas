@@ -21,7 +21,7 @@
 //! | [`comments`](JiraApi::comments) | `api/2/issue/{key}/comment` | `startAt`, `maxResults`, `orderBy`, `expand` | `startAt`, `maxResults` |
 //! | [`worklogs`](JiraApi::worklogs) | `api/2/issue/{key}/worklog` | **none at all** | *(none)* |
 //! | [`my_permissions`](JiraApi::my_permissions) | `api/2/mypermissions` | `projectKey`, `projectId`, `issueKey`, `issueId` | `projectKey` (#2052) |
-//! | [`issue_stamp`](JiraApi::issue_stamp) | `api/2/issue/{key}` | `fields`, `expand`, `properties`, `updateHistory` | `fields=updated`, a refresh's probe only (#2097) |
+//! | [`issue_stamp`](JiraApi::issue_stamp) | `api/2/issue/{key}` | `fields`, `expand`, `properties`, `updateHistory` | `fields=updated`: a refresh's probe (#2097), and a whole walk's for a ticket it did not meet (#3186) |
 //!
 //! Consequences worth naming:
 //!
@@ -41,9 +41,10 @@
 //!   the webview. `description` and comment bodies in REST v2 are wiki markup
 //!   -- plain text, which is what FTS wants and what the §3a generic detail
 //!   view can project safely.
-//! * **`GET /rest/api/2/issue/{key}` is never a sync's read.** `/search`
-//!   already returns `fields`, so a per-issue GET would be an N+1 for
-//!   nothing. A refresh (#2097) asks it for `updated` alone, to learn whether
+//! * **`GET /rest/api/2/issue/{key}` is never what an item is made of.**
+//!   `/search` already returns `fields`, so a per-issue GET would be an N+1
+//!   for nothing. A whole walk asks it only whether a ticket it did not meet
+//!   is still there (#3186). A refresh (#2097) asks it for `updated` alone, to learn whether
 //!   the issue exists and whether the search index has caught up with it;
 //!   the item it answers is still the search's ([`crate::refresh`]).
 //! * **`api/2/field` is read by `test_connection` and by nothing else** (#297).
@@ -92,7 +93,8 @@ pub(crate) trait JiraApi: Send + Sync {
     /// and `updated` as the **database** holds them, or `None` for a key Jira
     /// answers 404 (deleted, or not this account's to see). A refresh's probe
     /// ([`crate::refresh`], #2097), never its item: the item is the search's.
-    /// A sync run's fakes model no probe, so the default is no answer.
+    /// Also a whole walk's, for a ticket it did not meet (#3186). A fake that
+    /// models no probe answers none.
     async fn issue_stamp(&self, _key: &str) -> Result<Option<Issue>, SourceError> {
         Err(SourceError::protocol("this Jira answers no issue read"))
     }

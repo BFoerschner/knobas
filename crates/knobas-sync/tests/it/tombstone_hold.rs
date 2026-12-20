@@ -43,15 +43,69 @@ struct Next {
     fails: bool,
     /// The pages a refresh under a parent (ADR-0047) hands as deleted.
     walk_gone: Vec<String>,
+    /// Which of all these it hands under the kind `ticket`, whatever their key
+    /// says (#3195).
+    as_ticket: Vec<String>,
+    /// The line it leaves out, after its walk.
+    left_out: Option<String>,
+    /// What it does with a position it is handed, where it can't go on from
+    /// one. A walk from the top doesn't meet it.
+    refuses: Option<Refusal>,
 }
 
-/// A wiki of one exhaustive kind, `page`, handing what [`Next`] says.
+/// A position the wiki can't go on from (#3145).
+#[derive(Clone)]
+struct Refusal {
+    /// What it hands before it finds out.
+    handed: Vec<String>,
+    /// What it says of it (`Sink::position_refused`), line by line.
+    says: Vec<String>,
+    ends: Ends,
+    /// It refuses the walk from the top too, in the same words.
+    anew: bool,
+    /// Drops the source's hold through this pool while the refused walk is in
+    /// flight.
+    drops_the_hold: Option<PgPool>,
+}
+
+/// How a run that met a [`Refusal`] ends.
+#[derive(Clone, Copy)]
+enum Ends {
+    /// It fails, as the adapter's contract asks.
+    Fails,
+    /// It goes on after all, with nothing new.
+    GoesOn,
+    /// It hands an item the sink refuses.
+    AtTheSink,
+}
+
+impl Refusal {
+    fn said() -> Self {
+        Self {
+            handed: Vec::new(),
+            // The last line said is the one that counts.
+            says: vec![
+                "reading journal 4711".to_owned(),
+                "the server no longer has journal 4711.".to_owned(),
+            ],
+            ends: Ends::Fails,
+            anew: false,
+            drops_the_hold: None,
+        }
+    }
+}
+
+/// A wiki of two exhaustive kinds, `page` and `ticket`, handing what [`Next`]
+/// says.
 #[derive(Clone)]
 struct Wiki {
     id: String,
     next: Arc<Mutex<Next>>,
     /// How many runs asked it.
     asked: Arc<AtomicUsize>,
+    /// The positions it was handed to walk from the top without
+    /// (`sync_anew`), in order.
+    anew: Arc<Mutex<Vec<Cursor>>>,
 }
 
 /// Keep a hold on `id`, as a run or a walk that was held back does.
@@ -68,10 +122,16 @@ async fn keep(pool: &PgPool, id: &str, kind: &str, tombstones: u64, accepted: bo
         .unwrap();
 }
 
-fn page(id: &str, key: &str, deleted: bool) -> SyncItem {
+/// The item `key` names: `T-1` is a ticket, and every other a page.
+fn item(id: &str, key: &str, deleted: bool) -> SyncItem {
+    let kind = if key.starts_with("T-") {
+        "ticket"
+    } else {
+        "page"
+    };
     SyncItem {
         entity: knobas_core::entity::EntityRef::new(id, key),
-        kind: "page".to_owned(),
+        kind: kind.to_owned(),
         title: format!("{key} title"),
         body_text: String::new(),
         author: None,
@@ -79,6 +139,17 @@ fn page(id: &str, key: &str, deleted: bool) -> SyncItem {
         payload: serde_json::json!({}),
         web_url: None,
         deleted,
+    }
+}
+
+impl Next {
+    /// [`item`] as this run hands it: under `ticket` where it is to be.
+    fn item(&self, id: &str, key: &str, deleted: bool) -> SyncItem {
+        let mut item = item(id, key, deleted);
+        if self.as_ticket.iter().any(|other| other == key) {
+            item.kind = "ticket".to_owned();
+        }
+        item
     }
 }
 
@@ -122,16 +193,18 @@ impl Source for Wiki {
             held_shape: None,
             direct_actions: Vec::new(),
             compares_read: Vec::new(),
-            entity_kinds: vec![KindInfo {
-                id: "page".into(),
-                label: "page".into(),
-                plural: "pages".into(),
-                monogram: "PG".into(),
-                full_sync_exhaustive: true,
-                refreshes: true,
-                title_stays_in_mirror: false,
-                searchable: true,
-            }],
+            entity_kinds: [("page", "PG"), ("ticket", "TI")]
+                .map(|(kind, monogram)| KindInfo {
+                    id: kind.into(),
+                    label: kind.into(),
+                    plural: format!("{kind}s"),
+                    monogram: monogram.into(),
+                    full_sync_exhaustive: true,
+                    refreshes: true,
+                    title_stays_in_mirror: false,
+                    searchable: true,
+                })
+                .into(),
             config_schema: serde_json::json!({ "type": "object", "properties": {} }),
             payload_paths: Vec::new(),
         }
@@ -151,14 +224,42 @@ impl Source for Wiki {
         if let Some(pool) = &next.hold_mid_run {
             keep(pool, &self.id, "page", 12, false).await;
         }
+        if let (Some(position), Some(refusal)) = (&cursor, &next.refuses) {
+            for key in &refusal.handed {
+                sink.item(item(&self.id, key, false)).await?;
+            }
+            for why in &refusal.says {
+                sink.position_refused(why).await;
+            }
+            if let Some(pool) = &refusal.drops_the_hold {
+                sqlx::query("update knobas.source_config set tombstone_hold = null where id = $1")
+                    .bind(&self.id)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
+            return match refusal.ends {
+                Ends::Fails => Err(SourceError::protocol("journal 4711: 404")),
+                Ends::GoesOn => Ok(position.clone()),
+                Ends::AtTheSink => {
+                    let mut unknown = item(&self.id, "P-1", false);
+                    unknown.kind = "undeclared".to_owned();
+                    sink.item(unknown).await?;
+                    Ok(position.clone())
+                }
+            };
+        }
         for key in &next.live {
-            sink.item(page(&self.id, key, false)).await?;
+            sink.item(next.item(&self.id, key, false)).await?;
         }
         for key in &next.gone {
-            sink.item(page(&self.id, key, true)).await?;
+            sink.item(next.item(&self.id, key, true)).await?;
         }
         if next.whole {
             sink.walked_whole("page").await;
+        }
+        if let Some(why) = &next.left_out {
+            sink.left_out(why).await;
         }
         if next.fails {
             return Err(SourceError::Unreachable("no route".to_owned()));
@@ -171,17 +272,34 @@ impl Source for Wiki {
         Ok(format!("run-{}", run + 1))
     }
 
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        self.anew.lock().unwrap().push(discarded.clone());
+        let refusal = self.next.lock().unwrap().refuses.clone();
+        if refusal.is_some_and(|refusal| refusal.anew) {
+            return self.sync(Some(discarded), sink).await;
+        }
+        self.sync(None, sink).await?;
+        Ok(format!("anew from {discarded}"))
+    }
+
     async fn refresh_under(
         &self,
         _entity: &str,
         _cursor: Option<&str>,
     ) -> Result<UnderAnswer, SourceError> {
         let next = self.next.lock().unwrap().clone();
+        if next.refuses.is_some() {
+            return Err(SourceError::protocol("journal 4711: 404"));
+        }
         Ok(UnderAnswer::Walked {
             items: next
                 .walk_gone
                 .iter()
-                .map(|key| page(&self.id, key, true))
+                .map(|key| next.item(&self.id, key, true))
                 .collect(),
             cursor: Some("walked".to_owned()),
         })
@@ -239,6 +357,7 @@ struct Fixture {
     id: String,
     next: Arc<Mutex<Next>>,
     asked: Arc<AtomicUsize>,
+    anew: Arc<Mutex<Vec<Cursor>>>,
     told: Arc<Told>,
 }
 
@@ -272,10 +391,12 @@ impl Fixture {
             .unwrap();
         let next = Arc::new(Mutex::new(Next::default()));
         let asked = Arc::new(AtomicUsize::new(0));
+        let anew = Arc::new(Mutex::new(Vec::new()));
         let wiki = Wiki {
             id: id.clone(),
             next: Arc::clone(&next),
             asked: Arc::clone(&asked),
+            anew: Arc::clone(&anew),
         };
         let told = Arc::new(Told::default());
         let deps = SchedulerDeps {
@@ -293,6 +414,7 @@ impl Fixture {
             id,
             next,
             asked,
+            anew,
             told,
         }
     }
@@ -302,6 +424,7 @@ impl Fixture {
             id: self.id.clone(),
             next: Arc::clone(&self.next),
             asked: Arc::clone(&self.asked),
+            anew: Arc::clone(&self.anew),
         }
     }
 
@@ -385,6 +508,53 @@ impl Fixture {
             whole: true,
             ..Next::default()
         });
+    }
+
+    /// What a guest sees, where the wiki can't go on from a position either
+    /// (#3145).
+    fn shows_a_guest_and_refuses(&self, n: usize, refusal: Refusal) {
+        self.hands(Next {
+            live: keys("P", n),
+            refuses: Some(refusal),
+            ..Next::default()
+        });
+    }
+
+    /// The positions the wiki was asked to walk from the top without.
+    fn walked_anew(&self) -> Vec<Cursor> {
+        self.anew.lock().unwrap().clone()
+    }
+
+    /// What a walk from the top finds: `pages` pages and `tickets` tickets,
+    /// where the wiki refuses the position.
+    fn refuses_and_shows(&self, pages: usize, tickets: usize) {
+        self.hands(Next {
+            live: [keys("P", pages), keys("T", tickets)].concat(),
+            refuses: Some(Refusal::said()),
+            ..Next::default()
+        });
+    }
+
+    /// The hold that stands, kind by kind: its name, what would go and what
+    /// was live. Nobody has accepted it.
+    async fn waits_for(&self) -> Vec<(String, u64, u64)> {
+        let hold = self.health().await.hold.expect("a hold");
+        assert!(!hold.accepted, "{hold:?}");
+        hold.kinds()
+            .map(|held| (held.kind, held.tombstones, held.live))
+            .collect()
+    }
+
+    /// How many pages and how many tickets are live.
+    async fn live_kinds(&self) -> (i64, i64) {
+        sqlx::query_as(
+            "select count(*) filter (where kind = 'page'), count(*) filter (where kind = 'ticket')
+               from sync.live_item where source_id = $1",
+        )
+        .bind(&self.id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
     }
 
     /// Accept the hold that stands, as a reader who sees it does.
@@ -943,4 +1113,543 @@ async fn a_walk_and_the_accepts_run_do_not_both_use_the_accept() {
         went <= 31,
         "{went} pages went on an accept for 31: {walked:?}, {ran:?}"
     );
+}
+
+// -- #3145: the adapter can't go on from the position the hold kept -----------
+
+/// What the source's row says of a run that read from the top, up to what it
+/// did not find again.
+const READ_FROM_THE_TOP: &str = "read from the top, the adapter could not go on from the stored \
+     position: the server no longer has journal 4711";
+
+/// Twenty pages, and a held run that would have removed fifteen of them.
+async fn held_at_fifteen() -> Fixture {
+    let wiki = Fixture::seeded(20).await;
+    wiki.shows_a_guest(5);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.standing().await, Some((15, false)));
+    assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+    wiki
+}
+
+/// **An accepted removal is carried out where the adapter refuses the
+/// position**: the accept's one run reads from the top, sweeps, stores the
+/// position it ends on, and the source's row says what it did.
+#[tokio::test]
+async fn an_accepted_removal_is_carried_out_past_a_refused_position() {
+    let wiki = held_at_fifteen().await;
+    wiki.accept().await;
+    wiki.shows_a_guest_and_refuses(5, Refusal::said());
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live().await, 5, "the accepted removal is carried out");
+    assert_eq!(wiki.standing().await, None);
+    assert_eq!(wiki.walked_anew(), ["run-1"], "handed the refused position");
+    assert_eq!(wiki.cursor().await.as_deref(), Some("anew from run-1"));
+    let health = wiki.health().await;
+    assert_eq!(health.state, AuthState::Ok);
+    assert_eq!(health.detail.as_deref(), Some(READ_FROM_THE_TOP));
+}
+
+/// Nothing of the refused walk stays, also what it had written by then.
+#[tokio::test]
+async fn what_a_refused_walk_handed_is_dropped() {
+    let wiki = held_at_fifteen().await;
+    wiki.accept().await;
+    let refusal = Refusal {
+        handed: keys("X", knobas_sync::BATCH + 1),
+        ..Refusal::said()
+    };
+    wiki.shows_a_guest_and_refuses(5, refusal);
+    let report = wiki.engine_run().await.expect("the accepted run commits");
+    assert_eq!((report.upserted, report.swept), (5, 15));
+    let stayed: i64 =
+        sqlx::query_scalar("select count(*) from knobas.entity where id like $1 || ':X-%'")
+            .bind(&wiki.id)
+            .fetch_one(&wiki.pool)
+            .await
+            .unwrap();
+    assert_eq!(stayed, 0, "live or tombstoned");
+}
+
+/// Twenty pages and thirty tickets, and a held run that would have removed
+/// fifteen of the pages.
+async fn held_beside_tickets() -> Fixture {
+    let wiki = Fixture::new().await;
+    wiki.hands(Next {
+        live: [keys("P", 20), keys("T", 30)].concat(),
+        ..Next::default()
+    });
+    wiki.engine_run().await.expect("the first sync commits");
+    wiki.shows_a_guest(5);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.waits_for().await, [("page".to_owned(), 15, 20)]);
+    wiki
+}
+
+/// **Not one item goes from the top that no accept covers**, however small its
+/// share: not with no accept, not of a kind the reader wasn't shown, and not one
+/// more than they were. The run is held with its own numbers.
+#[tokio::test]
+async fn a_walk_from_the_top_is_held_for_a_single_item() {
+    type Held = &'static [(&'static str, u64, u64)];
+    let cases: [(bool, usize, usize, Held); 4] = [
+        (false, 20, 18, &[("ticket", 12, 30)]),
+        (false, 19, 30, &[("page", 1, 20)]),
+        (true, 5, 29, &[("page", 15, 20), ("ticket", 1, 30)]),
+        (true, 4, 30, &[("page", 16, 20)]),
+    ];
+    for (accepted, pages, tickets, held) in cases {
+        let wiki = held_beside_tickets().await;
+        if accepted {
+            wiki.accept().await;
+        }
+        wiki.refuses_and_shows(pages, tickets);
+        assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+        let held: Vec<_> = held
+            .iter()
+            .map(|(kind, goes, live)| ((*kind).to_owned(), *goes, *live))
+            .collect();
+        assert_eq!(wiki.waits_for().await, held);
+        assert_eq!(wiki.live_kinds().await, (20, 30), "{held:?}");
+        assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+    }
+}
+
+/// The reader gets out: what the walk from the top was held for is what they
+/// are shown, and the accept of that covers the next one.
+#[tokio::test]
+async fn a_second_accept_covers_what_the_walk_from_the_top_was_held_for() {
+    let wiki = held_beside_tickets().await;
+    wiki.accept().await;
+    wiki.refuses_and_shows(5, 18);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(
+        wiki.waits_for().await,
+        [("page".to_owned(), 15, 20), ("ticket".to_owned(), 12, 30)]
+    );
+    assert_eq!(wiki.live_kinds().await, (20, 30));
+    wiki.accept().await;
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live_kinds().await, (5, 18));
+    assert_eq!(wiki.standing().await, None);
+    assert_eq!(wiki.cursor().await.as_deref(), Some("anew from run-1"));
+    assert_eq!(
+        wiki.health().await.detail.as_deref(),
+        Some(READ_FROM_THE_TOP)
+    );
+}
+
+/// A run that goes on from its position is judged by the threshold, also under
+/// a hold: nine of twenty pages go, as before.
+#[tokio::test]
+async fn a_run_from_the_position_under_a_hold_keeps_the_threshold() {
+    let wiki = held_at_fifteen().await;
+    wiki.hands(Next {
+        gone: keys("P", 9),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live().await, 11);
+    assert_eq!(wiki.standing().await, None);
+}
+
+/// The walk from the top is as careful where the hold it was started under is
+/// gone by the time it is judged.
+#[tokio::test]
+async fn a_walk_from_the_top_is_held_for_one_item_with_the_hold_gone() {
+    let wiki = held_at_fifteen().await;
+    let refusal = Refusal {
+        drops_the_hold: Some(wiki.pool.clone()),
+        ..Refusal::said()
+    };
+    wiki.shows_a_guest_and_refuses(19, refusal);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.waits_for().await, [("page".to_owned(), 1, 20)]);
+    assert_eq!(wiki.live().await, 20);
+}
+
+/// Nothing can leave a kind that has nothing live: a ticket handed as deleted
+/// that the mirror never held doesn't hold the walk.
+#[tokio::test]
+async fn a_walk_from_the_top_is_not_held_for_a_kind_with_nothing_live() {
+    let wiki = held_at_fifteen().await;
+    wiki.hands(Next {
+        live: keys("P", 20),
+        gone: keys("T", 1),
+        refuses: Some(Refusal::said()),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live_kinds().await, (20, 0));
+    assert_eq!(wiki.standing().await, None);
+}
+
+/// Three of the held pages go with a refresh before the accept. The walk then
+/// removes the other twelve, and the row says twelve of fifteen, and not that
+/// three stay.
+#[tokio::test]
+async fn the_row_is_true_where_a_refresh_took_some_of_the_held() {
+    let wiki = held_at_fifteen().await;
+    wiki.hands(Next {
+        walk_gone: keys("P", 20)[17..].to_vec(),
+        ..Next::default()
+    });
+    wiki.refresh("P-1").await.expect("three pages are no hold");
+    assert_eq!(wiki.live().await, 17);
+    wiki.accept().await;
+    wiki.shows_a_guest_and_refuses(5, Refusal::said());
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live().await, 5);
+    let says =
+        format!("{READ_FROM_THE_TOP}. This sync removed fewer than were held back: 12 of 15 pages");
+    assert_eq!(wiki.health().await.detail, Some(says));
+}
+
+/// **Nothing goes that no accept covers** where most of a kind would, either:
+/// with no accept the walk from the top is held, with its own numbers.
+#[tokio::test]
+async fn a_walk_from_the_top_that_nobody_accepted_is_held() {
+    let wiki = held_at_fifteen().await;
+    wiki.shows_a_guest_and_refuses(4, Refusal::said());
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.walked_anew(), ["run-1"]);
+    assert_eq!(wiki.live().await, 20, "nothing is tombstoned");
+    assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+    assert_eq!(wiki.standing().await, Some((16, false)));
+}
+
+/// Nor does an accept cover more than the reader was shown, or another kind.
+#[tokio::test]
+async fn an_accept_covers_no_more_from_the_top() {
+    for (shown, sees, held) in [("page", 4, 16), ("space", 5, 15)] {
+        let wiki = held_at_fifteen().await;
+        keep(&wiki.pool, &wiki.id, shown, 15, true).await;
+        wiki.shows_a_guest_and_refuses(sees, Refusal::said());
+        assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+        assert_eq!(wiki.walked_anew(), ["run-1"], "{shown}");
+        assert_eq!(wiki.live().await, 20, "{shown}: nothing is tombstoned");
+        assert_eq!(wiki.standing().await, Some((held, false)), "{shown}");
+    }
+}
+
+/// The reader re-entered the credential instead: the walk from the top finds
+/// every page, so the hold is gone with nobody's accept, and the next guest is
+/// held again.
+#[tokio::test]
+async fn a_walk_from_the_top_that_finds_the_items_ends_the_hold() {
+    let wiki = held_at_fifteen().await;
+    wiki.shows_a_guest_and_refuses(20, Refusal::said());
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live().await, 20);
+    assert_eq!(wiki.standing().await, None);
+    let says =
+        format!("{READ_FROM_THE_TOP}. This sync removed fewer than were held back: 0 of 15 pages");
+    assert_eq!(wiki.health().await.detail, Some(says));
+    wiki.shows_a_guest(5);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.live().await, 20, "held again");
+}
+
+/// Where fewer go than the reader accepted, the row gives both numbers, and then
+/// what the adapter left out.
+#[tokio::test]
+async fn the_row_says_where_fewer_went_than_were_held_back() {
+    for (sees, stays, went) in [(8, 8, 12), (0, 20, 0)] {
+        let wiki = held_at_fifteen().await;
+        wiki.accept().await;
+        wiki.hands(Next {
+            live: keys("P", sees),
+            left_out: Some("boards unavailable (403)".to_owned()),
+            refuses: Some(Refusal::said()),
+            ..Next::default()
+        });
+        assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+        assert_eq!(wiki.live().await, stays, "a kind it handed none of stays");
+        assert_eq!(wiki.standing().await, None);
+        let says = format!(
+            "{READ_FROM_THE_TOP}. This sync removed fewer than were held back: {went} of 15 pages; \
+             boards unavailable (403)"
+        );
+        assert_eq!(wiki.health().await.detail, Some(says));
+    }
+}
+
+/// **With no hold nothing changes**: the run fails with the adapter's error,
+/// and *Backfill*, which is let through then, is the way on.
+#[tokio::test]
+async fn a_refused_position_with_no_hold_fails_the_run() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.shows_a_guest_and_refuses(5, Refusal::said());
+    let failed = wiki.engine_run().await;
+    assert!(
+        matches!(&failed, Err(SyncError::Source(SourceError::Protocol { message, .. }))
+            if message == "journal 4711: 404"),
+        "{failed:?}"
+    );
+    assert_eq!(wiki.walked_anew(), [""; 0]);
+    assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+    assert_eq!(
+        wiki.scheduled_run_in(RunMode::Backfill).await,
+        SyncOutcome::Ok
+    );
+    assert_eq!(wiki.live().await, 20, "a backfill sweeps nothing");
+}
+
+/// Only the adapter's word starts the walk from the top. A run that fails
+/// without it, as any component built before 1.22.0 does, fails as before and
+/// its accept is withdrawn. So does one the sink stopped.
+#[tokio::test]
+async fn a_failure_the_adapter_says_nothing_of_is_a_failure() {
+    let silent = Refusal {
+        says: Vec::new(),
+        ..Refusal::said()
+    };
+    let at_the_sink = Refusal {
+        ends: Ends::AtTheSink,
+        ..Refusal::said()
+    };
+    for refusal in [silent, at_the_sink] {
+        let wiki = held_at_fifteen().await;
+        wiki.accept().await;
+        wiki.shows_a_guest_and_refuses(5, refusal);
+        assert_eq!(wiki.scheduled_run().await, SyncOutcome::Error);
+        assert_eq!(wiki.walked_anew(), [""; 0]);
+        assert_eq!(wiki.standing().await, Some((15, false)));
+        assert_eq!(wiki.live().await, 20);
+    }
+}
+
+/// An adapter that refuses the walk from the top too isn't asked a third time:
+/// the run fails, and its accept is withdrawn.
+#[tokio::test]
+async fn a_walk_from_the_top_that_is_refused_too_ends_the_run() {
+    let wiki = held_at_fifteen().await;
+    wiki.accept().await;
+    let refusal = Refusal {
+        anew: true,
+        ..Refusal::said()
+    };
+    wiki.shows_a_guest_and_refuses(5, refusal);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Error);
+    assert_eq!(wiki.walked_anew(), ["run-1"], "once");
+    assert_eq!(wiki.standing().await, Some((15, false)));
+    assert_eq!(wiki.live().await, 20);
+}
+
+/// A word with nothing in it still starts the walk, and the row says no reason.
+#[tokio::test]
+async fn a_position_refused_without_a_reason_leaves_none_on_the_row() {
+    let wiki = held_at_fifteen().await;
+    wiki.accept().await;
+    let refusal = Refusal {
+        says: vec![" ".to_owned()],
+        ..Refusal::said()
+    };
+    wiki.shows_a_guest_and_refuses(8, refusal);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    let (says, _) = READ_FROM_THE_TOP.split_once(':').unwrap();
+    let says = format!("{says}. This sync removed fewer than were held back: 12 of 15 pages");
+    assert_eq!(wiki.health().await.detail, Some(says));
+}
+
+/// An adapter that says it and goes on all the same is believed: its run is
+/// the one walk there is.
+#[tokio::test]
+async fn a_run_that_goes_on_after_all_is_the_only_walk() {
+    let wiki = held_at_fifteen().await;
+    let asked = wiki.asked.load(Ordering::SeqCst);
+    let refusal = Refusal {
+        ends: Ends::GoesOn,
+        ..Refusal::said()
+    };
+    wiki.shows_a_guest_and_refuses(5, refusal);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.asked.load(Ordering::SeqCst), asked + 1);
+    assert_eq!(wiki.walked_anew(), [""; 0]);
+    assert_eq!(wiki.health().await.detail, None);
+}
+
+/// A walk from the top that fails leaves all as it was, and the accept is
+/// withdrawn as after any failed run.
+#[tokio::test]
+async fn a_walk_from_the_top_that_fails_changes_nothing() {
+    let wiki = held_at_fifteen().await;
+    wiki.accept().await;
+    wiki.hands(Next {
+        live: keys("P", 5),
+        fails: true,
+        refuses: Some(Refusal::said()),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unreachable);
+    assert_eq!(wiki.live().await, 20);
+    assert_eq!(wiki.standing().await, Some((15, false)));
+    assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+}
+
+/// A refresh under a parent never reads from the top: it fails, and the hold
+/// and the position stay.
+#[tokio::test]
+async fn a_refresh_under_a_hold_never_reads_from_the_top() {
+    let wiki = held_at_fifteen().await;
+    wiki.shows_a_guest_and_refuses(5, Refusal::said());
+    let failed = wiki.refresh("P-1").await;
+    assert!(matches!(failed, Err(SyncError::Source(_))), "{failed:?}");
+    assert_eq!(wiki.walked_anew(), [""; 0]);
+    assert_eq!(wiki.standing().await, Some((15, false)));
+    assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+}
+
+// -- #3195: an item counts for the kind it was live in ------------------------
+
+/// What [`Fixture::waits_for`] answers for one kind.
+fn held_kind(kind: &str, goes: u64, live: u64) -> [(String, u64, u64); 1] {
+    [(kind.to_owned(), goes, live)]
+}
+
+/// **A tombstone counts for the kind the mirror held the item live in**,
+/// whatever kind it is handed under: pages that go as tickets are pages that
+/// go, in a source with no ticket and in one with more tickets than pages.
+#[tokio::test]
+async fn a_page_handed_gone_as_a_ticket_counts_as_a_page() {
+    for (tickets, goes) in [(0, 20), (30, 11)] {
+        let wiki = Fixture::new().await;
+        wiki.hands(Next {
+            live: [keys("P", 20), keys("T", tickets)].concat(),
+            ..Next::default()
+        });
+        wiki.engine_run().await.expect("the first sync commits");
+        wiki.hands(Next {
+            gone: keys("P", goes),
+            as_ticket: keys("P", goes),
+            ..Next::default()
+        });
+        let hold = held(wiki.engine_run().await);
+        assert_eq!(hold.plural, "pages");
+        assert_eq!(wiki.waits_for().await, held_kind("page", goes as u64, 20));
+        assert_eq!(wiki.live_kinds().await, (20, tickets as i64));
+    }
+}
+
+/// So does a walk under a parent, read before it writes.
+#[tokio::test]
+async fn a_walk_s_page_handed_gone_as_a_ticket_counts_as_a_page() {
+    for tickets in [0, 30] {
+        let wiki = Fixture::new().await;
+        wiki.hands(Next {
+            live: [keys("P", 20), keys("T", tickets)].concat(),
+            ..Next::default()
+        });
+        wiki.engine_run().await.expect("the first sync commits");
+        let gone = keys("P", 20)[1..12].to_vec();
+        wiki.hands(Next {
+            walk_gone: gone.clone(),
+            as_ticket: gone,
+            ..Next::default()
+        });
+        let walked = wiki.refresh("P-1").await;
+        assert!(matches!(walked, Err(SyncError::Held(_))), "{walked:?}");
+        assert_eq!(wiki.waits_for().await, held_kind("page", 11, 20));
+        assert_eq!(wiki.live_kinds().await, (20, tickets as i64));
+        assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+    }
+}
+
+/// And the walk from the top, which is held for one page, and whose row counts
+/// the pages that went as pages.
+#[tokio::test]
+async fn the_walk_from_the_top_counts_a_page_handed_gone_as_a_ticket_as_a_page() {
+    let wiki = held_at_fifteen().await;
+    let last = keys("P", 20)[19..].to_vec();
+    wiki.hands(Next {
+        live: keys("P", 19),
+        gone: last.clone(),
+        as_ticket: last,
+        refuses: Some(Refusal::said()),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.waits_for().await, held_kind("page", 1, 20));
+    assert_eq!(wiki.live().await, 20);
+
+    let wiki = held_at_fifteen().await;
+    wiki.accept().await;
+    let gone = keys("P", 20)[5..].to_vec();
+    wiki.hands(Next {
+        live: keys("P", 5),
+        gone: gone.clone(),
+        as_ticket: gone,
+        refuses: Some(Refusal::said()),
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live().await, 5);
+    assert_eq!(
+        wiki.health().await.detail.as_deref(),
+        Some(READ_FROM_THE_TOP)
+    );
+}
+
+/// A run that hands the pages live as tickets first, and deletes them a batch
+/// later, has rewritten their kind by then. They were pages before it began.
+#[tokio::test]
+async fn a_page_the_run_itself_made_a_ticket_still_counts_as_a_page() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        live: [keys("P", 20), keys("N", knobas_sync::BATCH)].concat(),
+        gone: keys("P", 20),
+        as_ticket: keys("P", 20),
+        ..Next::default()
+    });
+    held(wiki.engine_run().await);
+    assert_eq!(wiki.waits_for().await, held_kind("page", 20, 20));
+    assert_eq!(wiki.live_kinds().await, (20, 0));
+}
+
+/// A tombstone for a page that was not live removes nothing and counts for
+/// nothing: one the mirror never held, and one that was dead and that the same
+/// run raises and deletes again.
+#[tokio::test]
+async fn a_tombstone_for_a_page_that_was_not_live_counts_for_nothing() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        gone: keys("X", 11),
+        ..Next::default()
+    });
+    let report = wiki.engine_run().await.expect("nothing is removed");
+    assert_eq!((report.deleted, wiki.live().await), (11, 20));
+
+    wiki.hands(Next {
+        gone: keys("P", 10),
+        ..Next::default()
+    });
+    wiki.engine_run().await.expect("half commits");
+    wiki.hands(Next {
+        live: [keys("P", 10), keys("N", knobas_sync::BATCH)].concat(),
+        gone: keys("P", 10),
+        ..Next::default()
+    });
+    wiki.engine_run().await.expect("nothing is removed");
+    let new = i64::try_from(knobas_sync::BATCH).unwrap();
+    assert_eq!(wiki.live_kinds().await, (10 + new, 0));
+}
+
+/// A live page that becomes a ticket leaves nothing, and holds nothing. From
+/// then on it is a ticket, and goes as one.
+#[tokio::test]
+async fn a_live_page_that_becomes_a_ticket_is_not_held_and_then_goes_as_one() {
+    let wiki = Fixture::seeded(20).await;
+    wiki.hands(Next {
+        live: keys("P", 20),
+        as_ticket: keys("P", 20),
+        ..Next::default()
+    });
+    wiki.engine_run().await.expect("nothing is removed");
+    assert_eq!(wiki.live_kinds().await, (0, 20));
+    wiki.hands(Next {
+        gone: keys("P", 20),
+        ..Next::default()
+    });
+    held(wiki.engine_run().await);
+    assert_eq!(wiki.waits_for().await, held_kind("ticket", 20, 20));
 }

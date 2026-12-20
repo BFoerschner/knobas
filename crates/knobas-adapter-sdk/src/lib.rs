@@ -166,6 +166,16 @@ pub mod bindings {
         runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
     });
 
+    #[cfg(world = "1.21")]
+    wit_bindgen::generate!({
+        world: "adapter",
+        path: "wit-1.21.0",
+        pub_export_macro: true,
+        export_macro_name: "export_world",
+        default_bindings_module: "knobas_adapter_sdk::bindings",
+        runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
+    });
+
     #[cfg(world = "1.20")]
     wit_bindgen::generate!({
         world: "adapter",
@@ -519,6 +529,13 @@ pub trait Adapter: Sized + 'static {
     /// cursor records the scope it was taken under and the reader changed it,
     /// return a cursor that a run would walk that kind whole from too: the
     /// backfill swept nothing, and what left the scope would stay (#3142).
+    ///
+    /// From 1.22.0 knobas asks it of one run that is no backfill too: where a
+    /// removal is held back and your `sync` said
+    /// [`position_refused`](Sink::position_refused) (#3145). That run
+    /// **sweeps**: an item of a `full_sync_exhaustive` kind that this did not
+    /// hand is taken for gone, also one the cursor you return still names, and
+    /// goes once the reader accepts it.
     ///
     /// The default asks `sync(None, sink)`. Built against 1.11.0 or
     /// earlier, it does not exist: knobas asks `sync` with no cursor.

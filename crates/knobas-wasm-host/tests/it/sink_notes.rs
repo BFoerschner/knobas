@@ -3,7 +3,9 @@
 //! kind whole anyway says so (`sink.walked-whole`, `Sink::walked_whole`),
 //! and a source that would not serve something says so in one line
 //! (`sink.left-out`, `Sink::left_out`). A component built against 1.7.0 or
-//! earlier imports neither and syncs as before.
+//! earlier imports neither and syncs as before. From 1.22.0 one that cannot go
+//! on from its cursor says so too (#3145, `sink.position-refused`,
+//! `Sink::position_refused`).
 
 use knobas_source::instance::SourceInstance;
 use knobas_source::{AuthMethod, Sink, Source, SourceError, SyncItem};
@@ -28,7 +30,8 @@ fn instance(config: serde_json::Value) -> SourceInstance {
 
 /// What the adapter handed the engine's sink, in order: an item as its
 /// entity, a kind walked whole as `whole <kind>`, a line left out as
-/// `left out: <why>`. Walk readings are not recorded.
+/// `left out: <why>`, a cursor refused as `refused: <why>`. Walk readings are
+/// not recorded.
 #[derive(Default)]
 struct Told(Vec<String>);
 
@@ -45,6 +48,10 @@ impl Sink for Told {
 
     async fn left_out(&mut self, why: &str) {
         self.0.push(format!("left out: {why}"));
+    }
+
+    async fn position_refused(&mut self, why: &str) {
+        self.0.push(format!("refused: {why}"));
     }
 }
 
@@ -126,4 +133,51 @@ async fn older_components_import_neither_and_sync_as_before() {
             path.display()
         );
     }
+}
+
+/// What a sync from cursor `5` told the sink, and the error it ended with.
+async fn refused(source: &dyn Source) -> (Vec<String>, SourceError) {
+    let mut sink = Told::default();
+    let error = source
+        .sync(Some("5".to_owned()), &mut sink)
+        .await
+        .expect_err("the fixture refuses its cursor");
+    (sink.0, error)
+}
+
+/// A cursor the component cannot go on from reaches the engine's sink with
+/// its reason, a spelling of the source's secret taken out, and the sync
+/// still fails with the component's own error. A backfill walks without it.
+#[tokio::test]
+async fn a_cursor_refused_reaches_the_sink_without_the_secret() {
+    let why = format!("journal 5 is gone for token {SECRET}");
+    let source = current(json!({ "refuses_position": why }));
+    let (told, error) = refused(source.as_ref()).await;
+    assert_eq!(told, ["refused: journal 5 is gone for token [redacted]"]);
+    assert!(
+        matches!(&error, SourceError::Protocol { message, .. }
+            if message == "journal 5 is gone for token [redacted]"),
+        "{error:?}"
+    );
+    let mut anew = Told::default();
+    source
+        .sync_anew("5".to_owned(), &mut anew)
+        .await
+        .expect("a backfill is the way out");
+    assert_eq!(anew.0.len(), 7, "{:?}", anew.0);
+}
+
+/// A component built against 1.21.0 has nothing to say it with: its sync
+/// fails as before, and the sink hears nothing.
+#[tokio::test]
+async fn a_component_before_1_22_refuses_its_cursor_unsaid() {
+    let source = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_21())
+        .build(instance(json!({ "refuses_position": "journal 5 is gone" })))
+        .expect("it builds");
+    let (told, error) = refused(source.as_ref()).await;
+    assert_eq!(told, [""; 0]);
+    assert!(
+        matches!(&error, SourceError::Protocol { message, .. } if message == "journal 5 is gone"),
+        "{error:?}"
+    );
 }

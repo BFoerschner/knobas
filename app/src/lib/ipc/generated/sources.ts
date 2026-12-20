@@ -399,9 +399,9 @@ detail: string | null,
  */
 secret_expires_at: string | null, 
 /**
- * The removal the engine held back because it would have tombstoned most
- * of a kind (#2702), until a run settles it: the one the reader's accept
- * starts, or an ordinary one that commits. Absent when nothing is held.
+ * The removal the engine held back ([`TombstoneHold`], #2702), until a run
+ * settles it: the one the reader's accept starts, or an ordinary one that
+ * commits. Absent when nothing is held.
  */
 hold?: TombstoneHold, };
 
@@ -454,7 +454,7 @@ reason: string, };
 export type Frame = "pipeline" | "run" | "saved_view";
 
 /**
- * One kind of a [`TombstoneHold`]: most of it would have been tombstoned.
+ * One kind of a [`TombstoneHold`], and how much of it was held back.
  */
 export type HeldKind = { kind: string, 
 /**
@@ -2529,7 +2529,8 @@ deleted: number,
  * Also counts the items this run **expired** (#2751, ADR-0068), on
  * arrival and after the run, whatever the run's kind (#2770): like the
  * sweep's, a tombstone the adapter never handed, and a change to the
- * mirror that `last_changed` and the activity line must see.
+ * mirror that `last_changed` and the activity line must see. So are the
+ * items a refresh brought in that the source no longer has (#3183).
  */
 swept: number, 
 /**
@@ -2585,9 +2586,10 @@ swept: number, error: string | null, cursor_after: string | null, };
 export type SyncTrigger = "schedule" | "manual" | "first_run" | "backfill";
 
 /**
- * A run the engine rolled back because it would have tombstoned more than
- * half of a kind's live items, at least [`crate::HOLD_AT_LEAST`] of them
- * (#2702, the tombstone hold).
+ * A run the engine rolled back because of how much it would have tombstoned
+ * (#2702, the tombstone hold): more than half of a kind's live items and at
+ * least [`crate::HOLD_AT_LEAST`] of them, or, where the run read the source
+ * from the top under a hold, any item that no accept covered (#3145).
  *
  * The case it is for: a credential that stopped working, answered by the
  * product as an anonymous guest with a `200` and a smaller listing. Nothing
@@ -2598,9 +2600,9 @@ export type SyncTrigger = "schedule" | "manual" | "first_run" | "backfill";
  */
 export type TombstoneHold = { 
 /**
- * The kind most of which the run would have tombstoned: of the kinds
- * past the threshold, the one with the most, and the first by name of two
- * with as many. The rest are in [`others`](Self::others).
+ * Of the kinds that were held back, the one of which the run would have
+ * tombstoned the most items, and the first by name of two with as many.
+ * The rest are in [`others`](Self::others).
  */
 kind: string, 
 /**
@@ -2623,7 +2625,7 @@ live: number,
  */
 accepted: boolean, 
 /**
- * Every other kind past the threshold, in the same order (#3137). Absent
+ * Every other kind that was held back, in the same order (#3137). Absent
  * when there is none, and in a hold stored before the list was kept.
  */
 others?: Array<HeldKind>, };

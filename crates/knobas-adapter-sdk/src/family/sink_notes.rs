@@ -31,4 +31,21 @@ impl crate::Sink {
     pub fn left_out(&mut self, why: &str) {
         crate::bindings::knobas::adapter::sink::left_out(why);
     }
+
+    /// Say that the cursor this `sync` was handed is one it cannot go on
+    /// from, and why, in one line for the reader (1.22.0, #3145):
+    /// `Sink::position_refused`. For a cursor the server no longer has, one
+    /// too far behind to catch up from, or one this build cannot read and
+    /// will not walk without. Say it, then return the error you would return
+    /// without it.
+    ///
+    /// While knobas holds a removal back on the source, the reader can't
+    /// start a backfill, so knobas asks [`sync_anew`](crate::Adapter::sync_anew)
+    /// in the same run instead, sweeps, and removes nothing that the reader
+    /// did not accept. Otherwise the run fails with your error. It cannot
+    /// fail the sync, and it means nothing on one that succeeds.
+    #[cfg(since_1_22)]
+    pub fn position_refused(&mut self, why: &str) {
+        crate::bindings::knobas::adapter::sink::position_refused(why);
+    }
 }

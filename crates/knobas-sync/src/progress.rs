@@ -383,7 +383,8 @@ impl<'a> Observed<'a> {
 
         // **`Writing` here, and only on success, because here is where it
         // becomes true.** The adapter has returned, so nothing is left to
-        // fetch; what the engine does next is flush the tail of the batch,
+        // fetch but the few items no run has handed yet (#3183); what the
+        // engine does next is flush the tail of the batch,
         // sweep, and commit. An earlier version sent this from the scheduler
         // *after* the whole run had finished, including on the failure path --
         // a phase that named work already over, or work that never happened.
@@ -439,7 +440,8 @@ impl Source for Observed<'_> {
 
     /// Delegated, and unreported: the descriptor above claims what the inner
     /// adapter claims, `Capability::Refresh` included, so the read must be
-    /// the inner one's. A refresh is no part of a run (ADR-0031).
+    /// the inner one's. A refresh is no part of a run (ADR-0031), and what a
+    /// run asks of the items no run has handed yet (#3183) draws no bar.
     async fn refresh(&self, entity: &str) -> Result<knobas_source::RefreshAnswer, SourceError> {
         self.inner.refresh(entity).await
     }
@@ -560,6 +562,12 @@ impl Sink for Counting<'_> {
     /// Handed on: the scheduler reads it from the engine's sink (#2374).
     async fn left_out(&mut self, why: &str) {
         self.inner.left_out(why).await;
+    }
+
+    /// Handed on: under a hold the engine reads the source from the top for
+    /// it (#3145).
+    async fn position_refused(&mut self, why: &str) {
+        self.inner.position_refused(why).await;
     }
 
     /// Handed on: the scheduler keeps the run's code keys from the engine's

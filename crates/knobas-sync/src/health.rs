@@ -4,6 +4,8 @@
 //! as columns (migration 0002), and this is their Rust spelling. Stream F
 //! writes them; stream D's top strip and stream E's launcher board read them.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 
 knobas_core::closed_vocabulary! {
@@ -69,17 +71,18 @@ pub struct CredentialHealth {
     /// When the credential expires, if the source says. Feeds §3's credential
     /// expiry countdown.
     pub secret_expires_at: Option<DateTime<Utc>>,
-    /// The removal the engine held back because it would have tombstoned most
-    /// of a kind (#2702), until a run settles it: the one the reader's accept
-    /// starts, or an ordinary one that commits. Absent when nothing is held.
+    /// The removal the engine held back ([`TombstoneHold`], #2702), until a run
+    /// settles it: the one the reader's accept starts, or an ordinary one that
+    /// commits. Absent when nothing is held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub hold: Option<TombstoneHold>,
 }
 
-/// A run the engine rolled back because it would have tombstoned more than
-/// half of a kind's live items, at least [`crate::HOLD_AT_LEAST`] of them
-/// (#2702, the tombstone hold).
+/// A run the engine rolled back because of how much it would have tombstoned
+/// (#2702, the tombstone hold): more than half of a kind's live items and at
+/// least [`crate::HOLD_AT_LEAST`] of them, or, where the run read the source
+/// from the top under a hold, any item that no accept covered (#3145).
 ///
 /// The case it is for: a credential that stopped working, answered by the
 /// product as an anonymous guest with a `200` and a smaller listing. Nothing
@@ -90,9 +93,9 @@ pub struct CredentialHealth {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "sources.ts")]
 pub struct TombstoneHold {
-    /// The kind most of which the run would have tombstoned: of the kinds
-    /// past the threshold, the one with the most, and the first by name of two
-    /// with as many. The rest are in [`others`](Self::others).
+    /// Of the kinds that were held back, the one of which the run would have
+    /// tombstoned the most items, and the first by name of two with as many.
+    /// The rest are in [`others`](Self::others).
     pub kind: String,
     /// The kind's plural as its descriptor spells it, for the health line:
     /// "pages".
@@ -106,14 +109,14 @@ pub struct TombstoneHold {
     /// is over, however it ended (#3137).
     #[serde(default)]
     pub accepted: bool,
-    /// Every other kind past the threshold, in the same order (#3137). Absent
+    /// Every other kind that was held back, in the same order (#3137). Absent
     /// when there is none, and in a hold stored before the list was kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<HeldKind>>", optional)]
     pub others: Vec<HeldKind>,
 }
 
-/// One kind of a [`TombstoneHold`]: most of it would have been tombstoned.
+/// One kind of a [`TombstoneHold`], and how much of it was held back.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "sources.ts")]
 pub struct HeldKind {
@@ -127,7 +130,7 @@ pub struct HeldKind {
 }
 
 impl TombstoneHold {
-    /// The unaccepted hold of `kinds`, all of them past the threshold; `None`
+    /// The unaccepted hold of `kinds`, all of them to be held back; `None`
     /// for none. Most tombstones first, then by name, so that a run that finds
     /// the same again says the same.
     #[must_use]
@@ -185,6 +188,24 @@ impl TombstoneHold {
             in_a_sentence(&kinds)
         )
     }
+
+    /// The kinds of which a run that read the source from the top (#3145)
+    /// removed fewer than this hold names, with both numbers, in the hold's
+    /// order; `None` where none did. `removed` is how many items of each kind
+    /// that run tombstoned. Counts and no items: the hold keeps no ids, and a
+    /// refresh may have tombstoned some of them since.
+    #[must_use]
+    pub fn fewer_went(&self, removed: &HashMap<String, u64>) -> Option<String> {
+        let fewer: Vec<String> = self
+            .kinds()
+            .filter_map(|held| {
+                let removed = removed.get(&held.kind).copied().unwrap_or(0);
+                (removed < held.tombstones)
+                    .then(|| format!("{removed} of {} {}", held.tombstones, held.plural))
+            })
+            .collect();
+        (!fewer.is_empty()).then(|| in_a_sentence(&fewer))
+    }
 }
 
 /// "A", "A and B", "A, B and C".
@@ -232,6 +253,26 @@ mod tests {
         ] {
             let sentence = hold(kinds).sentence();
             assert!(sentence.contains(words), "{sentence}");
+        }
+    }
+
+    /// Each kind for itself (#3145): one of which more went than was held makes
+    /// up for no other, and one the hold doesn't name is no matter.
+    #[test]
+    fn the_kinds_of_which_fewer_went_are_named_with_both_numbers() {
+        let held = hold(&[("page", 12), ("space", 15)]);
+        for (removed, says) in [
+            (&[("page", 12), ("space", 15)][..], None),
+            (&[("page", 40), ("space", 15), ("ticket", 3)], None),
+            (&[("page", 40), ("space", 11)], Some("11 of 15 spaces")),
+            (
+                &[("ticket", 30), ("page", 3)],
+                Some("0 of 15 spaces and 3 of 12 pages"),
+            ),
+        ] {
+            let went = removed.iter().map(|(kind, n)| ((*kind).to_owned(), *n));
+            let fewer = held.fewer_went(&went.collect());
+            assert_eq!(fewer.as_deref(), says, "{removed:?}");
         }
     }
 

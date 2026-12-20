@@ -25,6 +25,9 @@ pub(crate) struct Asks {
     /// order (`sink.left-out`), so the last is the run's.
     #[cfg_attr(not(since_1_8), allow(dead_code))]
     left_out: Vec<String>,
+    /// `"refuses_position": "<why>"`: a sync handed a cursor can't go on
+    /// from it (#3145).
+    refuses_position: Option<String>,
 }
 
 impl Asks {
@@ -44,6 +47,21 @@ impl Asks {
                 .flatten()
                 .filter_map(|why| why.as_str().map(str::to_owned))
                 .collect(),
+            refuses_position: config
+                .get("refuses_position")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+        }
+    }
+
+    /// Fail a sync handed a cursor, where the config asks for it.
+    pub(crate) fn refuse(
+        &self,
+        sink: &mut knobas_adapter_sdk::Sink,
+    ) -> Result<(), knobas_adapter_sdk::SourceError> {
+        match &self.refuses_position {
+            Some(why) => Err(refused(sink, why)),
+            None => Ok(()),
         }
     }
 
@@ -68,4 +86,17 @@ impl Asks {
             sink.left_out(why);
         }
     }
+}
+
+/// The failure of a sync that cannot go on from its cursor, as an adapter's
+/// whose server no longer has it: said first where the build can
+/// (`sink.position-refused`, 1.22.0, #3145).
+#[cfg_attr(not(since_1_22), allow(unused_variables))]
+pub(crate) fn refused(
+    sink: &mut knobas_adapter_sdk::Sink,
+    why: &str,
+) -> knobas_adapter_sdk::SourceError {
+    #[cfg(since_1_22)]
+    sink.position_refused(why);
+    knobas_adapter_sdk::SourceError::protocol(why)
 }

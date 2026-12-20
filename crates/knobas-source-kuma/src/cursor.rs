@@ -42,8 +42,9 @@
 //! The engine's sweep stands behind it. Every run that emits a monitor emits
 //! all of them and says so (`Sink::walked_whole`, #3144), so the sweep retires
 //! what the mirror holds and neither the document nor the position names: a
-//! monitor deleted while the stored position could not be read, or one a
-//! refresh brought in and Kuma dropped before the next run. A run over a
+//! monitor deleted while the stored position could not be read. One a refresh
+//! brought in is spared for a day, and the run asks for it by its id (#3183).
+//! A run over a
 //! document without a monitor says nothing whole, and tombstones only what the
 //! position names.
 //!

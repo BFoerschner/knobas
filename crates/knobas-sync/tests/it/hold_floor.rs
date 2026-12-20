@@ -468,8 +468,8 @@ async fn the_sweep_and_the_handed_tombstones_are_counted_together() {
 }
 
 /// **Below the floor nothing is asked, and past it nothing goes unjudged**
-/// (#3112). The live count is the run's only question to the pool before it
-/// commits. With the pool closed, nine tombstones commit, ten fail the run
+/// (#3112). What went, as what it was live and how many were live, is all the run
+/// asks the pool before it commits. With the pool closed, nine tombstones commit, ten fail the run
 /// and write nothing, and a run the reader accepted commits with ten.
 #[tokio::test]
 async fn a_count_that_cannot_be_read_fails_the_run_and_nine_tombstones_never_ask() {
@@ -628,12 +628,19 @@ async fn under_the_floor_no_item_is_read_that_was_not_handed() {
 struct Sent(Arc<Mutex<Vec<String>>>);
 
 impl Sent {
-    /// How many of them counted the source's items, since this was last asked.
-    fn counts_of_items(&self) -> usize {
-        std::mem::take(&mut *self.0.lock().unwrap())
-            .iter()
-            .filter(|sql| sql.contains("count(*)") && sql.contains("sync.item i"))
-            .count()
+    /// Which of the hold's questions they asked, since this was last asked: what
+    /// was tombstoned, as what it was live, and how many were live.
+    fn questions(&self) -> [usize; 3] {
+        let sent = std::mem::take(&mut *self.0.lock().unwrap());
+        [
+            "e.deleted_at = now() and not e.expired",
+            "select i.entity_id, i.kind",
+            "select i.kind, count(*)",
+        ]
+        .map(|question| {
+            let asks = |sql: &&String| sql.contains("sync.item i") && sql.contains(question);
+            sent.iter().filter(asks).count()
+        })
     }
 }
 
@@ -679,12 +686,13 @@ fn ask_every_subscriber() {
     KEPT.get_or_init(|| [(); 2].map(|()| Dispatch::new(NoSubscriber::default())));
 }
 
-/// **Below the floor the hold asks nothing at all** (#3112), neither what was
-/// live nor what was tombstoned: told by the statements sent, whatever plan
-/// Postgres has for them. At ten it asks both, and so does an accepted run,
-/// which may remove no more than the reader was shown (#3137).
+/// **Below the floor the hold asks nothing at all** (#3112): not what was
+/// tombstoned, not as what it was live (#3195), and not how many were live. Told
+/// by the statements sent, whatever plan Postgres has for them. At ten it asks
+/// each once, and so does an accepted run, which may remove no more than the
+/// reader was shown (#3137).
 #[tokio::test]
-async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
+async fn the_hold_asks_its_three_questions_from_ten_tombstones_on() {
     ask_every_subscriber();
     let sent = Sent::default();
     let _here = tracing::subscriber::set_default(sent.clone());
@@ -693,7 +701,7 @@ async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
         !sent.0.lock().unwrap().is_empty(),
         "the statements are heard"
     );
-    sent.counts_of_items();
+    sent.questions();
     for (what, walk, items, asked) in [
         ("a run that hands nothing", false, Vec::new(), 0),
         ("a run with one item", false, some("book", "b", 1, false), 0),
@@ -702,7 +710,7 @@ async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
             "a run with ten",
             false,
             some("book", "b", 19, true).split_off(9),
-            2,
+            1,
         ),
         (
             "a walk with nine",
@@ -714,7 +722,7 @@ async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
             "a walk with ten",
             true,
             some("book", "b", 38, true).split_off(28),
-            2,
+            1,
         ),
     ] {
         library.hands(items);
@@ -723,16 +731,16 @@ async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
         } else {
             library.run().await.map(|_| ()).expect(what);
         }
-        assert_eq!(sent.counts_of_items(), asked, "{what}");
+        assert_eq!(sent.questions(), [asked; 3], "{what}");
     }
 
     // 62 are left: 32 more is past half, held, accepted, and judged again.
     library.hands(some("book", "b", 70, true).split_off(38));
     assert_eq!(held(library.run().await), ("book".to_owned(), 32, 62));
     library.accept().await;
-    sent.counts_of_items();
+    sent.questions();
     library.run().await.expect("accepted");
-    assert_eq!(sent.counts_of_items(), 2, "an accepted run");
+    assert_eq!(sent.questions(), [1; 3], "an accepted run");
 }
 
 /// Of two kinds that would lose as many, the hold names the first by name: a

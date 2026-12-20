@@ -40,6 +40,9 @@ enum Emit {
     /// What the source left out, and why (1.8.0, #2653), which has no
     /// answer.
     LeftOut(String),
+    /// Why the component can't go on from its cursor (1.22.0, #3145), which
+    /// has no answer.
+    PositionRefused(String),
 }
 
 /// The sink a call's store holds: a channel to the engine's sink while a
@@ -227,6 +230,14 @@ impl sink::Host for HostState {
     /// of it first, as it does from an error's text (#2664).
     async fn left_out(&mut self, why: String) {
         self.note(Emit::LeftOut(why)).await;
+    }
+
+    /// Handed on in order with the items, as a reading is. The engine alone
+    /// decides what follows from it (`Sink::position_refused`, #3145). The
+    /// line may reach the source's row, so the pump redacts it as it does a
+    /// `left_out` line.
+    async fn position_refused(&mut self, why: String) {
+        self.note(Emit::PositionRefused(why)).await;
     }
 }
 
@@ -1250,6 +1261,10 @@ impl WasmSource {
                     Emit::WalkedWhole(kind) => sink.walked_whole(&kind).await,
                     Emit::LeftOut(why) => {
                         sink.left_out(&self.needles().redact_text(&why)).await;
+                    }
+                    Emit::PositionRefused(why) => {
+                        sink.position_refused(&self.needles().redact_text(&why))
+                            .await;
                     }
                 }
             }
