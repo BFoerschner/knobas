@@ -389,10 +389,15 @@ impl SyncRun<'_> {
             }
             _ => Looked::At(Missing::default()),
         };
+        // The rows swept so far, on which the walk reading counts on.
+        let swept_rows = swept.as_ref().map_or(0, |s| s.len() as u64);
+        // What such a walk may not lose sight of: the pages the dropped
+        // position named.
+        let mut named_before = Pages::new();
         let missing = match looked {
             Looked::At(missing) => missing,
             Looked::OwesTheWholeWalk => {
-                previous = None;
+                named_before = previous.take().and_then(|c| c.pages).unwrap_or_default();
                 swept = None;
                 Missing::default()
             }
@@ -448,7 +453,6 @@ impl SyncRun<'_> {
         // On an incremental run the sweep's rows come first (#1389): the walk
         // counts on from them, over both totals, so the bar the sweep filled
         // is the one the walk finishes rather than a second one from zero.
-        let swept_rows = swept.as_ref().map_or(0, |s| s.len() as u64);
         let reading = |walked: u64, of: Option<u64>| {
             (swept_rows + walked, of.map(|n| swept_rows + n.max(walked)))
         };
@@ -505,6 +509,26 @@ impl SyncRun<'_> {
         // its bar at the end.
         let (done, shown_of) = reading(walked, of);
         sink.walked(done, shown_of, PAGES).await;
+
+        // The walk a lost page cost read the search index, and the sweep
+        // after it retires every page it did not hand. So each page the
+        // dropped position named and the index lacks is read by its id, and
+        // one Confluence still answers is handed with the rest (#3152).
+        let unmet: Vec<String> = named_before.difference(&walked_pages).cloned().collect();
+        for id in &unmet {
+            let Some(mut raw) = self.live_page(id).await? else {
+                continue;
+            };
+            if let Some(position) = map::position_of(&raw.raw) {
+                walked_positions.insert(id.clone(), position);
+            }
+            let item = self.mapped(&mut raw, &mut users).await?;
+            walked_pages.insert(id.clone());
+            delivered.insert(id.clone());
+            sent_threads.insert(id.clone(), thread(&raw));
+            sink.item(item).await?;
+            emitted += 1;
+        }
 
         // A full sync has just delivered every page with its whole
         // discussion, so the comment walk owes it only the `seen` entries the
@@ -721,6 +745,16 @@ impl SyncRun<'_> {
             }
         }
         Ok(Looked::At(missing))
+    }
+
+    /// The page `id`, if Confluence answers it as current and in scope.
+    async fn live_page(&self, id: &str) -> Result<Option<RawContent>, SourceError> {
+        match self.api.content(id, EXPAND).await {
+            Ok(raw) if is_page(&raw) && is_current(&raw) && self.in_scope(&raw) => Ok(Some(raw)),
+            Ok(_) => Ok(None),
+            Err(error) if error.status() == Some(404) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Whether a page gone without a record may cost a whole walk now. A time
@@ -3450,6 +3484,52 @@ mod tests {
         let (idle, again) = run_at(&fake, &all, &after, noon()).await;
         assert!(idle.items.is_empty() && idle.whole.is_empty());
         assert_eq!(again, after);
+    }
+
+    /// That walk reads the search index too, and the sweep after it takes what
+    /// the walk did not hand. A page the index lacks and Confluence still
+    /// answers must be among the ones handed.
+    #[tokio::test]
+    async fn the_walk_a_lost_page_costs_keeps_a_page_the_index_lacks() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        *fake.unlisted.lock().unwrap() = vec!["102"];
+        fake.trash = Trash::Hidden;
+        let (walked, after) = run_at(&fake, &all, &unstamped(&first), noon()).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(
+            sorted(ids(&walked.items)),
+            ["100", "102", "103", "104"],
+            "102 is live, so the sweep must find it handed"
+        );
+        assert!(walked.items.iter().all(|i| !i.deleted));
+        assert_eq!(pages_of(&after), ["100", "102", "103", "104"]);
+
+        // It could not find out: the run fails, and nothing is swept.
+        fake.content_status = Some(500);
+        let error = run(&fake, &all, Some(unstamped(&first))).await.unwrap_err();
+        assert_eq!(error.status(), Some(500), "{error:?}");
+    }
+
+    /// The comment index can still name a page that is in the trash. The page
+    /// is handed gone already, and the comment walk must not read it: its 404
+    /// would fail the run.
+    #[tokio::test]
+    async fn a_comment_still_listed_on_a_trashed_page_does_not_fail_the_run() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        a_comment_lands_on(
+            &fake,
+            "101",
+            plain_comment("900", "2026-08-22T10:45:00.000Z", 1, "mara", "Late."),
+        );
+        trash(&fake, "101");
+        let (found, _) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&found.items), ["101"]);
+        assert!(found.items[0].deleted);
     }
 
     /// Such a walk is made once in 24 hours. Until it is due, a page without
