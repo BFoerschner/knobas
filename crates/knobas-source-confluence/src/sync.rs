@@ -66,7 +66,8 @@
 //! records the comment walk sees are newer than the page edits the page walk
 //! is bounded by -- advancing on a comment posted today would put every page
 //! edited yesterday below the next run's lower bound and lose it for good.
-//! What the comment walk does contribute is its `seen` entries, which is what
+//! What the comment walk does contribute is the pages it handed, which the
+//! position names (#3171), and its `seen` entries, which is what
 //! makes the *next* run skip the same comment and leaves an idle poll idle
 //! (battery clause 2). They are capped apart from the page walk's
 //! ([`crate::cursor::COMMENT_SEEN_CAP`]): a comment stays in the window until
@@ -143,10 +144,10 @@ use crate::walk::ContentWalk;
 /// engine's licence to tombstone every row a `cursor: None` run did not
 /// return, and since #2186 every row any walk from no watermark did not
 /// return (a changed space list, an unreadable cursor, a page gone without a
-/// record), less the pages a read by id still found (#3171) -- so a truncated walk reported as `Ok` authorises deleting whatever
-/// fell off the end. The walk is `order by created asc`, so what falls off
-/// the end is the *most recently created* work: the pages someone is reading
-/// today.
+/// record), less the pages a read by id still found (#3171) -- so a truncated
+/// walk reported as `Ok` authorises deleting whatever fell off the end. The
+/// walk is `order by created asc`, so what falls off the end is the *most
+/// recently created* work: the pages someone is reading today.
 ///
 /// An incremental run gets the same refusal, and unconditionally: it is the
 /// only thing that terminates a loop whose other exit is the server's own
@@ -181,10 +182,10 @@ const STOP_ASKING_AFTER: usize = 10;
 ///
 /// Every walk in this module but the page walk (the comment walk, the
 /// positions sweep, the re-read of moved pages, the search for the space of
-/// unmet ones) is this one: the transport's
-/// [`PageWalk`] over the [`NextLink`] protocol, which follows the link,
-/// refuses one that is not rooted at the instance, and answers the cap. The
-/// caller owns the rows; this names what they are when the cap refuses.
+/// unmet ones) is this one: the transport's [`PageWalk`] over the
+/// [`NextLink`] protocol, which follows the link, refuses one that is not
+/// rooted at the instance, and answers the cap. The caller owns the rows;
+/// this names what they are when the cap refuses.
 struct Walk<'a> {
     walk: PageWalk<NextLink, Fetch<'a>>,
     limit: u32,
@@ -454,7 +455,8 @@ impl SyncRun<'_> {
         // Every walked page's place among its siblings. A full sync walks
         // every page, so this is the whole map and it needs no sweep (#1138).
         let mut walked_positions = Positions::new();
-        // And every page it walked: on a whole walk, the pages in scope.
+        // And every page it walked. On a whole walk these become the pages the
+        // position names, with those handed after it.
         let mut walked_pages = Pages::new();
 
         // Paged so a page leaving the listing cannot hide another
@@ -686,8 +688,8 @@ impl SyncRun<'_> {
         // No list is recorded where the walk is still owed, which matches none
         // (#3142): after such a backfill, and where nothing is swept after a
         // walk from a position not under this list, or from one unread. From
-        // one under this list it is recorded: the pages that position names are
-        // all in scope, so the next run reads by id those its listing lacks.
+        // one under this list it is recorded: its names hold no space taken
+        // out, and the next run reads by id those its listing lacks.
         let recorded = (!still_owed && !(unresumed && unswept)).then_some(scope);
         let recording = |cursor: ConfluenceCursor| {
             cursor
@@ -4731,8 +4733,9 @@ mod tests {
         assert_eq!(pages_of(&after), ["101", "103"]);
     }
 
-    /// Every page such a position names is in scope, so the list is recorded
-    /// although a page was refused, and the next run is an ordinary one.
+    /// Such a position names no page of a space taken out, so the list is
+    /// recorded although a page was refused, and the next run is an ordinary
+    /// one.
     #[tokio::test]
     async fn a_page_refused_after_a_first_sync_that_met_no_page_keeps_the_list() {
         let mut fake = Fake::new(two_spaces());

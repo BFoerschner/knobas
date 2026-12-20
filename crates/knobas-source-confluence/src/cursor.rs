@@ -97,9 +97,9 @@ pub(crate) struct ConfluenceCursor {
     /// The space list the watermark was taken under (#2181): the CQL clause
     /// `spaces` renders to, empty for none. A cursor under another list --
     /// a space added -- is read as no cursor, because the watermark says
-    /// nothing about pages the old list never asked for. Optional, so it
-    /// came without a version bump; an envelope written before the field matches no
-    /// list, so every source syncs in full once after the upgrade. Left out
+    /// nothing about pages the old list never asked for. Optional, so it came
+    /// without a version bump; an envelope written before the field matches
+    /// no list, so every source syncs in full once after the upgrade. Left out
     /// where a full sync is still owed: after a backfill (#3142), and after a
     /// run under another list that may not be swept (#3171).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,9 +118,10 @@ pub(crate) struct ConfluenceCursor {
     pub pages: Option<Pages>,
     /// When a run last walked the pages whole, by knobas' clock. A page gone
     /// without a record costs such a walk, at most once a day
-    /// (`crate::sync::SyncRun::missing`). A run nothing is swept after keeps
-    /// the one it found: a backfill, a walk that met no page, and one under a
-    /// changed list after which a page was refused (#3171).
+    /// (`crate::sync::SyncRun::missing`). A walk nothing is swept after keeps
+    /// the one it found: a backfill, one that met no page, and one after which
+    /// a page was refused (#3171). Only a walk such a page cost is stamped
+    /// though refused, so that the next is a day away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walked_at: Option<DateTime<Utc>>,
 }
