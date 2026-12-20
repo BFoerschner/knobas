@@ -145,7 +145,7 @@ pub(crate) struct JiraCursor {
     /// When a whole walk was first not swept after, because Jira still had a
     /// ticket that its search index lacked (#3186), because the walk missed
     /// more than a run asks for (#3206), or because Jira didn't say what became of
-    /// a ticket or a project (#3211), by knobas' clock. A day
+    /// a ticket or a project (#3211, #3220), by knobas' clock. A day
     /// later the walk is made again and swept, whatever it misses: an index may
     /// never list such a ticket.
     #[serde(default, skip_serializing_if = "Option::is_none")]

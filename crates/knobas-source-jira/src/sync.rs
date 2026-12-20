@@ -24,7 +24,8 @@
 //!    A day later
 //!    the walk is made again and swept, whatever it misses. Where the run was
 //!    started by the reader accepting a held removal, the accept is spent on it
-//!    all the same, and the walk a day later is judged anew. Before the run
+//!    all the same, and the walk a day later is judged anew. A failed read fails
+//!    the run only where Jira doesn't say who the account is either (#3220). Before the run
 //!    says the tickets whole, Jira is asked once more who the account is. A
 //!    backfill sweeps nothing, so the position it returns still owes that walk where
 //!    the one it discards did ([`SyncRun::run_anew`], #3142).
@@ -704,7 +705,8 @@ impl SyncRun<'_> {
     ///   nothing of the project it left.
     /// * One that is gone says nothing either, nor does one Jira refuses (403).
     ///   An account that lost a project should not keep it for a day.
-    /// * Any other failure counts as a missed ticket. It may hide one, and a Jira
+    /// * Any other failure counts as a missed ticket, where Jira still says who the
+    ///   account is ([`Self::answered`]). It may hide one, and a Jira
     ///   that fails would be asked for three tickets of every project while the
     ///   run holds the source's lock.
     ///
@@ -720,7 +722,7 @@ impl SyncRun<'_> {
             if matches!(&read, Err(error) if error.status() == Some(403)) {
                 continue;
             }
-            let stamp = match answered(&key, read)? {
+            let stamp = match self.answered(&key, read).await? {
                 None => return Ok(OutOfTheList::MissedATicket(key)),
                 Some(None) => continue,
                 Some(Some(stamp)) => stamp,
@@ -758,11 +760,12 @@ impl SyncRun<'_> {
     /// since the index may have caught up since the walk.
     ///
     /// **A read that neither answers nor says the ticket is gone keeps it**
-    /// ([`answered`]): failed, the run would leave its position where it was and
+    /// ([`Self::answered`]): failed, the run would leave its position where it was and
     /// make the same walk again, so one such ticket would stop the source for
     /// good.
     async fn the_index_lacks(&self, key: &str, met: &Tickets) -> Result<bool, SourceError> {
-        let stamp = match answered(key, self.api.issue_stamp(key).await)? {
+        let read = self.api.issue_stamp(key).await;
+        let stamp = match self.answered(key, read).await? {
             None => return Ok(true),
             Some(None) => return Ok(false),
             Some(Some(stamp)) => stamp,
@@ -777,11 +780,44 @@ impl SyncRun<'_> {
         }
         let held = held_by(&stamp);
         let anywhere = self.indexed(now, Within::Anywhere, held, "updated").await;
-        if answered(now, anywhere)?.flatten().is_none() {
+        if self.answered(now, anywhere).await?.flatten().is_none() {
             return Ok(true);
         }
         let scope = self.indexed(now, Within::Scope, held, "updated").await;
-        Ok(answered(now, scope)?.is_none_or(|record| record.is_some()))
+        let scope = self.answered(now, scope).await?;
+        Ok(scope.is_none_or(|record| record.is_some()))
+    }
+
+    /// What a read of the ticket `key` after a whole walk answered, or `None`
+    /// where Jira refused or failed it (#3186): then the tickets are kept, and no
+    /// other is read.
+    ///
+    /// **A read that got no answer, and a 401, may be about Jira and not about
+    /// the ticket** (#3220). So Jira is asked who the account is. Where it says
+    /// so, the failure was the ticket's, and failing the run for it would stop
+    /// the source: the next run would make the same walk and the same read.
+    /// Where it doesn't, that failure is the run's. It is asked once a run, as
+    /// the first read that fails is the last.
+    async fn answered<T>(
+        &self,
+        key: &str,
+        read: Result<T, SourceError>,
+    ) -> Result<Option<T>, SourceError> {
+        let error = match read {
+            Ok(answer) => return Ok(Some(answer)),
+            Err(error) => error,
+        };
+        if matches!(
+            error,
+            SourceError::Unreachable(_)
+                | SourceError::Unauthorized {
+                    status: None | Some(401)
+                }
+        ) {
+            crate::identity::confirm(self.api, self.cfg).await?;
+        }
+        tracing::warn!(key, %error, "jira: a ticket asked for after a whole walk could not be read");
+        Ok(None)
     }
 
     /// The run-start probe (#1622): the newest `updated` in this source's
@@ -898,25 +934,6 @@ enum OutOfTheList {
     /// Asked for under this key, a ticket is live in scope and was not met, or
     /// Jira failed to say.
     MissedATicket(String),
-}
-
-/// What a read of the ticket `key` after a whole walk answered, or `None` where
-/// Jira refused or failed it (#3186). A credential it rejected and a source that
-/// does not answer are about the source and not the ticket, and stay failures.
-fn answered<T>(key: &str, read: Result<T, SourceError>) -> Result<Option<T>, SourceError> {
-    match read {
-        Ok(answer) => Ok(Some(answer)),
-        Err(
-            error @ (SourceError::Unreachable(_)
-            | SourceError::Unauthorized {
-                status: None | Some(401),
-            }),
-        ) => Err(error),
-        Err(error) => {
-            tracing::warn!(key, %error, "jira: a ticket asked for after a whole walk could not be read");
-            Ok(None)
-        }
-    }
 }
 
 /// Whether a record's worklog container needs reading whole: it carries
@@ -1979,7 +1996,8 @@ mod tests {
         assert_eq!(api.asked_by_key(), ["issue:OPS-77", "issue:PAY-219"]);
     }
 
-    /// What is about the source and not the ticket fails the run.
+    /// Nor does Jira say who the account is, so it is about the source and not the
+    /// ticket. What the run fails with is that answer.
     #[tokio::test]
     async fn a_failed_issue_read_after_a_whole_walk_fails_the_run() {
         // Where OPS is out of the list its ticket is the first one read, and
@@ -1993,13 +2011,52 @@ mod tests {
             let (mut api, cursor) = synced().await;
             api.indexed_as.insert("PAY-228", None);
             api.issue_status = Some(status);
+            api.named_times = Some(1);
             let mut sink = Walking::default();
             let error = run(&api, &listed, Some(cursor), &mut sink)
                 .await
                 .expect_err("the run fails");
-            assert_eq!(error.status(), Some(status).filter(|s| *s != 0));
+            assert_eq!(error.status(), Some(401), "{status}");
             assert!(sink.whole.is_empty(), "{:?}", sink.whole);
         }
+    }
+
+    /// The read of one ticket never answers, or is refused as if the credential
+    /// were bad, while Jira says who the account is. Failed, the run would meet
+    /// the same ticket every time (#3220).
+    #[tokio::test]
+    async fn a_read_that_fails_alone_is_kept_while_jira_says_who_answers() {
+        let both = listing(&["PAY", "OPS"]);
+        for status in [0, 401] {
+            let (mut api, cursor) = synced().await;
+            for key in ["PAY-228", "PAY-231"] {
+                api.indexed_as.insert(key, None);
+            }
+            api.issue_status = Some(status);
+            let (_, whole, after) = run_at(&api, &both, 0, &cursor).await;
+            assert!(!whole, "{status}");
+            assert_eq!(api.count("myself"), 2, "before the walk, and once after");
+            assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+            assert_eq!(names(&after), every_name());
+            assert_eq!(unswept_since(&after), Some(noon()));
+
+            let (idle, whole, again) = run_at(&api, &both, 1, &after).await;
+            assert!(idle.is_empty() && !whole, "{idle:?}");
+            assert_eq!(again, after);
+            assert!(api.asked_by_key().is_empty());
+            let (_, whole, _) = run_at(&api, &both, 24, &after).await;
+            assert!(whole);
+            assert!(api.asked_by_key().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_key_search_that_never_answers_keeps_the_ticket() {
+        let (mut api, high, cursor) = narrowed_by_a_filter().await;
+        api.key_search_status = Some(0);
+        let (_, whole, after) = run_at(&api, &high, 0, &cursor).await;
+        assert!(!whole);
+        assert_eq!(unswept_since(&after), Some(noon()));
     }
 
     /// One ticket Jira always refuses or fails on must not stop the source: the
@@ -2501,7 +2558,7 @@ mod tests {
     /// nothing that the sweep may go by.
     #[tokio::test]
     async fn a_failed_read_of_a_project_out_of_the_list_counts_as_a_missed_ticket() {
-        for status in [500, 503, 429] {
+        for status in [500, 503, 429, 0] {
             let (mut api, cursor) = synced().await;
             rename(&mut api, "PAY", "BANK");
             api.indexed_as.insert("BANK-228", None);
@@ -2528,11 +2585,13 @@ mod tests {
     /// Else a failing Jira would be asked for three tickets of every project.
     #[tokio::test]
     async fn the_first_failed_read_of_a_project_out_of_the_list_ends_the_reads() {
-        let (mut api, cursor) = synced_with_a_project_of(2).await;
-        api.issue_status = Some(503);
-        let (_, whole, _) = run_at(&api, &pay(), 0, &cursor).await;
-        assert!(!whole);
-        assert_eq!(api.asked_by_key(), ["issue:BIG-2"]);
+        for status in [503, 0] {
+            let (mut api, cursor) = synced_with_a_project_of(2).await;
+            api.issue_status = Some(status);
+            let (_, whole, _) = run_at(&api, &pay(), 0, &cursor).await;
+            assert!(!whole, "{status}");
+            assert_eq!(api.asked_by_key(), ["issue:BIG-2"]);
+        }
     }
 
     /// BIG-2 is OPS-78 now and the index lacks it, so the old row is all the
