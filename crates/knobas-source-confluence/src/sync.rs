@@ -204,9 +204,9 @@ const SWEEP_PAGE_SIZE: u32 = 200;
 /// How long after a whole walk the next one may be made for a page gone without
 /// a record ([`SyncRun::missing`], #3152), for more missing pages than a run
 /// asks for, for rows the position no longer names (#3224), or for a position
-/// past Confluence's present (#3227). Where the account can't read the trash,
-/// every deletion is such a page, and a busy wiki would otherwise walk whole on
-/// most runs.
+/// that is past Confluence's present or was on a run that left it alone (#3227).
+/// Where the account can't read the trash, every deletion is such a page, and a
+/// busy wiki would otherwise walk whole on most runs.
 const WALK_AGAIN_AFTER_HOURS: i64 = 24;
 
 /// How many pages gone without a record, refused, or failing, a run asks for
@@ -328,8 +328,9 @@ pub(crate) struct SyncRun<'a> {
     /// kind.
     pub source_id: &'a str,
     pub base_url: &'a str,
-    /// When the run starts, by this machine's clock. It decides only when a
-    /// whole walk may be repeated (#3152), never what leaves the mirror.
+    /// When the run starts, by this machine's clock. It decides when a whole walk
+    /// may be repeated (#3152), and it is the present where Confluence's answer
+    /// carries no `Date` (#3227). It never decides what leaves the mirror.
     pub now: DateTime<Utc>,
 }
 
@@ -919,8 +920,8 @@ impl SyncRun<'_> {
             .filter(|_| met_nothing)
             .and_then(|position| position.positions.clone())
             .unwrap_or(positions);
-        // Whether rows wait that no name stands for. A walk that is swept after
-        // takes them.
+        // Whether a walk that is swept after is owed: for rows no name stands for,
+        // which it takes, or for a position this run left alone past the present.
         let rows_wait = match &replaced {
             _ if since.is_some() => left_alone || previous.as_ref().is_some_and(|c| c.unswept),
             Some(position) if unswept || discarded.is_some() => {
@@ -1145,7 +1146,7 @@ impl SyncRun<'_> {
     ///
     /// **More than [`ASKS_BY_ID`]** are not asked for, but for the owed. They
     /// wait, and the whole walk is owed for them, at most once a day. So it is
-    /// where the position says that rows wait which it doesn't name.
+    /// where the position says that one is (`unswept`).
     async fn missing(
         &self,
         held: &ConfluenceCursor,
@@ -1166,8 +1167,8 @@ impl SyncRun<'_> {
             .filter(|id| !listed.contains(id.as_str()))
             .collect();
         let too_many = lacking.len() > ASKS_BY_ID;
-        // The whole walk is owed unread: it has reads of its own, and rows that
-        // wait for it have no name to ask for (#3224).
+        // The whole walk is owed unread: it has reads of its own, and what waits
+        // for it has no name to ask for (#3224, #3227).
         if (too_many || held.unswept) && self.walk_is_due(held.walked_at) {
             return Ok(Looked::OwesTheWholeWalk);
         }

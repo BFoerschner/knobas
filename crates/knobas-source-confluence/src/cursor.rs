@@ -9,7 +9,7 @@
 //!  "pages":["98307","98311"],             // the pages the mirror holds (#3152), but see `unswept`
 //!  "walked_at":"2026-08-22T09:00:00Z",    // the last whole walk (#3152)
 //!  "owed":["98311"],                      // pages with an undelivered comment or edit (#3184, #3224)
-//!  "unswept":true}                        // rows wait that `pages` doesn't name (#3224)
+//!  "unswept":true}                        // a whole walk is owed (#3224, #3227)
 //! ```
 //!
 //! **No page takes `modified_to` past Confluence's own clock** (#3227). One dated
@@ -287,7 +287,7 @@ impl ConfluenceCursor {
         self
     }
 
-    /// This cursor, recording whether rows wait that it doesn't name (#3224).
+    /// This cursor, recording whether a whole walk is owed (#3224, #3227).
     pub(crate) fn with_unswept(mut self, unswept: bool) -> Self {
         self.unswept = unswept;
         self

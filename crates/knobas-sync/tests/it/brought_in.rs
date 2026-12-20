@@ -13,9 +13,9 @@ use knobas_source::{
     AuthMethod, Capability, ConnectionInfo, Cursor, KindInfo, RefreshAnswer, Sink, Source,
     SourceDescriptor, SourceError, SyncItem, WriteOp,
 };
-use knobas_sync::SyncReport;
 use knobas_sync::config::{self, AuthKind, InsertConfig};
 use knobas_sync::refresh::RefreshOutcome;
+use knobas_sync::{SyncError, SyncReport};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -37,6 +37,8 @@ struct Wiki {
     refuses: Mutex<bool>,
     /// Drops the source's hold through this pool while it refuses one.
     drops_the_hold: Mutex<Option<PgPool>>,
+    /// Whether it says it walked the pages whole.
+    whole: Mutex<bool>,
 }
 
 impl Wiki {
@@ -106,6 +108,9 @@ impl Source for Wiki {
         let listed = self.listed.lock().unwrap().clone();
         for key in &listed {
             sink.item(self.page(key)).await?;
+        }
+        if *self.whole.lock().unwrap() {
+            sink.walked_whole("page").await;
         }
         if listed.is_empty() {
             return Ok(cursor.unwrap_or_default());
@@ -197,6 +202,7 @@ impl Fixture {
                 asked: Mutex::new(Vec::new()),
                 refuses: Mutex::new(false),
                 drops_the_hold: Mutex::new(None),
+                whole: Mutex::new(false),
             },
         };
         f.walks_whole().await;
@@ -284,6 +290,15 @@ impl Fixture {
         .execute(&self.pool)
         .await
         .unwrap();
+    }
+
+    /// How many pages are kept in mind.
+    async fn kept_in_mind(&self) -> i64 {
+        sqlx::query_scalar("select count(*) from sync.item_brought_in where source_id = $1")
+            .bind(&self.wiki.id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
     }
 
     /// The pages asked for by id since the last look.
@@ -505,7 +520,7 @@ async fn a_backfill_leaves_an_old_brought_in_item_to_the_next_run() {
     let f = Fixture::synced().await;
     f.refreshes("2").await;
     f.has(&["1"]);
-    // Past the week after which an ordinary run forgets it unanswered.
+    // Past the week after which one failed read is enough to forget it.
     f.hours_pass(8 * 24).await;
     let mut conn = f.connection().await;
     knobas_sync::run_backfill(&mut conn, &f.pool, &f.wiki)
@@ -643,6 +658,54 @@ async fn an_item_never_answered_is_forgotten_after_seven_days() {
     assert!(f.asked().is_empty());
 }
 
+/// One nobody asked for is not forgotten by its age, so the pages past the eighth
+/// leave too, however long the source was not synced (#3208).
+#[tokio::test]
+async fn a_week_old_item_no_run_got_to_is_asked_by_the_next_run() {
+    let f = Fixture::synced().await;
+    let made = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "11"];
+    f.has(&made);
+    for key in made {
+        f.refreshes(key).await;
+    }
+    f.has(&["1"]);
+    f.hours_pass(8 * 24).await;
+    assert_eq!(f.runs_on().await.swept, 8);
+    assert_eq!(f.runs_on().await.swept, 2);
+    assert_eq!(f.live().await, ["1"]);
+}
+
+/// Nor the one a failed read kept the run from. That read forgets its own page.
+#[tokio::test]
+async fn an_item_behind_a_failed_read_is_not_forgotten_by_its_age() {
+    let f = Fixture::synced().await;
+    f.has(&["1", "2", "3", "4"]);
+    for key in ["2", "3", "4"] {
+        f.refreshes(key).await;
+    }
+    f.has(&["1", "3", "4"]);
+    *f.wiki.failing.lock().unwrap() = vec!["3"];
+    f.hours_pass(8 * 24).await;
+    f.runs_on().await;
+    assert_eq!(f.asked(), ["4", "3"]);
+    assert_eq!(f.runs_on().await.swept, 1);
+    assert_eq!(f.asked(), ["2"], "the other two are forgotten");
+    assert_eq!(f.live().await, ["1", "3", "4"]);
+}
+
+/// A page found gone is asked for no more, so no read ends its waiting.
+#[tokio::test]
+async fn the_row_of_an_item_found_gone_is_dropped_after_the_week() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.has(&["1"]);
+    assert_eq!(f.runs_on().await.swept, 1);
+    assert_eq!(f.kept_in_mind().await, 1, "it may come back within its day");
+    f.hours_pass(8 * 24).await;
+    f.runs_on().await;
+    assert_eq!(f.kept_in_mind().await, 0);
+}
+
 /// Found gone, and back before its first day was over: the index may lag
 /// behind it as long as behind a new page.
 #[tokio::test]
@@ -727,10 +790,20 @@ async fn a_run_does_not_wait_for_a_delete_to_tombstone_a_brought_in_item() {
 /// no reason to forget the item.
 #[tokio::test]
 async fn a_brought_in_item_a_delete_held_is_asked_for_again() {
+    a_delete_held_one_that_is(25).await;
+}
+
+/// However old it is: its read did not fail.
+#[tokio::test]
+async fn a_week_old_item_a_delete_held_is_asked_for_again() {
+    a_delete_held_one_that_is(8 * 24).await;
+}
+
+async fn a_delete_held_one_that_is(hours: i32) {
     let f = Fixture::synced().await;
     f.refreshes("2").await;
     f.has(&["1"]);
-    f.hours_pass(25).await;
+    f.hours_pass(hours).await;
     let mut held = f.pool.begin().await.unwrap();
     sqlx::query("update knobas.entity set deleted_at = now() where id = $1")
         .bind(f.id("2"))
@@ -888,4 +961,117 @@ async fn a_source_added_again_asks_for_no_brought_in_item_and_the_next_run_does(
     assert_eq!(f.asked(), ["2"]);
     assert_eq!(report.swept, 1);
     assert_eq!(f.live().await, ["1"]);
+}
+
+// -- #3249: a refresh of an item the source added again has not handed -------
+
+impl Fixture {
+    /// Pages 1 to 3, the source removed with them kept and added again, and its
+    /// first run meets `first`.
+    async fn added_again(first: &[&'static str]) -> Self {
+        let f = Self::not_run_again().await;
+        f.lists(first);
+        f.runs().await.unwrap();
+        f
+    }
+
+    /// The same, before its first run.
+    async fn not_run_again() -> Self {
+        let f = Self::synced().await;
+        f.lists(&["1", "2", "3"]);
+        f.has(&["1", "2", "3"]);
+        f.walks_whole().await;
+        assert!(config::delete(&f.pool, &f.wiki.id, false).await.unwrap());
+        configure(&f.pool, &f.wiki.id).await;
+        f
+    }
+
+    /// A run as the scheduler's, from the stored position.
+    async fn runs(&self) -> Result<SyncReport, SyncError> {
+        let mut conn = self.connection().await;
+        knobas_sync::run_from_stored_cursor(&mut conn, &self.pool, &self.wiki).await
+    }
+
+    /// The same, where the wiki says that it listed every page: `keys`.
+    async fn runs_whole(&self, keys: &[&'static str]) -> Result<SyncReport, SyncError> {
+        self.lists(keys);
+        *self.wiki.whole.lock().unwrap() = true;
+        let ran = self.runs().await;
+        *self.wiki.whole.lock().unwrap() = false;
+        ran
+    }
+}
+
+/// **An item the source has just confirmed doesn't leave at the next whole walk**:
+/// the refresh brings nothing new, and still notes the page, which the position
+/// doesn't name. The run spares it and asks for it by its id, and the reader isn't
+/// asked.
+#[tokio::test]
+async fn a_refresh_of_an_item_the_source_never_handed_spares_it_from_the_next_whole_walk() {
+    let f = Fixture::added_again(&[]).await;
+    assert_eq!(f.refreshes("3").await, RefreshOutcome::Unchanged);
+    let report = f.runs_whole(&["1", "2"]).await.unwrap();
+    assert_eq!(report.swept, 0);
+    assert_eq!(f.asked(), ["3"]);
+    assert_eq!(f.live().await, ["1", "2", "3"]);
+}
+
+/// One the source has lost since leaves with that question, and nobody is held for
+/// it.
+#[tokio::test]
+async fn a_refreshed_item_the_source_lost_leaves_with_the_next_run() {
+    let f = Fixture::added_again(&[]).await;
+    f.refreshes("3").await;
+    f.has(&["1", "2"]);
+    let report = f.runs_whole(&["1", "2"]).await.unwrap();
+    assert_eq!(f.asked(), ["3"]);
+    assert_eq!(report.swept, 1);
+    assert_eq!(f.live().await, ["1", "2"]);
+}
+
+/// After its day it is an ordinary item, under the threshold.
+#[tokio::test]
+async fn a_refreshed_item_never_handed_is_swept_after_its_day() {
+    let f = Fixture::added_again(&[]).await;
+    f.refreshes("3").await;
+    f.hours_pass(25).await;
+    assert_eq!(f.runs_whole(&["1", "2"]).await.unwrap().swept, 1);
+    assert_eq!(f.live().await, ["1", "2"]);
+}
+
+/// A second refresh starts no new day: the first one handed the item.
+#[tokio::test]
+async fn a_second_refresh_starts_no_new_day() {
+    let f = Fixture::added_again(&[]).await;
+    f.refreshes("3").await;
+    f.hours_pass(23).await;
+    f.refreshes("3").await;
+    f.hours_pass(2).await;
+    assert_eq!(f.runs_whole(&["1", "2"]).await.unwrap().swept, 1);
+}
+
+/// It protects itself alone: another old page the walk lacks is still asked about, and
+/// the refreshed one is not in that number.
+#[tokio::test]
+async fn the_items_nobody_refreshed_still_ask() {
+    let f = Fixture::added_again(&[]).await;
+    f.refreshes("3").await;
+    let Err(SyncError::Held(hold)) = f.runs_whole(&["1"]).await else {
+        panic!("page 2 went unasked");
+    };
+    assert!(hold.never_handed, "{hold:?}");
+    assert_eq!((hold.tombstones, hold.live), (1, 3));
+    assert!(f.asked().is_empty());
+    assert_eq!(f.live().await, ["1", "2", "3"]);
+}
+
+/// Also before the source's first run: that one is held for any item (#3232), and
+/// spares this one.
+#[tokio::test]
+async fn a_refresh_before_the_first_run_spares_the_item_too() {
+    let f = Fixture::not_run_again().await;
+    f.refreshes("3").await;
+    f.lists(&["1", "2"]);
+    assert_eq!(f.runs().await.unwrap().swept, 0);
+    assert_eq!(f.live().await, ["1", "2", "3"]);
 }

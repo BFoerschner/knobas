@@ -6,6 +6,10 @@
 //! the next run doesn't meet it, and no position an adapter stores names it:
 //! a refresh of one item moves none. To a whole walk it looks deleted.
 //!
+//! An item that a removed source left is no other, where the source added again
+//! has not handed it yet (#3249): the refresh says that it is there, and the
+//! position doesn't name it.
+//!
 //! So the engine keeps it in mind, until a run hands it at the latest. For a
 //! day the sweep spares it ([`crate::SWEEP`]). A run asks the source for such
 //! items by their id, at most eight of them ([`ask_again`]), which is also how
@@ -14,7 +18,8 @@
 //! after a refused position (#3205), and the first sync of a source added again
 //! over the items it left (#3232).
 //! After that day one answer is enough to forget it, and after
-//! seven it is forgotten without ([`settle`]).
+//! seven the first read of it that fails ([`settle`]). One no run asked for stays
+//! until a run does, however old (#3208).
 
 use knobas_source::{RefreshAnswer, Source};
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -24,7 +29,8 @@ use sqlx::{PgConnection, Postgres, Transaction};
 const ASKED_AT_MOST: i64 = 8;
 
 /// Note that a refresh brought `entity` into the mirror, which held no live
-/// copy of it. The caller wrote the item in the same transaction.
+/// copy of it, or one that its source had not handed since it was added (#3249).
+/// The caller wrote the item in the same transaction.
 ///
 /// One already noted left the mirror in between, so its day starts again.
 pub(crate) async fn note(
@@ -52,6 +58,9 @@ pub(crate) struct Asked {
     read: Vec<String>,
     /// Those of them the source answered for.
     answered: Vec<String>,
+    /// The one whose read failed, which is the last one made. One answered *gone*
+    /// whose entity somebody held is neither this nor answered.
+    failed: Option<String>,
 }
 
 /// Ask `source` for the brought-in items this run did not hand, as a refresh
@@ -95,10 +104,12 @@ pub(crate) async fn ask_again(
         match source.refresh_with_payload(&entity, &payload).await {
             Ok(RefreshAnswer::Item(item)) if item.entity.to_string() != entity => {
                 tracing::warn!(entity, answered = %item.entity, "the source answered another item");
+                asked.failed = Some(entity);
                 break;
             }
             Err(error) => {
                 tracing::warn!(entity, %error, "an item no run has met yet could not be read");
+                asked.failed = Some(entity);
                 break;
             }
             Ok(RefreshAnswer::Gone) => gone.push(entity.clone()),
@@ -131,10 +142,15 @@ pub(crate) async fn ask_again(
 }
 
 /// Forget the items this run handed, and after a run that `asked`, those a day
-/// old it got an answer for and any a week old. Stamp the others it read, for
+/// old it got an answer for, and of those a week old the one whose read failed and
+/// any that is live no longer, which no run asks for. Stamp the others it read, for
 /// the next run's order. `None` is a run that asked for none, a backfill or one
-/// held for any item (#3205, #3232): an old one it forgot would stay in the mirror
-/// for good where the source lost it.
+/// held for any item (#3205, #3232).
+///
+/// One nobody asked for is not forgotten by its age, for it would stay in the
+/// mirror for good where the source lost it (#3208). Each run reads the first in
+/// the order and puts it behind the others, so a run gets to it, and a read that
+/// fails each time costs no more than the first one past the week.
 ///
 /// Only the rows nobody holds. A source being deleted takes its items first, and
 /// with them these rows, and then waits for the source's row, which this run
@@ -156,12 +172,17 @@ pub(crate) async fn settle(
                  where b.source_id = $1
                    and (i.synced_at = now()
                         or (b.entity_id = any($2) and b.at <= now() - interval '24 hours')
-                        or ($3 and b.at <= now() - interval '7 days'))
+                        or ($3 and b.at <= now() - interval '7 days'
+                            and (b.entity_id = $4
+                                 or not exists (
+                                    select 1 from knobas.entity e
+                                     where e.id = b.entity_id and e.deleted_at is null))))
                    for update of b skip locked)",
     )
     .bind(source_id)
     .bind(&of.answered)
     .bind(asked.is_some())
+    .bind(&of.failed)
     .execute(&mut *conn)
     .await?;
     if of.read.is_empty() {

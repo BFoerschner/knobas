@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use knobas_source::{
     AuthMethod, Capability, ConnectionInfo, Cursor, KindInfo, RefreshAnswer, Sink, Source,
-    SourceDescriptor, SourceError, SyncItem, WriteOp,
+    SourceDescriptor, SourceError, SyncItem, UnderAnswer, WriteOp,
 };
 use knobas_sync::config::{self, AuthKind, InsertConfig};
 use knobas_sync::refresh::RefreshOutcome;
@@ -28,6 +28,10 @@ struct Server {
     has: Arc<Mutex<Vec<(&'static str, &'static str)>>>,
     /// What each refresh was handed: the entity and the payload, if any.
     asked: Arc<Mutex<Vec<Asked>>>,
+    /// Who it says wrote every process.
+    author: Arc<Mutex<Option<String>>>,
+    /// Whether it answers a refresh by a walk under the process (ADR-0047).
+    walks: Arc<Mutex<bool>>,
 }
 
 impl Server {
@@ -37,7 +41,7 @@ impl Server {
             kind: "process".to_owned(),
             title: format!("Process {key}"),
             body_text: String::new(),
-            author: None,
+            author: self.author.lock().unwrap().clone(),
             updated_at: None,
             payload,
             web_url: None,
@@ -120,6 +124,9 @@ impl Source for Server {
             .lock()
             .unwrap()
             .push((entity.to_owned(), Some(payload.clone())));
+        if *self.walks.lock().unwrap() {
+            return Ok(RefreshAnswer::NotOffered);
+        }
         if let Some(item) = self.held(entity) {
             return Ok(RefreshAnswer::Item(item));
         }
@@ -127,6 +134,22 @@ impl Source for Server {
         kept["state"] = json!("removed");
         let key = entity.rsplit_once(':').map_or(entity, |(_, key)| key);
         Ok(RefreshAnswer::Item(self.item(key, kept)))
+    }
+
+    /// Every process it has, as a walk under any of them.
+    async fn refresh_under(
+        &self,
+        _entity: &str,
+        _cursor: Option<&str>,
+    ) -> Result<UnderAnswer, SourceError> {
+        let has = self.has.lock().unwrap().clone();
+        Ok(UnderAnswer::Walked {
+            items: has
+                .iter()
+                .map(|(key, state)| self.item(key, json!({ "key": key, "state": state })))
+                .collect(),
+            cursor: Some("walked".to_owned()),
+        })
     }
 
     async fn write(&self, _op: WriteOp) -> Result<knobas_source::WriteReceipt, SourceError> {
@@ -170,6 +193,8 @@ impl Fixture {
                 id,
                 has: Arc::new(Mutex::new(Vec::new())),
                 asked: Arc::new(Mutex::new(Vec::new())),
+                author: Arc::new(Mutex::new(None)),
+                walks: Arc::new(Mutex::new(false)),
             },
         }
     }
@@ -279,6 +304,59 @@ async fn an_item_the_mirror_holds_no_live_payload_of_is_refreshed_without_one() 
     assert_eq!(f.asked(), [(f.id("p-1"), None), (f.id("p-9"), None)]);
     assert_eq!(f.row("p-1").await.map(|(live, _)| live), Some(false));
     assert_eq!(f.row("p-9").await, None);
+}
+
+/// **A read outside a run fails where the mirror can't take what it brought**
+/// (#3231), and writes nothing: a refresh, a walk under a parent and a direct
+/// write. None has a source's row to say it on, and an answer that nothing changed
+/// would hide it. The position stays, so the next run meets the item.
+#[tokio::test]
+async fn a_refresh_a_walk_and_a_direct_write_fail_on_an_item_too_large_to_index() {
+    let f = Fixture::new().await;
+    f.has(vec![("p-1", "running"), ("p-2", "running")]);
+    f.run().await;
+    let before = (f.row("p-1").await, f.row("p-2").await);
+    let says = format!(
+        "{} is too large to index and was not stored. The mirror keeps what it had.",
+        f.id("p-1")
+    );
+    f.has(vec![("p-1", "done"), ("p-2", "done")]);
+    // No index takes it: PostgreSQL can't compress it under its limit.
+    let author: String = (0..200)
+        .map(|_| uuid::Uuid::new_v4().simple().to_string())
+        .collect();
+    *f.server.author.lock().unwrap() = Some(author);
+
+    let mut conn = f.connection().await;
+    let refreshed = knobas_sync::refresh::refresh_item(&mut conn, &f.server, &f.id("p-1")).await;
+    *f.server.walks.lock().unwrap() = true;
+    let walked = knobas_sync::refresh::refresh_item(&mut conn, &f.server, &f.id("p-1")).await;
+    let item = f
+        .server
+        .item("p-1", json!({ "key": "p-1", "state": "done" }));
+    let written = knobas_sync::refresh::write_direct(&mut conn, &f.server, item).await;
+    for (what, error) in [
+        ("a refresh", refreshed.unwrap_err()),
+        ("a direct write", written.unwrap_err()),
+    ] {
+        let knobas_sync::SyncError::Source(SourceError::Sink(why)) = error else {
+            panic!("{what}: {error:?}");
+        };
+        assert_eq!(why, says, "{what}");
+    }
+    let walked = walked.unwrap_err().to_string();
+    assert!(
+        walked.contains("was not stored, nor was 1 more."),
+        "{walked}"
+    );
+    assert_eq!((f.row("p-1").await, f.row("p-2").await), before);
+    let cursor: Option<String> =
+        sqlx::query_scalar("select cursor from knobas.source_config where id = $1")
+            .bind(&f.server.id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(cursor.as_deref(), Some("synced"));
 }
 
 /// The kind's kept counts (#2828) follow what the engine writes: a run that

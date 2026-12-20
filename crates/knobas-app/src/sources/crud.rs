@@ -283,6 +283,18 @@ pub async fn add(
             input.id
         )));
     }
+    // A removed source leaves its keep times with its items (#3235). Where the
+    // items have gone since, by a restore or a purge that ran again, the times are
+    // nobody's: *do not keep* among them would refuse this source's items. Before
+    // the insert, or its first run could read them.
+    sqlx::query(
+        "delete from knobas.setting
+          where key = $1 and not exists (select 1 from sync.item where source_id = $2)",
+    )
+    .bind(knobas_sync::expiry::setting_key(&input.id))
+    .bind(&input.id)
+    .execute(pool)
+    .await?;
 
     // The Add-source form always types a credential; `SecretInput::value` is
     // an `Option` for the *re-enter* path, where absent means "keep the one
@@ -561,8 +573,12 @@ pub async fn delete(
     super::pace::forget(pool, id).await?;
     // Its *Count on the navigation* switch (#2741).
     super::nav::forget(pool, id).await?;
-    // Its keep times (#2752, ADR-0068).
-    knobas_sync::expiry::forget(pool, id).await?;
+    // Its keep times (#2752, ADR-0068), but only with its items: added again over
+    // them, its first run would expire by the adapter's times what the reader
+    // chose to keep, and that is deleted for good (#3235).
+    if purge_items {
+        knobas_sync::expiry::forget(pool, id).await?;
+    }
     // Its *Ask before every write* (#2750).
     super::asks::forget(pool, id).await?;
     Ok(())
