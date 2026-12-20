@@ -677,7 +677,11 @@ async fn the_match_set_is_not_joined_row_by_row() {
 /// On a mirror that had held expired items, `in:tc` probed an index of each for
 /// every item: about 190,000 buffers for 26,668 rows, 2,600 on one that never
 /// held any. A probe touches three buffers at least, so one for each item is past
-/// the bound of every case here.
+/// the bound of the three cases of many items.
+///
+/// **The fourth, an author of a hundred items, holds the other side**: what is read
+/// once a statement, whatever the filter admits, the withdrawn entities among it.
+/// Probes of so few items would stay within its bound.
 ///
 /// **The fixture is the state that chose the probes**: 100,000 live items with as
 /// many expired ones among them, most of those deleted since, 10,000 left
@@ -693,8 +697,8 @@ async fn a_browse_looks_none_of_its_items_up() {
         .expect("a pool on the scratch database");
     testing::seed_sources(&pool).await.unwrap();
     testing::seed_corpus(&pool, 200_000).await.unwrap();
-    // Every other fifteen rows, so each kind of each source expires alike. An
-    // author of a hundred live items among them, before anything is withdrawn.
+    // First an author of a hundred items, all of which stay live. Then every other
+    // fifteen rows expire, so each kind of each source does alike.
     for statement in [
         "update sync.item set author = 'rare.person'
           where entity_id in (select 'bench:' || g * 1980 from generate_series(1, 100) g)",
@@ -736,8 +740,7 @@ async fn a_browse_looks_none_of_its_items_up() {
             5_000,
             15_000,
         ),
-        // Few items: what it reads is the withdrawn entities, once, whatever
-        // the filter admits.
+        // Few items: most of what it reads is read once a statement.
         ("by:rare.person", None, None, Some("rare.person"), 50, 5_000),
     ] {
         searcher.search(q(raw)).await.unwrap();
@@ -765,7 +768,8 @@ async fn a_browse_looks_none_of_its_items_up() {
     }
     assert!(
         over.is_empty(),
-        "a browse looks each of its items up again: {over:#?}"
+        "a browse of many items looks each up again, or one of few reads a set \
+         more than once: {over:#?}"
     );
 }
 

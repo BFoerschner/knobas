@@ -3524,9 +3524,9 @@ mod tests {
         seen
     }
 
-    /// A browse reads no run log beside the mirror, whose rows its pipelines
-    /// already are (#3166). `tests/it/sql_shape.rs` holds what it reads where the
-    /// logs are all it is asked of.
+    /// A browse that reads the mirror reads no run log: the mirror gives every
+    /// pipeline that has one (#3166). `tests/it/sql_shape.rs` holds a browse of the
+    /// logs alone.
     #[test]
     fn a_browse_beside_the_mirror_reads_no_run_log() {
         let built = search_sql(

@@ -1336,15 +1336,16 @@ pub(crate) const LIVE_ITEM_PICKED: Corpus = Corpus {
 /// No index then answers alone, and the planner reads the whole table, 50,000
 /// buffers for 100,000 items that were 300,000. A pass that deleted expired items
 /// leaves it so until its vacuum. A full sync, which stamps every row, leaves it so
-/// until enough rows die for the next one, which the searches after it put off
-/// (#3172). A browse with a ticket key few items hold reads up to two and a half
+/// until enough rows are dead for a vacuum to come due, and the searches after the
+/// sync clear the dead ones away (#3172). A browse with a ticket key few items hold reads up to two and a half
 /// times there what it read through [`LIVE_ITEM`].
 ///
-/// **What every browse pays** is the set of withdrawn entities, whole, whatever its
-/// filter admits. One of an author with 33 items read 1,217 buffers through
-/// [`LIVE_ITEM`] after such a pass and reads 1,403, vacuumed; beside 200,000 expired
-/// items, until the pass deletes them, 2,000 for 1,278 and 45 ms for 11. The set is
-/// what to make cheaper if sources ever withdraw that many, not one filter.
+/// **What a browse of few items pays** is the set of withdrawn entities, read whole
+/// as soon as one row is asked whether it is live. For an author with 33 items that
+/// is more than the probes it replaced: after such a pass 1,403 buffers for 1,217,
+/// and 3,036 for 1,345 before its vacuum. Beside 200,000 expired items, until the
+/// pass deletes them, it is 2,000 for 1,278, and 45 ms for 11. The set is what to
+/// make cheaper if sources ever withdraw that many, not one filter.
 ///
 /// Its words ([`Corpus::fts`], [`Corpus::named`]) are [`LIVE_ITEM`]'s and name a
 /// relation that is not here: only a statement with no word may read it.

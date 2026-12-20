@@ -724,8 +724,9 @@ async fn a_tombstoned_item_is_not_a_result() {
     assert!(run(&pool, query()).await.is_empty());
 }
 
-/// A browse of the run logs alone gives their pipelines (#3166): it leaves the
-/// logs out only where the mirror is searched beside them, whose rows they are.
+/// A browse of the run logs alone gives their pipelines (#3166): the statement
+/// leaves the logs out only where it reads the mirror too, which gives each of
+/// those pipelines itself.
 #[tokio::test]
 async fn a_browse_of_the_run_logs_alone_gives_their_pipelines() {
     let pool = pool().await;
