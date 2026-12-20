@@ -79,9 +79,9 @@
 //! The looks cost some buffers for each kind a source holds, however many items it
 //! has and however old the one that answers. Withdrawn items at the head of a kind
 //! cost about five each, 64 at most. `tests/it/coverage_looks.rs` holds a source to 150,
-//! to 500 more for a kind with a run of withdrawn named items, and to 40 more for the
-//! item it is vouched for by, at any size of the source. Until #3115 the looks were at each source's newest 64 items and
-//! each kind's, where an absence proves nothing, so a source that names nobody was
+//! to 500 more for a kind with a run of withdrawn named items, and to 40 more for one
+//! item it is vouched for by, which is looked up by its key. Until #3115 the looks were
+//! at each source's newest 64 items and each kind's, where an absence proves nothing, so a source that names nobody was
 //! read whole on every `author:` keystroke: 55,869 buffers for 302,000 items of an
 //! Orchestra server.
 //!
@@ -90,8 +90,8 @@
 //! holds a withdrawn item, because a sweep keeps the mirror's row, and only the
 //! entity says it is withdrawn. A look that stopped short says so and is never
 //! taken for a proof. The read remembers a live item behind the withdrawn ones, and the
-//! next search asks for that item in its place (#3118), for as long as the app runs and
-//! the item is live, named as it was and of a kind asked for.
+//! next search asks for that item in its place (#3118), for as long as it is kept, live,
+//! of a kind asked for and, where somebody may be named, names somebody.
 //!
 //! Two cases are read whole each time, because no item proves an absence: a source with
 //! no live item in scope, and one whose live items name nobody while over 64 withdrawn
@@ -298,11 +298,12 @@ pub(crate) const KEPT_SQL: &str =
 /// "no user" must not read as able to answer a question it cannot.
 ///
 /// **`$4` is the sources already known to be in the corpus**, for which only an
-/// authored row can change anything: its other rows stay out of the join to the
-/// entities. A source it does not name passes every row in scope, since the
+/// authored row can change anything: in the whole read its other rows stay out of
+/// the join to the entities. ([`VOUCHED_SQL`] has joined by then, and is spared
+/// nothing.) A source it does not name passes every row in scope, since the
 /// corpus question is still open. A known source has a row here only if it is
-/// authored, so its `authored` is true whenever it appears, and [`report`] keeps
-/// what the looks said when it does not.
+/// authored, so its `authored` is true whenever it appears, and [`merge`] keeps
+/// what was known when it does not.
 ///
 /// `sync.live_item`, never `sync.item` -- see the module docs for what that
 /// costs and why it is worth it. The columns are named rather than `select *`ed:
@@ -343,9 +344,9 @@ const AUTHOR_COVERAGE_SQL: &str = coverage_sql!("sync.live_item");
 ///
 /// **Each item is looked up by its key, by itself**, before any condition is asked of it.
 /// With `entity_id = any($5)` beside the conditions on the source, the planner may walk
-/// `item_kind_newest_idx` over the whole source and look for the id on the way: 51
-/// buffers for one item of a source of 4,000, and 200 of one of 40,000 (#3118,
-/// [run](https://github.com/BFoerschner/knobas/actions/runs/50615268106)). `offset 0`
+/// `item_kind_newest_idx` over the source, or over its items of the kinds asked for, and
+/// look for the id on the way: up to 51 buffers for one item of a source of 4,000, and
+/// 200 of one of 40,000 (#3118, [run](https://github.com/BFoerschner/knobas/actions/runs/50615268106)). `offset 0`
 /// keeps the lookup from being read through to them. It costs 8 to 20 at either size.
 pub(crate) const VOUCHED_SQL: &str = coverage_sql!(
     "(select kept.source_id, kept.kind, kept.author, kept.entity_id
@@ -539,8 +540,9 @@ struct Look {
 ///   probe at all, if that look ran out: that is how [`coverage_of`] knows to leave it
 ///   out.
 /// * A look that stopped short proves no absence, so the source is left open, for the
-///   items it is vouched for by ([`vouch`]) and then the grouped read. If `kept` saw a live item of it, it has a probe already, which says nobody is
-///   named until that read says otherwise.
+///   items it is vouched for by ([`vouch`]) and then the grouped read. If `kept` saw a
+///   live item of it, it has a probe already, which says nobody is named until one of
+///   those says otherwise.
 ///
 /// For `under:` alone nobody is looked for, and `named` is empty.
 fn settle(ids: &[String], named: &[Look], kept: &[Look]) -> (Vec<SourceProbe>, Vec<Open>) {
@@ -661,11 +663,11 @@ pub(crate) async fn look_at_sources(
 /// what is known already: a source it names takes its answer, and a source it does not
 /// name keeps what it had.
 ///
-/// The assertion is the gate's only witness that [`report`] and [`vouch`] bind `$4`. An unbound
-/// `$4` changes no answer, only the cost. No lock can show it
+/// The assertion is the gate's only witness that [`report`] and [`vouch`] bind `$4`. An
+/// unbound `$4` changes no answer, only what the whole read costs. No lock can show it
 /// either, because both read the same relations. But without it a known source
 /// with no authored row comes back as a row saying so, and that row is what `$4`
-/// exists to keep out of the join.
+/// exists to keep out of the whole read's join.
 fn merge(probes: &mut Vec<SourceProbe>, read: Vec<SourceProbe>) {
     for row in read {
         match probes.iter_mut().find(|p| p.source_id == row.source_id) {

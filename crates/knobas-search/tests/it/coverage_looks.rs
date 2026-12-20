@@ -367,9 +367,9 @@ async fn withdraw_the_newest_processes(pool: &PgPool, source: &str, named: bool)
 /// names nobody whose newest processes are all withdrawn. By `under:` alone the first is
 /// settled by its live ones, and asks for nothing more.
 ///
-/// The sources are larger than the others here, because what it must not do is walk an
-/// index over one of them: that was 27 buffers for a source of 4,000 and 200 for one of
-/// 40,000.
+/// The sources are large, because what it must not do is walk an index over one of them,
+/// or over its items of a kind: that was 27 buffers for a source of 4,000 and 200 for one
+/// of 40,000, planned for the values at hand.
 #[tokio::test]
 async fn a_live_item_behind_the_withdrawn_spares_the_source_the_next_read() {
     let pool = pool("coverage-vouched").await;
