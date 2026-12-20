@@ -1389,8 +1389,8 @@ async fn run_locked(
 /// What the source's row says of a run that read from the top because the
 /// adapter refused its position (#3145): `why` is the adapter's line, `fewer`
 /// the kinds of which fewer went than were held back
-/// ([`TombstoneHold::fewer_went`]), `left_out` what the adapter said of the walk
-/// itself.
+/// ([`TombstoneHold::fewer_went`]), `left_out` what the walk could not store (#3231)
+/// and what the adapter said it left out.
 fn read_anew(why: &str, fewer: Option<String>, left_out: Option<String>) -> String {
     let why = why.trim().trim_end_matches('.');
     let mut line =
