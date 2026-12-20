@@ -4280,6 +4280,15 @@ mod tests {
         serde_json::from_str::<Value>(position).unwrap()[name].clone()
     }
 
+    /// A new page in `ENG` that the search doesn't list, with a comment at
+    /// `when` that it does.
+    fn only_a_comment_leads_to(fake: &Fake, id: &'static str, when: &str) {
+        let new = page_in("ENG", id, "2026-08-18T09:00:00.000Z");
+        fake.pages.lock().unwrap().push(new);
+        a_comment_lands_on(fake, id, plain_comment("950", when, 1, "mara", "New."));
+        fake.unlisted.lock().unwrap().push(id);
+    }
+
     /// The walk under the new list reads the search index, and the sweep after
     /// it retires what it did not hand. The old position still names every
     /// page, so one the index lacks is read by its id and handed. A page of
@@ -4303,6 +4312,7 @@ mod tests {
         assert!(idle.items.is_empty() && idle.whole.is_empty());
         assert_eq!(again, after);
         assert!(id_searches(&fake).is_empty(), "an ordinary run again");
+        assert_eq!(reads_by_id(&fake), ["content 103"], "still not listed");
     }
 
     /// Only a record that names a space outside the list settles its page.
@@ -4357,14 +4367,16 @@ mod tests {
     async fn a_page_gone_under_a_changed_list_is_left_to_the_sweep() {
         let (fake, cursor) = synced_under_both().await;
         purge(&fake, "103");
+        only_a_comment_leads_to(&fake, "200", "2026-08-22T11:50:00.000Z");
         let (walked, after) = run_at(&fake, &spaces(&["ENG"]), &cursor, noon()).await;
-        assert_eq!(ids(&walked.items), ["101"]);
-        assert!(!walked.items[0].deleted);
+        assert_eq!(ids(&walked.items), ["101", "200"]);
+        assert!(walked.items.iter().all(|i| !i.deleted));
         assert_eq!(walked.whole, [crate::KIND_PAGE]);
-        assert_eq!(pages_of(&after), ["101"]);
+        // The pages handed, and not the ones settled.
+        assert_eq!(pages_of(&after), ["101", "200"]);
         assert_eq!(
             reads_by_id(&fake),
-            ["content 103"],
+            ["content 103", "content 200"],
             "the trash is not asked"
         );
     }
@@ -4623,5 +4635,122 @@ mod tests {
         assert_eq!(walked.whole, [crate::KIND_PAGE]);
         assert_eq!(pages_of(&after), ["101", "103"]);
         assert!(id_searches(&fake).is_empty(), "the list is the same");
+    }
+
+    // -- a page only the comment walk handed (#3171) --------------------------
+
+    /// The next whole walk's comments may start after the one that led to the
+    /// page, and the index may still lack it. Left unnamed, the page would
+    /// leave with that walk's sweep.
+    #[tokio::test]
+    async fn a_page_only_a_comment_led_to_outlives_the_next_whole_walk() {
+        let (mut fake, cursor) = synced_under_both().await;
+        *fake.unlisted.lock().unwrap() = vec!["103"];
+        only_a_comment_leads_to(&fake, "200", "2026-08-22T11:50:00.000Z");
+        fake.content_fails_for = vec![("103", 403)];
+        let eng = spaces(&["ENG"]);
+        let (refused, position) = run_at(&fake, &eng, &cursor, noon()).await;
+        assert_eq!(ids(&refused.items), ["101", "200"]);
+        assert!(refused.whole.is_empty(), "{:?}", refused.whole);
+        assert_eq!(pages_of(&position), ["101", "102", "103", "200"]);
+
+        fake.content_fails_for.clear();
+        edit(&fake, "101", "2026-08-22T12:30:00.000Z");
+        fake.calls.lock().unwrap().clear();
+        let (walked, after) = run_at(&fake, &eng, &position, noon() + hours(1)).await;
+        assert_eq!(sorted(ids(&walked.items)), ["101", "103", "200"]);
+        assert!(walked.items.iter().all(|i| !i.deleted));
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(reads_by_id(&fake), ["content 103", "content 200"]);
+        assert_eq!(pages_of(&after), ["101", "103", "200"]);
+    }
+
+    /// Named, it is a page like the others: an ordinary run reads it by id
+    /// while the listing lacks it, and finds it gone once it is.
+    #[tokio::test]
+    async fn a_first_sync_names_a_page_only_a_comment_led_to() {
+        let fake = Fake::new(two_spaces());
+        only_a_comment_leads_to(&fake, "200", "2026-08-22T11:50:00.000Z");
+        let eng = spaces(&["ENG"]);
+        let (handed, first) = run(&fake, &eng, None).await.unwrap();
+        assert_eq!(ids(&handed), ["101", "103", "200"]);
+        assert_eq!(pages_of(&first), ["101", "103", "200"]);
+
+        fake.calls.lock().unwrap().clear();
+        let (idle, again) = run_at(&fake, &eng, &first, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, first);
+        assert_eq!(reads_by_id(&fake), ["content 200"]);
+
+        trash(&fake, "200");
+        let (found, after) = run_at(&fake, &eng, &first, noon()).await;
+        assert_eq!(ids(&found.items), ["200"]);
+        assert!(found.items[0].deleted);
+        assert_eq!(pages_of(&after), ["101", "103"]);
+    }
+
+    #[tokio::test]
+    async fn a_due_walk_and_a_backfill_name_a_page_only_a_comment_led_to() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        only_a_comment_leads_to(&fake, "200", "2026-08-22T11:50:00.000Z");
+        let met = ["100", "102", "103", "104", "200"];
+        let (walked, after) = run_at(&fake, &all, &first, noon() + hours(24)).await;
+        assert_eq!(sorted(ids(&walked.items)), met);
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(pages_of(&after), met);
+
+        let (handed, position) = backfill(&fake, &all, &first).await;
+        assert_eq!(sorted(handed), met);
+        assert_eq!(
+            pages_of(&position),
+            ["100", "101", "102", "103", "104", "200"]
+        );
+    }
+
+    /// The comment index may still place a comment in a space its page has
+    /// left. The mirror holds the page then, so it is named whatever its
+    /// record says, and the next run finds it out of scope.
+    #[tokio::test]
+    async fn a_page_outside_the_list_a_comment_led_to_leaves_on_the_next_run() {
+        let fake = Fake::new(two_spaces());
+        let note = plain_comment("900", "2026-08-22T11:50:00.000Z", 1, "mara", "Moved.");
+        a_comment_lands_on(&fake, "102", note);
+        let eng = spaces(&["ENG"]);
+        let (handed, first) = run(&fake, &eng, None).await.unwrap();
+        assert_eq!(ids(&handed), ["101", "103", "102"]);
+        assert_eq!(pages_of(&first), ["101", "102", "103"]);
+        let (found, after) = run_at(&fake, &eng, &first, noon()).await;
+        assert_eq!(ids(&found.items), ["102"]);
+        assert!(found.items[0].deleted);
+        assert_eq!(pages_of(&after), ["101", "103"]);
+    }
+
+    /// Every page such a position names is in scope, so the list is recorded
+    /// although a page was refused, and the next run is an ordinary one.
+    #[tokio::test]
+    async fn a_page_refused_after_a_first_sync_that_met_no_page_keeps_the_list() {
+        let mut fake = Fake::new(two_spaces());
+        let note = plain_comment("900", "2026-08-22T11:50:00.000Z", 1, "mara", "First.");
+        a_comment_lands_on(&fake, "101", note);
+        *fake.unlisted.lock().unwrap() = vec!["101", "103"];
+        let eng = spaces(&["ENG"]);
+        let (_, position) = run(&fake, &eng, None).await.unwrap();
+        assert!(field(&position, "modified_to").is_null(), "{position}");
+
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        only_a_comment_leads_to(&fake, "200", "2026-08-22T11:52:00.000Z");
+        fake.content_fails_for = vec![("101", 403)];
+        let (walked, after) = run_at(&fake, &eng, &position, noon()).await;
+        assert_eq!(ids(&walked.items), ["103", "200"]);
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(field(&after, "scope"), json!("space in (\"ENG\")"));
+        assert_eq!(pages_of(&after), ["101", "103", "200"]);
+        let (idle, again) = run_at(&fake, &eng, &after, noon()).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
     }
 }
