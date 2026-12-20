@@ -23,7 +23,7 @@
 //!    pages the walk met have comments that can't be read, the run says nothing
 //!    whole. Where it could hand no page at all for that, it fails. The walk is
 //!    made again a day later where rows wait that the position doesn't name
-//!    (#3224).
+//!    (#3224), and after one from a cursor it can't read (#3204).
 //!    A backfill sweeps nothing, so the position it returns still owes that
 //!    walk where the one it discards did ([`SyncRun::run_anew`], #3142).
 //!    A run handed no cursor names no page to check, and over items a removed
@@ -53,20 +53,22 @@
 //!    `_links.next` ([`crate::walk`], #1976).
 //! 6. Drop what the overlap re-delivered, complete the comments the server did
 //!    not expand, look up the users their mentions name ([`crate::users`]),
-//!    push the rest into the sink.
+//!    push the rest into the sink. A page whose comments can't be read is
+//!    skipped, in every kind of run, and owed where the position names it. The
+//!    eleventh fails the run (#3204).
 //! 7. **The comment walk** ([`SyncRun::comment_walk`]): one more query,
 //!    `type = comment` over the same window, whose results are resolved to
 //!    the pages they are on and pushed too (#2073). Then the
 //!    pages whose swept place differs from the cursor's record, less those
 //!    already pushed, are read again whole and pushed, and so are the owed ones
 //!    it lists. One that can't be read, or whose comments can't, is skipped and
-//!    owed (#3224). A page a comment leads to that answers 404 or 403 is skipped
-//!    for the run (#3199). A run handed no cursor whose page walk met no page
+//!    owed (#3224). So is a page a comment leads to (#3199, #3204). A run handed no
+//!    cursor whose page walk met no page
 //!    skips this walk (#3182).
 //! 8. If nothing was pushed, hand back the cursor byte-identically, or fail
 //!    where a whole walk met pages and could hand none (#3224). Otherwise advance
 //!    the watermark to `max(previous, min(newest, ceiling))`, the newest being of
-//!    the pages handed and of those a whole walk met and had to skip.
+//!    the pages handed and of those the walk met and had to skip.
 //!
 //! # Why the comment walk is a second query and not a wider first one
 //!
@@ -218,9 +220,11 @@ const WALK_AGAIN_AFTER_HOURS: i64 = 24;
 /// pages owed. One of those that is deleted while it waits is never listed again,
 /// and stays in the mirror (#3260).
 ///
-/// Also how many listed pages a whole walk may meet whose comments can't be read
-/// before it fails, and how many searches of one re-read may get no answer before
-/// it ends ([`SyncRun::reread`]).
+/// Also how many listed pages whose comments can't be read a run may meet before
+/// it fails, how many pages a comment leads to may fail with anything but a 404 or
+/// 403 before it does ([`SyncRun::comment_walk`], #3204), and how many searches of
+/// one re-read may get no answer before it ends ([`SyncRun::reread`]). Each is
+/// counted by itself.
 const STOP_ASKING_AFTER: usize = 10;
 
 /// How many pages the search index lacks a run asks for by their ids before its
@@ -595,8 +599,14 @@ impl SyncRun<'_> {
         let mut cut_short = Skipped::default();
         let mut not_handed: usize = 0;
         let mut first_not_handed: Option<SourceError> = None;
-        // Those of the latter the position it dropped does not name.
+        // Those of the latter no position names: not the one the run resumed from,
+        // dropped or discards.
         let mut nameless = Pages::new();
+        let names = [&previous, &dropped, &discards]
+            .into_iter()
+            .flatten()
+            .next()
+            .and_then(|position| position.pages.as_ref());
         loop {
             let page = match walk.next().await? {
                 Walked::Page(page) => page,
@@ -634,19 +644,17 @@ impl SyncRun<'_> {
                 }
                 let item = match self.mapped(&mut raw, &mut users).await {
                     Ok(item) => item,
-                    // One page's comments must not stop a whole walk, which is
-                    // due again on every run until it is made (#3224). The page
-                    // keeps the name it has, and is owed where it has one, and
-                    // nothing is swept. One without a name gets none: it is back
-                    // for the next run, as one read again is (#3199). Only
-                    // where the adapter decides the sweep: from a position it can
-                    // read, and no backfill's. Of more than ten the failure is
-                    // Confluence's and is to be seen. Any other run fails here
-                    // (#3204).
+                    // One page's comments must not stop the source: the next run
+                    // would meet the same page (#3224, #3204). The page keeps the
+                    // name it has, and is owed where it has one, and a whole walk
+                    // is not swept after. One without a name gets none: it is back
+                    // for the next run, as one read again is (#3199). After a run
+                    // handed no cursor the engine sweeps whatever this says, and
+                    // asks the reader first where it would retire a kept page
+                    // (#3232). Of more than ten the failure is Confluence's and is
+                    // to be seen.
                     Err(error)
-                        if dropped.is_some()
-                            && !rejects_the_credential(&error)
-                            && not_handed < STOP_ASKING_AFTER =>
+                        if !rejects_the_credential(&error) && not_handed < STOP_ASKING_AFTER =>
                     {
                         not_handed += 1;
                         cut_short.count(&error);
@@ -659,7 +667,6 @@ impl SyncRun<'_> {
                         }
                         let id = raw.content.id;
                         delivered.insert(id.clone());
-                        let names = dropped.as_ref().and_then(|p| p.pages.as_ref());
                         if names.is_some_and(|names| names.contains(&id)) {
                             owed.insert(id);
                         } else {
@@ -754,9 +761,9 @@ impl SyncRun<'_> {
         }
         unmet.sort_by_key(|id| !owed.contains(id));
         // Whether a page is left whose read didn't settle it, or that was not
-        // asked for, or one the walk met and could not hand (#3224). It may be
-        // live, so the run is not swept after.
-        let mut unsettled = unmet.len() > ASKS_BY_ID || not_handed > 0;
+        // asked for, or one a whole walk met and could not hand (#3224). It may be
+        // live, so the run is not swept after. An ordinary run never is.
+        let mut unsettled = unmet.len() > ASKS_BY_ID || (since.is_none() && not_handed > 0);
         // The pages a read found gone, or out of scope. Their rows are the
         // sweep's to retire, and they lose their names also where there is none
         // yet, so that the next walk asks for others.
@@ -797,8 +804,8 @@ impl SyncRun<'_> {
             tracing::warn!(
                 unmet = unmet.len(),
                 not_handed,
-                "confluence: pages could not all be read, so no page is retired after this whole \
-                 walk; it is made again a day later if it is still owed"
+                "confluence: pages could not all be read, so this whole walk says nothing of the \
+                 ones it did not hand; it is made again a day later if it is still owed"
             );
         }
 
@@ -938,7 +945,11 @@ impl SyncRun<'_> {
                     || (unsettled && may_lack_names)
                     || left_unread
             }
-            _ => false,
+            // A position this build can't read: the mirror may hold rows that this
+            // walk didn't meet, and nothing names them (#3204). Not a run handed
+            // no cursor, which the engine swept after or held.
+            None => unsettled && cursor.is_some(),
+            Some(_) => false,
         };
         let (pages, walked_at) = if since.is_some() {
             // But for the pages that could not be read (#3199). Named, one the
@@ -947,7 +958,9 @@ impl SyncRun<'_> {
             // read again for it. One the position names keeps its name above.
             listed.extend(delivered.into_iter().filter(|id| !unread.contains(id)));
             listed.extend(missing.kept);
-            listed.retain(|id| !gone.contains(id));
+            // Nor for a page the walk skipped that has no name: named, it would
+            // not be read again, and `seen` has its version (#3204).
+            listed.retain(|id| !gone.contains(id) && !nameless.contains(id));
             (listed, previous.as_ref().and_then(|c| c.walked_at))
         } else {
             let walked_at = match &replaced {
@@ -1003,8 +1016,11 @@ impl SyncRun<'_> {
 
         // A whole walk that could hand none of the pages it met stores nothing
         // (below), and would be made again on every run and end well each time: a
-        // wiki that syncs nothing and looks healthy (#3224). So it fails.
+        // wiki that syncs nothing and looks healthy (#3224). So it fails. An
+        // ordinary run that handed nothing goes on: the rest of the wiki is fine,
+        // and failing is what one page must not do (#3204).
         if emitted == 0
+            && since.is_none()
             && let Some(error) = first_not_handed
         {
             return Err(error);
@@ -1486,15 +1502,18 @@ impl SyncRun<'_> {
     ///   comment its copy did not carry -- posted after the walk read the
     ///   page -- is left out of `seen`, so the next run sends the page with
     ///   it. Recorded, the entry would claim a delivery that never happened.
-    /// * **A failure here fails the run**, and is not swallowed into a partial
-    ///   success: a source that answered pages and not comments would
-    ///   otherwise go quietly deaf to every discussion, and a stuck source is
-    ///   the direction a person can see and act on.
-    ///   A page that answers 404 or 403 is the exception (#3199): that is about
-    ///   the page, and the run would meet the same comment again every time. It
-    ///   is skipped, with its comment in `seen`, and owed where the position
-    ///   names it. Where the position doesn't, the listing brings it whole once
-    ///   it names it, and the engine asks for one a refresh had brought in.
+    /// * **A failure of the comment search fails the run**, and is not swallowed
+    ///   into a partial success: a source that answered pages and not comments
+    ///   would otherwise go quietly deaf to every discussion, and a stuck source
+    ///   is the direction a person can see and act on.
+    /// * **A failure of one page's read does not**, but for a 401 (#3199, #3204):
+    ///   the run would meet the same comment again every time. The page is
+    ///   skipped, with its comment in `seen`, and owed where the position names
+    ///   it. Where the position doesn't, the listing brings it whole once it
+    ///   names it, and the engine asks for one a refresh had brought in. Any
+    ///   number may answer 404 or 403, as the pages of a space the account lost
+    ///   do. Of other failures ten are skipped ([`STOP_ASKING_AFTER`]), and the
+    ///   next fails the run.
     async fn comment_walk(
         &self,
         window: &Window<'_>,
@@ -1507,6 +1526,8 @@ impl SyncRun<'_> {
         let cql = build_comment_cql(self.cfg, window.since, window.offset_secs);
         let mut commented = Commented::default();
         let mut skipped = Skipped::default();
+        // Those of the skipped that did not answer 404 or 403.
+        let mut failed: usize = 0;
         let mut walk = Walk::new(
             self.api,
             &cql,
@@ -1554,8 +1575,12 @@ impl SyncRun<'_> {
                 }
                 let (target, item) = match self.page_and_item(&page_id, users).await {
                     Ok(read) => read,
-                    // Whichever of its two requests said it (#3199).
-                    Err(error) if about_one_page(&error) => {
+                    // Whichever of its two requests said it (#3199, #3204).
+                    Err(error)
+                        if about_one_page(&error)
+                            || (!rejects_the_credential(&error) && failed < STOP_ASKING_AFTER) =>
+                    {
+                        failed += usize::from(!about_one_page(&error));
                         skipped.count(&error);
                         commented.owed.insert(page_id.clone());
                         commented.unread.insert(page_id);
@@ -1568,7 +1593,7 @@ impl SyncRun<'_> {
                 commented.handed.insert(page_id);
             }
         }
-        skipped.warn("confluence: pages with a new comment could not be read (404, 403)");
+        skipped.warn("confluence: pages with a new comment could not be read");
         Ok(commented)
     }
 
@@ -1898,7 +1923,7 @@ struct Commented {
     /// page the run did hand is taken out again at its end, and so is one the
     /// new position doesn't name.
     owed: Pages,
-    /// The pages that answered 404 or 403 (#3199). This read names none of them.
+    /// The pages whose read failed (#3199, #3204). This read names none of them.
     unread: Pages,
 }
 
@@ -2074,6 +2099,8 @@ mod tests {
         spaces_unsaid: bool,
         /// The status that search fails with.
         id_search_status: Option<u16>,
+        /// The status the comment walk's search fails with.
+        comment_search_status: Option<u16>,
         /// The `Date` of an answer: after every stamp of these tests but the ones
         /// dated ahead. `None` is a server that sends none.
         answered_at: Option<DateTime<Utc>>,
@@ -2096,8 +2123,10 @@ mod tests {
     }
 
     /// A failure as the client classifies it (`crate::http`).
+    /// 0 is no answer.
     fn refused_with(status: u16) -> SourceError {
         match status {
+            0 => SourceError::Unreachable("connection reset".to_owned()),
             401 | 403 => SourceError::Unauthorized {
                 status: Some(status),
             },
@@ -2138,6 +2167,7 @@ mod tests {
                 trash: Trash::Reads,
                 spaces_unsaid: false,
                 id_search_status: None,
+                comment_search_status: None,
                 answered_at: Some("2026-09-05T00:00:00Z".parse().expect("a time")),
                 search_breaks_on: Vec::new(),
             }
@@ -2373,6 +2403,11 @@ mod tests {
                 "every query this adapter sends is the page walk's or the comment walk's: {cql}"
             );
             if is_comment_query(cql)
+                && let Some(status) = self.comment_search_status
+            {
+                return Err(refused_with(status));
+            }
+            if is_comment_query(cql)
                 && let Some((page_id, comment)) = self.comment_on_comments.lock().unwrap().take()
             {
                 a_comment_lands_on(self, page_id, comment);
@@ -2393,9 +2428,6 @@ mod tests {
                 .iter()
                 .find(|(id, _)| expand.contains("body") && rows.iter().any(|p| p["id"] == *id));
             match breaks {
-                Some((_, 0)) => {
-                    return Err(SourceError::Unreachable("connection reset".to_owned()));
-                }
                 Some((_, status)) => return Err(refused_with(*status)),
                 None => {}
             }
@@ -4082,6 +4114,20 @@ mod tests {
         }
         .refresh(id)
         .await
+    }
+
+    /// Without its comments it would replace the thread the mirror has, and gone it
+    /// would take a live page out (#3204).
+    #[tokio::test]
+    async fn a_refresh_whose_thread_fails_is_an_error_and_never_gone() {
+        for status in [404, 403, 500] {
+            let mut fake = Fake::new(a_corpus());
+            cut_and_refuse(&mut fake, "104", status);
+            let error = refresh_of(&fake, &cfg(json!({})), "104")
+                .await
+                .expect_err("it fails");
+            assert_eq!(error.status(), Some(status));
+        }
     }
 
     fn refreshed(answer: knobas_source::RefreshAnswer) -> SyncItem {
@@ -5918,20 +5964,97 @@ mod tests {
         assert_eq!(error.status(), Some(401));
     }
 
+    /// The next run would meet the same comment (#3204).
     #[tokio::test]
-    async fn a_500_in_the_comment_walk_fails_the_run() {
-        let (mut fake, first) = a_comment_on_an_unnamed_page().await;
-        fake.content_fails_for = vec![("200", 500)];
+    async fn a_page_a_comment_leads_to_that_fails_stops_no_run() {
+        for (of_the_page, status) in [(true, 500), (true, 0), (false, 500), (false, 0)] {
+            let (mut fake, first) = a_comment_on_an_unnamed_page().await;
+            if of_the_page {
+                fake.content_fails_for = vec![("200", status)];
+            } else {
+                cut_and_refuse(&mut fake, "200", status);
+            }
+            let (idle, again) = run_at(&fake, &cfg(json!({})), &first, noon()).await;
+            assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+            assert_eq!(again, first, "{of_the_page} {status}");
+            assert_eq!(reads_by_id(&fake), ["content 200"]);
+        }
+    }
+
+    /// `seen` has the comment, so the debt is what brings it.
+    #[tokio::test]
+    async fn a_comment_on_a_named_page_whose_read_fails_arrives_with_the_next_run() {
+        for status in [500, 0] {
+            let mut fake = Fake::new(a_corpus());
+            let all = cfg(json!({}));
+            let (_, first) = run(&fake, &all, None).await.unwrap();
+            let comment = plain_comment("951", NEW_COMMENT, 1, "mara", "Late.");
+            a_comment_lands_on(&fake, "101", comment);
+            fake.content_fails_for = vec![("101", status)];
+            edit(&fake, "103", "2026-08-22T10:41:00.000Z");
+            let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+            assert_eq!(ids(&handed.items), ["103"], "{status}");
+            assert_eq!(owed_by(&after), json!(["101"]));
+
+            fake.content_fails_for.clear();
+            let (handed, after) = run_at(&fake, &all, &after, noon()).await;
+            assert_eq!(ids(&handed.items), ["101"]);
+            assert!(comments_in(&handed.items[0]).contains("Late."));
+            assert!(owed_by(&after).is_null(), "{after}");
+        }
+    }
+
+    /// A wiki of twelve, synced, with a new comment on each of the first `n`.
+    async fn commented_pages(n: usize) -> (Fake, String) {
+        let (fake, first) = a_wiki(12).await;
+        for id in first_of(n) {
+            let comment = plain_comment(
+                &format!("9{id}"),
+                "2026-08-02T00:00:00.000Z",
+                1,
+                "mara",
+                "New.",
+            );
+            a_comment_lands_on(&fake, id, comment);
+        }
+        (fake, first)
+    }
+
+    #[tokio::test]
+    async fn eleven_pages_a_comment_leads_to_that_fail_fail_the_run() {
+        let all = cfg(json!({}));
+        let (mut fake, first) = commented_pages(10).await;
+        fake.content_fails_for = first_of(10).into_iter().map(|id| (id, 500)).collect();
+        let (idle, again) = run_at(&fake, &all, &first, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, first);
+        assert_eq!(reads_by_id(&fake).len(), 10, "{:?}", reads_by_id(&fake));
+
+        let (mut fake, first) = commented_pages(11).await;
+        fake.content_fails_for = first_of(11).into_iter().map(|id| (id, 500)).collect();
         let error = failure_of_the_comment_walk(&fake, &first).await;
         assert_eq!(error.status(), Some(500));
     }
 
+    /// The account may have lost sight of a space, with any number of them.
     #[tokio::test]
-    async fn a_read_without_an_answer_in_the_comment_walk_fails_the_run() {
+    async fn refused_pages_do_not_count_toward_the_comment_walks_ten() {
+        let (mut fake, first) = commented_pages(12).await;
+        fake.content_fails_for = first_of(11).into_iter().map(|id| (id, 403)).collect();
+        fake.content_fails_for.push(("111", 500));
+        let (idle, again) = run_at(&fake, &cfg(json!({})), &first, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, first);
+        assert_eq!(reads_by_id(&fake).len(), 12, "{:?}", reads_by_id(&fake));
+    }
+
+    /// Open in #3234.
+    #[tokio::test]
+    async fn a_comment_search_that_fails_fails_the_run() {
         let (mut fake, first) = a_comment_on_an_unnamed_page().await;
-        fake.unanswered = Some("200");
+        fake.comment_search_status = Some(500);
         let error = failure_of_the_comment_walk(&fake, &first).await;
-        assert!(matches!(error, SourceError::Unreachable(_)), "{error:?}");
+        assert_eq!(error.status(), Some(500));
     }
 
     /// The mirror may never have held it. Named, it would be asked for on every
@@ -7389,55 +7512,262 @@ mod tests {
         assert_eq!(error.status(), Some(500));
     }
 
-    /// The engine sweeps after a run handed no cursor whatever the adapter says.
-    #[tokio::test]
-    async fn a_thread_that_fails_in_a_first_sync_fails_the_run() {
+    // -- a listed page whose thread fails, in the other runs (#3204) ----------
+
+    /// Every page of [`a_corpus`] but 102.
+    const BUT_102: [&str; 4] = ["100", "101", "103", "104"];
+
+    /// [`a_corpus`] synced, then 102 edited, whose thread fails with `status`, and
+    /// 103.
+    async fn an_edit_whose_thread_fails(status: u16) -> (Fake, String) {
         let mut fake = Fake::new(a_corpus());
+        let (_, first) = run(&fake, &cfg(json!({})), None).await.unwrap();
+        cut_and_refuse(&mut fake, "102", status);
+        edit(&fake, "102", "2026-08-22T11:00:00.000Z");
+        edit(&fake, "103", "2026-08-22T10:41:00.000Z");
+        forget_calls(&fake);
+        (fake, first)
+    }
+
+    #[tokio::test]
+    async fn an_edited_page_whose_thread_fails_stops_no_ordinary_run() {
+        let all = cfg(json!({}));
+        for status in [404, 403, 500, 0] {
+            let (mut fake, first) = an_edit_whose_thread_fails(status).await;
+            let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+            assert_eq!(ids(&handed.items), ["103"], "{status}");
+            assert!(handed.whole.is_empty(), "{:?}", handed.whole);
+            assert_eq!(pages_of(&after), EVERY);
+            assert_eq!(owed_by(&after), json!(["102"]));
+            assert!(field(&after, "unswept").is_null(), "{after}");
+            assert_eq!(asked_for_comments(&fake), 1, "{:?}", fake.calls());
+
+            let (idle, again) = run_at(&fake, &all, &after, noon() + hours(1)).await;
+            assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+            assert_eq!(again, after);
+            fake.comments_fail_for.clear();
+            let (handed, after) = run_at(&fake, &all, &after, noon() + hours(2)).await;
+            assert_eq!(ids(&handed.items), ["102"]);
+            assert!(owed_by(&after).is_null(), "{after}");
+            let (idle, again) = run_at(&fake, &all, &after, noon() + hours(3)).await;
+            assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+            assert_eq!(again, after);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_skipped_edit_in_a_run_that_hands_nothing_moves_no_byte() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
         cut_and_refuse(&mut fake, "102", 500);
+        edit(&fake, "102", "2026-08-22T11:00:00.000Z");
+        for _ in 0..2 {
+            forget_calls(&fake);
+            let (idle, again) = run_at(&fake, &all, &first, noon()).await;
+            assert!(idle.items.is_empty() && idle.whole.is_empty());
+            assert_eq!(again, first);
+            assert_eq!(asked_for_comments(&fake), 1, "{:?}", fake.calls());
+        }
+        fake.comments_fail_for.clear();
+        let (handed, _) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["102"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_page_whose_thread_fails_on_an_ordinary_run_gets_no_name() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let new = page_in("ENG", "200", "2026-08-22T11:00:00.000Z");
+        fake.pages.lock().unwrap().push(new);
+        cut_and_refuse(&mut fake, "200", 500);
+        edit(&fake, "103", "2026-08-22T10:41:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["103"]);
+        assert_eq!(pages_of(&after), EVERY);
+        assert!(owed_by(&after).is_null(), "{after}");
+
+        forget_calls(&fake);
+        let (idle, again) = run_at(&fake, &all, &after, noon() + hours(1)).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+        assert_eq!(asked_for_comments(&fake), 1, "{:?}", fake.calls());
+        fake.comments_fail_for.clear();
+        let (handed, after) = run_at(&fake, &all, &after, noon() + hours(2)).await;
+        assert_eq!(ids(&handed.items), ["200"]);
+        assert!(pages_of(&after).contains(&"200".to_owned()));
+    }
+
+    /// Such a run names every page its listing has. Named, in `seen` and not owed,
+    /// 102 would keep its old text.
+    #[tokio::test]
+    async fn a_skipped_page_gets_no_name_from_a_position_without_its_pages() {
+        let (mut fake, first) = an_edit_whose_thread_fails(500).await;
+        let all = cfg(json!({}));
+        let mut unnamed: Value = serde_json::from_str(&first).unwrap();
+        unnamed.as_object_mut().unwrap().remove("pages");
+        let (handed, after) = run_at(&fake, &all, &unnamed.to_string(), noon()).await;
+        assert_eq!(ids(&handed.items), ["103"]);
+        assert_eq!(pages_of(&after), BUT_102);
+        assert!(owed_by(&after).is_null(), "{after}");
+        fake.comments_fail_for.clear();
+        let (handed, after) = run_at(&fake, &all, &after, noon()).await;
+        assert_eq!(ids(&handed.items), ["102"]);
+        assert_eq!(pages_of(&after), EVERY);
+    }
+
+    /// That many are no fault of a page, on an ordinary run or a first sync.
+    #[tokio::test]
+    async fn eleven_threads_that_fail_fail_any_run() {
+        let all = cfg(json!({}));
+        for failing in [10, 11] {
+            let (mut fake, first) = a_wiki(12).await;
+            for id in first_of(11) {
+                cut_and_refuse(&mut fake, id, 500);
+                edit(&fake, id, "2026-08-02T00:00:00.000Z");
+            }
+            let threads = first_of(failing).into_iter().map(|id| (id, 500));
+            fake.comments_fail_for = threads.collect();
+            if failing == 11 {
+                for cursor in [Some(first), None] {
+                    let error = run(&fake, &all, cursor).await.expect_err("it fails");
+                    assert_eq!(error.status(), Some(500));
+                }
+                continue;
+            }
+            let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+            assert_eq!(ids(&handed.items), ["110"]);
+            assert_eq!(owed_by(&after), json!(first_of(10)));
+            let (handed, whole, _) = run_whole(&fake, &all, None).await;
+            assert_eq!(ids(&handed), ["110", "111"]);
+            assert!(whole.is_empty(), "{whole:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_401_from_a_thread_fails_any_run() {
+        let (fake, first) = an_edit_whose_thread_fails(401).await;
+        for cursor in [Some(first), None] {
+            let error = run(&fake, &cfg(json!({})), cursor)
+                .await
+                .expect_err("it fails");
+            assert_eq!(error.status(), Some(401));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_comment_on_a_page_the_walk_skipped_is_not_asked_for_again() {
+        let (fake, first) = an_edit_whose_thread_fails(500).await;
+        let comment = plain_comment("952", "2026-08-22T11:05:00.000Z", 1, "mara", "And.");
+        let hit = comment_hit(&comment, "102");
+        fake.comment_hits.lock().unwrap().push(hit);
+        let (handed, after) = run_at(&fake, &cfg(json!({})), &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["103"]);
+        assert_eq!(owed_by(&after), json!(["102"]));
+        assert_eq!(asked_for_comments(&fake), 1, "{:?}", fake.calls());
+        assert!(reads_by_id(&fake).is_empty(), "{:?}", reads_by_id(&fake));
+    }
+
+    #[tokio::test]
+    async fn a_skipped_page_that_is_trashed_leaves() {
+        let (fake, first) = an_edit_whose_thread_fails(500).await;
+        let all = cfg(json!({}));
+        let (_, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(owed_by(&after), json!(["102"]));
+        trash(&fake, "102");
+        let (found, after) = run_at(&fake, &all, &after, noon()).await;
+        assert_eq!(ids(&found.items), ["102"]);
+        assert!(found.items[0].deleted);
+        assert!(owed_by(&after).is_null(), "{after}");
+    }
+
+    /// A first sync of a large wiki would otherwise start over on every run. Into
+    /// an empty mirror nothing can leave.
+    #[tokio::test]
+    async fn a_thread_that_fails_in_a_first_sync_stops_no_run() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, healthy) = run(&fake, &all, None).await.unwrap();
+        cut_and_refuse(&mut fake, "102", 500);
+        let (handed, whole, after) = run_whole(&fake, &all, None).await;
+        assert_eq!(ids(&handed), BUT_102);
+        assert!(whole.is_empty(), "{whole:?}");
+        assert_eq!(pages_of(&after), BUT_102);
+        assert!(owed_by(&after).is_null(), "{after}");
+        assert!(field(&after, "unswept").is_null(), "{after}");
+        assert_eq!(field(&after, "scope"), field(&healthy, "scope"));
+
+        forget_calls(&fake);
+        let (idle, again) = run_at(&fake, &all, &after, noon() + hours(1)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
+        let resumed = |c: &String| c.contains("type = page") && c.contains("lastmodified >=");
+        assert!(fake.calls().iter().any(resumed), "{:?}", fake.calls());
+        fake.comments_fail_for.clear();
+        let (handed, after) = run_at(&fake, &all, &after, noon() + hours(2)).await;
+        assert_eq!(ids(&handed.items), ["102"]);
+        assert_eq!(pages_of(&after), EVERY);
+    }
+
+    #[tokio::test]
+    async fn a_first_sync_that_could_hand_no_page_fails() {
+        let mut fake = Fake::new(a_corpus());
+        for id in EVERY {
+            cut_and_refuse(&mut fake, id, 500);
+        }
+        fake.comments_fail_for = EVERY.into_iter().map(|id| (id, 500)).collect();
         let error = run(&fake, &cfg(json!({})), None)
             .await
             .expect_err("it fails");
         assert_eq!(error.status(), Some(500));
     }
 
-    /// Open in #3204.
     #[tokio::test]
-    async fn a_thread_that_fails_for_an_edited_page_fails_an_ordinary_run() {
+    async fn a_thread_that_fails_in_a_backfill_stops_no_run() {
         let mut fake = Fake::new(a_corpus());
         let all = cfg(json!({}));
         let (_, first) = run(&fake, &all, None).await.unwrap();
         cut_and_refuse(&mut fake, "102", 500);
-        edit(&fake, "102", "2026-08-22T11:00:00.000Z");
-        let error = run(&fake, &all, Some(first)).await.expect_err("it fails");
-        assert_eq!(error.status(), Some(500));
+        let (handed, after) = backfill(&fake, &all, &first).await;
+        assert_eq!(handed, BUT_102);
+        assert_eq!(pages_of(&after), EVERY);
+        assert_eq!(owed_by(&after), json!(["102"]));
+        assert!(field(&after, "unswept").is_null(), "{after}");
+        fake.comments_fail_for.clear();
+        let (handed, _) = run_at(&fake, &all, &after, noon()).await;
+        assert_eq!(ids(&handed.items), ["102"]);
     }
 
-    /// A backfill is never swept after, and the position it replaces may be one
-    /// this build can't read. Neither skips the page (#3204).
+    /// The mirror may hold rows this walk did not meet, and no name stands for
+    /// them. So it is made again a day later, and swept after then.
     #[tokio::test]
-    async fn a_thread_that_fails_in_a_backfill_or_from_an_unreadable_position_fails_the_run() {
+    async fn a_thread_that_fails_from_a_position_this_build_cannot_read_stops_the_sweep_and_not_the_run()
+     {
         let mut fake = Fake::new(a_corpus());
         let all = cfg(json!({}));
         let (_, first) = run(&fake, &all, None).await.unwrap();
         cut_and_refuse(&mut fake, "102", 500);
-        let mut sink = VecSink(Vec::new());
-        let backfill = SyncRun {
-            api: &fake,
-            cfg: &all,
-            source_id: "confluence",
-            base_url: "http://127.0.0.1:8090",
-            now: noon(),
-        }
-        .run_anew(&first, &mut sink)
-        .await;
-        assert_eq!(backfill.expect_err("it fails").status(), Some(500));
-
         let mut unreadable: Value = serde_json::from_str(&first).unwrap();
         unreadable["v"] = json!(4);
-        let error = run(&fake, &all, Some(unreadable.to_string()))
-            .await
-            .expect_err("it fails");
-        assert_eq!(error.status(), Some(500));
+        let (handed, after) = run_at(&fake, &all, &unreadable.to_string(), noon()).await;
+        assert_eq!(ids(&handed.items), BUT_102);
+        assert!(handed.whole.is_empty(), "{:?}", handed.whole);
+        assert_eq!(field(&after, "scope"), field(&first, "scope"));
+        assert_eq!(field(&after, "unswept"), json!(true));
+        assert_eq!(pages_of(&after), BUT_102);
+
+        let (idle, again) = run_at(&fake, &all, &after, noon() + hours(1)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
+        fake.comments_fail_for.clear();
+        let (handed, after) = run_at(&fake, &all, &after, noon() + hours(2)).await;
+        assert_eq!(ids(&handed.items), ["102"]);
+        assert!(handed.whole.is_empty(), "{:?}", handed.whole);
+        let (walked, after) = run_at(&fake, &all, &after, noon() + hours(24)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(ids(&walked.items), EVERY);
+        assert!(field(&after, "unswept").is_null(), "{after}");
     }
 
     #[tokio::test]

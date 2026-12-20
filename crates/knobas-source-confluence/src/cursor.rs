@@ -85,8 +85,9 @@ fn newest_first(a: &Seen, b: &Seen) -> std::cmp::Ordering {
 pub(crate) struct ConfluenceCursor {
     pub v: u8,
     /// The newest `version.when` this source has delivered, or `None` for a
-    /// source that has never delivered anything. A page that a whole walk met and
-    /// could not hand counts too: it is owed, or back for the next run (#3224).
+    /// source that has never delivered anything. A page that the page walk met
+    /// and could not hand counts too: it is owed, or back for the next run (#3224,
+    /// #3204).
     pub modified_to: Option<DateTime<Utc>>,
     /// The instance's UTC offset when that watermark was taken.
     pub tz_offset_secs: i32,
@@ -143,8 +144,8 @@ pub(crate) struct ConfluenceCursor {
     /// handed it, or `pages` no longer names it. One that `pages` never named is
     /// not owed (#3199).
     ///
-    /// Also a page whose edit or new place the mirror may lack (#3199, #3224): its
-    /// comments could not be read when it was to be handed, or the run asked for
+    /// Also a page whose edit or new place the mirror may lack (#3199, #3224, #3204):
+    /// its comments could not be read when it was to be handed, or the run asked for
     /// it, by its id or among the pages read again, and that failed, or an earlier
     /// failure ended the reads before it. The window moves past such an edit with
     /// the next page handed. The reads by id add at most 500 from one run, and the
@@ -162,8 +163,8 @@ pub(crate) struct ConfluenceCursor {
     /// makes it once the last one is a day old.
     ///
     /// Also whether such a walk was owed and not swept after, from a position
-    /// without a list or without `pages`: rows may wait that it never named
-    /// (#3142). And whether a walk from a position past Confluence's present left
+    /// without a list or without `pages`, or one this build can't read (#3204):
+    /// rows may wait that it never named (#3142). And whether a walk from a position past Confluence's present left
     /// more pages unread than a run asks for (#3227): what changed on them since
     /// is in no window, and the walk that is swept after reads them all. And
     /// whether a run found this position past that clock less than a day after a
