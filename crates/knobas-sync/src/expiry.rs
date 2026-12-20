@@ -15,7 +15,8 @@
 //! Expired is a tombstone (`knobas.entity.deleted_at`) with the mark
 //! `knobas.entity.expired` (migration `0110`), so the item leaves every
 //! reader's view as a tombstoned one does, and the tombstone hold (#2702)
-//! does not count it. An item that is linked, or anchors a job's context,
+//! does not count it. A pass behind the run then deletes its rows
+//! ([`crate::expired_rows`], #3138). An item that is linked, or anchors a job's context,
 //! never expires. An expired item the source hands again in a state that is
 //! kept is written as any item is, and is live again.
 //!
@@ -390,6 +391,10 @@ pub struct Enforce {
     kinds: HashMap<String, KindPaths>,
     /// The kinds that declare `leaves_with_parent` (#2855).
     following: Vec<Following>,
+    /// The kinds whose items knobas lets go itself: those that declare that
+    /// they expire, whether or not their data check missed, and those
+    /// [`Self::following`] names.
+    let_go: HashSet<String>,
     /// The ids this run took out on arrival and has not written since, of the
     /// kinds [`Self::following`] names as a parent (#3082): none where no
     /// kind leaves with its parent. By the kind whose keep time had passed,
@@ -589,9 +594,15 @@ impl Enforce {
             .iter()
             .filter_map(|paths| Following::of(source_id, paths))
             .collect();
+        let let_go = descriptor_paths
+            .iter()
+            .filter(|paths| paths.expiry.is_some() || paths.leaves_with_parent)
+            .map(|paths| paths.kind.clone())
+            .collect();
         if expiring.is_empty() {
             return Ok(Self {
                 following,
+                let_go,
                 ..Self::default()
             });
         }
@@ -610,6 +621,7 @@ impl Enforce {
         Ok(Self {
             kinds,
             following,
+            let_go,
             refused: HashMap::new(),
             keeps: Keeps::new(source_id, settings(&mut *conn, source_id).await?),
             now: now(),
@@ -716,6 +728,112 @@ impl Enforce {
         Ok(Arrived { kinds, expired })
     }
 
+    /// Take out of `batch` each tombstone the adapter hands for an item the
+    /// mirror doesn't hold, or holds expired, of a kind whose items knobas
+    /// lets go itself (#3138). Answers the kinds of what it took out, which
+    /// arrived all the same.
+    ///
+    /// Written, the tombstone of an item whose rows are deleted would be new:
+    /// not marked as expired, so it would stay for good, and counted by the
+    /// tombstone hold, so a source that clears its old items would hold its own
+    /// sync. One of an item still marked says nothing the mark doesn't, and the
+    /// pass that deletes the item may be at it.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn tombstones_of_nothing(
+        &self,
+        conn: &mut PgConnection,
+        batch: &mut BTreeMap<String, SyncItem>,
+    ) -> Result<HashSet<String>, sqlx::Error> {
+        let tombstones: Vec<String> = batch
+            .iter()
+            .filter(|(_, item)| item.deleted && self.let_go.contains(&item.kind))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if tombstones.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let held: HashSet<String> =
+            sqlx::query_scalar("select id from knobas.entity where id = any($1) and not expired")
+                .bind(&tombstones)
+                .fetch_all(conn)
+                .await?
+                .into_iter()
+                .collect();
+        Ok(tombstones
+            .into_iter()
+            .filter(|id| !held.contains(id))
+            .filter_map(|id| batch.remove(&id))
+            .map(|item| item.kind)
+            .collect())
+    }
+
+    /// What a refresh or a direct write may write of `items`: without each item
+    /// that leaves with its parent where the mirror holds neither of the two
+    /// live and the parent isn't handed beside it (#3138).
+    ///
+    /// Its parent may have expired and been deleted. Written alone, nothing
+    /// would ever take the item along. A run brings it, with its parent, for
+    /// the source still has it.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn with_their_parents(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+        mut items: Vec<SyncItem>,
+    ) -> Result<Vec<SyncItem>, sqlx::Error> {
+        let parents: HashMap<String, String> = items
+            .iter()
+            .filter_map(|item| Some((item.entity.to_string(), self.parent(source_id, item)?)))
+            .collect();
+        if parents.is_empty() {
+            return Ok(items);
+        }
+        let asked: Vec<&String> = parents.keys().chain(parents.values()).collect();
+        let live: HashSet<String> = sqlx::query_scalar(
+            "select id from knobas.entity where id = any($1) and deleted_at is null",
+        )
+        .bind(&asked)
+        .fetch_all(conn)
+        .await?
+        .into_iter()
+        .collect();
+        // Again while one was left out: it may be the parent of another.
+        loop {
+            let handed: HashSet<String> = items
+                .iter()
+                .filter(|item| !item.deleted)
+                .map(|item| item.entity.to_string())
+                .collect();
+            let before = items.len();
+            items.retain(|item| {
+                let id = item.entity.to_string();
+                parents.get(&id).is_none_or(|parent| {
+                    live.contains(&id) || live.contains(parent) || handed.contains(parent)
+                })
+            });
+            if items.len() == before {
+                return Ok(items);
+            }
+        }
+    }
+
+    /// The entity id of the parent that live `item` leaves with: none for an
+    /// item of another kind, or that names none.
+    fn parent(&self, source_id: &str, item: &SyncItem) -> Option<String> {
+        if item.deleted {
+            return None;
+        }
+        let following = self.following.iter().find(|f| f.kind == item.kind)?;
+        let key = knobas_core::payload::resolve_parent_key(&item.payload, &following.parent)?;
+        Some(format!("{source_id}:{key}"))
+    }
+
     /// Whether a kind that leaves with its parent names `kind` as one.
     fn is_a_parent_kind(&self, kind: &str) -> bool {
         self.following
@@ -728,13 +846,7 @@ impl Enforce {
     fn under(&self, batch: &BTreeMap<String, SyncItem>) -> Vec<(String, String)> {
         batch
             .iter()
-            .filter(|(_, item)| !item.deleted)
-            .filter_map(|(id, item)| {
-                let following = self.following.iter().find(|f| f.kind == item.kind)?;
-                let key =
-                    knobas_core::payload::resolve_parent_key(&item.payload, &following.parent)?;
-                Some((id.clone(), format!("{}:{key}", self.keeps.source_id)))
-            })
+            .filter_map(|(id, item)| Some((id.clone(), self.parent(&self.keeps.source_id, item)?)))
             .collect()
     }
 

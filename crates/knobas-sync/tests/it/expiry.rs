@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use knobas_db::embedded::Connector;
 use knobas_source::expiry::{Expiry, ExpiryGroup, Keep, Rest};
 use knobas_source::{
     AuthMethod, ConnectionInfo, Cursor, KindInfo, KindPaths, PayloadPath, Sink, Source,
@@ -19,23 +20,23 @@ use sqlx::PgPool;
 
 const NOON: &str = "2026-12-01T12:00:00Z";
 
-fn noon() -> DateTime<Utc> {
+pub(super) fn noon() -> DateTime<Utc> {
     NOON.parse().unwrap()
 }
 
 /// One run as the source hands it.
 #[derive(Clone)]
-struct Run {
-    key: String,
-    state: &'static str,
-    finished: Option<DateTime<Utc>>,
-    deleted: bool,
+pub(super) struct Run {
+    pub(super) key: String,
+    pub(super) state: &'static str,
+    pub(super) finished: Option<DateTime<Utc>>,
+    pub(super) deleted: bool,
     /// Its parent lane, by key, and its group.
-    lane: &'static str,
-    flow: &'static str,
+    pub(super) lane: &'static str,
+    pub(super) flow: &'static str,
 }
 
-fn run(key: &str, state: &'static str, finished: Option<DateTime<Utc>>) -> Run {
+pub(super) fn run(key: &str, state: &'static str, finished: Option<DateTime<Utc>>) -> Run {
     Run {
         key: key.to_owned(),
         state,
@@ -57,13 +58,13 @@ fn run_in(key: &str, lane: &'static str, flow: &'static str, finished: DateTime<
 
 /// A slip of a run: an item under it that has no state of its own.
 #[derive(Clone)]
-struct Slip {
+pub(super) struct Slip {
     key: String,
     /// What it names as its parent, by key: a run, a lane or another slip.
     run: String,
 }
 
-fn slip(key: &str, run: &str) -> Slip {
+pub(super) fn slip(key: &str, run: &str) -> Slip {
     Slip {
         key: key.to_owned(),
         run: run.to_owned(),
@@ -72,7 +73,7 @@ fn slip(key: &str, run: &str) -> Slip {
 
 /// One thing a source hands, where the order matters (#3082).
 #[derive(Clone)]
-enum Step {
+pub(super) enum Step {
     Run(Run),
     Slip(Slip),
     /// Everything handed so far is written before what comes next.
@@ -82,25 +83,25 @@ enum Step {
 /// A source whose `run`s are kept a day when done and a week when failed,
 /// handing what it is told, with the runs' `slip`s.
 #[derive(Clone)]
-struct Runs {
-    id: String,
-    next: Arc<Mutex<Vec<Run>>>,
+pub(super) struct Runs {
+    pub(super) id: String,
+    pub(super) next: Arc<Mutex<Vec<Run>>>,
     /// The lanes it hands, a kind walked whole: a lane left out is swept.
-    lanes: Arc<Mutex<Vec<&'static str>>>,
+    pub(super) lanes: Arc<Mutex<Vec<&'static str>>>,
     /// The slips it hands.
-    slips: Arc<Mutex<Vec<Slip>>>,
+    pub(super) slips: Arc<Mutex<Vec<Slip>>>,
     /// What it hands before the rest, in this order.
-    steps: Arc<Mutex<Vec<Step>>>,
+    pub(super) steps: Arc<Mutex<Vec<Step>>>,
     /// What a refresh walks under the run it asks for (ADR-0047), where set.
-    walk: Arc<Mutex<Option<Vec<Step>>>>,
+    pub(super) walk: Arc<Mutex<Option<Vec<Step>>>>,
     /// Declares that a slip leaves with its run.
-    slips_leave: bool,
+    pub(super) slips_leave: bool,
     /// Declares a lane as a slip's only parent.
-    slips_under_lanes_only: bool,
+    pub(super) slips_under_lanes_only: bool,
     /// Declares the finished instant where no record has it.
-    wrong_finished: bool,
+    pub(super) wrong_finished: bool,
     /// Declares the group where no record has it.
-    wrong_group: bool,
+    pub(super) wrong_group: bool,
 }
 
 #[async_trait]
@@ -369,14 +370,26 @@ impl Runs {
     }
 }
 
-struct Fixture {
-    pool: PgPool,
-    source: Runs,
+pub(super) struct Fixture {
+    pub(super) pool: PgPool,
+    pub(super) connector: Connector,
+    pub(super) source: Runs,
 }
 
 impl Fixture {
     async fn new() -> Self {
         let pool = knobas_db::test_util::test_pool().await;
+        Self::on(pool, knobas_db::test_util::test_connector().await).await
+    }
+
+    /// One in a database of its own: for what reads or deletes whatever
+    /// expired in the whole of it.
+    pub(super) async fn alone(label: &str) -> Self {
+        let connector = knobas_db::test_util::scratch_database(label).await;
+        Self::on(connector.pool(5).await.unwrap(), connector).await
+    }
+
+    async fn on(pool: PgPool, connector: Connector) -> Self {
         knobas_db::migrate::run(&pool).await.unwrap();
         let id = format!("exp-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         config::insert(
@@ -397,6 +410,7 @@ impl Fixture {
         .unwrap();
         Self {
             pool,
+            connector,
             source: Runs {
                 id,
                 next: Arc::new(Mutex::new(Vec::new())),
@@ -412,20 +426,20 @@ impl Fixture {
         }
     }
 
-    fn hands(&self, runs: Vec<Run>) {
+    pub(super) fn hands(&self, runs: Vec<Run>) {
         *self.source.next.lock().unwrap() = runs;
     }
 
-    fn hands_slips(&self, slips: Vec<Slip>) {
+    pub(super) fn hands_slips(&self, slips: Vec<Slip>) {
         *self.source.slips.lock().unwrap() = slips;
     }
 
-    fn hands_in_order(&self, steps: Vec<Step>) {
+    pub(super) fn hands_in_order(&self, steps: Vec<Step>) {
         *self.source.steps.lock().unwrap() = steps;
     }
 
     /// *Do not keep*, for a done run.
-    async fn do_not_keep_done_runs(&self) {
+    pub(super) async fn do_not_keep_done_runs(&self) {
         knobas_sync::expiry::set_keep(
             &self.pool,
             &self.source.id,
@@ -440,7 +454,7 @@ impl Fixture {
 
     /// The keys of the source with a row of any kind, in `knobas.entity` or
     /// `sync.item`, live or not, but the filler's.
-    async fn written(&self) -> Vec<String> {
+    pub(super) async fn written(&self) -> Vec<String> {
         let ids: Vec<String> = sqlx::query_scalar(
             "select id from (select id from knobas.entity where starts_with(id, $1 || ':')
                              union select entity_id from sync.item where source_id = $1) held
@@ -458,7 +472,7 @@ impl Fixture {
 
     /// Each slip the mirror holds, by key: whether it is live, and whether
     /// it expired.
-    async fn slips(&self) -> Vec<(String, bool, bool)> {
+    pub(super) async fn slips(&self) -> Vec<(String, bool, bool)> {
         let rows: Vec<(String, bool, bool)> = sqlx::query_as(
             "select e.id, e.deleted_at is null, e.expired
                from knobas.entity e join sync.item i on i.entity_id = e.id
@@ -476,17 +490,16 @@ impl Fixture {
             .collect()
     }
 
-    fn id(&self, key: &str) -> String {
+    pub(super) fn id(&self, key: &str) -> String {
         format!("{}:{key}", self.source.id)
     }
 
     /// A run of the engine from the stored cursor, judged at `now`.
-    async fn run_at(&self, now: DateTime<Utc>) -> Result<knobas_sync::SyncReport, SyncError> {
-        let mut conn = knobas_db::test_util::test_connector()
-            .await
-            .connect()
-            .await
-            .unwrap();
+    pub(super) async fn run_at(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<knobas_sync::SyncReport, SyncError> {
+        let mut conn = self.connector.connect().await.unwrap();
         knobas_sync::expiry::at(
             now,
             knobas_sync::run_from_stored_cursor(&mut conn, &self.pool, &self.source),
@@ -495,16 +508,12 @@ impl Fixture {
     }
 
     /// A refresh of the run `key` by id, judged at `now`.
-    async fn refresh_at(
+    pub(super) async fn refresh_at(
         &self,
         now: DateTime<Utc>,
         key: &str,
     ) -> Result<knobas_sync::refresh::RefreshOutcome, SyncError> {
-        let mut conn = knobas_db::test_util::test_connector()
-            .await
-            .connect()
-            .await
-            .unwrap();
+        let mut conn = self.connector.connect().await.unwrap();
         knobas_sync::expiry::at(
             now,
             knobas_sync::refresh::refresh_item(&mut conn, &self.source, &self.id(key)),
@@ -514,7 +523,7 @@ impl Fixture {
 
     /// Each of the source's items the mirror holds, by key: whether it is
     /// live, and whether it expired.
-    async fn held(&self) -> Vec<(String, bool, bool)> {
+    pub(super) async fn held(&self) -> Vec<(String, bool, bool)> {
         let rows: Vec<(String, bool, bool)> = sqlx::query_as(
             "select e.id, e.deleted_at is null, e.expired
                from knobas.entity e join sync.item i on i.entity_id = e.id
@@ -532,7 +541,7 @@ impl Fixture {
             .collect()
     }
 
-    async fn live(&self) -> Vec<String> {
+    pub(super) async fn live(&self) -> Vec<String> {
         self.held()
             .await
             .into_iter()
@@ -541,7 +550,7 @@ impl Fixture {
             .collect()
     }
 
-    async fn link(&self, from: &str, to: &str) {
+    pub(super) async fn link(&self, from: &str, to: &str) {
         sqlx::query(
             "insert into knobas.link (from_id, to_id, origin, created_by)
              values ($1, $2, 'manual', 'user')",
@@ -554,7 +563,7 @@ impl Fixture {
     }
 
     /// A job whose context is anchored on `key`.
-    async fn anchor_a_job(&self, key: &str) {
+    pub(super) async fn anchor_a_job(&self, key: &str) {
         let job = format!("ctx:{}", self.source.id);
         sqlx::query("insert into knobas.entity (id, kind, title) values ($1, 'ctx', 'Slip')")
             .bind(&job)
@@ -575,7 +584,7 @@ impl Fixture {
     /// A proposal between `from` and `to` that nobody has confirmed: a
     /// detector's guess, not a link (#2769). Shaped as the detector writes
     /// one (`knobas_core::suggest`'s `driver_head!`).
-    async fn propose(&self, from: &str, to: &str) {
+    pub(super) async fn propose(&self, from: &str, to: &str) {
         sqlx::query(
             "insert into knobas.link
                     (from_id, to_id, relation, origin, created_by,
@@ -1232,10 +1241,10 @@ async fn the_kept_counts_match_the_payloads_over_a_random_sequence() {
 
 /// What a slip is once it left with its run, and while it stays, as
 /// [`Fixture::slips`] answers it.
-fn left(key: &str) -> (String, bool, bool) {
+pub(super) fn left(key: &str) -> (String, bool, bool) {
     (key.to_owned(), false, true)
 }
-fn stays(key: &str) -> (String, bool, bool) {
+pub(super) fn stays(key: &str) -> (String, bool, bool) {
     (key.to_owned(), true, false)
 }
 

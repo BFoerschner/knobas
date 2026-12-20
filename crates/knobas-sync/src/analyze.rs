@@ -34,10 +34,9 @@
 //! `Scheduler::shutdown` does not wait for it: an `ANALYZE` cut off with its
 //! connection leaves the statistics as they were, and the next sync asks again.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
-use tokio::sync::watch;
-
+use crate::passes::Passes;
 use crate::scheduler::RunConnections;
 
 /// How far a table's row count may move before knobas analyzes it again: a
@@ -74,25 +73,11 @@ pub async fn changed(conn: &mut sqlx::PgConnection) -> Result<Vec<String>, sqlx:
 #[derive(Clone)]
 pub struct Analyzer {
     inner: Arc<Inner>,
+    passes: Arc<Passes>,
 }
 
 struct Inner {
     connections: Arc<dyn RunConnections>,
-    queue: Mutex<Queue>,
-    /// How many passes have finished, and whether one is running or owed.
-    progress: watch::Sender<Progress>,
-}
-
-#[derive(Default)]
-struct Queue {
-    running: bool,
-    owed: bool,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Progress {
-    passes: u64,
-    busy: bool,
 }
 
 impl Analyzer {
@@ -100,11 +85,8 @@ impl Analyzer {
     #[must_use]
     pub fn new(connections: Arc<dyn RunConnections>) -> Self {
         Self {
-            inner: Arc::new(Inner {
-                connections,
-                queue: Mutex::new(Queue::default()),
-                progress: watch::Sender::new(Progress::default()),
-            }),
+            inner: Arc::new(Inner { connections }),
+            passes: Passes::new(),
         }
     }
 
@@ -113,60 +95,34 @@ impl Analyzer {
     /// Starts one if none is running; otherwise the running pass owes one
     /// more after it, which every request until then shares.
     pub fn request(&self) {
-        let mut queue = self.inner.lock();
-        if queue.running {
-            queue.owed = true;
-            return;
-        }
-        queue.running = true;
-        self.inner.progress.send_modify(|p| p.busy = true);
-        tokio::spawn(Arc::clone(&self.inner).drive());
+        let inner = Arc::clone(&self.inner);
+        self.passes.request(move || {
+            let inner = Arc::clone(&inner);
+            async move {
+                match inner.pass().await {
+                    Ok(tables) if !tables.is_empty() => {
+                        tracing::info!(?tables, "analyzed the mirror tables that grew or shrank");
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "analyzing the mirror failed"),
+                }
+            }
+        });
     }
 
     /// How many passes have finished since this analyzer was made.
     #[must_use]
     pub fn passes(&self) -> u64 {
-        self.inner.progress.borrow().passes
+        self.passes.finished()
     }
 
     /// Wait until no pass is running and none is owed.
     pub async fn idle(&self) {
-        let mut progress = self.inner.progress.subscribe();
-        // The sender lives in `inner`, which `self` holds: it cannot close.
-        let _ = progress.wait_for(|p| !p.busy).await;
+        self.passes.idle().await;
     }
 }
 
 impl Inner {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Run passes until none is owed, then stop.
-    async fn drive(self: Arc<Self>) {
-        loop {
-            match self.pass().await {
-                Ok(tables) if !tables.is_empty() => {
-                    tracing::info!(?tables, "analyzed the mirror tables a sync grew");
-                }
-                Ok(_) => {}
-                Err(error) => tracing::warn!(%error, "analyzing the mirror failed"),
-            }
-            // Under the queue's lock, so a request cannot slip in between
-            // deciding to stop and saying so.
-            let mut queue = self.lock();
-            let again = std::mem::take(&mut queue.owed);
-            queue.running = again;
-            self.progress.send_modify(|p| {
-                p.passes += 1;
-                p.busy = again;
-            });
-            if !again {
-                return;
-            }
-        }
-    }
-
     async fn pass(&self) -> Result<Vec<String>, sqlx::Error> {
         use sqlx::Connection as _;
         let mut conn = self.connections.open().await?;

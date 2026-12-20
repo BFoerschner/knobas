@@ -1,0 +1,914 @@
+//! An expired item's rows are deleted behind the run that expired it (#3138,
+//! ADR-0068): all of them, in batches, and only where nothing a reader made
+//! and no live item still names the item. Over `expiry`'s source, each test
+//! in a database of its own, since a pass takes whatever expired in it.
+
+use std::sync::Arc;
+use std::time::Duration as Wait;
+
+use chrono::Duration;
+use knobas_db::embedded::Connector;
+use knobas_secrets::MemoryStore;
+use knobas_source::instance::SourceInstance;
+use knobas_source::{Source, SourceDescriptor, SourceError};
+use knobas_sync::config;
+use knobas_sync::expired_rows::{self, Batch};
+use knobas_sync::refresh::RefreshOutcome;
+use knobas_sync::run_log::SyncTrigger;
+use knobas_sync::scheduler::{
+    AdapterRegistry, RunConnections, Scheduler, SchedulerDeps, SchedulerTiming, SourceSyncStatus,
+    SyncEvents,
+};
+use tokio_util::sync::CancellationToken;
+
+use super::expiry::{Fixture, Run, Runs, Step, left, noon, run, slip, stays};
+
+/// A hang guard: far longer than a pass here ever takes.
+const PATIENCE: Wait = Wait::from_secs(60);
+
+/// A pass, without its pauses.
+async fn clear(f: &Fixture) -> u64 {
+    clear_by(f, 100).await
+}
+
+async fn clear_by(f: &Fixture, at_most: i64) -> u64 {
+    let mut conn = f.connector.connect().await.unwrap();
+    let quit = CancellationToken::new();
+    tokio::time::timeout(
+        PATIENCE,
+        expired_rows::pass(&mut conn, &quit, at_most, Wait::ZERO),
+    )
+    .await
+    .expect("a pass waits for nobody")
+    .unwrap()
+}
+
+/// `keys` as done runs that finished at noon, mirrored then.
+async fn mirrored(f: &Fixture, keys: &[&str]) {
+    f.hands(done(keys));
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+}
+
+fn done(keys: &[&str]) -> Vec<Run> {
+    keys.iter()
+        .map(|key| run(key, "done", Some(noon())))
+        .collect()
+}
+
+/// Two days on: every done run nothing holds is marked as expired.
+async fn two_days_on(f: &Fixture) {
+    f.run_at(noon() + Duration::days(2)).await.unwrap();
+}
+
+async fn execute(f: &Fixture, sql: &'static str, id: &str) {
+    sqlx::query(sql)
+        .bind(id)
+        .execute(&f.pool)
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {error}"));
+}
+
+/// How many rows of `table` name `id` in `column`.
+async fn rows(f: &Fixture, table: &str, column: &str, id: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select count(*) from {table} where {column} = $1"
+    )))
+    .bind(id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap()
+}
+
+/// Each table of the mirror with a key to an item, and the tables without one
+/// that the engine keeps of an item.
+async fn mirror_tables(f: &Fixture) -> Vec<(String, String)> {
+    let mut tables: Vec<(String, String)> = sqlx::query_as(
+        "select c.conrelid::regclass::text, a.attname::text
+           from pg_constraint c
+           join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
+          where c.contype = 'f'
+            and c.confrelid in ('knobas.entity'::regclass, 'sync.item'::regclass)
+            and c.connamespace = 'sync'::regnamespace",
+    )
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert!(tables.len() > 15, "{tables:?}");
+    for (table, column) in [
+        ("knobas.entity", "id"),
+        ("sync.item_leaves_with", "entity_id"),
+        ("sync.item_readable", "entity_id"),
+    ] {
+        tables.push((table.to_owned(), column.to_owned()));
+    }
+    tables
+}
+
+/// **What expired is deleted, every row of it**, and nothing else is: not a
+/// run that still runs, not a failed one kept for a week. The run itself only
+/// marks, as before.
+#[tokio::test]
+async fn an_expired_item_is_deleted_with_every_row_the_mirror_keeps_of_it() {
+    let mut f = Fixture::alone("expired-rows").await;
+    f.source.slips_leave = true;
+    f.hands(vec![
+        run("done", "done", Some(noon())),
+        run("failed", "failed", Some(noon())),
+        run("running", "running", None),
+    ]);
+    f.hands_slips(vec![slip("a", "done"), slip("b", "failed")]);
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    f.hands_slips(Vec::new());
+    assert_eq!(clear(&f).await, 0, "nothing has expired yet");
+
+    two_days_on(&f).await;
+    assert_eq!(
+        f.held().await,
+        [left("done"), stays("failed"), stays("running")]
+    );
+    assert_eq!(f.slips().await, [left("a"), stays("b")]);
+
+    assert_eq!(clear(&f).await, 2);
+    assert_eq!(f.written().await, ["b", "failed", "running"]);
+    for (table, column) in mirror_tables(&f).await {
+        for key in ["done", "a"] {
+            assert_eq!(
+                rows(&f, &table, &column, &f.id(key)).await,
+                0,
+                "{table} of {key}"
+            );
+        }
+    }
+    assert_eq!(clear(&f).await, 0, "and nothing is left to do");
+}
+
+/// **Only what expired.** An item the adapter tombstoned and one a sweep took
+/// keep their rows. So does a live one past its keep time that no run has
+/// judged yet.
+#[tokio::test]
+async fn an_item_withdrawn_for_another_reason_keeps_its_rows() {
+    let f = Fixture::alone("expired-others").await;
+    f.hands(vec![
+        run("by-the-adapter", "running", None),
+        run("past-but-live", "done", Some(noon())),
+    ]);
+    *f.source.lanes.lock().unwrap() = vec!["kept", "swept"];
+    f.run_at(noon()).await.unwrap();
+    f.hands(vec![Run {
+        deleted: true,
+        ..run("by-the-adapter", "running", None)
+    }]);
+    *f.source.lanes.lock().unwrap() = vec!["kept"];
+    f.run_at(noon()).await.unwrap();
+    assert_eq!(
+        f.held().await,
+        [
+            ("by-the-adapter".to_owned(), false, false),
+            stays("past-but-live")
+        ]
+    );
+
+    assert_eq!(clear(&f).await, 0);
+    assert_eq!(
+        f.written().await,
+        ["by-the-adapter", "lane-kept", "lane-swept", "past-but-live"]
+    );
+}
+
+/// **A run the tombstone hold stops deletes nothing**: what it marked is
+/// rolled back with it, so a pass after it finds nothing.
+#[tokio::test]
+async fn what_a_held_run_would_have_expired_is_not_deleted() {
+    let f = Fixture::alone("expired-held").await;
+    let many: Vec<String> = (0..12).map(|n| format!("r{n:02}")).collect();
+    let mut all: Vec<Run> = many.iter().map(|key| run(key, "running", None)).collect();
+    all.extend(done(&["past"]));
+    f.hands(all);
+    f.run_at(noon()).await.unwrap();
+
+    f.hands(
+        many.iter()
+            .map(|key| Run {
+                deleted: true,
+                ..run(key, "running", None)
+            })
+            .collect(),
+    );
+    let held = f.run_at(noon() + Duration::days(2)).await;
+    assert!(
+        matches!(held, Err(knobas_sync::SyncError::Held(_))),
+        "{held:?}"
+    );
+    assert_eq!(clear(&f).await, 0);
+    assert_eq!(f.live().await.len(), 13);
+}
+
+/// **A source that is turned off keeps its expired items** until it is on
+/// again. One that was removed keeps nothing of them: the purge leaves an
+/// entity with the mark and no item, as a restored backup does.
+#[tokio::test]
+async fn a_turned_off_source_keeps_its_expired_items_and_a_removed_one_does_not() {
+    let f = Fixture::alone("expired-off").await;
+    mirrored(&f, &["a", "b"]).await;
+    two_days_on(&f).await;
+    let enable = "update knobas.source_config set enabled = not enabled where id = $1";
+    execute(&f, enable, &f.source.id).await;
+    assert_eq!(clear(&f).await, 0, "the source is off");
+    assert_eq!(f.written().await, ["a", "b"]);
+    execute(&f, enable, &f.source.id).await;
+    execute(&f, "delete from sync.item where entity_id = $1", &f.id("a")).await;
+    assert_eq!(clear(&f).await, 2, "on again, with and without an item row");
+
+    mirrored(&f, &["c"]).await;
+    two_days_on(&f).await;
+    config::delete(&f.pool, &f.source.id, true).await.unwrap();
+    assert_eq!(f.written().await, ["c"], "the purge leaves the entity");
+    assert_eq!(clear(&f).await, 1);
+    assert_eq!(f.written().await, Vec::<String>::new());
+}
+
+/// What a reader makes that names an item (`$1`), each with how it is taken
+/// away again. The item stays while the first stands, whatever else is gone.
+const THE_READERS: &[(&str, &str, &str)] = &[
+    (
+        "a link drawn after it expired",
+        "insert into knobas.link (from_id, to_id, origin, created_by)
+         select $1, id, 'manual', 'user' from knobas.entity where kind = 'note'",
+        "delete from knobas.link where from_id = $1",
+    ),
+    (
+        "a link that was withdrawn",
+        "insert into knobas.link (from_id, to_id, origin, created_by, deleted_at)
+         select id, $1, 'manual', 'user', now() from knobas.entity where kind = 'note'",
+        "delete from knobas.link where to_id = $1",
+    ),
+    (
+        "a proposal that was dismissed",
+        "insert into knobas.link
+                (from_id, to_id, origin, created_by, confirmed_at, rule, rule_class, reason,
+                 deleted_at)
+         select $1, id, 'suggested', 'knobas', null, 'branch_name_key', 'exact_key', 'a key', now()
+           from knobas.entity where kind = 'note'",
+        "delete from knobas.link where from_id = $1",
+    ),
+    (
+        "a job anchored on it",
+        "with job as (insert into knobas.entity (id, kind, title)
+                      values ('ctx:late', 'ctx', 'Late') returning id)
+         insert into knobas.context (id, kind, title, anchor_id)
+         select id, 'ticket', 'Late', $1 from job",
+        "delete from knobas.context where anchor_id = $1",
+    ),
+    (
+        "tracked time",
+        "insert into knobas.block (started_at, ended_at, entity_id, kind)
+         values ('2026-12-01T12:00:00Z', '2026-12-01T13:00:00Z', $1, 'manual')",
+        "delete from knobas.block where entity_id = $1",
+    ),
+    (
+        "the running timer",
+        "insert into knobas.timer (entity_id, started_at, last_heartbeat)
+         values ($1, '2026-12-01T12:00:00Z', '2026-12-01T12:00:00Z')",
+        "delete from knobas.timer where entity_id = $1",
+    ),
+    (
+        "logged work",
+        "insert into knobas.worklog (entity_id, started_at, seconds, comment, block_ids)
+         values ($1, '2026-12-01T12:00:00Z', 3600, 'Looked into it', '{}')",
+        "delete from knobas.worklog where entity_id = $1",
+    ),
+    (
+        "observed time",
+        "insert into knobas.heartbeat (at, entity_id) values ('2026-12-01T12:00:00Z', $1)",
+        "delete from knobas.heartbeat where entity_id = $1",
+    ),
+    (
+        "a write that waits",
+        "insert into knobas.write_queue (source_id, entity_id, op, payload, target_snapshot)
+         values ('any', $1, 'comment', '{}', '{}')",
+        "delete from knobas.write_queue where entity_id = $1",
+    ),
+    (
+        "a write that was sent",
+        "insert into knobas.write_queue
+                (source_id, entity_id, op, payload, target_snapshot, state, settled_at)
+         values ('any', $1, 'comment', '{}', '{}', 'sent', '2026-12-01T12:00:00Z')",
+        "delete from knobas.write_queue where entity_id = $1",
+    ),
+    (
+        "a write whose answer is linked to it",
+        "insert into knobas.write_queue
+                (source_id, entity_id, op, payload, target_snapshot, link_to)
+         values ('any', 'any:else', 'comment', '{}', '{}', $1)",
+        "delete from knobas.write_queue where link_to = $1",
+    ),
+    (
+        "a place in a link set",
+        "with s as (insert into knobas.link_set (id, name) values ('set-m', 'Members') returning id)
+         insert into knobas.link_set_member (set_id, kind, entity_id, position)
+         select id, 'pipeline', $1, 0 from s",
+        "delete from knobas.link_set_member where entity_id = $1",
+    ),
+    (
+        "a link set's rule",
+        "with s as (insert into knobas.link_set (id, name) values ('set-r', 'Rules') returning id)
+         insert into knobas.link_set_rule (set_id, kind, value, position)
+         select id, 'manual', $1, 0 from s",
+        "delete from knobas.link_set_rule where value = $1",
+    ),
+    (
+        "the steps of a start of work",
+        "insert into knobas.start_work_step (ticket_id, step, position, payload)
+         values ($1, 'create_branch', 0, '{}')",
+        "delete from knobas.start_work_step where ticket_id = $1",
+    ),
+    (
+        "a checkout path set by hand",
+        "insert into knobas.checkout_override (entity_id, path) values ($1, '/src/payouts')",
+        "delete from knobas.checkout_override where entity_id = $1",
+    ),
+    (
+        "a monitor that was hidden",
+        "insert into knobas.monitor_hidden (entity_id) values ($1)",
+        "delete from knobas.monitor_hidden where entity_id = $1",
+    ),
+];
+
+/// **Nothing a reader made is lost.** Each expired item that one of
+/// [`THE_READERS`] names keeps both its rows, title included, and so does what
+/// names it; the plain one beside them goes. Once the thing is taken away its
+/// item goes with the next pass.
+#[tokio::test]
+async fn an_expired_item_stays_while_something_of_the_readers_names_it() {
+    let f = Fixture::alone("expired-readers").await;
+    execute(
+        &f,
+        "insert into knobas.entity (id, kind, title) values ($1, 'note', 'A note')",
+        "note:other-end",
+    )
+    .await;
+    let keys: Vec<String> = (0..THE_READERS.len())
+        .map(|n| format!("kept-{n:02}"))
+        .collect();
+    let mut all: Vec<&str> = keys.iter().map(String::as_str).collect();
+    all.push("plain");
+    mirrored(&f, &all).await;
+    two_days_on(&f).await;
+    for (key, (_, made, _)) in keys.iter().zip(THE_READERS) {
+        execute(&f, made, &f.id(key)).await;
+    }
+
+    assert_eq!(clear(&f).await, 1, "the plain one alone");
+    for (key, (what, _, _)) in keys.iter().zip(THE_READERS) {
+        let kept: Option<(String, bool)> = sqlx::query_as(
+            "select e.title, e.expired from knobas.entity e join sync.item i on i.entity_id = e.id
+              where e.id = $1",
+        )
+        .bind(f.id(key))
+        .fetch_optional(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kept,
+            Some((format!("{key} done"), true)),
+            "{what} keeps its item"
+        );
+    }
+
+    for (n, (key, (what, _, taken))) in keys.iter().zip(THE_READERS).enumerate() {
+        let sql: &'static str = taken;
+        let gone = sqlx::query(sql)
+            .bind(f.id(key))
+            .execute(&f.pool)
+            .await
+            .unwrap()
+            .rows_affected();
+        assert_eq!(gone, 1, "{what} was still there");
+        assert_eq!(clear(&f).await, 1, "{what} held its item alone");
+        assert_eq!(f.written().await, keys[n + 1..]);
+    }
+}
+
+/// **A table that comes to name an item is judged.** Every key to an entity,
+/// and every `entity_id` of knobas's own tables, is listed here with what the
+/// pass does about it. A new one fails this test until `DELETABLE` says
+/// whether it keeps its item.
+#[tokio::test]
+async fn every_key_to_an_item_is_judged() {
+    let f = Fixture::alone("expired-keys").await;
+    let named: Vec<String> = sqlx::query_scalar(
+        "select distinct named from (
+           select c.conrelid::regclass::text || '.' || a.attname as named
+             from pg_constraint c
+             join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
+            where c.contype = 'f' and c.confrelid = 'knobas.entity'::regclass
+           union all
+           select a.attrelid::regclass::text || '.' || a.attname
+             from pg_attribute a join pg_class t on t.oid = a.attrelid
+            where t.relkind = 'r' and t.relnamespace = 'knobas'::regnamespace
+              and a.attname = 'entity_id') n
+          order by named collate \"C\"",
+    )
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    let judged = [
+        ("knobas.activity.entity_id", "a line stays, with the id"),
+        ("knobas.asset.id", "knobas's own, never expires"),
+        ("knobas.block.entity_id", "keeps it"),
+        ("knobas.checkout_override.entity_id", "keeps it"),
+        ("knobas.context.anchor_id", "keeps it"),
+        ("knobas.context.id", "knobas's own, never expires"),
+        ("knobas.favourite.entity_id", "stays, and holds again"),
+        ("knobas.heartbeat.entity_id", "keeps it"),
+        ("knobas.item_read.entity_id", "gone as it expired"),
+        ("knobas.link.from_id", "keeps it, but a mere proposal"),
+        ("knobas.link.to_id", "keeps it, but a mere proposal"),
+        ("knobas.link_set_member.entity_id", "keeps it"),
+        ("knobas.monitor_alert.entity_id", "goes with it"),
+        ("knobas.monitor_half_hour.entity_id", "goes with it"),
+        ("knobas.monitor_hidden.entity_id", "keeps it"),
+        ("knobas.monitor_sample.entity_id", "goes with it"),
+        ("knobas.note.id", "knobas's own, never expires"),
+        ("knobas.route.id", "knobas's own, never expires"),
+        ("knobas.run_read.entity_id", "stays, and holds again"),
+        ("knobas.timer.entity_id", "keeps it"),
+        ("knobas.worklog.entity_id", "keeps it"),
+        ("knobas.write_queue.entity_id", "keeps it"),
+        ("sync.item.entity_id", "goes with it"),
+    ];
+    assert_eq!(named, judged.map(|(name, _)| name));
+}
+
+/// A proposal nobody answered is knobas's own and goes with its item, also
+/// where its key would have refused the delete. Its other end stays, and so
+/// does a proposal between two items that stay.
+#[tokio::test]
+async fn a_proposal_nobody_answered_goes_with_its_item() {
+    let f = Fixture::alone("expired-proposals").await;
+    f.hands(vec![
+        run("a", "done", Some(noon())),
+        run("b", "done", Some(noon())),
+        run("c", "running", None),
+        run("d", "running", None),
+    ]);
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    f.propose("a", "b").await;
+    f.propose("c", "a").await;
+    f.propose("c", "d").await;
+    two_days_on(&f).await;
+
+    assert_eq!(clear(&f).await, 2);
+    assert_eq!(f.written().await, ["c", "d"]);
+    let left: Vec<(String, String)> = sqlx::query_as("select from_id, to_id from knobas.link")
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [(f.id("c"), f.id("d"))]);
+}
+
+/// **An item that comes back is a new one**: its source hands it again in a
+/// state that is kept, and it is live, with nothing of its first life. Handed
+/// again past its keep time, it is not written.
+#[tokio::test]
+async fn an_item_that_comes_back_after_its_rows_went_is_a_new_one() {
+    let f = Fixture::alone("expired-again").await;
+    mirrored(&f, &["a", "b"]).await;
+    two_days_on(&f).await;
+    assert_eq!(clear(&f).await, 2);
+
+    f.hands(vec![
+        run("a", "running", None),
+        run("b", "done", Some(noon())),
+    ]);
+    let report = f.run_at(noon() + Duration::days(2)).await.unwrap();
+    assert_eq!((report.upserted, report.deleted, report.swept), (1, 0, 0));
+    assert_eq!(f.held().await, [stays("a")]);
+    assert_eq!(
+        f.written().await,
+        ["a"],
+        "b is past its day and not written"
+    );
+    assert_eq!(clear(&f).await, 0);
+
+    f.hands(done(&["a"]));
+    two_days_on(&f).await;
+    assert_eq!(clear(&f).await, 1, "and expires again as any item does");
+}
+
+/// **No item stays behind because its parent's rows went first** (#2855). A
+/// slip the reader linked outlives its expired run, whose rows wait for it.
+/// Unlinked, it expires in the next run, as it did before, and then both go.
+#[tokio::test]
+async fn an_expired_parent_stays_until_the_last_live_item_under_it_has_left() {
+    let mut f = Fixture::alone("expired-parents").await;
+    f.source.slips_leave = true;
+    f.hands(vec![
+        run("parent", "done", Some(noon())),
+        run("other", "running", None),
+    ]);
+    f.hands_slips(vec![slip("gone", "parent"), slip("linked", "parent")]);
+    f.run_at(noon()).await.unwrap();
+    f.link("linked", "other").await;
+    f.hands(Vec::new());
+    f.hands_slips(Vec::new());
+    two_days_on(&f).await;
+    assert_eq!(f.slips().await, [left("gone"), stays("linked")]);
+
+    assert_eq!(clear(&f).await, 1, "the slip nothing holds");
+    assert_eq!(f.written().await, ["linked", "other", "parent"]);
+
+    execute(
+        &f,
+        "delete from knobas.link where from_id = $1",
+        &f.id("linked"),
+    )
+    .await;
+    two_days_on(&f).await;
+    assert_eq!(f.slips().await, [left("linked")]);
+    assert_eq!(clear(&f).await, 2);
+    assert_eq!(f.written().await, ["other"]);
+}
+
+/// What an adapter that hands a slip alone gets, once its run was deleted: the
+/// slip is written and stays, as one whose parent was never mirrored does
+/// (ADR-0068), until a run hands the parent again, past its keep time.
+#[tokio::test]
+async fn an_item_handed_alone_after_its_parent_s_rows_went_waits_for_the_parent() {
+    let mut f = Fixture::alone("expired-alone").await;
+    f.source.slips_leave = true;
+    mirrored(&f, &["parent"]).await;
+    two_days_on(&f).await;
+    assert_eq!(clear(&f).await, 1);
+
+    f.hands_slips(vec![slip("late", "parent")]);
+    two_days_on(&f).await;
+    assert_eq!(f.slips().await, [stays("late")]);
+
+    f.hands(done(&["parent"]));
+    f.hands_slips(Vec::new());
+    two_days_on(&f).await;
+    assert_eq!(f.slips().await, [left("late")]);
+    assert_eq!(clear(&f).await, 1);
+    assert_eq!(f.written().await, Vec::<String>::new());
+}
+
+/// A refresh brings no item in whose parent the mirror holds no more: no run
+/// would ever take it along. A walk that hands the parent beside it does, down
+/// a chain too, and one the mirror holds live is written as before.
+#[tokio::test]
+async fn a_refresh_brings_no_item_in_without_its_parent() {
+    let mut f = Fixture::alone("expired-refresh").await;
+    f.source.slips_leave = true;
+    let under = |key: &str, parent: &str| Step::Slip(slip(key, parent));
+    f.hands(done(&["parent"]));
+    f.hands_slips(vec![slip("held", "never-mirrored")]);
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    f.hands_slips(Vec::new());
+    two_days_on(&f).await;
+    assert_eq!(clear(&f).await, 1);
+
+    let walks = async |steps: Vec<Step>, of: &str| {
+        *f.source.walk.lock().unwrap() = Some(steps);
+        f.refresh_at(noon(), of).await.unwrap();
+    };
+    walks(
+        vec![
+            under("alone", "parent"),
+            under("slip-below", "alone"),
+            under("held", "never-mirrored"),
+        ],
+        "alone",
+    )
+    .await;
+    assert_eq!(f.slips().await, [stays("held")]);
+
+    walks(
+        vec![
+            under("slip-below", "slip-first"),
+            under("slip-first", "back"),
+            Step::Run(run("back", "running", None)),
+        ],
+        "back",
+    )
+    .await;
+    assert_eq!(
+        f.slips().await,
+        [stays("held"), stays("slip-below"), stays("slip-first")]
+    );
+}
+
+/// A refresh of an item past its keep time says *gone* while the mirror still
+/// holds it, and nothing once its rows went: it writes nothing and changes
+/// nothing then.
+#[tokio::test]
+async fn a_refresh_of_a_deleted_item_changes_nothing() {
+    let f = Fixture::alone("expired-refreshed").await;
+    mirrored(&f, &["r"]).await;
+    let later = noon() + Duration::days(2);
+    f.hands(done(&["r"]));
+    assert_eq!(
+        f.refresh_at(later, "r").await.unwrap(),
+        RefreshOutcome::Gone
+    );
+    assert_eq!(clear(&f).await, 1);
+    assert_eq!(
+        f.refresh_at(later, "r").await.unwrap(),
+        RefreshOutcome::Unchanged
+    );
+    assert_eq!(f.written().await, Vec::<String>::new());
+}
+
+/// **A source that clears its old items doesn't hold its own sync.** It hands
+/// tombstones for items that expired here and are gone, or are about to be:
+/// none is written, where each would be a tombstone no pass may take, and the
+/// tombstone hold counts none. One of an item held live is a tombstone as ever.
+#[tokio::test]
+async fn a_tombstone_of_an_item_the_mirror_no_longer_holds_is_nothing() {
+    let f = Fixture::alone("expired-tombstones").await;
+    let old: Vec<String> = (0..20).map(|n| format!("old-{n:02}")).collect();
+    let old: Vec<&str> = old.iter().map(String::as_str).collect();
+    f.hands([done(&old), vec![run("on", "running", None)]].concat());
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    two_days_on(&f).await;
+    assert_eq!(clear_by(&f, 1_000).await, 20);
+    f.hands(done(&["marked"]));
+    f.run_at(noon()).await.unwrap();
+    f.hands(Vec::new());
+    two_days_on(&f).await;
+
+    let gone: Vec<Run> = old
+        .iter()
+        .copied()
+        .chain(["marked", "on"])
+        .map(|key| Run {
+            deleted: true,
+            ..run(key, "done", Some(noon()))
+        })
+        .collect();
+    f.hands(gone);
+    let report = f.run_at(noon() + Duration::days(2)).await.unwrap();
+    assert_eq!(report.deleted, 1, "the one it held live");
+    assert_eq!(
+        f.held().await,
+        [left("marked"), ("on".to_owned(), false, false)]
+    );
+    assert_eq!(clear(&f).await, 1);
+    assert_eq!(f.written().await, ["on"]);
+}
+
+/// **In batches, each on its own.** Twenty-five expired items go in threes,
+/// past two that are kept. What one batch deleted stays deleted, and the next
+/// starts after the last item it looked at.
+#[tokio::test]
+async fn a_pass_goes_batch_by_batch_past_what_it_keeps() {
+    let f = Fixture::alone("expired-batches").await;
+    let keys: Vec<String> = (0..25).map(|n| format!("r{n:02}")).collect();
+    mirrored(&f, &keys.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    two_days_on(&f).await;
+    for key in ["r01", "r09"] {
+        execute(
+            &f,
+            "insert into knobas.heartbeat (at, entity_id) values ('2026-12-01T12:00:00Z', $1)",
+            &f.id(key),
+        )
+        .await;
+    }
+
+    let mut conn = f.connector.connect().await.unwrap();
+    let first = expired_rows::delete_batch(&mut conn, "", 3).await.unwrap();
+    assert_eq!(
+        first,
+        Batch {
+            last: Some(f.id("r02")),
+            deleted: 2
+        }
+    );
+    assert_eq!(f.written().await.len(), 23, "committed by itself");
+
+    assert_eq!(clear_by(&f, 3).await, 21);
+    assert_eq!(f.written().await, ["r01", "r09"]);
+}
+
+/// **A quit in the middle loses nothing.** One that has begun starts no batch.
+/// One that cuts a batch rolls the whole of it back, the proposal it had taken
+/// first included, and the next pass takes it again.
+#[tokio::test]
+async fn a_batch_that_is_cut_takes_nothing() {
+    let f = Fixture::alone("expired-cut").await;
+    mirrored(&f, &["a", "b"]).await;
+    f.propose("a", "b").await;
+    two_days_on(&f).await;
+
+    let mut conn = f.connector.connect().await.unwrap();
+    let quit = CancellationToken::new();
+    quit.cancel();
+    let deleted = expired_rows::pass(&mut conn, &quit, 100, Wait::ZERO).await;
+    assert_eq!(deleted.unwrap(), 0);
+
+    // The cascade waits for this row, with the proposal deleted by then.
+    let mut reader = f.pool.begin().await.unwrap();
+    sqlx::query("select 1 from sync.item_search where entity_id = $1 for update")
+        .bind(f.id("b"))
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let cut = tokio::time::timeout(
+        Wait::from_millis(250),
+        expired_rows::delete_batch(&mut conn, "", 100),
+    )
+    .await;
+    assert!(
+        !matches!(cut, Ok(Ok(_))),
+        "the batch waited and was cut: {cut:?}"
+    );
+    drop(conn);
+    reader.rollback().await.unwrap();
+    assert_eq!(f.written().await, ["a", "b"]);
+    assert_eq!(rows(&f, "knobas.link", "from_id", &f.id("a")).await, 1);
+
+    assert_eq!(clear(&f).await, 2);
+    assert_eq!(rows(&f, "knobas.link", "from_id", &f.id("a")).await, 0);
+}
+
+/// **It waits for nobody.** A run holds what it wrote until it commits, across
+/// its network work: an entity it wrote, or an item it only stamped. A reader
+/// who draws a link holds the entity. Each is passed over, and goes once it is
+/// let go. Where only a row the cascade reaches is held, the batch gives up
+/// after a moment and ends the pass without an error.
+#[tokio::test]
+async fn a_pass_goes_past_what_somebody_holds() {
+    let f = Fixture::alone("expired-locks").await;
+    mirrored(&f, &["entity", "free", "item", "linking"]).await;
+    two_days_on(&f).await;
+
+    let mut holder = f.pool.begin().await.unwrap();
+    for (sql, key) in [
+        (
+            "select 1 from knobas.entity where id = $1 for no key update",
+            "entity",
+        ),
+        (
+            "update sync.item set synced_at = now() where entity_id = $1",
+            "item",
+        ),
+        (
+            "select 1 from knobas.entity where id = $1 for key share",
+            "linking",
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(f.id(key))
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+    }
+    assert_eq!(clear(&f).await, 1);
+    assert_eq!(f.written().await, ["entity", "item", "linking"]);
+    holder.rollback().await.unwrap();
+
+    let mut holder = f.pool.begin().await.unwrap();
+    sqlx::query("select 1 from sync.item_search where entity_id = $1 for update")
+        .bind(f.id("item"))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    assert_eq!(
+        clear_by(&f, 1).await,
+        1,
+        "the first went, the second gave up"
+    );
+    assert_eq!(f.written().await, ["item", "linking"]);
+    holder.rollback().await.unwrap();
+    assert_eq!(clear(&f).await, 2);
+}
+
+/// **A mirror from before this.** Its expired items are still there after the
+/// migration, which deletes nothing itself, and go with the first pass.
+#[tokio::test]
+async fn what_expired_before_the_migration_goes_with_the_first_pass() {
+    let f = Fixture::alone("expired-before").await;
+    for undo in [
+        "drop index knobas.entity_expired_idx",
+        "drop index sync.item_leaves_with_parent_idx",
+        "delete from public._sqlx_migrations where version = 124",
+    ] {
+        let undone = sqlx::query(undo).execute(&f.pool).await;
+        undone.unwrap_or_else(|error| panic!("{undo}: {error}"));
+    }
+    let keys: Vec<String> = (0..250).map(|n| format!("r{n:03}")).collect();
+    mirrored(&f, &keys.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    f.hands(vec![run("on", "running", None)]);
+    two_days_on(&f).await;
+
+    knobas_db::migrate::run(&f.pool).await.unwrap();
+    assert_eq!(
+        f.written().await.len(),
+        251,
+        "the migration deletes nothing"
+    );
+    assert_eq!(clear(&f).await, 250);
+    assert_eq!(f.written().await, ["on"]);
+}
+
+struct Conns(Connector);
+
+#[async_trait::async_trait]
+impl RunConnections for Conns {
+    async fn open(&self) -> Result<sqlx::PgConnection, sqlx::Error> {
+        self.0.connect().await
+    }
+}
+
+struct Only(Runs);
+
+impl AdapterRegistry for Only {
+    fn descriptors(&self) -> Vec<SourceDescriptor> {
+        vec![self.0.descriptor()]
+    }
+    fn build(&self, _instance: SourceInstance) -> Result<Box<dyn Source>, SourceError> {
+        Ok(Box::new(self.0.clone()))
+    }
+}
+
+struct Silent;
+
+impl SyncEvents for Silent {
+    fn sync_state(&self, _status: SourceSyncStatus) {}
+    fn source_health(&self, _health: knobas_sync::config::CredentialHealth) {}
+    fn activity_new(&self, _row: knobas_core::activity::ActivityRow) {}
+}
+
+async fn scheduler(f: &Fixture, startup_delay: Wait) -> Scheduler {
+    Scheduler::start(SchedulerDeps {
+        pool: f.connector.pool(5).await.unwrap(),
+        connections: Arc::new(Conns(f.connector.clone())),
+        registry: Arc::new(Only(f.source.clone())),
+        secrets: Arc::new(MemoryStore::new()),
+        events: Arc::new(Silent),
+        timing: SchedulerTiming {
+            startup_delay,
+            ..SchedulerTiming::default()
+        },
+        quit: knobas_sync::scheduler::Quit::default(),
+    })
+    .await
+    .unwrap()
+}
+
+/// Until `scheduler` has finished a pass and owes none.
+async fn a_pass_of(scheduler: &Scheduler) {
+    tokio::time::timeout(PATIENCE, async {
+        while scheduler.expired_rows().passes() == 0 {
+            tokio::time::sleep(Wait::from_millis(10)).await;
+        }
+        scheduler.expired_rows().idle().await;
+    })
+    .await
+    .expect("no pass was made");
+}
+
+/// **A start asks for a pass**, with no run: what expired before it, here of a
+/// source that is gone, so nothing is due.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_deletes_what_expired_before_it() {
+    let f = Fixture::alone("expired-start").await;
+    mirrored(&f, &["a", "b"]).await;
+    two_days_on(&f).await;
+    config::delete(&f.pool, &f.source.id, false).await.unwrap();
+
+    let scheduler = scheduler(&f, Wait::from_millis(10)).await;
+    a_pass_of(&scheduler).await;
+    assert_eq!(f.written().await, Vec::<String>::new());
+    scheduler.shutdown().await;
+}
+
+/// **A run that commits asks for one**: what it expired is deleted behind it,
+/// and the run's own count still says what left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_s_expired_items_are_deleted_behind_it() {
+    let f = Fixture::alone("expired-behind").await;
+    mirrored(&f, &["a", "b"]).await;
+    f.do_not_keep_done_runs().await;
+    f.hands(vec![run("on", "running", None)]);
+
+    let scheduler = scheduler(&f, Wait::from_secs(3_600)).await;
+    let id = scheduler
+        .trigger(&f.source.id, SyncTrigger::Manual, None)
+        .await
+        .unwrap();
+    a_pass_of(&scheduler).await;
+    assert_eq!(f.written().await, ["on"]);
+    let swept: i32 = sqlx::query_scalar("select swept::int from knobas.sync_run where id = $1")
+        .bind(id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(swept, 2);
+    scheduler.shutdown().await;
+}

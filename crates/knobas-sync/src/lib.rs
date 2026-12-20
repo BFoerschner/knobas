@@ -67,12 +67,14 @@ pub mod attach;
 pub mod background;
 pub mod code_files;
 pub mod config;
+pub mod expired_rows;
 pub mod expiry;
 pub mod health;
 pub mod held_read;
 pub mod held_sections;
 pub mod item_read;
 pub mod kind_count;
+mod passes;
 pub mod pipeline_logs;
 pub mod progress;
 pub mod refresh;
@@ -1641,6 +1643,13 @@ impl<'t, 'c> PgSink<'t, 'c> {
         // tombstone or expired on arrival, each is one of these.
         let moved: Vec<String> = batch.keys().cloned().collect();
         let shares = kind_count::Shares::before(self.tx, &self.source_id, &moved).await?;
+        // A tombstone of an item the mirror doesn't hold is nothing to write
+        // where knobas lets the kind's items go itself (#3138).
+        self.emitted.extend(
+            self.expiry
+                .tombstones_of_nothing(self.tx, &mut batch)
+                .await?,
+        );
         // Expiry on arrival (#2751): an item past its keep time is not
         // written, nor one that leaves with a parent this run refused
         // (#3082). Its kind still arrived, for the sweep's emptiness guard.

@@ -1,0 +1,336 @@
+//! **An expired item's rows are deleted** (#3138, ADR-0068 as amended
+//! 2026-12-20; ruled by Björn).
+//!
+//! A run marks an item expired ([`crate::expiry`]) and no more. Until #3138
+//! its two rows, `knobas.entity` and `sync.item`, stayed for good, and every
+//! search read all of them. A pass behind the runs now deletes them, a batch
+//! at a time ([`delete_batch`]). What expired before is deleted the same way.
+//!
+//! **Only what expired.** A tombstone a sweep or an adapter made is not
+//! marked, and stays.
+//!
+//! **Nothing a reader made is lost.** An expired item that something of the
+//! reader's still names keeps both its rows ([`DELETABLE`] lists what), hidden
+//! as any expired item is, and goes at the first pass after that is gone. So
+//! does an expired parent a live item leaves with: without its rows no later
+//! run would find that item ([`crate::expiry`]'s `ORPHANED`).
+//!
+//! **Not in the run.** A run holds what it touched until it commits, across
+//! its network work (contract section 10.6(c)), and a link a reader draws to an
+//! item waits for whoever deletes it. After the commit a batch holds its rows
+//! for a fraction of a second.
+//!
+//! **It waits for nobody.** Each batch is a transaction of its own and takes
+//! the rows nobody holds (`skip locked`). What a run holds, the pass after that
+//! run takes. A batch that has to wait all the same, for a row the cascade
+//! reaches, gives up after [`LOCK_TIMEOUT`], rolls back and ends the pass. A
+//! quit in the middle loses at most the batch it cut, which the next start's
+//! pass takes again.
+//!
+//! An item its source hands again after its rows went is written as any new
+//! item is.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use sqlx::{Connection as _, PgConnection};
+use tokio_util::sync::CancellationToken;
+
+use crate::analyze::Analyzer;
+use crate::passes::Passes;
+use crate::scheduler::RunConnections;
+
+/// How many expired items one batch looks at. 1,000 cost about 0.2 s of
+/// server time on a GitHub runner, 36 keys and triggers each.
+pub const BATCH: i64 = 1_000;
+
+/// The shortest pause between two batches. The pause is as long as the batch
+/// took where that is longer, so a pass never keeps the server busy for more
+/// than half of the time.
+pub const LEAST_PAUSE: Duration = Duration::from_millis(200);
+
+/// How long a batch waits for a row somebody else holds before it gives up.
+/// Under PostgreSQL's own `deadlock_timeout` (1 s), so where a batch and a run
+/// wait for each other, the batch is the one that ends.
+const LOCK_TIMEOUT: &str = "set local lock_timeout = '500ms'";
+
+/// The SQLSTATE of a statement [`LOCK_TIMEOUT`] ended.
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+
+/// Lock the next `$2` expired entities after the id `$1`, but those somebody
+/// holds: a run that writes one, or a reader who is linking to it (a foreign
+/// key's `for key share`).
+const TAKE: &str = "select e.id from knobas.entity e
+  where e.expired and e.id > $1
+  order by e.id
+  limit $2
+    for update skip locked";
+
+/// The items among `$1` whose mirror row somebody else holds. A run stamps an
+/// item it was handed again without touching its entity, so holding the entity
+/// isn't enough. Locks the others.
+const BUSY: &str = "with free as materialized (
+     select i.entity_id from sync.item i
+      where i.entity_id = any($1)
+        for update skip locked
+   )
+   select i.entity_id from sync.item i
+    where i.entity_id = any($1)
+      and not exists (select 1 from free where free.entity_id = i.entity_id)";
+
+/// Those of `$1` that may be deleted: expired, and named by nothing that needs
+/// them. Asked in a statement after the one that locked them, so it sees what
+/// committed until then.
+///
+/// * **`knobas.link`**, either end, in any state but a proposal nobody
+///   answered. A confirmed link made after the item expired; a withdrawn link
+///   and a dismissed proposal, which are the reader's word that the pair is not
+///   to be proposed again.
+/// * **`knobas.context`**: a job anchored on it.
+/// * **Tracked time**: a block, the timer, a worklog, an observation. Their
+///   title is the entity's.
+/// * **`knobas.write_queue`**: a write to it, sent or not, and one whose answer
+///   is to be linked to it.
+/// * **A link set** that has it as a member or in a rule, and the steps of a
+///   *Start work*.
+/// * **What the cascade would take without a word**: a checkout's path set by
+///   hand and a monitor somebody hid.
+/// * **A live item that leaves with it**, by the parent a run stored.
+/// * **A source that is turned off**: its items stay as they are until it is on
+///   again. One with no configuration row was removed, or never had one.
+///
+/// What else is keyed by an item's id (a favourite, *Hide here*, an inbox
+/// decision, a read run, *Viewed* files) has no title to lose: it stays where
+/// it is, and holds again if the item comes back.
+///
+/// A table that gains a foreign key to an item has to be judged here:
+/// `every_key_to_an_item_is_judged` fails until it is.
+const DELETABLE: &str = "select e.id from knobas.entity e
+  where e.id = any($1) and e.expired
+    and not exists (select 1 from knobas.link l where l.from_id = e.id
+                     and (l.confirmed_at is not null or l.deleted_at is not null))
+    and not exists (select 1 from knobas.link l where l.to_id = e.id
+                     and (l.confirmed_at is not null or l.deleted_at is not null))
+    and not exists (select 1 from knobas.context c where c.anchor_id = e.id)
+    and not exists (select 1 from knobas.block b where b.entity_id = e.id)
+    and not exists (select 1 from knobas.timer t where t.entity_id = e.id)
+    and not exists (select 1 from knobas.worklog w where w.entity_id = e.id)
+    and not exists (select 1 from knobas.heartbeat h where h.entity_id = e.id)
+    and not exists (select 1 from knobas.write_queue q where q.entity_id = e.id)
+    and not exists (select 1 from knobas.write_queue q where q.link_to = e.id)
+    and not exists (select 1 from knobas.link_set_member m where m.entity_id = e.id)
+    and not exists (select 1 from knobas.link_set_rule r where r.value = e.id collate \"C\")
+    and not exists (select 1 from knobas.start_work_step s where s.ticket_id = e.id)
+    and not exists (select 1 from knobas.checkout_override o where o.entity_id = e.id)
+    and not exists (select 1 from knobas.monitor_hidden h where h.entity_id = e.id)
+    and not exists (select 1 from sync.item_leaves_with w
+                      join knobas.entity child on child.id = w.entity_id
+                                              and child.deleted_at is null
+                     where w.parent_id = e.id)
+    and not exists (select 1 from knobas.source_config c
+                     where c.id = split_part(e.id, ':', 1) collate \"C\"
+                       and not c.enabled)";
+
+/// What goes before the entities `$1`: the proposals nobody answered, which
+/// are knobas's own and whose key would refuse the delete, and what the engine
+/// keeps of an item in tables with no foreign key. The rest cascades.
+const BESIDE: [&str; 3] = [
+    "delete from knobas.link l
+      where (l.from_id = any($1) or l.to_id = any($1))
+        and l.confirmed_at is null and l.deleted_at is null",
+    "delete from sync.item_leaves_with where entity_id = any($1)",
+    "delete from sync.item_readable where entity_id = any($1)",
+];
+
+/// Delete the entities `$1` and all that cascades from them. One whose
+/// proposal the reader confirmed since [`DELETABLE`] was asked stays.
+const DELETE: &str = "delete from knobas.entity e
+  where e.id = any($1) and e.expired
+    and not exists (select 1 from knobas.link l where l.from_id = e.id)
+    and not exists (select 1 from knobas.link l where l.to_id = e.id)";
+
+/// What one batch did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Batch {
+    /// The last expired item it looked at, which the next batch starts after.
+    /// `None` when there was none left to look at.
+    pub last: Option<String>,
+    /// How many items it deleted.
+    pub deleted: u64,
+}
+
+/// Delete those of the next `at_most` expired items after the id `after` that
+/// nothing needs any more, in a transaction of its own.
+///
+/// # Errors
+///
+/// The database's, with everything rolled back: also for a row somebody else
+/// held for longer than half a second.
+pub async fn delete_batch(
+    conn: &mut PgConnection,
+    after: &str,
+    at_most: i64,
+) -> Result<Batch, sqlx::Error> {
+    let mut tx = conn.begin().await?;
+    sqlx::query(LOCK_TIMEOUT).execute(&mut *tx).await?;
+    let mut ids: Vec<String> = sqlx::query_scalar(TAKE)
+        .bind(after)
+        .bind(at_most)
+        .fetch_all(&mut *tx)
+        .await?;
+    let Some(last) = ids.last().cloned() else {
+        tx.commit().await?;
+        return Ok(Batch::default());
+    };
+    let busy: Vec<String> = sqlx::query_scalar(BUSY)
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?;
+    ids.retain(|id| !busy.contains(id));
+    let gone: Vec<String> = sqlx::query_scalar(DELETABLE)
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?;
+    let mut deleted = 0;
+    if !gone.is_empty() {
+        for beside in BESIDE {
+            sqlx::query(beside).bind(&gone).execute(&mut *tx).await?;
+        }
+        deleted = sqlx::query(DELETE)
+            .bind(&gone)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    }
+    tx.commit().await?;
+    Ok(Batch {
+        last: Some(last),
+        deleted,
+    })
+}
+
+/// Walk every expired item once, batch after batch, and delete what nothing
+/// needs any more. Answers how many went. Ends early, with what it has, where
+/// `quit` is cancelled and where a batch met a row somebody held on to.
+///
+/// # Errors
+///
+/// The database's. The batches before it are deleted all the same.
+pub async fn pass(
+    conn: &mut PgConnection,
+    quit: &CancellationToken,
+    at_most: i64,
+    least_pause: Duration,
+) -> Result<u64, sqlx::Error> {
+    let mut after = String::new();
+    let mut deleted = 0;
+    loop {
+        let started = std::time::Instant::now();
+        let batch = tokio::select! {
+            biased;
+            () = quit.cancelled() => return Ok(deleted),
+            batch = delete_batch(conn, &after, at_most) => batch,
+        };
+        let batch = match batch {
+            Err(sqlx::Error::Database(error))
+                if error.code().as_deref() == Some(LOCK_NOT_AVAILABLE) =>
+            {
+                tracing::debug!(%error, "an expired item is in use: the next pass takes it");
+                return Ok(deleted);
+            }
+            batch => batch?,
+        };
+        deleted += batch.deleted;
+        let Some(last) = batch.last else {
+            return Ok(deleted);
+        };
+        after = last;
+        tokio::select! {
+            biased;
+            () = quit.cancelled() => return Ok(deleted),
+            () = tokio::time::sleep(started.elapsed().max(least_pause)) => {}
+        }
+    }
+}
+
+/// The pass that deletes expired items, shared by every caller in the process
+/// and one at a time, as the analyze pass is. Cheap to clone.
+///
+/// **Not joined at shutdown**, as that one isn't: the quit's token ends it
+/// between two statements, and what it had begun rolls back with its
+/// connection.
+#[derive(Clone)]
+pub struct ExpiredRows {
+    inner: Arc<Inner>,
+    passes: Arc<Passes>,
+}
+
+struct Inner {
+    connections: Arc<dyn RunConnections>,
+    analyzer: Analyzer,
+    quit: CancellationToken,
+}
+
+impl ExpiredRows {
+    /// Passes on connections of their own from `connections`, until `quit`.
+    /// One that deleted something asks `analyzer` for a pass.
+    #[must_use]
+    pub fn new(
+        connections: Arc<dyn RunConnections>,
+        analyzer: Analyzer,
+        quit: CancellationToken,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                connections,
+                analyzer,
+                quit,
+            }),
+            passes: Passes::new(),
+        }
+    }
+
+    /// Ask for a pass, and do not wait for it. A request during one is one
+    /// more pass after it.
+    pub fn request(&self) {
+        let inner = Arc::clone(&self.inner);
+        self.passes.request(move || {
+            let inner = Arc::clone(&inner);
+            async move {
+                match inner.pass().await {
+                    Ok(0) => {}
+                    Ok(deleted) => {
+                        tracing::info!(deleted, "deleted expired items");
+                        inner.analyzer.request();
+                    }
+                    Err(error) => tracing::warn!(%error, "deleting expired items failed"),
+                }
+            }
+        });
+    }
+
+    /// Wait until no pass is running and none is owed.
+    pub async fn idle(&self) {
+        self.passes.idle().await;
+    }
+
+    /// How many passes have finished.
+    #[must_use]
+    pub fn passes(&self) -> u64 {
+        self.passes.finished()
+    }
+}
+
+impl Inner {
+    async fn pass(&self) -> Result<u64, sqlx::Error> {
+        if self.quit.is_cancelled() {
+            return Ok(0);
+        }
+        let mut conn = self.connections.open().await?;
+        let deleted = pass(&mut conn, &self.quit, BATCH, LEAST_PAUSE).await?;
+        if let Err(error) = conn.close().await {
+            tracing::debug!(%error, "closing the connection that deleted expired items failed");
+        }
+        Ok(deleted)
+    }
+}

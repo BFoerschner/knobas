@@ -2275,6 +2275,9 @@ struct Inner {
     /// of their own, so a fresh install's reads plan with statistics within
     /// seconds of its first sync rather than whenever autovacuum gets there.
     analyzer: crate::analyze::Analyzer,
+    /// Asked for a pass once after the start and after every run that
+    /// committed (#3138): it deletes what expired, on a connection of its own.
+    expired_rows: crate::expired_rows::ExpiredRows,
 }
 
 impl Scheduler {
@@ -2317,9 +2320,15 @@ impl Scheduler {
 
         let analyzer = crate::analyze::Analyzer::new(Arc::clone(&deps.connections));
         let cancel = deps.quit.token().clone();
+        let expired_rows = crate::expired_rows::ExpiredRows::new(
+            Arc::clone(&deps.connections),
+            analyzer.clone(),
+            cancel.clone(),
+        );
         let inner = Arc::new(Inner {
             deps,
             analyzer,
+            expired_rows,
             permits: Semaphore::new(SYNC_CONCURRENCY),
             waiting: AtomicUsize::new(0),
             claims: Mutex::new(Claims {
@@ -2362,6 +2371,13 @@ impl Scheduler {
     #[must_use]
     pub fn deps(&self) -> &SchedulerDeps {
         &self.inner.deps
+    }
+
+    /// The pass that deletes expired items (#3138), for a caller that has to
+    /// know it is done.
+    #[must_use]
+    pub fn expired_rows(&self) -> &crate::expired_rows::ExpiredRows {
+        &self.inner.expired_rows
     }
 
     /// The analyze pass every committed run asks for (#778), for a caller
@@ -3693,6 +3709,8 @@ impl Inner {
         // pass is a background task, and the run's ending must not wait on it.
         if result.outcome == SyncOutcome::Ok {
             self.analyzer.request();
+            // And what the run marked as expired is deleted behind it (#3138).
+            self.expired_rows.request();
         }
         let ending = ending(
             run_id,
@@ -3846,6 +3864,9 @@ async fn tick_loop(inner: Arc<Inner>) {
         () = inner.cancel.cancelled() => return,
         () = tokio::time::sleep(startup_delay) => {}
     }
+    // What expired before knobas deleted it, what a quit cut, and what a
+    // source that is never synced again left (#3138).
+    inner.expired_rows.request();
 
     loop {
         match config::due(&inner.deps.pool).await {
