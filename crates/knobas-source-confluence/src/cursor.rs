@@ -79,7 +79,8 @@ fn newest_first(a: &Seen, b: &Seen) -> std::cmp::Ordering {
 pub(crate) struct ConfluenceCursor {
     pub v: u8,
     /// The newest `version.when` this source has delivered, or `None` for a
-    /// source that has never delivered anything.
+    /// source that has never delivered anything. A page that a whole walk met and
+    /// could not hand counts too: it is owed, or back for the next run (#3224).
     pub modified_to: Option<DateTime<Utc>>,
     /// The instance's UTC offset when that watermark was taken.
     pub tz_offset_secs: i32,
@@ -137,8 +138,8 @@ pub(crate) struct ConfluenceCursor {
     ///
     /// Also a page whose edit or new place the mirror may lack (#3199, #3224): its
     /// comments could not be read when it was to be handed, or the run asked for
-    /// it by its id and that read failed, or an earlier failure ended the reads
-    /// before it. The window moves past such an edit with the next page handed.
+    /// it, by its id or among the pages read again, and that failed, or an earlier
+    /// failure ended the reads before it. The window moves past such an edit with the next page handed.
     /// At most 500 from one run.
     ///
     /// Left out of the JSON when empty, as it nearly always is, so it came
