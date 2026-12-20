@@ -120,7 +120,9 @@
 //! that clock already, as an earlier build left it, is not resumed from: the run
 //! walks every page. That walk counts once it met a page, and then no other is
 //! made for this for a day. One follows a day later where more pages were left
-//! unread than a run asks for.
+//! unread than a run asks for. And a run that finds the position ahead less than a
+//! day after any whole walk stores that one is owed, and the first run after that
+//! day makes it, wherever the position stands by then.
 //!
 //! # Why the walk is ordered by `created`
 //!
@@ -448,10 +450,23 @@ impl SyncRun<'_> {
         // A position some page dated in the future took past Confluence's present
         // (#3227). A run from it finds nothing, and what changed since is unread
         // with no bound known. So this one walks whole, where none was made for a
-        // day.
-        let mut due = previous.as_ref().is_some_and(|held| {
-            held.is_ahead(offset, witnessed.present) && self.walk_is_due(held.walked_at)
-        });
+        // day. Where one was, the position is resumed from and stores that a walk is
+        // owed (`unswept`): the clock may pass it before the day is over, and
+        // nothing would tell any more.
+        let stands_ahead = previous
+            .as_ref()
+            .is_some_and(|held| held.is_ahead(offset, witnessed.present));
+        let mut due = stands_ahead
+            && previous
+                .as_ref()
+                .is_some_and(|held| self.walk_is_due(held.walked_at));
+        let left_alone = stands_ahead && !due;
+        if left_alone && previous.as_ref().is_some_and(|held| !held.unswept) {
+            tracing::warn!(
+                "confluence: the stored position is later than Confluence's own clock, and a whole \
+                 walk was made within the day; another is owed when the day ends"
+            );
+        }
         if due {
             tracing::warn!(
                 "confluence: the stored position is later than Confluence's own clock, so a run \
@@ -905,7 +920,7 @@ impl SyncRun<'_> {
         // Whether rows wait that no name stands for. A walk that is swept after
         // takes them.
         let rows_wait = match &replaced {
-            _ if since.is_some() => previous.as_ref().is_some_and(|c| c.unswept),
+            _ if since.is_some() => left_alone || previous.as_ref().is_some_and(|c| c.unswept),
             Some(position) if unswept || discarded.is_some() => {
                 // A position without a list or without names owes this walk and
                 // may lack the name of a row (#3142): none is asked for, so the
@@ -990,6 +1005,15 @@ impl SyncRun<'_> {
             && let Some(error) = first_not_handed
         {
             return Err(error);
+        }
+
+        // Nothing happened, but the walk came to be owed (#3227), and the run that
+        // sees it is the only one sure to. Nothing else of the position moves.
+        if emitted == 0
+            && left_alone
+            && let Some(held) = previous.as_ref().filter(|held| !held.unswept)
+        {
+            return Ok(held.clone().with_unswept(true).encode());
         }
 
         match (emitted, watermark) {
@@ -6353,19 +6377,6 @@ mod tests {
         assert_eq!(again, after);
     }
 
-    /// The whole walk was made at noon. A clock that goes back and forth costs
-    /// one a day, and the next one reads everything.
-    #[tokio::test]
-    async fn a_position_past_the_present_again_within_a_day_is_left_alone() {
-        let fake = Fake::new(a_corpus());
-        let all = cfg(json!({}));
-        let (_, first) = run(&fake, &all, None).await.unwrap();
-        let ahead = taken_to_2099(&first);
-        let (idle, again) = run_at(&fake, &all, &ahead, noon() + hours(23)).await;
-        assert!(idle.items.is_empty() && idle.whole.is_empty());
-        assert_eq!(again, ahead);
-    }
-
     #[tokio::test]
     async fn the_walk_from_a_position_past_the_present_is_compared_with_its_names() {
         let fake = Fake::new(a_corpus());
@@ -6598,6 +6609,91 @@ mod tests {
         let (handed, position) = backfill(&fake, &cfg(json!({})), &taken_to_2099(&first)).await;
         assert_eq!(handed.len(), 6);
         assert_eq!(watermark(&position), NEWEST_REAL);
+    }
+
+    // -- a position a few hours ahead, within the day of a whole walk (#3227) --
+
+    /// One run `hours_on` after noon, by both clocks.
+    async fn run_by_the_clock(fake: &mut Fake, hours_on: i64, cursor: &str) -> (Walking, String) {
+        let now = noon() + hours(hours_on);
+        fake.answered_at = Some(now);
+        run_at(fake, &cfg(json!({})), cursor, now).await
+    }
+
+    /// Synced in full at noon, and the position stands at `at` o'clock after it, as
+    /// a fast server clock that was set back leaves it.
+    async fn synced_and_ahead(at: i64) -> (Fake, String) {
+        let fake = Fake::new(a_corpus());
+        let (_, first) = run(&fake, &cfg(json!({})), None).await.unwrap();
+        let mut position: Value = serde_json::from_str(&first).unwrap();
+        position["modified_to"] = json!(noon() + hours(at));
+        position["seen"] = json!([]);
+        (fake, position.to_string())
+    }
+
+    /// 101 is edited and 102 gets a comment at half past one. The clock passes four
+    /// o'clock before the day is over, and then nothing but the debt tells of it.
+    #[tokio::test]
+    async fn a_position_left_alone_within_the_day_owes_the_walk_when_the_day_ends() {
+        let (mut fake, ahead) = synced_and_ahead(4).await;
+        let (idle, left) = run_by_the_clock(&mut fake, 1, &ahead).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(field(&left, "unswept"), json!(true));
+        assert_eq!(watermark(&left), watermark(&ahead));
+        edit(&fake, "101", "2026-08-23T13:30:00.000Z");
+        let late = plain_comment("900", "2026-08-23T13:30:00.000Z", 1, "mara", "Meanwhile.");
+        a_comment_lands_on(&fake, "102", late);
+        let (idle, same) = run_by_the_clock(&mut fake, 5, &left).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(same, left);
+        let (walked, after) = run_by_the_clock(&mut fake, 24, &left).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(ids(&walked.items), EVERY);
+        assert_eq!(walked.items[1].payload["version"]["number"], 7);
+        assert!(comments_in(&walked.items[2]).contains("Meanwhile."));
+        assert!(field(&after, "unswept").is_null(), "{after}");
+    }
+
+    #[tokio::test]
+    async fn a_second_run_that_leaves_the_position_alone_returns_its_cursor() {
+        let (mut fake, ahead) = synced_and_ahead(4).await;
+        let (_, left) = run_by_the_clock(&mut fake, 1, &ahead).await;
+        let (idle, same) = run_by_the_clock(&mut fake, 2, &left).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(same, left);
+    }
+
+    /// It would stop being ahead before the day is over, and walks no sooner for
+    /// that: a clock that goes back and forth stands like this on every other run.
+    #[tokio::test]
+    async fn a_position_a_little_past_the_present_within_the_day_is_not_walked() {
+        let (mut fake, ahead) = synced_and_ahead(3).await;
+        let (idle, left) = run_by_the_clock(&mut fake, 1, &ahead).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(watermark(&left), "2026-08-23T15:00:00Z");
+        assert_eq!(field(&left, "walked_at"), field(&ahead, "walked_at"));
+    }
+
+    #[tokio::test]
+    async fn a_run_that_hands_a_record_keeps_the_walk_owed() {
+        let (mut fake, ahead) = synced_and_ahead(4).await;
+        let (_, left) = run_by_the_clock(&mut fake, 1, &ahead).await;
+        edit(&fake, "103", "2026-08-23T16:30:00.000Z");
+        let (handed, after) = run_by_the_clock(&mut fake, 2, &left).await;
+        assert_eq!(ids(&handed.items), ["103"]);
+        assert_eq!(field(&after, "unswept"), json!(true));
+        let (walked, _) = run_by_the_clock(&mut fake, 24, &after).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+    }
+
+    /// The debt is stored by the run that hands something, too.
+    #[tokio::test]
+    async fn a_run_that_hands_a_record_and_leaves_the_position_alone_stores_the_debt() {
+        let (mut fake, ahead) = synced_and_ahead(4).await;
+        edit(&fake, "103", "2026-08-23T16:30:00.000Z");
+        let (handed, after) = run_by_the_clock(&mut fake, 1, &ahead).await;
+        assert_eq!(ids(&handed.items), ["103"]);
+        assert_eq!(field(&after, "unswept"), json!(true));
     }
 
     // -- how many pages a run asks for by id (#3224) --------------------------

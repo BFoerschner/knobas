@@ -54,7 +54,10 @@
 //!    Once such a walk has stored a position, no other follows for a day, or a
 //!    clock that goes back and forth costs a walk each time. A walk that met no
 //!    record read nothing, and keeps the watermark past the present: that is
-//!    what tells the next run the walk is still owed.
+//!    what tells the next run the walk is still owed. A run that resumes from a
+//!    position past the present within that day stores that a walk is owed, though
+//!    it hands nothing, since the clock may pass the position before the day ends.
+//!    The first run after the day makes it.
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, Offset, TimeZone, Utc};
 
