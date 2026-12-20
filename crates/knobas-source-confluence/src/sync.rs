@@ -26,7 +26,8 @@
 //!    ([`SyncRun::missing`], #3152). Each is read by its id and handed as
 //!    deleted once that read says so, from its record in the trash where that
 //!    read is a 404. One that answers no record at all makes the run walk
-//!    whole, at most once a day. A page the cursor does not name is back, and
+//!    whole, at most once a day, and such a walk hands a page the index lacks
+//!    from a read by its id. A page the cursor does not name is back, and
 //!    is read again with the moved ones (step 7).
 //! 5. Query `lastmodified >= watermark − 2 minutes order by created asc, id
 //!    asc`, each result asked from the last page read, until one offers no
@@ -411,9 +412,11 @@ impl SyncRun<'_> {
         // one wasted request and one wasted upsert per commented page on
         // every full sync, otherwise.
         let mut delivered: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        // The pages found gone, which count as handed, so the comment walk
-        // asks for none of them.
+        // The pages found gone, and those waiting for a whole walk, count as
+        // handed, so the comment walk asks for none of them: each answers a
+        // 404, which would fail the run.
         let mut gone = Pages::new();
+        delivered.extend(missing.waiting);
         for mut raw in missing.gone {
             let item = self.tombstone(&mut raw, &mut users).await?;
             delivered.insert(raw.content.id.clone());
@@ -524,6 +527,10 @@ impl SyncRun<'_> {
             .cloned()
             .collect();
         for id in &unmet {
+            // Settled here either way: the comment index may still name a
+            // page that is gone, and the comment walk would hand one out of
+            // scope as live, or fail the run on a 404.
+            delivered.insert(id.clone());
             let Some(mut raw) = self.live_page(id).await? else {
                 continue;
             };
@@ -532,16 +539,17 @@ impl SyncRun<'_> {
             }
             let item = self.mapped(&mut raw, &mut users).await?;
             walked_pages.insert(id.clone());
-            delivered.insert(id.clone());
             sent_threads.insert(id.clone(), thread(&raw));
             sink.item(item).await?;
             emitted += 1;
         }
 
-        // A walk a lost page cost may meet no dated page at all. Its position
-        // then keeps the watermark of the one it dropped: without one the
-        // next run would walk whole too, and compare with nothing.
-        let watermark = watermark.or(dropped.as_ref().and_then(|position| position.modified_to));
+        // A walk a lost page cost may meet only older pages, or none. Its
+        // position never falls below the watermark of the one it dropped:
+        // the next run's window would open years back, and with no watermark
+        // at all it would walk whole too and compare with nothing.
+        let floor = dropped.as_ref().and_then(|position| position.modified_to);
+        let watermark = watermark.max(floor);
 
         // A full sync has just delivered every page with its whole
         // discussion, so the comment walk owes it only the `seen` entries the
@@ -650,7 +658,7 @@ impl SyncRun<'_> {
             // the configured spaces) does not drag it back.
             (_, Some(w)) => {
                 let bounds = Bounds {
-                    previous: previous.as_ref().and_then(|c| c.modified_to),
+                    previous: previous.as_ref().and_then(|c| c.modified_to).or(floor),
                     ceiling: witnessed.ceiling,
                 };
                 Ok(recording(ConfluenceCursor::advanced(
@@ -720,7 +728,8 @@ impl SyncRun<'_> {
     /// instead, its failure included, leaves the page without a record. One
     /// made from the id alone would blank the row. The sweep after a whole
     /// walk only stamps it, so such a page costs that walk, at most once in
-    /// [`WALK_AGAIN_AFTER_HOURS`]. Until then it is kept, and asked for again.
+    /// [`WALK_AGAIN_AFTER_HOURS`]. Until then it waits in the position, and
+    /// each run asks for it again.
     ///
     /// Any other failure of the first read fails the run.
     async fn missing(
@@ -750,7 +759,7 @@ impl SyncRun<'_> {
                             return Ok(Looked::OwesTheWholeWalk);
                         }
                         _ => {
-                            missing.kept.insert(id.clone());
+                            missing.waiting.insert(id.clone());
                         }
                     }
                 }
@@ -977,7 +986,7 @@ impl SyncRun<'_> {
     /// One page record as the item every path emits a live page: its comments
     /// completed, its mentions' users looked up, mapped. The page walk, the
     /// re-read of moved pages, the comment walk and the refresh all pass
-    /// here, so the four cannot map one page four ways.
+    /// here, so none can map a page its own way.
     async fn mapped(
         &self,
         raw: &mut RawContent,
@@ -1095,8 +1104,10 @@ enum Looked {
 struct Missing {
     /// Gone, each with the record its tombstone is made from.
     gone: Vec<RawContent>,
-    /// Still there, or gone without a record and waiting for a whole walk.
+    /// Still there.
     kept: Pages,
+    /// Gone without a record, until a whole walk is due.
+    waiting: Pages,
 }
 
 fn is_page(raw: &RawContent) -> bool {
@@ -3623,6 +3634,62 @@ mod tests {
         let (found, _) = run_at(&fake, &all, &first, noon()).await;
         assert_eq!(ids(&found.items), ["101"]);
         assert!(found.items[0].deleted);
+    }
+
+    /// The comment index can lag the page's own answer. A page the due walk
+    /// left to the sweep is not asked for by the comment walk, which would
+    /// hand one out of scope as live and fail the run on a 404.
+    #[tokio::test]
+    async fn a_comment_still_listed_does_not_undo_what_a_due_walk_found() {
+        let mut fake = Fake::new(vec![
+            page_in("ENG", "100", "2026-08-17T10:00:00.000Z"),
+            page_in("ENG", "101", "2026-08-18T10:00:00.000Z"),
+            page_in("ENG", "103", "2026-08-22T11:48:00.000Z"),
+        ]);
+        let eng = cfg(json!({ "spaces": ["ENG"] }));
+        let (_, first) = run(&fake, &eng, None).await.unwrap();
+        for (comment, page) in [("900", "100"), ("901", "101")] {
+            let late = plain_comment(comment, "2026-08-22T11:50:00.000Z", 1, "mara", "Late.");
+            a_comment_lands_on(&fake, page, late);
+        }
+        purge(&fake, "100");
+        fake.pages.lock().unwrap()[0]["space"]["key"] = json!("OPS");
+        fake.trash = Trash::Hidden;
+        let (walked, _) = run_at(&fake, &eng, &first, noon() + hours(24)).await;
+        assert_eq!(ids(&walked.items), ["103"]);
+    }
+
+    /// Nor is one that waits for its walk.
+    #[tokio::test]
+    async fn a_comment_still_listed_on_a_waiting_page_does_not_fail_the_run() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let late = plain_comment("900", "2026-08-22T10:45:00.000Z", 1, "mara", "Late.");
+        a_comment_lands_on(&fake, "101", late);
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        let (waits, again) = run_at(&fake, &all, &first, noon()).await;
+        assert!(waits.items.is_empty(), "{:?}", ids(&waits.items));
+        assert_eq!(again, first);
+    }
+
+    /// The newest page gone, or an index that answers only old ones: the
+    /// watermark stays, or the next window would open as far back as they are.
+    #[tokio::test]
+    async fn a_due_walk_never_moves_the_watermark_back() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "104");
+        fake.trash = Trash::Hidden;
+        let due = noon() + hours(24);
+        let (walked, after) = run_at(&fake, &all, &first, due).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(watermark(&after), watermark(&first));
+        let (idle, again) = run_at(&fake, &all, &after, due).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
     }
 
     /// Such a walk is made once in 24 hours. Until it is due, a page without
