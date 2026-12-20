@@ -13,6 +13,7 @@ use std::time::Duration;
 use knobas_app::IpcErrorCode;
 use knobas_app::checkout::clone::{
     CloneAnswer, CloneEvent, CloneEvents, CloneState, Clones, start, start_admitting, stop,
+    stop_all,
 };
 use knobas_app::checkout::set_clones_root;
 use knobas_app::sources::Registry;
@@ -367,4 +368,180 @@ async fn the_app_clones_over_https_and_ssh_only() {
         error.message
     );
     assert!(!root.exists());
+}
+
+// -- #3216: what git started ends with it ---------------------------------------
+
+/// A stand-in for git: an `sh` script whose child lives on for half a minute, and writes
+/// into the clone's folder a second after the start, as a helper git started would. It
+/// `ends` as the test needs, once that child runs.
+#[cfg(unix)]
+struct StandIn {
+    pool: PgPool,
+    id: String,
+    folder: PathBuf,
+    script: PathBuf,
+    clones: Arc<Clones>,
+    seen: Arc<Seen>,
+    _dirs: (tempfile::TempDir, tempfile::TempDir),
+}
+
+#[cfg(unix)]
+impl StandIn {
+    async fn that(ends: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let pool = pool().await;
+        let id = repo(
+            &pool,
+            "gitea",
+            "https://gitea.example",
+            "tidewater/payout-service",
+        )
+        .await;
+        let (code, root) = root(&pool).await;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("git");
+        let text = format!(
+            "#!/bin/sh
+for folder; do :; done
+( sleep 1; mkdir -p \"$folder\"; : > \"$folder/late\"; sleep 30 ) > /dev/null 2>&1 &
+echo $$ > \"$0.tmp\"; mv \"$0.tmp\" \"$0.pid\"
+{ends}
+"
+        );
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let stand_in = Self {
+            pool,
+            id,
+            folder: root.join("payout-service"),
+            clones: Clones::with_git(script.clone()),
+            script,
+            seen: Arc::new(Seen::default()),
+            _dirs: (code, dir),
+        };
+        start(
+            &stand_in.pool,
+            &Registry::for_process(),
+            &stand_in.clones,
+            stand_in.seen.clone(),
+            &stand_in.id,
+        )
+        .await
+        .unwrap();
+        stand_in
+    }
+
+    /// Its process id, once its child runs.
+    async fn pid(&self) -> i32 {
+        let written = self.script.with_extension("pid");
+        for _ in 0..1_000 {
+            if let Ok(pid) = std::fs::read_to_string(&written) {
+                return pid.trim().parse().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the stand-in did not start");
+    }
+
+    async fn stopped(&self) -> CloneAnswer {
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            stop(&self.pool, &self.clones, &self.id),
+        )
+        .await
+        .expect("the stop waits without an end")
+        .unwrap()
+    }
+
+    /// The folder is gone, and still is when the child would have written.
+    async fn stays_gone(&self) {
+        assert!(!self.folder.exists(), "gone when it is said");
+        tokio::time::sleep(Duration::from_millis(1_800)).await;
+        assert!(!self.folder.exists(), "what git started made it again");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_ends_what_git_started_and_the_folder_stays_gone() {
+    let git = StandIn::that("exec sleep 600").await;
+    git.pid().await;
+    let path = git.folder.to_string_lossy().into_owned();
+    assert_eq!(
+        git.stopped().await,
+        CloneAnswer::Stopped {
+            path,
+            removed: true
+        }
+    );
+    git.stays_gone().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_clone_ends_what_git_started_and_the_folder_stays_gone() {
+    let git = StandIn::that("exit 1").await;
+    let end = git.seen.end().await;
+    assert!(
+        matches!(end.state, CloneState::Failed { removed: true, .. }),
+        "{end:?}"
+    );
+    git.stays_gone().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_quit_ends_what_git_started_and_the_folder_stays_gone() {
+    let git = StandIn::that("exec sleep 600").await;
+    git.pid().await;
+    stop_all(&git.clones).await;
+    assert_eq!(
+        git.seen.end().await.state,
+        CloneState::Stopped { removed: true }
+    );
+    git.stays_gone().await;
+}
+
+/// Somebody is left in git's group: here a process that has ended and that the test,
+/// its parent, has not reaped. The wait has an end, and what can't be promised is not.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_leaves_the_folder_and_says_so_while_gits_group_has_a_member() {
+    use std::os::unix::process::CommandExt;
+
+    let git = StandIn::that("exec sleep 600").await;
+    let mut member = std::process::Command::new("sleep")
+        .arg("600")
+        .process_group(git.pid().await)
+        .spawn()
+        .unwrap();
+    let answer = git.stopped().await;
+    member.wait().unwrap();
+    let path = git.folder.to_string_lossy().into_owned();
+    assert_eq!(
+        answer,
+        CloneAnswer::Stopped {
+            path,
+            removed: false
+        }
+    );
+    assert!(git.folder.is_dir(), "it is still there, as was said");
+}
+
+/// What git leaves in the background of a clone that worked is the person's.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_finished_clone_ends_nobody() {
+    let git = StandIn::that("exit 0").await;
+    assert_eq!(git.seen.end().await.state, CloneState::Done);
+    let late = git.folder.join("late");
+    for _ in 0..1_000 {
+        if late.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("its child did not live on");
 }

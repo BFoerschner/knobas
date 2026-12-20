@@ -757,6 +757,23 @@ pub(crate) async fn stop(child: &mut tokio::process::Child) {
     let _ = child.kill().await;
 }
 
+/// Kill what a program that has ended left running: its process group on Unix
+/// (the leader is reaped, so its id is the group's until the group is empty;
+/// "no such process" is the usual answer), `taskkill /T` on Windows, which
+/// finds no tree under a parent that has ended (ADR-0046 names the gap).
+pub(crate) async fn kill_left(pid: Option<u32>) {
+    let Some(pid) = pid else { return };
+    #[cfg(unix)]
+    if let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+    #[cfg(windows)]
+    kill_tree(pid).await;
+}
+
 /// `taskkill /T /F /PID <pid>`: the process and every process it started,
 /// with no console window, waited for at most two seconds.
 #[cfg(windows)]
