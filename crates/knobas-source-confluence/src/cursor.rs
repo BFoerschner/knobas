@@ -6,7 +6,7 @@
 //!  "tz_offset_secs":7200,                 // the zone that watermark was queried in
 //!  "seen":[{"i":"98307","n":3,"u":"2026-08-22T10:40:00Z"}],
 //!  "positions":{"98307":0,"98311":1},     // each placed page's place (#1138)
-//!  "pages":["98307","98311"],             // every page the mirror holds (#3152)
+//!  "pages":["98307","98311"],             // the pages the mirror holds (#3152), but see `unswept`
 //!  "walked_at":"2026-08-22T09:00:00Z",    // the last whole walk (#3152)
 //!  "owed":["98311"],                      // pages with an undelivered comment (#3184)
 //!  "unswept":true}                        // rows wait that `pages` doesn't name (#3224)
