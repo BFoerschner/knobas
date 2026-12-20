@@ -160,7 +160,8 @@ pub const HOLD_AT_LEAST: u64 = 10;
 /// emits the same entity twice contributes one. `deleted` is a subset of
 /// `upserted` -- every item is written to both tables and `deleted` says how
 /// many of them ended the run tombstoned -- so after a full sync,
-/// `upserted == count(sync.item where source_id = <id>)`.
+/// `upserted == count(sync.item where source_id = <id>)`, but for the old copies
+/// of items the mirror could not take (#3231).
 #[derive(Debug, Clone, serde::Serialize, ts_rs::TS)]
 #[ts(export_to = "sources.ts")]
 pub struct SyncReport {
@@ -792,6 +793,7 @@ async fn run_inner(
     let changed_nothing = report.upserted == 0
         && report.deleted == 0
         && report.swept == 0
+        && not_stored.count() == 0
         && previous.as_deref() == Some(&report.cursor);
     // The report *is* the detail; hand-copying its fields here is how the two
     // drift apart. But for the position: no line is ever deleted and nothing
@@ -2088,6 +2090,12 @@ impl<'t, 'c> PgSink<'t, 'c> {
         if arrived.expired > 0 {
             source_changed::stamp(self.tx, &self.source_id).await?;
         }
+        // One left out earlier in the run that is gone now, or expired.
+        for id in &moved {
+            if batch.get(id).is_none_or(|item| item.deleted) {
+                self.not_stored.settled(id);
+            }
+        }
         if batch.is_empty() {
             shares.settle(self.tx, &self.source_id, &moved).await?;
             return Ok(());
@@ -2212,7 +2220,7 @@ impl<'t, 'c> PgSink<'t, 'c> {
         self.rewritten += rewritten;
         for (id, tombstoned) in ids.iter().zip(&deleted) {
             self.count(id, *tombstoned);
-            self.not_stored.stored(id);
+            self.not_stored.settled(id);
         }
         self.emitted.extend(kinds.into_iter().map(str::to_owned));
         Ok(())
@@ -2433,7 +2441,13 @@ impl Sink for PgSink<'_, '_> {
     async fn item(&mut self, mut item: SyncItem) -> Result<(), SourceError> {
         self.check(&item)?;
         if not_stored::holds_nul(&item.entity.key) {
-            self.not_stored.nul_in_id(item.entity.to_string());
+            let id = item.entity.to_string();
+            tracing::warn!(
+                source_id = self.source_id,
+                id = not_stored::shown(&id),
+                "an item's id holds a NUL, so the item is not stored"
+            );
+            self.not_stored.nul_in_id(id);
             self.emitted.insert(item.kind);
             return Ok(());
         }

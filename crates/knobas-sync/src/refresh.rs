@@ -615,8 +615,10 @@ async fn write_items(
     private_titles: &std::collections::HashSet<String>,
     role_check: knobas_source::role::data::DataCheck,
     payload_paths: &[knobas_core::payload::KindPaths],
-    items: Vec<knobas_source::SyncItem>,
+    mut items: Vec<knobas_source::SyncItem>,
 ) -> Result<u64, SyncError> {
+    // Before anything is asked of the database by what they hold (#3231).
+    items.iter_mut().for_each(crate::not_stored::repair);
     let kept_roles = role_check::load(tx, source_id).await?;
     let role_check = (!role_check.is_empty() && role_check::wanted(&role_check, &kept_roles))
         .then_some(role_check);
