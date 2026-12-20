@@ -158,6 +158,9 @@ export const RESETS: Record<string, () => Promise<void>> = {
   "tf/diff/diff-pipelines.svelte.ts#diffPipelines": async () => (await import("../tf/diff/diff-pipelines.svelte")).diffPipelines.reset(),
   "tf/settings/secret-prompt.svelte.ts#secretPrompt": async () => (await import("../tf/settings/secret-prompt.svelte")).resetSecretPrompt(),
   "tf/drafts.svelte.ts#typed": async () => (await import("../tf/drafts.svelte")).drafts.reset(),
+  // The tickets on their way to the queue and the dialogs that wait for them (#3154): each test starts with none.
+  "tf/TfCreateTicket.svelte#sending": async () => (await import("../tf/TfCreateTicket.svelte")).forgetSending(),
+  "tf/TfCreateTicket.svelte#drawn": async () => (await import("../tf/TfCreateTicket.svelte")).forgetSending(),
   // The blocks a press hid for its toast's life (F-356): each test starts with none.
   "tf/time/held-blocks.svelte.ts#held": async () => (await import("../tf/time/held-blocks.svelte")).resetHeldBlocks(),
   "tf/time/held-blocks.svelte.ts#dismissals": async () => (await import("../tf/time/held-blocks.svelte")).resetHeldBlocks(),

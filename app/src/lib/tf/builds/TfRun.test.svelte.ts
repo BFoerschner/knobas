@@ -641,6 +641,39 @@ test("a ticket queued after the page was left forgets its draft", async () => {
   expect(drafts.has(DRAFT)).toBe(false);
 });
 
+test("a dialog opened again after a look at another tab waits for the same answer, and the queued ticket closes it", async () => {
+  const { asked, submitWrite, answer } = heldSend();
+  const drawn = draw(RUN, undefined, { submitWrite });
+  await settle();
+  await openAndType();
+  dialogButton("Create ticket")!.click();
+  pressEscape();
+  drawn.go("changes");
+  await settle();
+  drawn.go();
+  await settle();
+  button("Create ticket…")!.click();
+  await settle();
+  expect(inDialog()).toEqual(TYPED);
+  expect(dialogButton("Create ticket")!.disabled).toBe(true);
+  answer();
+  await settle();
+  expect(dialogOpen()).toBe(false);
+  expect(drafts.has(DRAFT)).toBe(false);
+  expect(asked).toHaveLength(1);
+});
+
+test("Edit and resend over an open dialog brings the queue's words, and the open one's stay its draft", async () => {
+  draw(RUN);
+  await settle();
+  await openAndType();
+  const queued = { project: "jira:PAY", type: "Task", title: "Filed earlier", body: "As it was filed." };
+  askAgain(RUN, "ticket", queued);
+  await settle();
+  expect(inDialog()).toEqual(queued);
+  expect(JSON.parse(drafts.get(DRAFT))).toEqual(TYPED);
+});
+
 test("a ticket queued once the page shows another run leaves that run's dialog and draft alone", async () => {
   const { submitWrite, answer } = heldSend();
   const drawn = draw(RUN, undefined, { submitWrite });

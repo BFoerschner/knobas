@@ -164,7 +164,7 @@
    * Queue the ticket linked to the run, or without the link when knobas no longer holds the run (#3154). Only `not_found`
    * is sent again: it is answered before a row is written, and any other refusal may come after one.
    */
-  async function send(filed: TicketDraft & { project: string }, id: string): Promise<{ write: QueuedWrite; linked: boolean }> {
+  async function queue(filed: TicketDraft & { project: string }, id: string): Promise<{ write: QueuedWrite; linked: boolean }> {
     const payload = createTicketPayload(filed);
     try {
       return { write: await ports.submitWrite(payload, id), linked: true };
@@ -190,13 +190,14 @@
     // Read at the press: the page may be on another run by the answer, and *Edit and resend* goes back to this one.
     const resending = following(id, filed);
     try {
-      const { write, linked } = await send(filed, id);
+      const { write, linked } = await queue(filed, id);
       // An owed read that answered before this did has echoed and followed it already: one follow, one toast.
       if (!echoesOn(id, TICKET).some((echo) => echo.write === write.id)) {
         echoWrite(id, TICKET, title, { write, following: resending, follower: ports.follower(), surface: RUN_TICKET, source });
       }
       const summary = sources.find((s) => s.id === source);
-      toastQueued(`ticket ${title}`, { id: source, display_name: summary?.display_name ?? source }, { write, follower: ports.follower(), ...(linked ? {} : { words: unlinkedWords(title) }) });
+      const words = linked ? undefined : unlinkedWords(title);
+      toastQueued(`ticket ${title}`, { id: source, display_name: summary?.display_name ?? source }, { write, follower: ports.follower(), words });
       return true;
     } catch (cause) {
       push({ text: `Could not queue the ticket: ${ipcErrorMessage(cause)}`, tone: "err" });
@@ -218,13 +219,16 @@
 {/each}
 
 {#if asking !== null}
-  <TfCreateTicket
-    draft={asking}
-    {projects}
-    words
-    refusedWrites={ports.refusedWrites}
-    draftKey={keeping ? `run-ticket:${runId}` : undefined}
-    onclose={() => (asking = null)}
-    onfile={file}
-  />
+  <!-- A dialog of its own for each ask: *Edit and resend* pressed over an open one brings the queue's words. -->
+  {#key asking}
+    <TfCreateTicket
+      draft={asking}
+      {projects}
+      words
+      refusedWrites={ports.refusedWrites}
+      draftKey={keeping ? `run-ticket:${runId}` : undefined}
+      onclose={() => (asking = null)}
+      onfile={file}
+    />
+  {/key}
 {/if}

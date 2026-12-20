@@ -176,7 +176,8 @@ Not yet recorded: the conventions of #826 (PR #899 was open when this was writte
   `submit_write`'s `link_to` naming that entity, so the backend links it once it arrives; the page
   draws its linked tickets from its confirmed links in place of *Create ticket*. Standup's action
   item keeps its own command, `create_action_item_ticket`, which links the ticket to the note.
-  (#1451)
+  The dialog closes, and forgets what was typed, only once the ticket is queued. An entity knobas no
+  longer holds refuses the link, so the ticket is queued without it and the toast says so. (#1451, #3154)
 - A run's live reads (`run_log`, `run_tests`, `test_history`, `run_artifacts`, `artifact_preview`, `artifact_bytes`)
   route by the run's namespace with no mirror check, as `entity_view` does, and answer frame shapes
   (`knobas_source::run`; `artifact_bytes` answers `AttachmentBytes`). A download from a source is one command (`download_run_file`) into a new

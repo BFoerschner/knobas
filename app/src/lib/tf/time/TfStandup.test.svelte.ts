@@ -8,7 +8,6 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 
 import type { Project } from "../../ipc/entity";
 import { waitFor } from "../../shell/test-wait";
-import { toasts } from "../../shell/toasts.svelte";
 import { createLayers } from "../layers.svelte";
 import { forgetEchoes } from "../queued.svelte";
 import TfStandup from "./TfStandup.svelte";
@@ -23,7 +22,6 @@ let view: ReturnType<typeof mount> | null = null;
 beforeEach(() => {
   target = document.createElement("div");
   document.body.append(target);
-  toasts.items = [];
 });
 
 afterEach(() => {
@@ -90,5 +88,5 @@ test("an action item's queued ticket closes the dialog", async () => {
   );
   await file();
   await waitFor(() => expect(dialog()).toBeNull());
-  expect(toasts.items.map((toast) => toast.text)).toEqual(["Ticket queued: Decide the manual-review SLA"]);
+  expect(target.querySelector(".tf-su-ai")?.textContent).toContain("Queued");
 });

@@ -18,18 +18,26 @@
   explicit discard, and a queued ticket ends the draft too.
 
   Like *New page*, it waits for the surface's answer (#3154): a queued ticket closes it, a refused one leaves it open with
-  what was typed. *Create ticket* is off until then, in a dialog opened again on the same draft as well, so one press files
-  one ticket.
+  what was typed. *Create ticket* is off until then. A dialog opened again on the same draft waits for the same answer and
+  closes on it, so one press files one ticket.
 -->
 <script lang="ts" module>
   import { SvelteSet } from "svelte/reactivity";
 
-  /** The tickets on their way to the queue, by their dialog's `draftKey`, or by the dialog itself where it has none. */
+  /** The drafts whose ticket is on its way to the queue: a `draftKey`, or the dialog's own id where it has none. */
   const sending = new SvelteSet<string>();
+  /** How to close the dialog drawn on a draft now, which may not be the one that sent it. */
+  const drawn = new Map<string, () => void>();
+
+  /** Tests only: no ticket is on its way. */
+  export function forgetSending(): void {
+    sending.clear();
+    drawn.clear();
+  }
 </script>
 
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
 
   import type { Project } from "../ipc/entity";
   import { askInto, refusalOf, refusedAttrs, type RefusedWrite, type RefusedWritesPort, type WriteAsk } from "../shell/refused-writes";
@@ -65,6 +73,14 @@
 
   const uid = $props.id();
 
+  /** What this dialog's ticket is known by while it is on its way. */
+  const ticket = untrack(() => draftKey) ?? uid;
+  const close = () => onclose();
+  drawn.set(ticket, close);
+  onDestroy(() => {
+    if (drawn.get(ticket) === close) drawn.delete(ticket);
+  });
+
   let editing = $state<TicketDraft>(
     untrack(() => ({ ...draft, ...(draftKey !== undefined && drafts.has(draftKey) ? (JSON.parse(drafts.get(draftKey)) as TicketDraft) : {}) })),
   );
@@ -93,15 +109,12 @@
 
   async function file() {
     const filed = { ...editing };
-    // Read at the press: once the dialog has gone, the surface may be on another run, with another dialog open.
-    const key = draftKey;
-    const ticket = key ?? uid;
     if (sending.has(ticket) || cannot !== null || !canFile(filed)) return;
     sending.add(ticket);
     try {
       if (!(await onfile(filed))) return;
-      if (key !== undefined) drafts.forget(key);
-      if (draftKey === key) onclose();
+      drafts.forget(ticket);
+      drawn.get(ticket)?.();
     } finally {
       sending.delete(ticket);
     }
@@ -162,7 +175,7 @@
     <button
       class="tf-btn tf-primary"
       {...refusedAttrs(cannot)}
-      disabled={!canFile(editing) || sending.has(draftKey ?? uid)}
+      disabled={!canFile(editing) || sending.has(ticket)}
       onclick={() => void file()}
     >
       Create ticket
