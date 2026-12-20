@@ -376,6 +376,26 @@ pub(super) struct Fixture {
     pub(super) source: Runs,
 }
 
+/// Add the source `id`.
+async fn configure(pool: &PgPool, id: &str) {
+    config::insert(
+        pool,
+        &InsertConfig {
+            id: id.to_owned(),
+            adapter_kind: "runs".into(),
+            display_name: "Runs".into(),
+            base_url: String::new(),
+            auth_kind: AuthKind::Method(AuthMethod::Pat),
+            config: serde_json::json!({}),
+            sync_interval_secs: 300,
+            enabled: true,
+            sync_by_hand: false,
+        },
+    )
+    .await
+    .unwrap();
+}
+
 impl Fixture {
     async fn new() -> Self {
         let pool = knobas_db::test_util::test_pool().await;
@@ -392,22 +412,7 @@ impl Fixture {
     pub(super) async fn on(pool: PgPool, connector: Connector) -> Self {
         knobas_db::migrate::run(&pool).await.unwrap();
         let id = format!("exp-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-        config::insert(
-            &pool,
-            &InsertConfig {
-                id: id.clone(),
-                adapter_kind: "runs".into(),
-                display_name: "Runs".into(),
-                base_url: String::new(),
-                auth_kind: AuthKind::Method(AuthMethod::Pat),
-                config: serde_json::json!({}),
-                sync_interval_secs: 300,
-                enabled: true,
-                sync_by_hand: false,
-            },
-        )
-        .await
-        .unwrap();
+        configure(&pool, &id).await;
         Self {
             pool,
             connector,
@@ -1781,6 +1786,19 @@ async fn a_walk_that_refuses_its_parent_refuses_what_it_hands_under_it() {
     assert!(!f.written().await.contains(&"over".to_owned()));
 }
 
+/// A refresh takes a NUL out before it looks for a parent by what the item says
+/// (#3231), as a run does: the slip is written under the run it names.
+#[tokio::test]
+async fn a_walk_finds_a_parent_whose_key_came_with_a_nul() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    f.hands_in_order(vec![running("on")]);
+    f.run_at(noon()).await.unwrap();
+    *f.source.walk.lock().unwrap() = Some(vec![running("on"), under("a", "o\0n")]);
+    f.refresh_at(noon(), "on").await.unwrap();
+    assert_eq!(f.slips().await, [stays("a")]);
+}
+
 /// Every one of many refused parents is remembered to the run's end: 1,200
 /// over three batches, each with an item handed before all of them and one
 /// after.
@@ -1945,4 +1963,33 @@ async fn a_delete_skips_the_parents_a_run_holds_and_the_purge_takes_them() {
     held.commit().await.unwrap();
     config::purge_if_gone(&f.pool, &f.source.id).await.unwrap();
     assert_eq!(stored_parents(&f).await, []);
+}
+
+/// An item of a source added again that expires on arrival is none its sweep takes
+/// (#3249): nobody is asked about the run beside it, which the source hands as gone.
+#[tokio::test]
+async fn an_item_never_handed_that_expires_holds_no_run() {
+    let f = Fixture::new().await;
+    let old = run("old", "done", Some(noon() - Duration::hours(1)));
+    let other = run("other", "running", None);
+    *f.source.lanes.lock().unwrap() = vec!["north", "south"];
+    f.hands(vec![old.clone(), other.clone()]);
+    f.run_at(noon()).await.unwrap();
+    assert!(config::delete(&f.pool, &f.source.id, false).await.unwrap());
+    configure(&f.pool, &f.source.id).await;
+    f.hands(vec![other.clone()]);
+    f.run_at(noon()).await.unwrap();
+
+    *f.source.lanes.lock().unwrap() = vec!["north"];
+    let gone = Run {
+        deleted: true,
+        ..other
+    };
+    f.hands(vec![old, gone]);
+    let report = f.run_at(noon() + Duration::days(2)).await.unwrap();
+    assert_eq!(
+        report.swept, 2,
+        "the south lane, and the old run by its age"
+    );
+    assert!(f.live().await.is_empty(), "{:?}", f.live().await);
 }

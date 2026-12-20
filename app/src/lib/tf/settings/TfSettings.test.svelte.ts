@@ -660,6 +660,22 @@ test("a first sync held over the items a removed source left says so, and Accept
   expect(alert()).toContain("Removal accepted. The next sync of TeamCity removes the 3 builds it no longer finds.");
 });
 
+test("a sync held over items no sync has found says so (#3249)", async () => {
+  const { alert } = await heldPage(() => Promise.resolve(43), { ...HOLD, tombstones: 1, never_handed: true });
+  expect(alert()).toContain(
+    "A sync of TeamCity would have removed 1 of 20 builds, so nothing changed. knobas held some of them before TeamCity was added, and no sync since has found them. If they were removed in TeamCity, accept the removal. If TeamCity may not list them yet, sync again later. If the password is wrong, re-enter it.",
+  );
+  expect(alert()).not.toContain("did not read everything");
+});
+
+test.each<Partial<Hold>>([{}, { no_position: true }, { never_handed: true }])("a held sync that left something out says what, whatever held it: %o (#3249)", async (why) => {
+  const { alert } = await heldPage(() => Promise.resolve(43), { ...HOLD, ...why, left_out: "boards not read: board-21. " });
+  expect(alert()).toContain("would have removed 16 of 20 builds");
+  expect(alert()).toContain(
+    "This sync also did not read everything: boards not read: board-21. If the items it would have removed may be in the part it did not read, sync again later. If you accept, knobas removes those items until a sync reads them again.",
+  );
+});
+
 // #3137: an accept ends with its run, and that run can be over before the command's answer is read.
 test("an accept whose run failed at once is asked for again", async () => {
   const { alert } = await heldPage((tell) => {

@@ -95,7 +95,7 @@ macro_rules! exempt {
 
 /// The `knobas.setting` key of a source's keep times (#2752): a settings
 /// row keyed by its source, carried in a backup with the `knobas` schema and
-/// dropped with the source ([`forget`]).
+/// dropped with the source's items ([`forget`]).
 #[must_use]
 pub fn setting_key(source_id: &str) -> String {
     format!("expiry.keep.{source_id}")
@@ -285,7 +285,8 @@ async fn store(
     Ok(())
 }
 
-/// Drop a removed source's keep times.
+/// Drop the keep times of a source removed with its items. Where its items stay,
+/// so do these (#3235).
 ///
 /// # Errors
 ///

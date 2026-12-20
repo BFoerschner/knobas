@@ -113,9 +113,9 @@ There are two ways a deleted record leaves the mirror.
 
 The engine starts a run without a cursor for a source's first run, when there is usually nothing to sweep, for a backfill, which deliberately sweeps nothing (`knobas_sync::run_backfill`; it is handed the cursor it discards, [above](#a-backfill-and-the-cursor-it-discards)), and for the first run after a backup is restored, which clears every source's cursor. Otherwise the sweep runs for an established source in two cases: the adapter says it walked a kind whole, or it refused its cursor while a removal was held back, and the run then read the source from the top ([below](#a-cursor-you-cannot-go-on-from)).
 
-A first run can meet live items. The reader removed the source with its items kept and then added it again under the same id. You are handed no cursor, so you can't check what your listing left out. knobas holds that run back if it would remove a single item, until the reader accepts the removal or a later sync finds the items (#3232). Hand what you find, as in any first sync.
+A first run can meet live items. The reader removed the source with its items kept and then added it again under the same id. You are handed no cursor, so you can't check what your listing left out. knobas holds that run back if it would remove a single item, until the reader accepts the removal or a later sync finds the items (#3232). Hand what you find, as in any first sync. A later run is held the same way for an item you have not handed since the source was added, if its sweep would take it (#3249). You need do nothing for it. Where a run is held, the line you said with `sink.left_out` is shown with the hold, since some of what it would remove may be in the part you did not read.
 
-**An item a refresh brought in is spared for a day** (#3183). After a write lands, knobas reads the new item by its id, and your next run may not meet it yet if your listing lags. Your cursor can't name it either, since a refresh moves no cursor. So knobas keeps it in mind until a run hands it, or until it is a day old and you have answered for it, or a week old. For a day the sweep leaves it alone. Until it is forgotten, a run asks for such items again, at most eight of them. A backfill asks for none, and neither does the read from the top that follows a position you refused, nor a first run over items a removed source left ([Refresh](#refresh)).
+**An item a refresh brought in is spared for a day** (#3183). After a write lands, knobas reads the new item by its id, and your next run may not meet it yet if your listing lags. Your cursor can't name it either, since a refresh moves no cursor. The same holds for an item that a removed source left, once a refresh finds it there (#3249). So knobas keeps it in mind until a run hands it, or until it is a day old and you have answered for it, or a week old and a read of it failed. For a day the sweep leaves it alone. Until it is forgotten, a run asks for such items again, at most eight of them. A backfill asks for none, and neither does the read from the top that follows a position you refused, nor a first run over items a removed source left ([Refresh](#refresh)).
 
 ### Saying you walked a kind whole
 
@@ -184,6 +184,14 @@ match self.read_boards() {
 - The host takes any spelling of the source's secret out of the line before it is stored.
 
 Since 1.8.0 (`sink.left-out`); a component built on 1.7.0 or earlier shows no line.
+
+### An item knobas can't store
+
+PostgreSQL can't index every item. About 0.9 MB of different words in a text is too much for the search index. So is a value of some kilobytes in the title, the author, the web address, the id, or a declared path such as a status, an assignee, a project, a reviewer or a mention. knobas doesn't store such an item, nor one whose id holds a NUL. It keeps the copy it had and goes on with the run (#3231). Once a run commits, the source's row names the item, before your own line and whatever version you are built on. knobas tries it again when you hand it again. If your source allows such texts, as a page with a log pasted into it, hand the part worth searching as `body_text`.
+
+More than 100 items that can't be stored fail the run. A refresh or a write that brings even one fails.
+
+Two things are repaired, and the item is stored: a NUL is taken out of the texts and the payload, and a date of 4713 BC or before is read as none.
 
 ## Progress
 

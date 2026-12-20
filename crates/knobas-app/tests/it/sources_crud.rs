@@ -1340,3 +1340,28 @@ async fn a_re_enter_with_nothing_typed_and_nothing_stored_is_refused() {
         "a refused re-enter stores nothing"
     );
 }
+
+/// Keep times left under an id whose items are gone are not the next source's
+/// (#3235): *do not keep* among them would refuse what it brings. Where the items
+/// are there the times stay, which `external_yard.rs` shows.
+#[tokio::test]
+async fn a_new_source_finds_no_keep_times_left_under_its_id() {
+    use knobas_source::expiry::Keep;
+    use knobas_sync::expiry::{KeepScope, KeepSettings, set_keep, settings};
+    let f = fixture().await;
+    let (scope, keep) = (KeepScope::Source, Some(Keep::DoNotKeep));
+    set_keep(&f.pool, &f.id, "run", &scope, "done", keep)
+        .await
+        .unwrap();
+    assert_ne!(
+        settings(&f.pool, &f.id).await.unwrap(),
+        KeepSettings::default()
+    );
+    sources::crud::add(&f.pool, &f.secrets, &f.registry, a_new_source(&f.id))
+        .await
+        .unwrap();
+    assert_eq!(
+        settings(&f.pool, &f.id).await.unwrap(),
+        KeepSettings::default()
+    );
+}
