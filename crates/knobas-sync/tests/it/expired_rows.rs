@@ -462,12 +462,14 @@ async fn an_expired_item_stays_while_something_of_the_readers_names_it() {
     }
 }
 
-/// **A table that comes to name an item is judged.** Every key to an entity,
-/// and every `entity_id` of knobas's own tables, is listed here with what the
-/// pass does about it. A new one fails this test until `DELETABLE` says
-/// whether it keeps its item.
+/// **A column that comes to name an item is judged.** Every key to an entity,
+/// and every column of knobas's own tables that holds an entity id, is listed
+/// here with what the pass does about it: those named `entity_id`, and those that
+/// compare bytewise, as ADR-0027 has each of them do. Beside them the one that
+/// holds an id or a word. A new one fails this test until `NAMED` says whether it
+/// keeps its item.
 #[tokio::test]
-async fn every_key_to_an_item_is_judged() {
+async fn every_column_that_names_an_item_is_judged() {
     let f = Fixture::alone("expired-keys").await;
     let named: Vec<String> = sqlx::query_scalar(
         "select distinct named from (
@@ -479,36 +481,53 @@ async fn every_key_to_an_item_is_judged() {
            select a.attrelid::regclass::text || '.' || a.attname
              from pg_attribute a join pg_class t on t.oid = a.attrelid
             where t.relkind = 'r' and t.relnamespace = 'knobas'::regnamespace
-              and a.attname = 'entity_id') n
+              and a.attnum > 0 and not a.attisdropped
+              and (a.attname = 'entity_id' or a.attcollation = '\"C\"'::regcollation)) n
+          where named <> 'knobas.entity.id'
           order by named collate \"C\"",
     )
     .fetch_all(&f.pool)
     .await
     .unwrap();
+    const OWN: &str = "knobas's own, never expires";
+    const KEEPS: &str = "keeps it";
+    const STAYS: &str = "stays, and holds again if the item comes back";
+    const GOES: &str = "goes with it";
     let judged = [
-        ("knobas.activity.entity_id", "a line stays, with the id"),
-        ("knobas.asset.id", "knobas's own, never expires"),
-        ("knobas.block.entity_id", "keeps it"),
-        ("knobas.checkout_override.entity_id", "keeps it"),
-        ("knobas.context.anchor_id", "keeps it"),
-        ("knobas.context.id", "knobas's own, never expires"),
-        ("knobas.favourite.entity_id", "stays, and holds again"),
-        ("knobas.heartbeat.entity_id", "keeps it"),
+        ("knobas.activity.entity_id", STAYS),
+        ("knobas.asset.id", OWN),
+        ("knobas.asset.parent_id", OWN),
+        ("knobas.block.context_id", OWN),
+        ("knobas.block.entity_id", KEEPS),
+        ("knobas.checkout_override.entity_id", KEEPS),
+        ("knobas.context.anchor_id", KEEPS),
+        ("knobas.context.id", OWN),
+        ("knobas.favourite.entity_id", STAYS),
+        ("knobas.heartbeat.entity_id", KEEPS),
         ("knobas.item_read.entity_id", "gone as it expired"),
         ("knobas.link.from_id", "keeps it, but a mere proposal"),
         ("knobas.link.to_id", "keeps it, but a mere proposal"),
-        ("knobas.link_set_member.entity_id", "keeps it"),
-        ("knobas.monitor_alert.entity_id", "goes with it"),
-        ("knobas.monitor_half_hour.entity_id", "goes with it"),
-        ("knobas.monitor_hidden.entity_id", "keeps it"),
-        ("knobas.monitor_sample.entity_id", "goes with it"),
-        ("knobas.note.id", "knobas's own, never expires"),
-        ("knobas.route.id", "knobas's own, never expires"),
-        ("knobas.run_read.entity_id", "stays, and holds again"),
-        ("knobas.timer.entity_id", "keeps it"),
-        ("knobas.worklog.entity_id", "keeps it"),
-        ("knobas.write_queue.entity_id", "keeps it"),
-        ("sync.item.entity_id", "goes with it"),
+        ("knobas.link_set_hidden.member_id", STAYS),
+        ("knobas.link_set_hidden.ticket_id", STAYS),
+        ("knobas.link_set_member.entity_id", KEEPS),
+        ("knobas.monitor_alert.entity_id", GOES),
+        ("knobas.monitor_half_hour.entity_id", GOES),
+        ("knobas.monitor_hidden.entity_id", KEEPS),
+        ("knobas.monitor_sample.entity_id", GOES),
+        ("knobas.note.id", OWN),
+        ("knobas.route.asset_id", OWN),
+        ("knobas.route.id", OWN),
+        ("knobas.route.target_id", OWN),
+        ("knobas.run_preset.pipeline_id", STAYS),
+        ("knobas.run_read.entity_id", STAYS),
+        ("knobas.start_work_step.ticket_id", KEEPS),
+        ("knobas.ticket_view.saved_view", STAYS),
+        ("knobas.timer.context_id", OWN),
+        ("knobas.timer.entity_id", KEEPS),
+        ("knobas.worklog.entity_id", KEEPS),
+        ("knobas.write_queue.entity_id", KEEPS),
+        ("knobas.write_queue.link_to", KEEPS),
+        ("sync.item.entity_id", GOES),
     ];
     assert_eq!(named, judged.map(|(name, _)| name));
 }
@@ -673,6 +692,31 @@ async fn a_refresh_brings_no_item_in_without_its_parent() {
     );
 }
 
+/// **A child a refresh wrote keeps its parent too.** No run has read its parent
+/// when that expires, here by a refresh of its own, and is looked at by a pass.
+/// The next run still finds the child and takes it along.
+#[tokio::test]
+async fn a_parent_stays_for_an_item_only_a_refresh_has_written() {
+    let mut f = Fixture::alone("expired-refreshed-child").await;
+    f.source.slips_leave = true;
+    mirrored(&f, &["parent"]).await;
+    *f.source.walk.lock().unwrap() = Some(vec![Step::Slip(slip("child", "parent"))]);
+    f.refresh_at(noon(), "child").await.unwrap();
+    *f.source.walk.lock().unwrap() = None;
+    f.hands(done(&["parent"]));
+    let later = noon() + Duration::days(2);
+    assert_eq!(
+        f.refresh_at(later, "parent").await.unwrap(),
+        RefreshOutcome::Gone
+    );
+
+    assert_eq!(clear(&f).await, 0, "the child is live");
+    f.hands(Vec::new());
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.slips().await, [left("child")]);
+    assert_eq!(clear(&f).await, 2);
+}
+
 /// A refresh of an item past its keep time says *gone* while the mirror still
 /// holds it, and nothing once its rows went: it writes nothing and changes
 /// nothing then.
@@ -687,6 +731,12 @@ async fn a_refresh_of_a_deleted_item_changes_nothing() {
         RefreshOutcome::Gone
     );
     assert_eq!(clear(&f).await, 1);
+    assert_eq!(
+        f.refresh_at(later, "r").await.unwrap(),
+        RefreshOutcome::Unchanged
+    );
+    // So does one that walks what stands under it.
+    *f.source.walk.lock().unwrap() = Some(vec![Step::Run(done(&["r"]).remove(0))]);
     assert_eq!(
         f.refresh_at(later, "r").await.unwrap(),
         RefreshOutcome::Unchanged
@@ -869,6 +919,8 @@ async fn the_first_pass_after_the_update_takes_exactly_what_may_go() {
     for undo in [
         "drop index knobas.entity_expired_idx",
         "drop index sync.item_leaves_with_parent_idx",
+        "drop index knobas.block_entity_idx",
+        "drop index knobas.heartbeat_entity_idx",
         "delete from public._sqlx_migrations where version = 124",
     ] {
         let undone = sqlx::query(undo).execute(&f.pool).await;
@@ -910,7 +962,7 @@ async fn the_first_pass_after_the_update_takes_exactly_what_may_go() {
     assert_eq!(f.written().await, before, "the migration deletes nothing");
     assert_eq!(
         clear(&f).await,
-        (goes.len() + plain.len()).try_into().unwrap()
+        u64::try_from(goes.len() + plain.len()).unwrap()
     );
     let mut stay = kept.clone();
     stay.extend(["lane-kept", "lane-swept", "on"].map(str::to_owned));
@@ -954,7 +1006,7 @@ async fn a_write_to_an_item_deleted_since_it_was_checked_is_refused() {
     assert_eq!(
         gone.to_string(),
         format!(
-            "{} is no longer in knobas: its keep time is over",
+            "{} is not in knobas: it expired, or it was never here",
             f.id("a")
         )
     );
@@ -963,7 +1015,165 @@ async fn a_write_to_an_item_deleted_since_it_was_checked_is_refused() {
         .await
         .unwrap();
     assert_eq!(queued, 0);
+
+    // From a panel still open on it, the write isn't queued either. One that is
+    // made in a place needs no entity there.
+    let late = check(scheduler.deps(), &f.source.id, &comment("a"), &[]).await;
+    assert!(
+        matches!(
+            late,
+            Err(FlushError::Store(knobas_core::CoreError::Gone(_)))
+        ),
+        "{late:?}"
+    );
+    let place = knobas_source::WriteOp::TriggerBuild { entity: f.id("a") };
+    check(scheduler.deps(), &f.source.id, &place, &[])
+        .await
+        .unwrap();
     scheduler.shutdown().await;
+}
+
+/// What `conn`'s transaction has read of knobas's own tables and indexes so
+/// far, in blocks. Not of the catalog, which a connection reads again whenever
+/// the server has thrown its caches away, whoever made it do so (#3134).
+async fn blocks(conn: &mut sqlx::PgConnection) -> i64 {
+    sqlx::query_scalar(
+        "select sum(pg_stat_get_xact_blocks_fetched(c.oid))::bigint from pg_class c
+          where c.relkind in ('r', 'i')
+            and c.relnamespace in ('knobas'::regnamespace, 'sync'::regnamespace)",
+    )
+    .fetch_one(conn)
+    .await
+    .unwrap()
+}
+
+/// **A pass at rest is cheap and writes nothing.** It comes after every run, and
+/// what is kept only grows. Beside 80,000 observations, 10,000 blocks and as many
+/// links of live items, five hundred kept items were 209,751 blocks when each
+/// table was asked an item at a time. They are asked together, and ten times as
+/// many kept items cost no more than ten times that.
+#[tokio::test]
+async fn a_pass_with_nothing_to_delete_reads_little_and_locks_nothing() {
+    let f = Fixture::alone("expired-at-rest").await;
+    for sql in [
+        "insert into knobas.entity (id, kind, deleted_at, expired)
+         select 'rest:' || g, 'run', case when g > 20000 then now() end, g > 20000
+           from generate_series(1, 25000) g",
+        "insert into sync.item (entity_id, source_id, kind, payload)
+         select id, 'rest', 'run', '{}' from knobas.entity where id like 'rest:%'",
+        "insert into knobas.heartbeat (at, entity_id)
+         select timestamptz '2026-12-01T12:00:00Z' + make_interval(secs => g * 30),
+                'rest:' || 1 + g % 300 from generate_series(1, 80000) g",
+        "insert into knobas.block (started_at, ended_at, entity_id, kind)
+         select at, at, entity_id, 'manual' from knobas.heartbeat limit 10000",
+        "insert into knobas.link (from_id, to_id, origin, created_by)
+         select 'rest:' || g, 'rest:' || g + 10000, 'manual', 'user'
+           from generate_series(1, 10000) g",
+        // Each expired one is kept by one thing of four.
+        "insert into knobas.heartbeat (at, entity_id)
+         select timestamptz '2026-12-01T12:00:00Z', 'rest:' || g
+           from generate_series(20001, 25000) g cross join generate_series(1, 10)
+          where g % 4 = 0",
+        "insert into knobas.block (started_at, ended_at, entity_id, kind)
+         select timestamptz '2026-12-01T12:00:00Z', timestamptz '2026-12-01T12:00:00Z',
+                'rest:' || g, 'manual' from generate_series(20001, 25000) g where g % 4 = 1",
+        "insert into knobas.link (from_id, to_id, origin, created_by, deleted_at)
+         select 'rest:' || g, 'rest:1', 'manual', 'user', now()
+           from generate_series(20001, 25000) g where g % 4 = 2",
+        "insert into knobas.worklog (entity_id, started_at, seconds, comment, block_ids)
+         select 'rest:' || g, timestamptz '2026-12-01T12:00:00Z', 60, '', '{}'
+           from generate_series(20001, 25000) g where g % 4 = 3",
+        "analyze",
+    ] {
+        sqlx::query(sql)
+            .execute(&f.pool)
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+    }
+    for (kept, at_most) in [(500, 1_500), (5_000, 15_000)] {
+        // The first so many of them alone are still marked.
+        let mut tx = f.pool.begin().await.unwrap();
+        sqlx::query(
+            "update knobas.entity set expired = false
+              where expired and id not in (select id from knobas.entity where expired
+                                            order by id limit $1)",
+        )
+        .bind(kept)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        // Once for the plans, which read the first page of every index.
+        let mut walked = 0;
+        for counted in [false, true] {
+            let before = blocks(&mut tx).await;
+            let mut after = String::new();
+            loop {
+                let batch = expired_rows::delete_batch(&mut tx, &after, expired_rows::BATCH)
+                    .await
+                    .unwrap();
+                assert_eq!(batch.deleted, 0);
+                let Some(last) = batch.last else { break };
+                after = last;
+            }
+            walked = blocks(&mut tx).await - before;
+            println!("{kept} kept, counted {counted}: {walked} blocks");
+        }
+        assert!(
+            walked <= at_most,
+            "{walked} blocks to delete nothing beside {kept} kept items, {at_most} allowed"
+        );
+        let locked: i64 = sqlx::query_scalar(
+            "select count(*) from knobas.entity where expired and xmax <> 0 and xmin <> xmax",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(locked, 0, "a kept item's row is not even locked");
+        tx.rollback().await.unwrap();
+    }
+}
+
+/// **The pass vacuums what it left dead**, where autovacuum would not come: it
+/// waits for a fifth of a table. A fiftieth is enough here, and a thousand. Fewer
+/// are counted up until they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_pass_deleted_is_vacuumed_once_it_is_a_fiftieth() {
+    let f = Fixture::alone("expired-vacuum").await;
+    for sql in [
+        "alter table sync.item_search set (autovacuum_enabled = false)",
+        "alter table sync.item set (autovacuum_enabled = false)",
+        "insert into knobas.entity (id, kind) select 'v:' || g, 'run' from generate_series(1, 52000) g",
+        "insert into sync.item (entity_id, source_id, kind, title, payload)
+         select id, 'v', 'run', id, '{}' from knobas.entity where id like 'v:%'",
+        "analyze",
+    ] {
+        sqlx::query(sql).execute(&f.pool).await.unwrap();
+    }
+    let connections: Arc<dyn RunConnections> = Arc::new(Conns(f.connector.clone()));
+    let analyzer = knobas_sync::analyze::Analyzer::new(Arc::clone(&connections));
+    let rows = expired_rows::ExpiredRows::new(connections, analyzer, CancellationToken::new());
+    // 900 are too few; with 200 more they are past a thousand and a fiftieth.
+    for (from, to, vacuums) in [(1, 900, 0_i64), (901, 1_100, 1)] {
+        sqlx::query(
+            "update knobas.entity set deleted_at = now(), expired = true
+              where id in (select 'v:' || g from generate_series($1::int, $2::int) g)",
+        )
+        .bind(from)
+        .bind(to)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        rows.request();
+        tokio::time::timeout(PATIENCE, rows.idle()).await.unwrap();
+        let (left, vacuumed): (i64, i64) = sqlx::query_as(
+            "select (select count(*) from knobas.entity where expired), vacuum_count
+               from pg_stat_user_tables where relid = 'sync.item_search'::regclass",
+        )
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!((left, vacuumed), (0, vacuums), "after the first {to}");
+    }
 }
 
 struct Conns(Connector);

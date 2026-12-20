@@ -72,8 +72,9 @@ pub async fn current_timer(
 /// [`NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
 /// [`Invalid`](crate::IpcErrorCode::Invalid) for a target that is not an
 /// entity id, is a stored context, or is a blank label, and for a room that is
-/// not a stored context, and [`Conflict`](crate::IpcErrorCode::Conflict) when a
-/// timer is already running -- stop it first.
+/// not a stored context, [`NotFound`](crate::IpcErrorCode::NotFound) for an item
+/// that is gone, and [`Conflict`](crate::IpcErrorCode::Conflict) when a timer is
+/// already running -- stop it first.
 #[tauri::command]
 pub async fn start_timer<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -182,7 +183,7 @@ pub async fn day_blocks(
 /// entity id, is a stored context or is a blank label, for an end before its
 /// start, and for a block that has been logged into a worklog — which is
 /// read-only (story 20) — and [`NotFound`](crate::IpcErrorCode::NotFound) for
-/// a block that is not there.
+/// a block that is not there, or a new target that is gone.
 #[tauri::command]
 pub async fn update_block(
     lifecycle: State<'_, Lifecycle>,
@@ -325,7 +326,8 @@ pub async fn log_work<R: tauri::Runtime>(
 /// [`NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
 /// [`Invalid`](crate::IpcErrorCode::Invalid) for a target that is not an
 /// entity id, is a stored context or is a blank label, and for an end before
-/// its start.
+/// its start, and [`NotFound`](crate::IpcErrorCode::NotFound) for an item that is
+/// gone.
 #[tauri::command]
 pub async fn create_block(
     lifecycle: State<'_, Lifecycle>,

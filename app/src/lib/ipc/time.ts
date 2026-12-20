@@ -83,7 +83,8 @@ export function currentTimer(): Promise<RunningTimer | null> {
  * Rejects with `conflict` when one is already running — every surface that
  * switches targets stops first, because a stop is what closes a block — and
  * with `invalid` for a stored context as the *target*, a malformed entity id, a
- * blank label, or a room that is not a `ctx:` id.
+ * blank label, or a room that is not a `ctx:` id, and with `not_found` for an
+ * item that is gone.
  */
 export function startTimer(
   target: TimerTarget,
@@ -152,7 +153,8 @@ export function dayBlocks(from: string, to: string): Promise<DayRecord> {
  * Rejects with `invalid` for a stored context, a malformed entity id, a blank
  * label, an end before its start, and a block already logged into a worklog —
  * which is read-only, so that what knobas shows never disagrees with what the
- * ticket holds — and with `not_found` for a block that is no longer there.
+ * ticket holds — and with `not_found` for a block that is no longer there, or a
+ * new target that is gone.
  */
 export function updateBlock(
   id: number,
@@ -269,7 +271,8 @@ export function logWork(
  * had a row to put it on, and both end in a manual block.
  *
  * Rejects with `invalid` for a stored context, a malformed entity id, a blank
- * label and an end before its start. Overlapping an existing block is allowed:
+ * label and an end before its start, and with `not_found` for an item that is
+ * gone. Overlapping an existing block is allowed:
  * blocks have been editable since #279 and may overlap, and a refusal here
  * would mean a reader who mistyped a minute could not say what they meant.
  */

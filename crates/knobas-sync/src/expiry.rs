@@ -423,30 +423,42 @@ struct Following {
 /// and again when it changes. The items to read are picked by id first:
 /// picked together with their payloads, 300,000 of 400 bytes spilled the
 /// join to disk and took three times as long.
-const READ_PARENTS: &str = concat!(
-    "with by as materialized (select hashtextextended(($1::jsonb)::text, 0) as hash),
-          stale as materialized (
-            select i.entity_id
-              from sync.item i
-             cross join by
-              join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
-              left join sync.item_leaves_with l on l.entity_id = i.entity_id
-             where i.source_id = $2 and i.kind = $3
-               and (l.entity_id is null or l.read_at <> i.changed_at
-                    or l.declared <> by.hash))
-     insert into sync.item_leaves_with
-            (entity_id, source_id, kind, parent_id, read_at, declared)
-     select i.entity_id, i.source_id, i.kind, i.source_id || ':' || ",
-    knobas_core::declared_parent_key!("$1"),
-    ", i.changed_at, by.hash
-       from stale s
-       join sync.item i on i.entity_id = s.entity_id
-      cross join by
-     on conflict (entity_id) do update
-        set source_id = excluded.source_id, kind = excluded.kind,
-            parent_id = excluded.parent_id, read_at = excluded.read_at,
-            declared = excluded.declared"
-);
+macro_rules! read_parents {
+    ($which:literal) => {
+        concat!(
+            "with by as materialized (select hashtextextended(($1::jsonb)::text, 0) as hash),
+                  stale as materialized (
+                    select i.entity_id
+                      from sync.item i
+                     cross join by
+                      join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
+                      left join sync.item_leaves_with l on l.entity_id = i.entity_id
+                     where i.source_id = $2 and i.kind = $3",
+            $which,
+            "
+                       and (l.entity_id is null or l.read_at <> i.changed_at
+                            or l.declared <> by.hash))
+             insert into sync.item_leaves_with
+                    (entity_id, source_id, kind, parent_id, read_at, declared)
+             select i.entity_id, i.source_id, i.kind, i.source_id || ':' || ",
+            knobas_core::declared_parent_key!("$1"),
+            ", i.changed_at, by.hash
+               from stale s
+               join sync.item i on i.entity_id = s.entity_id
+              cross join by
+             on conflict (entity_id) do update
+                set source_id = excluded.source_id, kind = excluded.kind,
+                    parent_id = excluded.parent_id, read_at = excluded.read_at,
+                    declared = excluded.declared"
+        )
+    };
+}
+const READ_PARENTS: &str = read_parents!("");
+/// [`READ_PARENTS`], of the items `$4` alone: what a refresh or a direct write
+/// wrote. Read there too, since the parent may be gone before the source's next
+/// run, and an expired parent is kept only for the items whose parent is stored
+/// (`crate::expired_rows`).
+const READ_PARENTS_OF: &str = read_parents!(" and i.entity_id = any($4)");
 
 /// The live items of kind `$2` at source `$1` whose parent the mirror holds
 /// as a tombstone, expired or not, and which are not exempt themselves, from
@@ -518,6 +530,23 @@ impl Following {
             .bind(&self.declared)
             .bind(source_id)
             .bind(&self.kind)
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
+    /// [`Self::read_parents`], of the items `ids`.
+    async fn read_parents_of(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+        ids: &[String],
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(READ_PARENTS_OF)
+            .bind(&self.declared)
+            .bind(source_id)
+            .bind(&self.kind)
+            .bind(ids)
             .execute(conn)
             .await?;
         Ok(())
@@ -728,49 +757,55 @@ impl Enforce {
         Ok(Arrived { kinds, expired })
     }
 
-    /// Take out of `batch` each tombstone the adapter hands for an item the
-    /// mirror doesn't hold, or holds expired, of a kind whose items knobas
-    /// lets go itself (#3138). Answers the kinds of what it took out, which
-    /// arrived all the same.
+    /// Take out of `batch` each tombstone the adapter hands that says nothing
+    /// (#3138). Answers the kinds of what it took out, which arrived all the
+    /// same.
     ///
-    /// Written, the tombstone of an item whose rows are deleted would be new:
-    /// not marked as expired, so it would stay for good, and counted by the
-    /// tombstone hold, so a source that clears its old items would hold its own
-    /// sync. One of an item still marked says nothing the mark doesn't, and the
-    /// pass that deletes the item may be at it.
+    /// * **Of an item the mirror doesn't hold**, of a kind whose items knobas
+    ///   lets go itself. Written, it would be a new tombstone: not marked as
+    ///   expired, so it would stay for good, and counted by the tombstone hold,
+    ///   so a source that clears its old items would hold its own sync.
+    /// * **Of an item still marked as expired**, of any kind. The mark says it
+    ///   already, and the pass that deletes the item may be at it: between the
+    ///   two upserts of this batch it would leave the second without its entity.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn tombstones_of_nothing(
+    pub async fn drop_tombstones_of_nothing(
         &self,
         conn: &mut PgConnection,
         batch: &mut BTreeMap<String, SyncItem>,
     ) -> Result<HashSet<String>, sqlx::Error> {
         let tombstones: Vec<String> = batch
             .iter()
-            .filter(|(_, item)| item.deleted && self.let_go.contains(&item.kind))
+            .filter(|(_, item)| item.deleted)
             .map(|(id, _)| id.clone())
             .collect();
         if tombstones.is_empty() {
             return Ok(HashSet::new());
         }
-        let held: HashSet<String> =
-            sqlx::query_scalar("select id from knobas.entity where id = any($1) and not expired")
+        let held: HashMap<String, bool> =
+            sqlx::query_as("select id, expired from knobas.entity where id = any($1)")
                 .bind(&tombstones)
                 .fetch_all(conn)
                 .await?
                 .into_iter()
                 .collect();
-        Ok(tombstones
-            .into_iter()
-            .filter(|id| !held.contains(id))
-            .filter_map(|id| batch.remove(&id))
-            .map(|item| item.kind)
-            .collect())
+        let mut kinds = HashSet::new();
+        for id in tombstones {
+            let says_nothing = match held.get(&id) {
+                Some(expired) => *expired,
+                None => self.let_go.contains(&batch[&id].kind),
+            };
+            if says_nothing && let Some(item) = batch.remove(&id) {
+                kinds.insert(item.kind);
+            }
+        }
+        Ok(kinds)
     }
 
-    /// What a refresh or a direct write may write of `items`: without each item
+    /// What a refresh or a direct write may write of `items`: all but each one
     /// that leaves with its parent where the mirror holds neither of the two
     /// live and the parent isn't handed beside it (#3138).
     ///
@@ -781,7 +816,7 @@ impl Enforce {
     /// # Errors
     ///
     /// The database's.
-    pub async fn with_their_parents(
+    pub async fn drop_orphans(
         &self,
         conn: &mut PgConnection,
         source_id: &str,
@@ -821,6 +856,33 @@ impl Enforce {
                 return Ok(items);
             }
         }
+    }
+
+    /// Store the parents of what a refresh or a direct write wrote, `items` by
+    /// id and kind ([`READ_PARENTS_OF`]).
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn read_their_parents(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+        items: &[(String, String)],
+    ) -> Result<(), sqlx::Error> {
+        for following in &self.following {
+            let ids: Vec<String> = items
+                .iter()
+                .filter(|(_, kind)| *kind == following.kind)
+                .map(|(id, _)| id.clone())
+                .collect();
+            if !ids.is_empty() {
+                following
+                    .read_parents_of(&mut *conn, source_id, &ids)
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     /// The entity id of the parent that live `item` leaves with: none for an

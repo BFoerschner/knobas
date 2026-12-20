@@ -968,7 +968,8 @@ pub async fn preview_pattern(
 ///
 /// `invalid` for a draft [`refusal`] names, or a member knobas has no entity
 /// for or whose entity is not of the member's kind; `not_found` for a draft
-/// naming a set that is not there (one deleted while its editor was open);
+/// naming a set that is not there (one deleted while its editor was open), or
+/// an item that expired and was deleted during the save;
 /// `internal` if the write fails.
 pub async fn save(
     pool: &PgPool,
@@ -1017,8 +1018,8 @@ pub async fn save(
     }
     let mut tx = pool.begin().await?;
     // The members, and what a rule names by its id, stay until this commits
-    // (#3138). One read above and gone now is refused as an unknown one is. A
-    // rule may name what knobas never had.
+    // (#3138). One that was there and is gone now is refused. A rule may name
+    // what knobas never had, such as an epic nobody mirrors.
     let rules: Vec<&str> = draft.rules.iter().map(|rule| rule.value.as_str()).collect();
     let named: Vec<String> =
         sqlx::query_scalar("select id from knobas.entity where id = any($1) or id = any($2)")

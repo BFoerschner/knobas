@@ -171,3 +171,31 @@ async fn a_job_on_an_item_being_deleted_is_not_made() {
     assert!(made.is_none());
     assert_eq!(count(&pool, "knobas.context").await, 0);
 }
+
+/// A detection that proposes a link to an item while it is deleted is asked
+/// again, and the rules after it are still asked.
+#[tokio::test]
+async fn a_detection_overtaken_by_a_delete_is_asked_again() {
+    let (pool, ticket, _) = yard("gone-detection").await;
+    for sql in [
+        "insert into knobas.entity (id, kind, title)
+         values ('gitea:payouts@feature/PAY-231', 'branch', 'feature/PAY-231')",
+        "insert into sync.item (entity_id, source_id, kind, title, payload)
+         values ('jira:PAY-231', 'jira', 'ticket', 'Payouts', '{}'),
+                ('gitea:payouts@feature/PAY-231', 'gitea', 'branch', 'feature/PAY-231', '{}')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    assert_eq!(
+        knobas_core::suggest::detect(&pool).await.unwrap(),
+        1,
+        "the branch names the ticket"
+    );
+    sqlx::query("delete from knobas.link")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let found = while_deleted(&pool, &ticket, knobas_core::suggest::detect(&pool)).await;
+    assert_eq!(found.unwrap(), 0);
+}

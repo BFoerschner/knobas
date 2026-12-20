@@ -1644,11 +1644,11 @@ impl<'t, 'c> PgSink<'t, 'c> {
         // tombstone or expired on arrival, each is one of these.
         let moved: Vec<String> = batch.keys().cloned().collect();
         let shares = kind_count::Shares::before(self.tx, &self.source_id, &moved).await?;
-        // A tombstone of an item the mirror doesn't hold is nothing to write
-        // where knobas lets the kind's items go itself (#3138).
+        // A tombstone that says nothing the mirror doesn't is not written
+        // (#3138).
         self.emitted.extend(
             self.expiry
-                .tombstones_of_nothing(self.tx, &mut batch)
+                .drop_tombstones_of_nothing(self.tx, &mut batch)
                 .await?,
         );
         // Expiry on arrival (#2751): an item past its keep time is not

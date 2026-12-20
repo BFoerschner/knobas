@@ -100,7 +100,7 @@ fn told_it_is_gone<T: std::fmt::Debug>(answer: Result<T, IpcError>) {
     assert_eq!(refusal.code, IpcErrorCode::NotFound, "{refusal:?}");
     assert_eq!(
         refusal.message,
-        format!("{ITEM} is no longer in knobas: its keep time is over")
+        format!("{ITEM} is not in knobas: it expired, or it was never here")
     );
 }
 

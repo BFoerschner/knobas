@@ -10,7 +10,7 @@
 //! marked, and stays. Nor is an item that is hidden because its source is off.
 //!
 //! **Nothing a reader made is lost.** An expired item that something of the
-//! reader's still names keeps both its rows ([`DELETABLE`] lists what), hidden
+//! reader's still names keeps both its rows ([`NAMED`] lists what), hidden
 //! as any expired item is, and goes at the first pass after that is gone. So
 //! does an expired parent a live item leaves with: without its rows no later
 //! run would find that item ([`crate::expiry`]'s `ORPHANED`).
@@ -30,7 +30,9 @@
 //! An item its source hands again after its rows went is written as any new
 //! item is.
 
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use sqlx::{Connection as _, PgConnection};
@@ -57,13 +59,20 @@ const LOCK_TIMEOUT: &str = "set local lock_timeout = '500ms'";
 /// The SQLSTATE of a statement [`LOCK_TIMEOUT`] ended.
 const LOCK_NOT_AVAILABLE: &str = "55P03";
 
-/// Lock the next `$2` expired entities after the id `$1`, but those somebody
-/// holds: a run that writes one, or a reader who is linking to it (a foreign
-/// key's `for key share`).
-const TAKE: &str = "select e.id from knobas.entity e
+/// The next `$2` expired entities after the id `$1`, held by nobody's lock. A
+/// pass with nothing to do reads no more than this and [`NAMED`], and writes
+/// nothing.
+const NEXT: &str = "select e.id from knobas.entity e
   where e.expired and e.id > $1
   order by e.id
-  limit $2
+  limit $2";
+
+/// Lock those of `$1` that are still expired, but the ones somebody holds: a
+/// run that writes one, or a reader who is linking to it (a foreign key's `for
+/// key share`).
+const TAKE: &str = "select e.id from knobas.entity e
+  where e.id = any($1) and e.expired
+  order by e.id
     for update skip locked";
 
 /// The items among `$1` whose mirror row somebody else holds. A run stamps an
@@ -78,9 +87,7 @@ const BUSY: &str = "with free as materialized (
     where i.entity_id = any($1)
       and not exists (select 1 from free where free.entity_id = i.entity_id)";
 
-/// Those of `$1` that may be deleted: expired, and named by nothing that needs
-/// them. Asked in a statement after the one that locked them, so it sees what
-/// committed until then.
+/// Those of `$1` that something still needs, each as often as it is named.
 ///
 /// * **`knobas.link`**, either end, in any state but a proposal nobody
 ///   answered. A confirmed link made after the item expired; a withdrawn link
@@ -105,33 +112,52 @@ const BUSY: &str = "with free as materialized (
 /// decision, a read run, *Viewed* files) has no title to lose: it stays where
 /// it is, and holds again if the item comes back.
 ///
-/// A record with no foreign key is kept from naming a deleted item by its
-/// writer, which holds the item first ([`knobas_core::hold`]).
+/// **Each table is asked once for the whole batch**, by its index, and not once
+/// an item: what is kept only grows, and a pass at rest looks at all of it after
+/// every run. Asked an item at a time, 500 kept ones cost 209,751 buffers.
 ///
-/// A table that gains a foreign key to an item has to be judged here:
-/// `every_key_to_an_item_is_judged` fails until it is.
-const DELETABLE: &str = "select e.id from knobas.entity e
-  where e.id = any($1) and e.expired
-    and not exists (select 1 from knobas.link l where l.from_id = e.id
-                     and (l.confirmed_at is not null or l.deleted_at is not null))
-    and not exists (select 1 from knobas.link l where l.to_id = e.id
-                     and (l.confirmed_at is not null or l.deleted_at is not null))
-    and not exists (select 1 from knobas.context c where c.anchor_id = e.id)
-    and not exists (select 1 from knobas.block b where b.entity_id = e.id)
-    and not exists (select 1 from knobas.timer t where t.entity_id = e.id)
-    and not exists (select 1 from knobas.worklog w where w.entity_id = e.id)
-    and not exists (select 1 from knobas.heartbeat h where h.entity_id = e.id)
-    and not exists (select 1 from knobas.write_queue q where q.entity_id = e.id)
-    and not exists (select 1 from knobas.write_queue q where q.link_to = e.id)
-    and not exists (select 1 from knobas.link_set_member m where m.entity_id = e.id)
-    and not exists (select 1 from knobas.link_set_rule r where r.value = e.id collate \"C\")
-    and not exists (select 1 from knobas.start_work_step s where s.ticket_id = e.id)
-    and not exists (select 1 from knobas.checkout_override o where o.entity_id = e.id)
-    and not exists (select 1 from knobas.monitor_hidden h where h.entity_id = e.id)
-    and not exists (select 1 from sync.item_leaves_with w
-                      join knobas.entity child on child.id = w.entity_id
-                                              and child.deleted_at is null
-                     where w.parent_id = e.id)";
+/// A record with no foreign key is kept from naming a deleted item by its
+/// writer, which holds the item first ([`knobas_core::hold`]). One writer
+/// doesn't: the link a sent write owes (`link_to`) is dropped by its reader
+/// once its item is gone.
+///
+/// A table that comes to name an item has to be judged here:
+/// `every_column_that_names_an_item_is_judged` fails until it is.
+const NAMED: &str = "select l.from_id from knobas.link l
+  where l.from_id = any($1) and (l.confirmed_at is not null or l.deleted_at is not null)
+ union all
+ select l.to_id from knobas.link l
+  where l.to_id = any($1) and (l.confirmed_at is not null or l.deleted_at is not null)
+ union all
+ select c.anchor_id from knobas.context c where c.anchor_id = any($1)
+ union all
+ select b.entity_id from knobas.block b where b.entity_id = any($1)
+ union all
+ select t.entity_id from knobas.timer t where t.entity_id = any($1)
+ union all
+ select w.entity_id from knobas.worklog w where w.entity_id = any($1)
+ union all
+ select h.entity_id from knobas.heartbeat h where h.entity_id = any($1)
+ union all
+ select q.entity_id from knobas.write_queue q where q.entity_id = any($1)
+ union all
+ select q.link_to from knobas.write_queue q where q.link_to = any($1)
+ union all
+ select m.entity_id from knobas.link_set_member m where m.entity_id = any($1)
+ union all
+ select r.value from knobas.link_set_rule r where r.value = any($1)
+ union all
+ select s.ticket_id from knobas.start_work_step s where s.ticket_id = any($1)
+ union all
+ select o.entity_id from knobas.checkout_override o where o.entity_id = any($1)
+ union all
+ select h.entity_id from knobas.monitor_hidden h where h.entity_id = any($1)
+ union all
+ select p.id from unnest($1::text[]) as p (id)
+  where exists (select 1 from sync.item_leaves_with w
+                  join knobas.entity child on child.id = w.entity_id
+                                          and child.deleted_at is null
+                 where w.parent_id = p.id)";
 
 /// What goes before the entities `$1`: the proposals nobody answered, which
 /// are knobas's own and whose key would refuse the delete, and what the engine
@@ -145,11 +171,26 @@ const BESIDE: [&str; 3] = [
 ];
 
 /// Delete the entities `$1` and all that cascades from them. One whose
-/// proposal the reader confirmed since [`DELETABLE`] was asked stays.
+/// proposal the reader confirmed since [`NAMED`] was asked stays.
 const DELETE: &str = "delete from knobas.entity e
   where e.id = any($1) and e.expired
     and not exists (select 1 from knobas.link l where l.from_id = e.id)
     and not exists (select 1 from knobas.link l where l.to_id = e.id)";
+
+/// How many deleted items make a vacuum worth its reading, beside their share
+/// ([`VACUUM_SHARE`]).
+const VACUUM_AT_LEAST: u64 = 1_000;
+
+/// The share of the mirror's items that has to be deleted since the last vacuum
+/// for the next one: a fiftieth. Below that PostgreSQL's own leaves the indexes
+/// for later anyway.
+const VACUUM_SHARE: f64 = 0.02;
+
+/// What a search matches and draws from: the rows of a deleted item stay there
+/// to be read and thrown away until a vacuum, and autovacuum comes only once a
+/// fifth of a table is dead (50 rows and 20 %).
+const VACUUM: &str = "vacuum (analyze) sync.item_search, sync.item_initial, sync.item,
+  sync.item_field, knobas.entity";
 
 /// What one batch did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -175,7 +216,7 @@ pub async fn delete_batch(
 ) -> Result<Batch, sqlx::Error> {
     let mut tx = conn.begin().await?;
     sqlx::query(LOCK_TIMEOUT).execute(&mut *tx).await?;
-    let mut ids: Vec<String> = sqlx::query_scalar(TAKE)
+    let ids: Vec<String> = sqlx::query_scalar(NEXT)
         .bind(after)
         .bind(at_most)
         .fetch_all(&mut *tx)
@@ -184,15 +225,24 @@ pub async fn delete_batch(
         tx.commit().await?;
         return Ok(Batch::default());
     };
-    let busy: Vec<String> = sqlx::query_scalar(BUSY)
-        .bind(&ids)
-        .fetch_all(&mut *tx)
-        .await?;
-    ids.retain(|id| !busy.contains(id));
-    let gone: Vec<String> = sqlx::query_scalar(DELETABLE)
-        .bind(&ids)
-        .fetch_all(&mut *tx)
-        .await?;
+    let mut gone = unnamed(&mut tx, ids).await?;
+    if !gone.is_empty() {
+        // Asked again once they are held: a statement after the one that locked
+        // them sees whatever committed until then, and nothing can name one of
+        // them after it.
+        gone = sqlx::query_scalar(TAKE)
+            .bind(&gone)
+            .fetch_all(&mut *tx)
+            .await?;
+        let busy: HashSet<String> = sqlx::query_scalar(BUSY)
+            .bind(&gone)
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .collect();
+        gone.retain(|id| !busy.contains(id));
+        gone = unnamed(&mut tx, gone).await?;
+    }
     let mut deleted = 0;
     if !gone.is_empty() {
         for beside in BESIDE {
@@ -209,6 +259,21 @@ pub async fn delete_batch(
         last: Some(last),
         deleted,
     })
+}
+
+/// Those of `ids` that nothing needs any more ([`NAMED`]).
+async fn unnamed(
+    conn: &mut PgConnection,
+    mut ids: Vec<String>,
+) -> Result<Vec<String>, sqlx::Error> {
+    let named: HashSet<String> = sqlx::query_scalar(NAMED)
+        .bind(&ids)
+        .fetch_all(conn)
+        .await?
+        .into_iter()
+        .collect();
+    ids.retain(|id| !named.contains(id));
+    Ok(ids)
 }
 
 /// Walk every expired item once, batch after batch, and delete what nothing
@@ -258,9 +323,8 @@ pub async fn pass(
 /// The pass that deletes expired items, shared by every caller in the process
 /// and one at a time, as the analyze pass is. Cheap to clone.
 ///
-/// **Not joined at shutdown**, as that one isn't: the quit's token ends it
-/// between two statements, and what it had begun rolls back with its
-/// connection.
+/// **Not joined at shutdown**, as that one isn't: the quit's token ends it where
+/// it stands, and a batch it had begun rolls back with its connection.
 #[derive(Clone)]
 pub struct ExpiredRows {
     inner: Arc<Inner>,
@@ -271,6 +335,9 @@ struct Inner {
     connections: Arc<dyn RunConnections>,
     analyzer: Analyzer,
     quit: CancellationToken,
+    /// How many items were deleted since the last vacuum ([`VACUUM`]). A start
+    /// counts from none: what a quit forgets is less than [`VACUUM_SHARE`].
+    unvacuumed: AtomicU64,
 }
 
 impl ExpiredRows {
@@ -287,6 +354,7 @@ impl ExpiredRows {
                 connections,
                 analyzer,
                 quit,
+                unvacuumed: AtomicU64::new(0),
             }),
             passes: Passes::new(),
         }
@@ -330,9 +398,40 @@ impl Inner {
         }
         let mut conn = self.connections.open().await?;
         let deleted = pass(&mut conn, &self.quit, BATCH, LEAST_PAUSE).await?;
+        self.vacuum_where_due(&mut conn, deleted).await?;
         if let Err(error) = conn.close().await {
             tracing::debug!(%error, "closing the connection that deleted expired items failed");
         }
         Ok(deleted)
+    }
+
+    /// Vacuum what a search reads, once enough was deleted that it shows. Beside
+    /// readers and writers alike: a vacuum locks out neither.
+    async fn vacuum_where_due(
+        &self,
+        conn: &mut PgConnection,
+        deleted: u64,
+    ) -> Result<(), sqlx::Error> {
+        let dead = self.unvacuumed.fetch_add(deleted, Ordering::Relaxed) + deleted;
+        if deleted == 0 || dead < VACUUM_AT_LEAST {
+            return Ok(());
+        }
+        let due: bool = sqlx::query_scalar(
+            "select $1 >= $2 * greatest(c.reltuples, 0)
+               from pg_class c where c.oid = 'sync.item'::regclass",
+        )
+        .bind(dead as f64)
+        .bind(VACUUM_SHARE)
+        .fetch_one(&mut *conn)
+        .await?;
+        if due {
+            tokio::select! {
+                biased;
+                () = self.quit.cancelled() => return Ok(()),
+                vacuumed = sqlx::query(VACUUM).execute(conn) => vacuumed?,
+            };
+            self.unvacuumed.store(0, Ordering::Relaxed);
+        }
+        Ok(())
     }
 }

@@ -699,7 +699,7 @@ pub async fn queue_all(
         }
         let write = knobas_sync::write_queue::check(deps, &source_id, &op, &checked)
             .await
-            .map_err(|error| placed(IpcError::internal(error)))?;
+            .map_err(|error| placed(IpcError::from(error)))?;
         checked.push(write);
     }
     Ok(knobas_sync::write_queue::queue_checked(deps, checked).await?)

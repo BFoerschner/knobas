@@ -1,4 +1,4 @@
--- 0124_the_expired_items_a_pass_deletes.sql -- two indexes, by which the pass
+-- 0124_the_expired_items_a_pass_deletes.sql -- four indexes, by which the pass
 -- that deletes expired items finds them and what still needs them (#3138,
 -- ADR-0068; Björn, 2026-12-20: "after an item is expired obviously it should
 -- be deleted").
@@ -27,15 +27,26 @@
 -- would find that item. Without the index each batch read the whole table, one
 -- row for every message an integration server keeps.
 --
+-- `block_entity_idx` and `heartbeat_entity_idx`: tracked and observed time, by
+-- the item it was on. What the reader tracked time on keeps its item, and the
+-- pass asks both tables for every batch. Neither had an index by the item, and
+-- what is kept only grows. The other tables it asks have one already or hold a
+-- handful of rows.
+--
 -- ## What it costs
 --
 -- The first is written when an item expires and when it goes. The second
 -- gains an entry for each such item when its parent is first read, and none
--- for one that names no parent. The first start builds both before the window
--- opens: one read of `knobas.entity` and one of `sync.item_leaves_with`. No
--- table is rewritten.
+-- for one that names no parent. The last two gain one for each block and each
+-- observation, which is at most one in half a minute. The first start builds all
+-- four before the window opens, with one read of each table. No table is
+-- rewritten.
 
 create index entity_expired_idx on knobas.entity (id) where expired;
 
 create index item_leaves_with_parent_idx on sync.item_leaves_with (parent_id)
   where parent_id is not null;
+
+create index block_entity_idx on knobas.block (entity_id) where entity_id is not null;
+
+create index heartbeat_entity_idx on knobas.heartbeat (entity_id) where entity_id is not null;
