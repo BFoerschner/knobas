@@ -166,7 +166,7 @@ Since 1.8.0 (`sink.left-out`); a component built on 1.7.0 or earlier shows no li
 
 ### An item knobas can't store
 
-PostgreSQL can't index every item. About 0.9 MB of different words in a text is too much for the search index. So is a value of some kilobytes in the title, the author, the web address, the id, or a declared path such as a status, an assignee, a project, a reviewer or a mention. knobas doesn't store such an item, nor one whose id holds a NUL. It keeps the copy it had and goes on with the run (#3231). The source's row names the item, before your own line and whatever version you are built on. knobas tries it again when you hand it again. If your source allows such texts, as a page with a log pasted into it, hand the part worth searching as `body_text`.
+PostgreSQL can't index every item. About 0.9 MB of different words in a text is too much for the search index. So is a value of some kilobytes in the title, the author, the web address, the id, or a declared path such as a status, an assignee, a project, a reviewer or a mention. knobas doesn't store such an item, nor one whose id holds a NUL. It keeps the copy it had and goes on with the run (#3231). Once a run commits, the source's row names the item, before your own line and whatever version you are built on. knobas tries it again when you hand it again. If your source allows such texts, as a page with a log pasted into it, hand the part worth searching as `body_text`.
 
 More than 100 items that can't be stored fail the run. A refresh or a write that brings even one fails.
 
