@@ -158,8 +158,8 @@
     }
   }
 
-  async function file(filed: TicketDraft & { project: string }) {
-    asking = null;
+  /** Whether the ticket was queued: the dialog keeps what was typed until it is (#3154). */
+  async function file(filed: TicketDraft & { project: string }): Promise<boolean> {
     const id = runId;
     const title = filed.title.trim();
     const source = projectSource(filed.project);
@@ -171,8 +171,10 @@
       }
       const summary = sources.find((s) => s.id === source);
       toastQueued(`ticket ${title}`, { id: source, display_name: summary?.display_name ?? source }, { write });
+      return true;
     } catch (cause) {
       push({ text: `Could not queue the ticket: ${ipcErrorMessage(cause)}`, tone: "err" });
+      return false;
     }
   }
 </script>
@@ -197,6 +199,6 @@
     refusedWrites={ports.refusedWrites}
     draftKey={keeping ? `run-ticket:${runId}` : undefined}
     onclose={() => (asking = null)}
-    onfile={(filed) => void file(filed)}
+    onfile={file}
   />
 {/if}

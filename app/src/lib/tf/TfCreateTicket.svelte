@@ -15,8 +15,19 @@
   it arrives on *Title* (F-453), so typing doesn't move the project, and shift-`Tab` reaches *Type* and *Project*.
 
   A surface that names a `draftKey` keeps what was changed through `Esc` and ×, as *New page* does (F-647). *Cancel* is the
-  explicit discard, and filing ends the draft too.
+  explicit discard, and a queued ticket ends the draft too.
+
+  Like *New page*, it waits for the surface's answer (#3154): a queued ticket closes it, a refused one leaves it open with
+  what was typed. *Create ticket* is off until then, in a dialog opened again on the same draft as well, so one press files
+  one ticket.
 -->
+<script lang="ts" module>
+  import { SvelteSet } from "svelte/reactivity";
+
+  /** The tickets on their way to the queue, by their dialog's `draftKey`, or by the dialog itself where it has none. */
+  const sending = new SvelteSet<string>();
+</script>
+
 <script lang="ts">
   import { untrack } from "svelte";
 
@@ -48,7 +59,8 @@
     /** What the projects' sources' credentials cannot write (#2052); the bridge's when left out. */
     refusedWrites?: RefusedWritesPort | undefined;
     onclose: () => void;
-    onfile: (draft: TicketDraft & { project: string }) => void;
+    /** Whether the ticket was queued: the dialog closes on `true`, and stays with what was typed on `false`. */
+    onfile: (draft: TicketDraft & { project: string }) => Promise<boolean>;
   } = $props();
 
   const uid = $props.id();
@@ -78,6 +90,22 @@
   const asks = $derived(JSON.stringify(projects.map((project) => ({ entity: projectEntity(project), op: "create_ticket" }))));
   $effect(() => askInto(JSON.parse(asks) as WriteAsk[], refusedWrites, (answer) => (refused = answer)));
   const cannot = $derived(refusalOf(refused, editing.project, "create_ticket"));
+
+  async function file() {
+    const filed = { ...editing };
+    // Read at the press: once the dialog has gone, the surface may be on another run, with another dialog open.
+    const key = draftKey;
+    const ticket = key ?? uid;
+    if (sending.has(ticket) || cannot !== null || !canFile(filed)) return;
+    sending.add(ticket);
+    try {
+      if (!(await onfile(filed))) return;
+      if (key !== undefined) drafts.forget(key);
+      if (draftKey === key) onclose();
+    } finally {
+      sending.delete(ticket);
+    }
+  }
 </script>
 
 <TfDialog why={editing.project === null ? "Choose a project." : editing.type.trim() === "" ? "Say what type it is." : editing.title.trim() === "" ? "Give it a title." : null} title="Create a ticket" {layers} {onclose}>
@@ -134,14 +162,8 @@
     <button
       class="tf-btn tf-primary"
       {...refusedAttrs(cannot)}
-      disabled={!canFile(editing)}
-      onclick={() => {
-        const filed = { ...editing };
-        if (canFile(filed) && cannot === null) {
-          if (draftKey !== undefined) drafts.forget(draftKey);
-          onfile(filed);
-        }
-      }}
+      disabled={!canFile(editing) || sending.has(draftKey ?? uid)}
+      onclick={() => void file()}
     >
       Create ticket
     </button>

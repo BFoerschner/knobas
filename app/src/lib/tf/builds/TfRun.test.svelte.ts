@@ -10,7 +10,8 @@ import type { DownloadTarget, PipelineRow, Project, PipelineSettings, RunLog, Ru
 import type { QueuedWrite, WriteOpPayload } from "../../ipc/sources";
 import { toasts } from "../../shell/toasts.svelte";
 
-import { forgetEchoes, echoesOn } from "../queued.svelte";
+import { drafts } from "../drafts.svelte";
+import { askAgain, forgetEchoes, echoesOn } from "../queued.svelte";
 import type { RunPorts } from "./pipeline-ports";
 
 import TfRun from "./TfRun.svelte";
@@ -25,6 +26,7 @@ beforeEach(() => {
   target = document.createElement("div");
   document.body.appendChild(target);
   toasts.items = [];
+  drafts.reset();
 });
 
 afterEach(() => {
@@ -451,6 +453,77 @@ test("filing queues a CreateTicket in the picked project, linked to the run, and
   expect(button("Create ticket…")).toBeUndefined();
   expect(target.querySelector(".tf-problem .tf-acts")?.textContent).toContain("Ticket queued");
   expect(echoesOn("teamcity:build:1187", "ticket").map((m) => m.text)).toEqual([FILED_TITLE]);
+});
+
+// -- a ticket the queue refuses, and a run knobas no longer holds (#3154) --------
+
+const RUN = "teamcity:build:1187";
+const DRAFT = `run-ticket:${RUN}`;
+const TYPED = { project: "jira:WEB", type: "Bug", title: "Retries give up one too early", body: "Seen since the backoff change." };
+
+const field = (label: string) => document.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(`.tf-dialog [aria-label='${label}']`)!;
+
+function typeIn(label: string, words: string) {
+  const at = field(label);
+  at.value = words;
+  at.dispatchEvent(new Event(at instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+  flushSync();
+}
+
+/** *Create ticket…*, and every field of the dialog changed from what the failing test filled in. */
+async function openAndType() {
+  button("Create ticket…")!.click();
+  await settle();
+  typeIn("Project the ticket goes in", TYPED.project);
+  typeIn("Ticket type", TYPED.type);
+  typeIn("Ticket title", TYPED.title);
+  typeIn("Ticket description", TYPED.body);
+}
+
+const inDialog = () => ({
+  project: field("Project the ticket goes in").value,
+  type: field("Ticket type").value,
+  title: field("Ticket title").value,
+  body: field("Ticket description").value,
+});
+
+const dialogOpen = () => document.querySelector(".tf-dialog") !== null;
+
+function pressEscape() {
+  document.querySelector(".tf-dialog")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  flushSync();
+}
+
+/** Every send `submit_write` was asked, answered in turn by `answers`, the last one again once they run out. */
+function sends(...answers: (() => Promise<QueuedWrite>)[]) {
+  const asked: { payload: WriteOpPayload; linkTo: string | undefined }[] = [];
+  const submitWrite: RunPorts["submitWrite"] = (payload, linkTo) => {
+    asked.push({ payload, linkTo });
+    return (answers[asked.length - 1] ?? answers.at(-1)!)();
+  };
+  return { asked, submitWrite };
+}
+
+const queuedAs = (id: number) => () => Promise.resolve({ id } as QueuedWrite);
+const refusedWith = (code: string, message: string) => () => Promise.reject({ code, message, source_id: null });
+
+test("a ticket the queue refuses leaves the dialog open with what was typed, and Esc keeps it for the next Create ticket…", async () => {
+  const { submitWrite } = sends(refusedWith("invalid", "jira offers no create_ticket"));
+  draw(RUN, undefined, { submitWrite });
+  await settle();
+  await openAndType();
+  dialogButton("Create ticket")!.click();
+  await settle();
+  expect(dialogOpen()).toBe(true);
+  expect(inDialog()).toEqual(TYPED);
+  expect(drafts.has(DRAFT)).toBe(true);
+  expect(toasts.items.map((toast) => toast.text)).toEqual(["Could not queue the ticket: jira offers no create_ticket"]);
+  expect(dialogButton("Create ticket")!.disabled).toBe(false);
+  pressEscape();
+  expect(dialogOpen()).toBe(false);
+  button("Create ticket…")!.click();
+  await settle();
+  expect(inDialog()).toEqual(TYPED);
 });
 
 // Which runs are in flight, so that a finished one is not refreshed, is `inFlight`'s, held in `runs-in-flight.test.ts`.
