@@ -1310,12 +1310,22 @@ pub(crate) const LIVE_ITEM_PICKED: Corpus = Corpus {
 ///
 /// **The kinds kept out are named here because nothing else leaves them out.** An
 /// item of one has no search copy (migration `0116`), so a relation that joins the
-/// copy never holds it.
+/// copy never holds it. A source removed with its items kept has no configuration
+/// and so no kinds kept out, and its items have no copy still: those alone are
+/// asked for one. Under an `or` the planner can't make a join of it.
 ///
 /// Through [`LIVE_ITEM`]'s relation each item was joined to its copy and to its
 /// entity. The planner chose both joins by the size of their files, and on a mirror
 /// that had held expired items it probed an index of each for every item: about
 /// 190,000 buffers for `in:tc`, 26,668 rows, where this reads 5,500.
+///
+/// **What it cannot survive** (Fable's ruling of 2026-12-20, #3150): `sync.item`
+/// with no page marked all visible, in a file that held far more items than it does.
+/// No index then answers alone, and the planner reads the whole table, 50,000
+/// buffers for 100,000 items that were 300,000. A pass that deleted expired items
+/// leaves it so until its vacuum, and a full sync, which stamps every row, until the
+/// next one. A browse with a ticket key few items hold reads up to two and a half
+/// times there what it read through [`LIVE_ITEM`].
 ///
 /// Its words ([`Corpus::fts`], [`Corpus::named`]) are [`LIVE_ITEM`]'s and name a
 /// relation that is not here: only a statement with no word may read it.
@@ -1326,7 +1336,9 @@ pub(crate) const LIVE_ITEM_BROWSED: Corpus = Corpus {
         "
          and (i.source_id, i.kind) not in (select u.source_id, u.kind
                                              from sync.unsearchable_kinds() u
-                                            where u.kind is not null)"
+                                            where u.kind is not null)
+         and (i.source_id in (select c.id from knobas.source_config c)
+              or exists (select from sync.item_search sx where sx.entity_id = i.entity_id))"
     )),
     ..LIVE_ITEM
 };
