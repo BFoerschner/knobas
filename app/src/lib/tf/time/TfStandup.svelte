@@ -732,9 +732,10 @@
     }
   }
 
-  async function fileTicket(asked: { text: string; project: string; type: string }) {
+  /** Whether the ticket was queued: the dialog stays open on one that was not (#3154). */
+  async function fileTicket(asked: { text: string; project: string; type: string }): Promise<boolean> {
     const current = protocol;
-    if (!current) return;
+    if (!current) return false;
     try {
       const made = await io.createActionItemTicket(
         current.note_id,
@@ -747,8 +748,10 @@
       echoTicket(current.note_id, { id: made.write_id, state: made.state }, asked.text, asked.project, asked.type);
       push({ text: `Ticket queued: ${asked.text}` });
       if (made.ticket_entity_id !== null) void landed(current.note_id, made.write_id, made.ticket_entity_id);
+      return true;
     } catch (cause) {
       failure = ipcErrorMessage(cause);
+      return false;
     }
   }
 
@@ -1036,6 +1039,6 @@
     {layers}
     refusedWrites={io.refusedWrites}
     onclose={() => (ticketFor = null)}
-    onfile={(draft) => void fileTicket({ text: ticketFor!.text, project: draft.project, type: draft.type })}
+    onfile={(draft) => fileTicket({ text: ticketFor!.text, project: draft.project, type: draft.type })}
   />
 {/if}
