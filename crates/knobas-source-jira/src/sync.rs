@@ -31,8 +31,8 @@
 //!    backfill sweeps nothing, so the position it returns still owes that walk where
 //!    the one it discards did ([`SyncRun::run_anew`], #3142). A run handed no
 //!    position has no names to compare, and the engine sweeps after it whatever
-//!    it says. Then the mirror is empty, but for a source added again over the
-//!    items it left (#3232).
+//!    it says. Over items a removed source left, it holds the run for any ticket
+//!    it would retire (#3232).
 //! 4. Query `updated >= watermark − 2 minutes ORDER BY created ASC, id ASC`,
 //!    paging with `startAt` until `total` is reached -- ordered by keys an
 //!    edit cannot move (`id` breaks ties on `created`, #1720), each page
@@ -63,7 +63,11 @@
 //! from `serverInfo`, says which dates are not believed, and a second probe asks
 //! for the newest ticket before it. A stored position that stands past that
 //! clock already, as an earlier build left it, is not resumed from: the run walks
-//! the scope whole, at most once a day.
+//! the scope whole. Once such a walk met a ticket, no other follows for this for a
+//! day. A run that finds the position ahead in that day stores that a walk is owed,
+//! and the first run after it makes the walk, wherever the position stands. That
+//! day is counted apart from the one of a walk not swept after (step 3). Where both
+//! are due, one walk serves both, and it is swept unread as that one is.
 //!
 //! # The two things the cursor layer is owed
 //!
@@ -317,13 +321,30 @@ impl SyncRun<'_> {
         // (#3227). A run from it finds nothing, and what changed since is unread
         // with no bound known, so this one walks whole. Its names stay, and the
         // walk is compared with them as under a changed scope.
-        let ahead = previous
+        //
+        // Not within a day of the last such walk. Then the position is resumed
+        // from, and stores that a walk is owed (`ahead_owed`): the clock may pass
+        // it before the day is over, and nothing would tell any more.
+        let stands_ahead = previous
             .as_ref()
-            .is_some_and(|c| c.is_ahead(offset, present) && self.is_a_day_ago(c.ahead_walked_at));
+            .is_some_and(|c| c.is_ahead(offset, present));
+        let is_owed = previous.as_ref().is_some_and(|c| c.ahead_owed);
+        let within_the_day = previous
+            .as_ref()
+            .is_some_and(|c| !self.is_a_day_ago(c.ahead_walked_at));
+        let ahead = (stands_ahead || is_owed) && !within_the_day;
+        let left_alone = stands_ahead && within_the_day;
         if ahead {
             tracing::warn!(
-                "jira: the stored position is later than Jira's own clock, so a run from it would \
-                 find nothing; walking the whole scope once"
+                "jira: the stored position is later than Jira's own clock, or was on a run that \
+                 left it alone, so a run from it would miss what changed; walking the whole scope \
+                 once"
+            );
+        }
+        if left_alone && !is_owed {
+            tracing::warn!(
+                "jira: the stored position is later than Jira's own clock, and a whole walk was \
+                 made for that within the day; another is owed when the day ends"
             );
         }
         let previous = match previous {
@@ -561,11 +582,15 @@ impl SyncRun<'_> {
         // of the search's record alone, so only a run that isn't swept after
         // keeps it. A backfill is never swept after and asks nothing.
         let stood = previous.as_ref().or(discarded.as_ref());
-        let ahead_walked_at = if ahead {
+        // A walk that met no ticket read nothing, and pays nothing.
+        let walked_whole = since.is_none() && walked > 0;
+        let ahead_walked_at = if ahead && walked_whole {
             Some(self.now)
         } else {
             stood.and_then(|c| c.ahead_walked_at)
         };
+        let owed_before = stood.is_some_and(|c| c.ahead_owed);
+        let ahead_owed = !walked_whole && (owed_before || left_alone);
         let mut tickets = stood.map(|c| c.tickets.clone()).unwrap_or_default();
         let mut unswept_since = stood.and_then(|c| c.unswept_since);
         let mut swept = since.is_none() && walked > 0;
@@ -596,12 +621,14 @@ impl SyncRun<'_> {
         // Returning the *input string* rather than a re-encoded struct makes
         // that byte-identical by construction.
         // A board read that moved the read stamp is a change to the cursor too,
-        // or the hour would never restart.
+        // or the hour would never restart. So is a walk that came to be owed
+        // (#3227): the run that sees it is the only one sure to.
         let stamp_moved =
             previous.as_ref().and_then(|c| c.board_read.as_ref()) != board_read.as_ref();
         if emitted == 0
             && views_emitted == 0
             && !stamp_moved
+            && ahead_owed == owed_before
             && !scope_moved
             && let Some(cursor) = cursor
         {
@@ -638,6 +665,7 @@ impl SyncRun<'_> {
         next.tickets = tickets;
         next.unswept_since = unswept_since;
         next.ahead_walked_at = ahead_walked_at;
+        next.ahead_owed = ahead_owed;
         Ok(next.encode())
     }
 
@@ -908,8 +936,9 @@ impl SyncRun<'_> {
     ///
     /// A ticket dated after Jira's `present` is no ceiling (#3227): taken for
     /// one, every later query would start there. So the newest one at or before
-    /// the present is asked for. The present itself is the answer only where
-    /// there is none: no ticket witnessed it.
+    /// the present is asked for. Where there is none, nothing is witnessed, and
+    /// the watermark is held at the present itself
+    /// ([`knobas_source::watermark::advanced`]).
     async fn ceiling(
         &self,
         present: DateTime<Utc>,
@@ -920,7 +949,7 @@ impl SyncRun<'_> {
             return Ok(newest);
         }
         let before = self.newest(Some(present), offset_secs).await?;
-        Ok(Some(before.filter(|at| *at <= present).unwrap_or(present)))
+        Ok(before.filter(|at| *at <= present))
     }
 
     /// The newest `updated` in scope, `before` a present or of all.
@@ -3642,12 +3671,20 @@ mod tests {
     /// No ticket witnesses a time, so the clock is all there is.
     #[tokio::test]
     async fn a_scope_with_nothing_before_the_present_ends_at_the_present() {
-        let api = FakeApi {
+        let mut api = FakeApi {
             issues: vec![issue("PAY-300", "2099-01-01T00:00:00.000+0000", 0, 0)],
             ..FakeApi::default()
         };
         let (_, cursor) = keys_of(&api, &cfg(json!({})), None).await;
         assert_eq!(updated_to(&cursor), api.server_now);
+
+        // The first ticket filed since.
+        let filed = "2026-08-23T14:30:00.000+0000";
+        api.server_now = Some("2026-08-23T15:00:00Z".parse().expect("a time"));
+        api.issues.push(issue("PAY-301", filed, 0, 0));
+        let (handed, _, after) = run_at(&api, &cfg(json!({})), 3, &cursor).await;
+        assert_eq!(handed, ["PAY-301"]);
+        assert_eq!(updated_to(&after), crate::time::parse_jira_time(filed));
     }
 
     #[tokio::test]
@@ -3693,20 +3730,170 @@ mod tests {
         assert_eq!(again, after);
     }
 
-    /// A server clock that goes back and forth costs one walk a day. The next
-    /// one reads everything, so what the position hides until then is not lost.
+    /// Nothing was read, so the position stays, and the walk is made again.
     #[tokio::test]
-    async fn a_position_past_the_present_again_within_a_day_is_left_alone() {
-        let (api, cursor) = synced().await;
+    async fn a_walk_from_a_position_past_the_present_that_met_no_ticket_is_made_again() {
+        let (mut api, cursor) = synced().await;
         let all = cfg(json!({}));
-        let (.., after) = run_at(&api, &all, 0, &taken_to_2099(&cursor)).await;
-        let again = taken_to_2099(&after);
-        let (idle, whole, same) = run_at(&api, &all, 23, &again).await;
+        for key in ["OPS-77", "PAY-219", "PAY-228", "PAY-231", "PAY-236"] {
+            api.indexed_as.insert(key, None);
+        }
+        let ahead = taken_to_2099(&cursor);
+        let (idle, whole, same) = run_at(&api, &all, 0, &ahead).await;
         assert!(idle.is_empty() && !whole, "{idle:?}");
-        assert_eq!(same, again);
-        let (handed, whole, _) = run_at(&api, &all, 24, &again).await;
+        assert_eq!(same, ahead);
+        api.indexed_as.clear();
+        let (handed, whole, _) = run_at(&api, &all, 1, &same).await;
         assert_eq!(handed.len(), 5, "{handed:?}");
         assert!(whole);
+    }
+
+    // ---- a position a few hours ahead, within the day of a walk for it ----
+
+    /// No boards and no filters, whose hourly read moves the position too.
+    fn tickets_alone() -> crate::JiraConfig {
+        cfg(json!({ "boards": "none", "favourite_filters": false }))
+    }
+
+    /// One run `hours` after noon, by both clocks.
+    async fn run_by_the_clock(
+        api: &mut FakeApi,
+        hours: i64,
+        cursor: &str,
+    ) -> (Vec<String>, bool, String) {
+        api.server_now = Some(noon() + chrono::Duration::hours(hours));
+        run_at(api, &tickets_alone(), hours, cursor).await
+    }
+
+    fn ahead_owed(cursor: &str) -> bool {
+        crate::cursor::JiraCursor::parse(cursor).unwrap().ahead_owed
+    }
+
+    /// `cursor` with its watermark `hours` after noon, as a fast server clock that
+    /// was set back leaves it.
+    fn standing_at(cursor: &str, hours: i64) -> String {
+        let mut position: serde_json::Value = serde_json::from_str(cursor).unwrap();
+        position["updated_to"] = json!(noon() + chrono::Duration::hours(hours));
+        position["seen"] = json!([]);
+        position.to_string()
+    }
+
+    /// A walk for a position past the present was made at noon, and the position
+    /// stands at four o'clock again.
+    async fn ahead_again() -> (FakeApi, String) {
+        let (mut api, cursor) = synced().await;
+        let (_, whole, walked) = run_by_the_clock(&mut api, 0, &taken_to_2099(&cursor)).await;
+        assert!(whole);
+        api.asked_by_key();
+        (api, standing_at(&walked, 4))
+    }
+
+    /// PAY-236 is edited at half past one. The clock passes four o'clock before
+    /// the day is over, and then nothing but the debt tells of it.
+    #[tokio::test]
+    async fn a_position_left_alone_within_the_day_owes_the_walk_when_the_day_ends() {
+        let (mut api, ahead) = ahead_again().await;
+        let (idle, whole, left) = run_by_the_clock(&mut api, 1, &ahead).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert!(ahead_owed(&left));
+        api.edit("PAY-236", "2026-08-23T13:30:00.000+0000");
+        let (idle, whole, same) = run_by_the_clock(&mut api, 5, &left).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert_eq!(same, left);
+        let (handed, whole, after) = run_by_the_clock(&mut api, 24, &left).await;
+        assert!(handed.contains(&"PAY-236".to_owned()), "{handed:?}");
+        assert!(whole && !ahead_owed(&after), "{after}");
+    }
+
+    #[tokio::test]
+    async fn a_second_run_that_leaves_the_position_alone_returns_its_cursor() {
+        let (mut api, ahead) = ahead_again().await;
+        let (.., left) = run_by_the_clock(&mut api, 1, &ahead).await;
+        assert_ne!(left, ahead, "the debt is stored");
+        let (idle, whole, same) = run_by_the_clock(&mut api, 2, &left).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert_eq!(same, left);
+    }
+
+    /// It would stop being ahead before the day is over, and walks no sooner for
+    /// that: a clock that goes back and forth stands like this on every other run.
+    #[tokio::test]
+    async fn a_position_a_little_past_the_present_within_the_day_is_not_walked() {
+        let (mut api, ahead) = ahead_again().await;
+        let (idle, whole, left) = run_by_the_clock(&mut api, 1, &standing_at(&ahead, 3)).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert_eq!(updated_to(&left), Some(noon() + chrono::Duration::hours(3)));
+    }
+
+    #[tokio::test]
+    async fn a_run_that_hands_a_record_keeps_the_walk_owed() {
+        let (mut api, ahead) = ahead_again().await;
+        let (.., left) = run_by_the_clock(&mut api, 1, &ahead).await;
+        api.edit("PAY-231", "2026-08-23T16:30:00.000+0000");
+        let (handed, _, after) = run_by_the_clock(&mut api, 2, &left).await;
+        assert_eq!(handed, ["PAY-231"]);
+        assert!(ahead_owed(&after));
+        let (_, whole, _) = run_by_the_clock(&mut api, 24, &after).await;
+        assert!(whole);
+    }
+
+    #[tokio::test]
+    async fn the_owed_walk_is_made_once() {
+        let (mut api, ahead) = ahead_again().await;
+        let (.., left) = run_by_the_clock(&mut api, 1, &ahead).await;
+        let (.., after) = run_by_the_clock(&mut api, 24, &left).await;
+        let (idle, whole, same) = run_by_the_clock(&mut api, 48, &after).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert_eq!(same, after);
+    }
+
+    #[tokio::test]
+    async fn the_owed_walk_starts_a_new_day() {
+        let (mut api, ahead) = ahead_again().await;
+        let (.., left) = run_by_the_clock(&mut api, 1, &ahead).await;
+        let (.., after) = run_by_the_clock(&mut api, 24, &left).await;
+        let again = standing_at(&after, 28);
+        let (idle, whole, left) = run_by_the_clock(&mut api, 25, &again).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert!(ahead_owed(&left));
+    }
+
+    #[tokio::test]
+    async fn the_owed_walk_is_compared_with_its_names() {
+        let (mut api, ahead) = ahead_again().await;
+        let (.., left) = run_by_the_clock(&mut api, 1, &ahead).await;
+        api.indexed_as.insert("PAY-228", None);
+        let (_, whole, after) = run_by_the_clock(&mut api, 24, &left).await;
+        assert!(!whole, "the walk missed a live ticket");
+        assert_eq!(api.asked_by_key(), ["issue:PAY-228"]);
+        assert_eq!(names(&after), every_name());
+    }
+
+    #[tokio::test]
+    async fn an_owed_walk_that_met_no_ticket_is_still_owed() {
+        let (mut api, ahead) = ahead_again().await;
+        let (.., left) = run_by_the_clock(&mut api, 1, &ahead).await;
+        for key in ["OPS-77", "PAY-219", "PAY-228", "PAY-231", "PAY-236"] {
+            api.indexed_as.insert(key, None);
+        }
+        let (idle, whole, same) = run_by_the_clock(&mut api, 24, &left).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert_eq!(same, left);
+        api.indexed_as.clear();
+        let (handed, whole, _) = run_by_the_clock(&mut api, 25, &same).await;
+        assert_eq!(handed.len(), 5, "{handed:?}");
+        assert!(whole);
+    }
+
+    /// It hands every ticket it meets.
+    #[tokio::test]
+    async fn a_backfill_pays_the_walk_a_position_owed() {
+        let (mut api, ahead) = ahead_again().await;
+        let (.., left) = run_by_the_clock(&mut api, 1, &ahead).await;
+        let (_, position) = backfill(&api, &tickets_alone(), &left).await;
+        assert!(!ahead_owed(&position), "{position}");
+        let (idle, whole, _) = run_by_the_clock(&mut api, 24, &position).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
     }
 
     /// The runs between hand a ticket, and the day is not forgotten for it.

@@ -10,9 +10,12 @@
 //!                                         // past Jira's present (#3227)
 //! ```
 //!
-//! **`updated_to` never stands past Jira's own clock** (#3227). A ticket dated in
-//! the future would take it there, and no run would find anything after that. One
-//! an earlier build left there is told by [`JiraCursor::is_ahead`].
+//! And `"ahead_owed":true` while another such walk is owed.
+//!
+//! **No ticket takes `updated_to` past Jira's own clock** (#3227). One dated in the
+//! future would, and no run would find anything after that. It stands there all the
+//! same where an earlier build left it, and where that clock was set back.
+//! [`JiraCursor::is_ahead`] tells.
 //!
 //! `seen` is the price of correctness. JQL resolves to the minute, so the next
 //! query must start *before* the watermark (interfaces §4.2: the two-minute
@@ -163,10 +166,19 @@ pub(crate) struct JiraCursor {
     pub unswept_since: Option<DateTime<Utc>>,
     /// When a run last walked whole because this position stood past Jira's
     /// present (#3227), by knobas' clock: no other does for a day, or a clock
-    /// that goes back and forth would cost a walk each time. Written by that
-    /// walk alone, so the version stayed 7.
+    /// that goes back and forth would cost a walk each time. Counted apart from
+    /// [`Self::unswept_since`]. Written by that walk alone, so the version stayed
+    /// 7.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead_walked_at: Option<DateTime<Utc>>,
+    /// Whether such a walk is owed (#3227): a run found this position past Jira's
+    /// present less than a day after the last one and resumed from it. The first
+    /// run after that day walks whole wherever the position stands by then, or
+    /// what changed while it stood ahead would stay unread for good once the clock
+    /// has passed it. Any whole walk that met a ticket clears it. Left out when
+    /// false, so the version stayed 7.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ahead_owed: bool,
 }
 
 /// Issue keys, kept as each project's ranges of numbers (#3186). A project
@@ -343,6 +355,7 @@ impl JiraCursor {
             tickets: Tickets::default(),
             unswept_since: None,
             ahead_walked_at: None,
+            ahead_owed: false,
         }
     }
 
@@ -503,6 +516,7 @@ impl JiraCursor {
             tickets: Tickets::default(),
             unswept_since: None,
             ahead_walked_at: None,
+            ahead_owed: false,
         }
     }
 }
@@ -544,6 +558,15 @@ mod tests {
     /// The fingerprint [`saw`] would report for `key`.
     fn h(key: &str) -> String {
         format!("h-{key}")
+    }
+
+    /// #3227's two fields are left out of a position that never stood ahead.
+    #[test]
+    fn a_position_that_owes_no_walk_encodes_as_it_did() {
+        let raw = r#"{"v":7,"updated_to":"2026-08-22T11:48:00Z","tz_offset_secs":0,"seen":[]}"#;
+        let position = JiraCursor::parse(raw).expect("a position from before");
+        assert!(!position.ahead_owed);
+        assert_eq!(position.encode(), raw);
     }
 
     /// #3226 gave the stamp a line. One without it is the stamp it was.
