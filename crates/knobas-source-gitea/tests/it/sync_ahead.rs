@@ -579,7 +579,7 @@ async fn issues_read_again_past_the_cap_end_there_and_the_run_succeeds() {
     assert!(keys(&items, Kind::Issue).len() >= 10_000);
     assert_eq!(
         emitted(&items, "branch"),
-        ["gitea:elsewhere/unrelated@main"]
+        ["gitea:elsewhere/unrelated@refs/heads/main"]
     );
     let entry = position(&after, PAYOUT);
     assert_eq!(entry["issues_updated_to"], json!(ENDLESS_AT));

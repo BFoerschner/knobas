@@ -20,6 +20,16 @@
 //! the whole corpus and the activity log would fill with runs that changed
 //! nothing.
 //!
+//! # Records dated in the future (#3239)
+//!
+//! Pull requests, issues and commits have a watermark, and a record dated in 2099
+//! would take it there and silence its kind. So a run reads the forge's clock first
+//! ([`Clock`]). A record dated after it is handed, remembered by itself, and moves
+//! no watermark. A watermark that stands past that clock already is not resumed
+//! from: its kind is read again from the top, at most once a day, and only by a run
+//! that reads the kind ([`Again`]). A run that resumes from one all the same stores
+//! that the read is owed (#3227).
+//!
 //! # Why a truncated run fails instead of succeeding
 //!
 //! The rule is the promise this adapter keeps to everything downstream:
