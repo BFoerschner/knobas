@@ -446,52 +446,77 @@ async fn the_source_s_keep_times_are_listed_set_applied_and_dropped_with_it() {
     assert_eq!(row, None, "the keep times went with their source");
 }
 
-/// **A source removed with its items kept loses none the reader chose to keep**
-/// (#3235). Added again under its id, its first run goes by the reader's keep
-/// times and not by the adapter's, which would expire them, and what expires is
-/// deleted for good.
+/// **A source's kept items keep the reader's keep times** (#3235). The reader keeps
+/// the reefer lane's done transfers a month, removes the source with its items kept
+/// and adds it again. Its next run goes by that month in the lane and by the
+/// adapter's day elsewhere. Gone by the day, they would be deleted for good. The
+/// times go once the source is removed with its items.
 #[tokio::test]
 async fn items_kept_past_their_source_keep_the_reader_s_keep_times() {
-    use knobas_app::sources::keeps::set_source_keep;
+    use knobas_app::sources::keeps::set_parent_keep;
     use knobas_source::expiry::Keep;
+    const DAY_ON: &str = "2026-12-02T13:00:00Z";
     let (pool, connector) = scratch("yard-kept-items").await;
     let store = tempfile::tempdir().unwrap();
     let registry = Registry::default();
     install_fixture(&pool, &registry, store.path()).await;
     let config = || serde_json::json!({ "lanes": true, "now": NOON });
-    let source = add_source(&pool, &registry, "yard", config()).await;
-    for state in ["done", "failed", "removed", "aborted"] {
-        let keep = Some(Keep::Forever);
-        set_source_keep(&pool, &registry, "yard", "transfer", state, keep)
-            .await
-            .unwrap();
-    }
     let mut conn = connector.connect().await.unwrap();
+    let source = add_source(&pool, &registry, "yard", config()).await;
     knobas_sync::expiry::at(
         at(NOON),
         knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
     )
     .await
     .unwrap();
-    let kept = transfers(&pool).await;
+    set_parent_keep(
+        &pool,
+        &registry,
+        "yard",
+        "yard:lane-reefer",
+        None,
+        "transfer",
+        "done",
+        Some(Keep::Month),
+    )
+    .await
+    .unwrap();
+    let times = async || knobas_sync::expiry::settings(&pool, "yard").await.unwrap();
+    let chosen = times().await;
+    assert_ne!(chosen, knobas_sync::expiry::KeepSettings::default());
 
     let secrets: std::sync::Arc<dyn knobas_secrets::SecretStore> =
         std::sync::Arc::new(knobas_secrets::MemoryStore::new());
     let live = knobas_app::sources::live::LiveSources::default();
-    knobas_app::sources::crud::delete(&pool, &secrets, &live, "yard", false)
-        .await
-        .unwrap();
+    let remove = async |purge_items| {
+        knobas_app::sources::crud::delete(&pool, &secrets, &live, "yard", purge_items)
+            .await
+            .unwrap();
+    };
+    remove(false).await;
+    assert_eq!(times().await, chosen);
     let source = add_source(&pool, &registry, "yard", config()).await;
-    // Long past what the adapter suggests for any of them.
+    assert_eq!(times().await, chosen);
     knobas_sync::expiry::at(
-        at("2026-12-20T12:00:00Z"),
+        at(DAY_ON),
         knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
     )
     .await
-    .unwrap();
-    let left = transfers(&pool).await;
-    assert_eq!(left.len(), kept.len(), "every transfer is still there");
-    assert_eq!(left, kept);
+    .expect("a run that only expires is not held");
+    let (reefer, others): (Vec<_>, Vec<_>) = transfers(&pool)
+        .await
+        .into_iter()
+        .filter(|(_, state, ..)| state == "done")
+        .partition(|(id, ..)| id.starts_with("yard:reefer-"));
+    assert!(!reefer.is_empty() && !others.is_empty());
+    assert!(reefer.iter().all(|(_, _, live, _)| *live), "{reefer:?}");
+    assert!(
+        others.iter().all(|(_, _, live, expired)| !live && *expired),
+        "{others:?}"
+    );
+
+    remove(true).await;
+    assert_eq!(times().await, knobas_sync::expiry::KeepSettings::default());
 }
 
 /// A lane's keep times, set on the page (#2753): its dialog lists each

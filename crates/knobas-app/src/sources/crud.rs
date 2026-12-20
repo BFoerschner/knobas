@@ -561,8 +561,12 @@ pub async fn delete(
     super::pace::forget(pool, id).await?;
     // Its *Count on the navigation* switch (#2741).
     super::nav::forget(pool, id).await?;
-    // Its keep times (#2752, ADR-0068).
-    knobas_sync::expiry::forget(pool, id).await?;
+    // Its keep times (#2752, ADR-0068), but only with its items: added again over
+    // them, its first run would expire by the adapter's times what the reader
+    // chose to keep, and that is deleted for good (#3235).
+    if purge_items {
+        knobas_sync::expiry::forget(pool, id).await?;
+    }
     // Its *Ask before every write* (#2750).
     super::asks::forget(pool, id).await?;
     Ok(())
