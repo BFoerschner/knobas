@@ -824,6 +824,24 @@ test("the last read is kept for the address and the page it was drawn on, and no
   expect(banners()).toEqual([]);
 });
 
+test("the last read of one run stands for no other: one that left with it is not drawn from it, also while the runs are still being read", async () => {
+  const drawn = draw(RUN);
+  await settle();
+  const left = WITHOUT.filter((one) => one.entity_id !== "teamcity:build:1185");
+  await syncEnds(drawn, left);
+  expect(banners()).toEqual([NO_LONGER]);
+  let answer = (_: RunRow[]) => {};
+  drawn.next = new Promise<RunRow[]>((resolve) => (answer = resolve));
+  drawn.goRun("teamcity:build:1185");
+  await settle();
+  expect(banners()).toEqual([]);
+  expect(heading()).toBeUndefined();
+  answer(left);
+  await settle();
+  expect(target.textContent).toContain(NOT_HELD);
+  expect(banners()).toEqual([]);
+});
+
 test("a run a later read finds again is drawn as that read says, without the line", async () => {
   const drawn = draw(RUN);
   await settle();
