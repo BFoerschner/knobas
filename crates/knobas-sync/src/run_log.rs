@@ -217,7 +217,6 @@ pub struct RunCounts {
     /// Since #2770 it also counts the items the run expired (ADR-0068),
     /// which any run may do, a backfill included.
     pub swept: i64,
-    pub cursor_after: Option<String>,
 }
 
 impl RunCounts {
@@ -228,7 +227,6 @@ impl RunCounts {
             upserted: i64::try_from(report.upserted).unwrap_or(i64::MAX),
             deleted: i64::try_from(report.deleted).unwrap_or(i64::MAX),
             swept: i64::try_from(report.swept).unwrap_or(i64::MAX),
-            cursor_after: Some(report.cursor.clone()),
         }
     }
 }
@@ -424,7 +422,7 @@ pub async fn finish(
     sqlx::query(
         "update knobas.sync_run
             set finished_at = now(), outcome = $2, upserted = $3, deleted = $4,
-                swept = $5, error = $6, cursor_after = $7
+                swept = $5, error = $6
           where id = $1",
     )
     .bind(run_id)
@@ -433,7 +431,6 @@ pub async fn finish(
     .bind(result.counts.deleted)
     .bind(result.counts.swept)
     .bind(result.error.as_deref())
-    .bind(result.counts.cursor_after.as_deref())
     .execute(pool)
     .await?;
     Ok(())
@@ -469,6 +466,9 @@ pub struct SyncRunRow {
     /// (ADR-0068, #2770): [`RunCounts::swept`].
     pub swept: i64,
     pub error: Option<String>,
+    // Always `None` since #3197, and the column null: a position names every
+    // page or ticket of its source, hundreds of kilobytes of them, and every run
+    // kept a copy that nothing read. The field stays, so the wire shape does.
     pub cursor_after: Option<String>,
 }
 
@@ -534,9 +534,10 @@ impl From<RawRun> for SyncRunRow {
 
 /// Every column the readers below select, named. Never `select *` -- the
 /// project rule, and here it also keeps the column list in one place instead of
-/// in three statements that drift.
+/// in three statements that drift. `cursor_after` is read as null whatever a run
+/// from before #3197 left there.
 const RUN_COLUMNS: &str = "id, source_id, trigger, started_at, finished_at, outcome,
-                           upserted, deleted, swept, error, cursor_after";
+                           upserted, deleted, swept, error, null::text as cursor_after";
 
 /// The `limit` newest runs, newest first -- every source, or one.
 ///
@@ -866,9 +867,8 @@ mod tests {
 
     /// **Every count, to its own column.** The M0 `runner` tests asserted these
     /// exact values; deleting that path took the assertions with it, and
-    /// swapping `deleted` for `swept` -- or handing back a cursor the run never
-    /// returned -- then survived both crates' suites, because everything
-    /// downstream only checked `upserted > 10` and `cursor_after.is_some()`.
+    /// swapping `deleted` for `swept` then survived both crates' suites, because
+    /// everything downstream only checked `upserted > 10`.
     ///
     /// Values are all different on purpose: `1, 2, 3` would let two of the
     /// three swaps through.
@@ -887,11 +887,6 @@ mod tests {
         assert_eq!(counts.upserted, 21);
         assert_eq!(counts.deleted, 4);
         assert_eq!(counts.swept, 7);
-        assert_eq!(
-            counts.cursor_after.as_deref(),
-            Some(r#"{"v":1,"n":9}"#),
-            "the log records the position the run actually returned"
-        );
         assert_eq!(counts.touched(), 32, "and `touched` is their sum");
     }
 
@@ -926,7 +921,6 @@ mod tests {
                     upserted: 3,
                     deleted: 1,
                     swept: 2,
-                    cursor_after: Some("c-9".to_owned()),
                 },
                 error: Some("401".to_owned()),
                 left_out: None,
@@ -952,7 +946,7 @@ mod tests {
                 1,
                 2,
                 Some("401".to_owned()),
-                Some("c-9".to_owned())
+                None
             )
         );
     }

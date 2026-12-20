@@ -306,17 +306,13 @@ async fn a_healthy_run_is_logged_ok_clears_backoff_and_marks_the_credential_good
     );
     assert!(row.finished_at.is_some());
     // **Field by field against the verdict, not against a remembered
-    // constant.** `run_log::finish` binds seven values into one statement, and
-    // a swapped pair there -- `deleted` into `swept`, or a cursor from
-    // somewhere else -- is exactly what an `is_some()` cannot see. (The M0
-    // `runner` tests carried these; deleting that path took them with it.)
+    // constant.** `run_log::finish` binds six values into one statement, and
+    // a swapped pair there -- `deleted` into `swept` -- is exactly what a
+    // looser check cannot see. (The M0 `runner` tests carried these; deleting
+    // that path took them with it.)
     assert_eq!(row.upserted, result.counts.upserted);
     assert_eq!(row.deleted, result.counts.deleted);
     assert_eq!(row.swept, result.counts.swept);
-    assert_eq!(
-        row.cursor_after, result.counts.cursor_after,
-        "the position recorded is the position the run returned"
-    );
     // ...and the three really are distinct, so each of the three possible
     // swaps has a value that separates it. An assertion that can only fail on
     // a fixture nobody checked is the shape this test was in.
@@ -328,10 +324,6 @@ async fn a_healthy_run_is_logged_ok_clears_backoff_and_marks_the_credential_good
         row.upserted,
         row.deleted,
         row.swept
-    );
-    assert!(
-        row.cursor_after.is_some(),
-        "the position is recorded for the diagnostics view"
     );
     assert!(row.error.is_none());
 
@@ -380,6 +372,51 @@ async fn a_healthy_run_is_logged_ok_clears_backoff_and_marks_the_credential_good
         line.detail
     );
     assert_eq!(line.detail["upserted"], serde_json::json!(row.upserted));
+}
+
+/// #3197: the position is the source's, stored once. It can name every ticket
+/// or page, and neither the run's row nor its activity line, which is never
+/// deleted, keeps another copy. One a run from before that left in the log
+/// isn't read.
+#[tokio::test]
+async fn a_finished_run_keeps_no_cursor_in_the_log() {
+    let h = harness(AuthKind::None, false).await;
+    one_run(&h, SyncTrigger::Manual).await;
+    let pool = &h.deps.pool;
+
+    let position: Option<String> =
+        sqlx::query_scalar("select cursor from knobas.source_config where id = $1")
+            .bind(&h.id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(position.is_some(), "the source has it");
+    let logged: Vec<Option<String>> =
+        sqlx::query_scalar("select cursor_after from knobas.sync_run where source_id = $1")
+            .bind(&h.id)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(logged, [None]);
+    {
+        let activity = h.events.activity.lock().unwrap();
+        assert_eq!(activity.len(), 1);
+        assert!(
+            activity[0].detail.get("cursor").is_none(),
+            "{:?}",
+            activity[0].detail
+        );
+        assert!(activity[0].detail.get("swept").is_some());
+    }
+
+    sqlx::query("update knobas.sync_run set cursor_after = 'older' where source_id = $1")
+        .bind(&h.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let rows = run_log::list(pool, Some(&h.id), 10).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].cursor_after, None);
 }
 
 /// The read-back is scoped to the source that ran. A second source finishing

@@ -698,6 +698,13 @@ async fn run_inner(
         && report.deleted == 0
         && report.swept == 0
         && previous.as_deref() == Some(&report.cursor);
+    // The report *is* the detail; hand-copying its fields here is how the two
+    // drift apart. But for the position: no line is ever deleted and nothing
+    // reads it, and it can be hundreds of kilobytes (#3197).
+    let mut detail = serde_json::to_value(&report).expect("a SyncReport serializes");
+    if let Some(fields) = detail.as_object_mut() {
+        fields.remove("cursor");
+    }
     if !changed_nothing
         && let Err(error) = activity::record(
             pool,
@@ -706,9 +713,7 @@ async fn run_inner(
             // A run is about a source, not about any one of the entities it
             // touched, so the line carries no entity id.
             None,
-            // The report *is* the detail; hand-copying its fields here is how
-            // the two drift apart.
-            serde_json::to_value(&report).expect("a SyncReport serializes"),
+            detail,
         )
         .await
     {
