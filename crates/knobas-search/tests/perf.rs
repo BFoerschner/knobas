@@ -741,7 +741,7 @@ async fn a_browse_looks_none_of_its_items_up() {
             15_000,
         ),
         // Few items: most of what it reads is read once a statement.
-        ("by:rare.person", None, None, Some("rare.person"), 50, 5_000),
+        ("by:rare.person", None, None, Some("rare.person"), 50, 2_000),
     ] {
         searcher.search(q(raw)).await.unwrap();
         let before = touched(&one).await;
@@ -768,8 +768,8 @@ async fn a_browse_looks_none_of_its_items_up() {
     }
     assert!(
         over.is_empty(),
-        "a browse of many items looks each up again, or one of few reads a set \
-         more than once: {over:#?}"
+        "a browse reads past its bound: one of many items looks each up again, or \
+         one of few reads more than its rows and the sets: {over:#?}"
     );
 }
 
