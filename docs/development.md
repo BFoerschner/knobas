@@ -69,7 +69,9 @@ it.
 Under `just test` (and so `just check`) every test binary shares one throwaway
 Postgres, `knobas-test-server`, and gets a database of its own on it; a
 `cargo test -p <crate>` by hand, with `KNOBAS_TEST_DB_URL` unset, starts one per
-binary. `KNOBAS_DB_URL` points the
+binary. The tests of `knobas-sync`'s `marked_pages.rs` start a server each in both
+cases (`test_util::OwnServer`): what a vacuum may mark depends on every transaction
+of its server. `KNOBAS_DB_URL` points the
 app at a server you manage. It has no effect on the tests.
 
 ## CI

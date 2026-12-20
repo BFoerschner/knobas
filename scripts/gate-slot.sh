@@ -12,11 +12,16 @@
 # At most two gate-sized recipes run on one machine at a time (Björn,
 # 2026-09-06, #425; the measurement is #422's), and one by default (below).
 # The ceiling on two is SysV shared memory, not CPU: macOS allows 32
-# segments machine-wide (`kern.sysv.shmmni`), every postmaster holds one, and one `just test` peaks at 13 -- the gate
+# segments machine-wide (`kern.sysv.shmmni`), every postmaster holds one, and one `just test` peaked at 13 -- the gate
 # server plus up to 12 transient servers the `knobas-db` lifecycle suite
 # starts. Two gates fit; three fit only when their peaks miss each other, and
 # cost 2.4x the single wall each; five ran the kernel out and every worktree
 # went red with `shmget: No space left on device`.
+#
+# SINCE #3172 ONE GATE CAN HOLD 17, and two gates 34 of the 32: `knobas-sync`'s
+# `marked_pages` tests start a server each (`test_util::OwnServer`), as many at
+# once as there are test threads, four. Two gates fit only when their peaks
+# miss each other. Raising `KNOBAS_TEST_THREADS` raises it with it.
 #
 # ONE SLOT BY DEFAULT since #1892 (2026-10-23): the memory ceiling allows
 # two, the cores do not. A gate's test run was most of the machine's load
@@ -38,7 +43,8 @@
 # gates beside each other even so. #1897 then cut a gate's databases from
 # ~930 to ~180 (the `justfile`'s `test` has the numbers); the same three
 # side by side, with other agents' gates overlapping, still read a median of
-# 16-23 either way. `KNOBAS_GATE_SLOTS=2` brings the old ceiling back.
+# 16-23 either way. `KNOBAS_GATE_SLOTS=2` brings the old ceiling back, and
+# on macOS can run out of segments (above).
 #
 # THE MERGE-TAIL HOLDER GOES FIRST (#1866). Since #1862 pre-gates run beside
 # the merge-tail lock holder's re-gate, and every merge-manager queued in
