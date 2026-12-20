@@ -1264,8 +1264,8 @@ mod tests {
         lost_by_the_walk: Vec<&'static str>,
         /// The status every read of one page by id fails with.
         content_status: Option<u16>,
-        /// One page whose read by id fails, with this status.
-        content_fails_for: Option<(&'static str, u16)>,
+        /// Pages whose read by id fails, each with its status.
+        content_fails_for: Vec<(&'static str, u16)>,
         /// What the trash answers in place of the page's own record.
         trash: Trash,
     }
@@ -1283,10 +1283,16 @@ mod tests {
         Answers(Value),
     }
 
+    /// A failure as the client classifies it (`crate::http`).
     fn refused_with(status: u16) -> SourceError {
-        SourceError::Protocol {
-            status: Some(status),
-            message: format!("HTTP {status}"),
+        match status {
+            401 | 403 => SourceError::Unauthorized {
+                status: Some(status),
+            },
+            _ => SourceError::Protocol {
+                status: Some(status),
+                message: format!("HTTP {status}"),
+            },
         }
     }
 
@@ -1314,7 +1320,7 @@ mod tests {
                 unlisted: Mutex::new(Vec::new()),
                 lost_by_the_walk: Vec::new(),
                 content_status: None,
-                content_fails_for: None,
+                content_fails_for: Vec::new(),
                 trash: Trash::Reads,
             }
         }
@@ -1618,10 +1624,8 @@ mod tests {
             if let Some(status) = self.content_status {
                 return Err(refused_with(status));
             }
-            if let Some((failing, status)) = self.content_fails_for
-                && failing == id
-            {
-                return Err(refused_with(status));
+            if let Some((_, status)) = self.content_fails_for.iter().find(|(page, _)| *page == id) {
+                return Err(refused_with(*status));
             }
             let pages = self.pages.lock().unwrap().clone();
             let mut row = pages
@@ -3629,7 +3633,7 @@ mod tests {
         purge(&fake, "101");
         fake.lost_by_the_walk = vec!["102"];
         fake.trash = Trash::Hidden;
-        fake.content_fails_for = Some(("102", 500));
+        fake.content_fails_for = vec![("102", 500)];
         let mut sink = Walking::default();
         let error = SyncRun {
             api: &fake,
@@ -3872,11 +3876,118 @@ mod tests {
         let all = cfg(json!({}));
         let (_, first) = run(&fake, &all, None).await.unwrap();
         *fake.unlisted.lock().unwrap() = vec!["101"];
-        for status in [403, 500] {
-            fake.content_status = Some(status);
-            let error = run(&fake, &all, Some(first.clone())).await.unwrap_err();
-            assert_eq!(error.status(), Some(status), "{error:?}");
-        }
+        fake.content_status = Some(500);
+        let error = run(&fake, &all, Some(first)).await.unwrap_err();
+        assert_eq!(error.status(), Some(500), "{error:?}");
+    }
+
+    /// A 401 is about the credential, so it fails the run as on any read.
+    #[tokio::test]
+    async fn a_401_on_a_missing_page_fails_the_run() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        fake.content_fails_for = vec![("101", 401)];
+        let error = run(&fake, &all, Some(first)).await.unwrap_err();
+        assert!(
+            matches!(error, SourceError::Unauthorized { status: Some(401) }),
+            "{error:?}"
+        );
+    }
+
+    /// A 403 on one page is an answer about that page. It doesn't say the
+    /// page is gone, and the account was confirmed in the same run, so the
+    /// page is kept and the run goes on.
+    #[tokio::test]
+    async fn a_missing_page_confluence_refuses_is_kept_and_the_run_goes_on() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        fake.content_fails_for = vec![("101", 403)];
+        edit(&fake, "103", "2026-08-22T11:00:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["103"]);
+        assert!(!handed.items[0].deleted);
+        assert_eq!(pages_of(&after), EVERY);
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    /// Nor does it cost a whole walk, however long ago the last one was. The
+    /// trash is not asked about a page that may well be live.
+    #[tokio::test]
+    async fn a_refused_page_never_makes_the_walk_due() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        fake.content_fails_for = vec![("101", 403)];
+        let (idle, again) = run_at(&fake, &all, &unstamped(&first), noon()).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, unstamped(&first));
+        assert_eq!(reads_by_id(&fake), ["content 101"]);
+    }
+
+    /// A space that turns 403 would otherwise cost a read for each of its
+    /// pages on every run.
+    #[tokio::test]
+    async fn refused_pages_count_toward_the_ten() {
+        let (mut fake, first) = a_wiki_out_of_sight(12).await;
+        fake.content_status = Some(403);
+        let (idle, again) = run_at(&fake, &cfg(json!({})), &first, noon()).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, first);
+        assert_eq!(reads_by_id(&fake).len(), 10, "{:?}", reads_by_id(&fake));
+    }
+
+    /// The comment walk's own read would be refused too, and that one ends
+    /// the run as a bad credential.
+    #[tokio::test]
+    async fn a_comment_on_a_refused_page_does_not_fail_the_run() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let late = plain_comment("900", "2026-08-22T10:45:00.000Z", 1, "mara", "Late.");
+        a_comment_lands_on(&fake, "101", late);
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        fake.content_fails_for = vec![("101", 403)];
+        let (idle, again) = run_at(&fake, &all, &first, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, first);
+    }
+
+    /// After a due walk there is no record to hand for a refused page, and
+    /// the sweep would take it. So the run doesn't say the pages were walked
+    /// whole: nothing is swept, every page stays named, and the next try is a
+    /// day away.
+    #[tokio::test]
+    async fn a_page_refused_after_a_due_walk_stops_the_sweep_and_stays_named() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.lost_by_the_walk = vec!["102"];
+        fake.trash = Trash::Hidden;
+        fake.content_fails_for = vec![("102", 403)];
+        let due = noon() + hours(24);
+        let (walked, after) = run_at(&fake, &all, &first, due).await;
+        assert_eq!(ids(&walked.items), ["100", "103", "104"]);
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(pages_of(&after), EVERY);
+        let held: Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(held["walked_at"], json!("2026-08-24T12:00:00Z"));
+
+        let (idle, again) = run_at(&fake, &all, &after, due + hours(1)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
+        // The refusal over, the next due walk is swept after.
+        fake.content_fails_for.clear();
+        let (walked, after) = run_at(&fake, &all, &after, due + hours(24)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(pages_of(&after), ["100", "102", "103", "104"]);
     }
 
     /// A backfill hands nothing as gone. Its position keeps the page its walk
