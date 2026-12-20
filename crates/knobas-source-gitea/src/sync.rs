@@ -28,7 +28,9 @@
 //! no watermark. A watermark that stands past that clock already is not resumed
 //! from: its kind is read again from the top, at most once a day, and only by a run
 //! that reads the kind ([`Again`]). A run that resumes from one all the same stores
-//! that the read is owed (#3227).
+//! that the read is owed, and so does one that can't help leaving one there
+//! ([`owed_after`], #3227). A read again that believes no date keeps the position it
+//! can't replace: of the commits, and of issues it did not read to the end.
 //!
 //! # Why a truncated run fails instead of succeeding
 //!
@@ -238,7 +240,8 @@ const MAX_COMMIT_PAGES: u32 = 20;
 /// page that ends them. Unbudgeted, so reaching it ends the run with
 /// [`cap_reached`] rather than mirroring a part of the issues as if it were
 /// all of them. Not where a run reads them again for a position past the forge's
-/// clock (#3239): that mirror holds them already, and the read ends here.
+/// clock (#3239): that mirror holds them already, and the read ends here. One that
+/// believes no date then keeps the position it found.
 const MAX_ISSUE_PAGES: u32 = 201;
 
 /// One repository this run will walk.
@@ -623,15 +626,16 @@ async fn walk_all(
     // holds for a narrowed run too: one that emitted nothing (a scope
     // narrowed to owners holding no repository) keeps the old position, and
     // the next run lists again and walks nothing, which costs the listing.
-    // A read that came to be owed, or no longer is, is stored all the same
-    // (#3227): the run that sees a position past the forge's clock is the only
-    // one sure to.
-    let debt_moved = next
-        .repos
-        .iter()
-        .any(|(name, entry)| entry.ahead_owed != previous.repo(name).ahead_owed);
+    // A read that came to be owed is stored all the same (#3227): the run that
+    // sees a position past the forge's clock is the only one sure to. So is one
+    // that was made (#3239), or each run would make it again. Both happen at most
+    // once a day in a repository, and the next run returns its cursor.
+    let read_again_or_owed = next.repos.iter().any(|(name, entry)| {
+        let stood = previous.repo(name);
+        entry.ahead_owed != stood.ahead_owed || entry.ahead_walked_at != stood.ahead_walked_at
+    });
     if emitted == 0
-        && !debt_moved
+        && !read_again_or_owed
         && let Some(unchanged) = cursor
     {
         return Ok(unchanged);
@@ -1169,17 +1173,6 @@ async fn sync_repo(
         now: again,
         owed: standing,
     } = Again::of(before, clock, kinds_read(source, &selected.repo));
-    if !again.is_none() {
-        tracing::warn!(
-            repository = %at.full_name,
-            pulls = again.pulls,
-            issues = again.issues,
-            commits = again.commits,
-            "gitea: this repository's position is later than the forge's own clock, or was on a \
-             run that left it alone, so a run from it would miss what changed; reading these \
-             kinds again"
-        );
-    }
     let mut pulls_from = before.clone();
     if again.pulls {
         pulls_from.pulls_updated_to = None;
@@ -1229,29 +1222,34 @@ async fn sync_repo(
     )
     .await?;
 
-    // 5. What was read again starts the day, and what stands past the clock and
-    //    was not is owed (#3227).
+    // 5. What was read again starts the day, and what is still to be read is owed
+    //    (#3227).
     let read_again = Kinds {
         pulls: again.pulls,
         issues: issues_read_again,
         commits: commits_read_again,
     };
     if !read_again.is_none() {
+        tracing::warn!(
+            repository = %at.full_name,
+            pulls = read_again.pulls,
+            issues = read_again.issues,
+            commits = read_again.commits,
+            "gitea: this repository's position was later than the forge's own clock, now or on \
+             a run that left it alone, so a run from it would miss what changed; read these \
+             kinds again"
+        );
         after.ahead_walked_at = Some(clock.now);
     }
-    after.ahead_owed = Kinds {
-        pulls: standing.pulls && !read_again.pulls,
-        issues: standing.issues && !read_again.issues,
-        commits: standing.commits && !read_again.commits,
-    };
+    after.ahead_owed = owed_after(standing, read_again, after, present);
     if !after.ahead_owed.is_none() && after.ahead_owed != before.ahead_owed {
         tracing::warn!(
             repository = %at.full_name,
             pulls = after.ahead_owed.pulls,
             issues = after.ahead_owed.issues,
             commits = after.ahead_owed.commits,
-            "gitea: this repository's position is later than the forge's own clock and was \
-             resumed from; these kinds are still to be read again"
+            "gitea: this repository's position is later than the forge's own clock and stays \
+             there; these kinds are still to be read again"
         );
     }
     Ok(())
@@ -1321,9 +1319,9 @@ fn kinds_read(source: &crate::GiteaSource, repo: &model::Repo) -> Kinds {
 struct Again {
     /// Read again by this run.
     now: Kinds,
-    /// These and the ones that have to wait: for the day to end, for the run that
-    /// reads the kind, or for the commits' catch-up, which knows exactly what is
-    /// unread and is finished first.
+    /// These and the ones that have to wait, for the day to end or for a run that
+    /// reads the kind. The commits may have to as well: their catch-up knows exactly
+    /// what is unread and is finished first ([`commits`]).
     owed: Kinds,
 }
 
@@ -1341,7 +1339,7 @@ impl Again {
             Kinds {
                 pulls: owed.pulls && read.pulls,
                 issues: owed.issues && read.issues,
-                commits: owed.commits && read.commits && before.commits_catching_up.is_none(),
+                commits: owed.commits && read.commits,
             }
         } else {
             Kinds::default()
@@ -1354,6 +1352,25 @@ fn is_ahead(mark: Option<DateTime<Utc>>, present: DateTime<Utc>) -> bool {
     mark.is_some_and(|mark| mark > present)
 }
 
+/// The kinds a run leaves owed (#3227): the ones of `standing` it did not read
+/// again, for whatever reason, and each whose watermark it leaves past the forge's
+/// clock. The clock may pass that before the next run looks, and what is dated in
+/// between would be below the bound of every later one.
+fn owed_after(
+    standing: Kinds,
+    read_again: Kinds,
+    after: &RepoCursor,
+    present: DateTime<Utc>,
+) -> Kinds {
+    Kinds {
+        pulls: (standing.pulls && !read_again.pulls) || is_ahead(after.pulls_updated_to, present),
+        issues: (standing.issues && !read_again.issues)
+            || is_ahead(after.issues_updated_to, present),
+        commits: (standing.commits && !read_again.commits)
+            || is_ahead(after.commits_since, present),
+    }
+}
+
 /// Whether a walk from the top that replaces `entry` owes every pull request: the
 /// entry stood past the forge's clock, now or on a run that left it alone, or a
 /// walk for that reason had not reached the end of the listing.
@@ -1363,25 +1380,33 @@ fn owes_every_pull(entry: &RepoCursor, present: DateTime<Utc>) -> bool {
         || (entry.pulls_updated_to.is_none() && entry.pulls_catching_up.is_some())
 }
 
-/// The catch-up of `entry`, with its `newest` lowered to the watermark where an
-/// earlier build took it past the forge's clock and the watermark is believable
-/// (#3239). Not to the present: a change made since the cut, dated before now,
-/// would lie below that. What the cut walk delivered is delivered once more.
+/// The catch-up of `entry`, with its `newest` lowered where it stands past the
+/// forge's clock, as an earlier build or a clock set back left it (#3239).
+///
+/// Beside a watermark that is believable, to that. Beside none, where the walk is to
+/// read every pull request, to the oldest record the walk has read: what stood above
+/// the window is read once more when it closes, with what changed there since. Not to
+/// the present in either case, because a change made since the cut, dated before now,
+/// would lie below that. Only where that oldest record is dated ahead itself is there
+/// nothing else.
 fn pulls_catch_up(entry: &RepoCursor, present: DateTime<Utc>) -> Option<PullsCatchUp> {
     let mut catch_up = entry.pulls_catching_up.clone()?;
-    if let Some(mark) = entry.pulls_updated_to
-        && catch_up.newest > present
-        && mark <= present
-    {
-        catch_up.newest = mark;
-        catch_up
-            .seen_at_newest
-            .clone_from(&entry.pulls_seen_at_watermark);
+    if catch_up.newest <= present {
+        return Some(catch_up);
     }
+    let (newest, seen) = match (entry.pulls_updated_to, catch_up.below) {
+        (Some(mark), _) if mark <= present => (mark, entry.pulls_seen_at_watermark.clone()),
+        // Both are past the clock: the watermark is judged, and not this.
+        (Some(_), _) => return Some(catch_up),
+        (None, Some(below)) if below <= present => (below, catch_up.seen_at_below.clone()),
+        (None, _) => (present, BTreeMap::new()),
+    };
+    catch_up.newest = newest;
+    catch_up.seen_at_newest = seen;
     Some(catch_up)
 }
 
-/// As [`pulls_catch_up`].
+/// As [`pulls_catch_up`]. One of the commits always stands beside a watermark.
 fn commits_catch_up(entry: &RepoCursor, present: DateTime<Utc>) -> Option<CommitsCatchUp> {
     let mut catch_up = entry.commits_catching_up.clone()?;
     if let Some(mark) = entry.commits_since
@@ -2032,7 +2057,8 @@ fn fingerprints_of(
 ///
 /// **With `again` the position is not resumed from** ([`Again`]): every issue is
 /// read and delivered, up to the cap ([`MAX_ISSUE_PAGES`]). Answers whether that
-/// read was made. A refused listing leaves the position as it stood.
+/// read was made. A refused listing leaves the position as it stood, and so does a
+/// read that ends at the cap and believes none of the dates it met.
 #[expect(
     clippy::too_many_arguments,
     reason = "as `commits`: the per-repository walk state, threaded explicitly"
@@ -2065,6 +2091,7 @@ async fn issues(
     let mut walk = PageWalk::new(PageNumber, MAX_ISSUE_PAGES, |page| {
         source.client.issues(at.owner, at.name, watermark, page)
     });
+    let mut ended_at_the_cap = false;
     loop {
         let batch: Vec<Value> = match walk.next().await {
             Ok(Walked::Page(batch)) => batch,
@@ -2078,6 +2105,7 @@ async fn issues(
                     "gitea: this repository has more issues than one run reads, so reading them \
                      again ends here; the older ones arrive when they next change"
                 );
+                ended_at_the_cap = true;
                 break;
             }
             Ok(Walked::Capped) => {
@@ -2143,8 +2171,13 @@ async fn issues(
         &fingerprints,
         &before.issues_seen_ahead,
     );
-    after.issues_updated_to = mark;
-    after.issues_seen_at_watermark = fingerprints_of(on_mark, &fingerprints, seen);
+    // Without a position the next run would read the listing whole, meet the cap
+    // and fail, and so would each one after it. So where this read did not get to the
+    // end and believes none of the dates, the one that stands is kept.
+    if mark.is_some() || !ended_at_the_cap {
+        after.issues_updated_to = mark;
+        after.issues_seen_at_watermark = fingerprints_of(on_mark, &fingerprints, seen);
+    }
     Ok(again)
 }
 
@@ -2515,13 +2548,14 @@ async fn issue_is_gone(source: &crate::GiteaSource, at: RepoRef<'_>, number: u64
 /// there only once the branch's first page shows the server listed above
 /// the window.
 ///
-/// **With `again` the position is past the forge's clock, or was** ([`Again`]),
-/// and no catch-up stands. The branches that moved are still walked down to it
-/// first: a position a few minutes ahead says well enough what they hold, and a
-/// push over the budget is continued as ever. Where that walk was not cut, every
-/// branch is read from its head under what the budget has left, as a first sync
-/// reads them, for what was dated below the position. Answers whether that read
-/// was made.
+/// **With `again` the position is past the forge's clock, or was** ([`Again`]). A
+/// catch-up is finished first, and the branches that moved are still walked down to
+/// the position: one a few minutes ahead says well enough what they hold, and a push
+/// over the budget is continued as ever. Where neither was cut, every branch is read
+/// from its head under what the budget has left, as a first sync reads them, for
+/// what was dated below the position. Answers whether that read was made. Where it
+/// believes no date the position stays, or the next push over the budget would be
+/// cut as a first sync is, and lose its oldest commits.
 #[expect(
     clippy::too_many_arguments,
     reason = "the whole per-repository walk state, threaded explicitly: a struct \
@@ -2542,33 +2576,35 @@ async fn commits(
     after.commits_since = before.commits_since;
     after.commits_at_watermark = before.commits_at_watermark.clone();
     after.commits_catching_up = before.commits_catching_up.clone();
-    // The commits dated ahead this run knows, and the ones the next is to know:
-    // those still ahead of the forge's clock, with what this run meets (#3239).
+    // The commits dated ahead this run knows, and the ones the next is to know
+    // (#3239): each of these until the position has reached its date, with what this
+    // run meets. Not until the clock has passed it. Nothing else says then that the
+    // commit was delivered, and the next push to its branch would hand it again.
     let known: Vec<String> = before.commits_seen_ahead.keys().cloned().collect();
-    let remember = |examined: &[(String, Option<DateTime<Utc>>)]| {
-        let dated: BTreeMap<&String, DateTime<Utc>> = before
+    let remember = |met: &[(String, Option<DateTime<Utc>>)], since: Option<DateTime<Utc>>| {
+        let mut kept: BTreeMap<String, DateTime<Utc>> = before
             .commits_seen_ahead
             .iter()
-            .map(|(sha, when)| (sha, *when))
-            .chain(
-                examined
-                    .iter()
-                    .filter_map(|(sha, when)| Some((sha, (*when)?))),
-            )
+            .filter(|(_, when)| **when > present || since.is_none_or(|since| **when > since))
+            .map(|(sha, when)| (sha.clone(), *when))
             .collect();
-        let all: Vec<(String, Option<DateTime<Utc>>)> = dated
-            .iter()
-            .map(|(sha, when)| ((*sha).clone(), Some(*when)))
-            .collect();
-        seen_ahead(at.full_name, &all, present, [])
+        kept.extend(
+            met.iter()
+                .filter_map(|(sha, when)| Some((sha.clone(), (*when)?)))
+                .filter(|(_, when)| *when > present),
+        );
+        let mut furthest_first: Vec<(&String, &DateTime<Utc>)> = kept.iter().collect();
+        furthest_first.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        let shas = furthest_first.into_iter().map(|(sha, _)| sha.clone());
+        capped(at.full_name, shas)
             .into_iter()
             .map(|sha| {
-                let when = dated[&sha];
+                let when = kept[&sha];
                 (sha, when)
             })
             .collect::<BTreeMap<String, DateTime<Utc>>>()
     };
-    after.commits_seen_ahead = remember(&[]);
+    after.commits_seen_ahead = remember(&[], after.commits_since);
     // `repo.empty` is the one that saves a request rather than a mistake:
     // Gitea answers `/commits` on a repository with no commits at all with a
     // 409, which `client::commits` already reads as "none".
@@ -2589,6 +2625,8 @@ async fn commits(
     // what it examined doing so.
     let mut finished: Vec<String> = Vec::new();
     let mut examined: Vec<(String, Option<DateTime<Utc>>)> = Vec::new();
+    // And every commit it met, the ones below the new watermark too.
+    let mut met: Vec<(String, Option<DateTime<Utc>>)> = Vec::new();
 
     if let Some(catch_up) = &commits_catch_up(before, present) {
         let none = Vec::new();
@@ -2618,10 +2656,18 @@ async fn commits(
             })
             .collect();
         let walk = walk_commits(source, at, &legs, &mut budget, &mut seen, sink, emitted).await?;
-        after.commits_seen_ahead = remember(&walk.examined);
+        met.clone_from(&walk.examined);
+        // Only what reaches `newest` can move it, here and where the watermark takes
+        // it over; the window's own commits sit below it.
+        let later: Vec<(String, Option<DateTime<Utc>>)> = walk
+            .examined
+            .into_iter()
+            .filter(|(_, when)| *when >= Some(catch_up.newest))
+            .collect();
         if let Some(stop) = walk.stopped {
+            after.commits_seen_ahead = remember(&met, after.commits_since);
             let (newest, seen_at_newest) = close_watermark(
-                &walk.examined,
+                &later,
                 Some(catch_up.newest),
                 &catch_up.seen_at_newest,
                 present,
@@ -2658,13 +2704,7 @@ async fn commits(
         since = Some(catch_up.newest);
         at_mark.clone_from(&catch_up.seen_at_newest);
         finished.extend(legs.iter().skip(1).map(|l| l.branch.clone()));
-        // Only what reaches `newest` can move the watermark; the window's own
-        // commits sit below it.
-        examined = walk
-            .examined
-            .into_iter()
-            .filter(|(_, when)| *when >= since)
-            .collect();
+        examined = later;
     }
 
     let none = Vec::new();
@@ -2684,12 +2724,14 @@ async fn commits(
         })
         .collect();
     let walk = walk_commits(source, at, &legs, &mut budget, &mut seen, sink, emitted).await?;
+    met.extend(walk.examined.iter().cloned());
     examined.extend(walk.examined);
+    after.commits_catching_up = None;
     if again && walk.stopped.is_none() {
-        // What the walk above delivered is passed over without ending a branch.
+        // What this run delivered already is passed over without ending a branch.
         let delivered: Vec<String> = known
             .iter()
-            .chain(examined.iter().map(|(sha, _)| sha))
+            .chain(met.iter().map(|(sha, _)| sha))
             .cloned()
             .collect();
         let every: Vec<String> = after.branches.keys().cloned().collect();
@@ -2709,15 +2751,14 @@ async fn commits(
             .collect();
         let mut seen = HashSet::new();
         let whole = walk_commits(source, at, &legs, &mut budget, &mut seen, sink, emitted).await?;
+        met.extend(whole.examined.iter().cloned());
         examined.extend(whole.examined);
         (after.commits_since, after.commits_at_watermark) =
-            close_watermark(&examined, None, &[], present);
-        after.commits_seen_ahead = remember(&examined);
+            close_watermark(&examined, since, &at_mark, present);
+        after.commits_seen_ahead = remember(&met, after.commits_since);
         return Ok(true);
     }
     let (newest, on_newest) = close_watermark(&examined, since, &at_mark, present);
-    after.commits_seen_ahead = remember(&examined);
-    after.commits_catching_up = None;
     match (walk.stopped, since, newest) {
         // An incremental walk cut short before its watermark: continue below
         // the oldest commit it examined on that branch next time. The
@@ -2740,6 +2781,7 @@ async fn commits(
             after.commits_at_watermark = on_newest;
         }
     }
+    after.commits_seen_ahead = remember(&met, after.commits_since);
     Ok(false)
 }
 
@@ -3220,7 +3262,7 @@ mod tests {
             "a clock that was set back holds nothing"
         );
 
-        // A catch-up holds the commits back, and no other kind.
+        // A catch-up is finished first, by the run that reads the commits again.
         let catch_up = |newest| CommitsCatchUp {
             below: None,
             seen_at_below: Vec::new(),
@@ -3241,11 +3283,7 @@ mod tests {
             commits_catching_up: Some(catch_up(far)),
             ..all_ahead
         };
-        let but_commits = Kinds {
-            commits: false,
-            ..every
-        };
-        assert_eq!(of(&caught, every), (but_commits, every));
+        assert_eq!(of(&caught, every), (every, every));
         // Its `newest` alone is no reason to read again.
         let newest_alone = RepoCursor {
             commits_since: Some(now),
@@ -3253,6 +3291,68 @@ mod tests {
             ..RepoCursor::default()
         };
         assert_eq!(of(&newest_alone, every), (none, none));
+    }
+
+    /// Read again or not, a position left past the clock may be passed by it before
+    /// the next run looks.
+    #[test]
+    fn a_position_left_past_the_present_is_owed() {
+        let present = at("2026-08-22T15:00:00Z").expect("a time");
+        let none = Kinds::default();
+        let commits = Kinds {
+            commits: true,
+            ..none
+        };
+        let left = |commits_since| RepoCursor {
+            commits_since,
+            ..RepoCursor::default()
+        };
+        let ahead = left(at("2026-08-22T15:02:00Z"));
+        let healthy = left(Some(present));
+        assert_eq!(owed_after(commits, commits, &ahead, present), commits);
+        assert_eq!(owed_after(commits, none, &healthy, present), commits);
+        assert_eq!(owed_after(commits, commits, &healthy, present), none);
+        let others = RepoCursor {
+            pulls_updated_to: at("2026-08-22T15:02:00Z"),
+            issues_updated_to: at("2026-08-22T15:02:00Z"),
+            ..RepoCursor::default()
+        };
+        let both = Kinds {
+            pulls: true,
+            issues: true,
+            commits: false,
+        };
+        assert_eq!(owed_after(both, both, &others, present), both);
+    }
+
+    #[test]
+    fn a_catch_up_beside_no_watermark_is_lowered_to_what_it_read() {
+        let present = at("2026-08-22T15:00:00Z").expect("a time");
+        let later = at("2026-08-22T15:30:00Z").expect("a time");
+        let one = |number: u64| BTreeMap::from([(number, "f".to_owned())]);
+        let entry = |below, newest| RepoCursor {
+            pulls_catching_up: Some(PullsCatchUp {
+                below,
+                seen_at_below: one(4),
+                newest,
+                seen_at_newest: one(9),
+                page: 1,
+            }),
+            ..RepoCursor::default()
+        };
+        let lowered = |below, newest| {
+            let held = pulls_catch_up(&entry(below, newest), present).expect("a catch-up");
+            (held.newest, held.seen_at_newest)
+        };
+        let before = at("2026-08-22T14:00:00Z");
+        assert_eq!(
+            lowered(before, later),
+            (before.expect("a time"), one(4)),
+            "to the oldest record read"
+        );
+        assert_eq!(lowered(Some(later), later), (present, BTreeMap::new()));
+        assert_eq!(lowered(None, later), (present, BTreeMap::new()));
+        assert_eq!(lowered(before, present), (present, one(9)), "not ahead");
     }
 
     /// The boundary second, closed. Each case is a run the budget ended

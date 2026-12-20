@@ -256,24 +256,31 @@ async fn a_record_changed_while_the_run_walks_is_recognised_by_the_next() {
     }
 }
 
+/// Not once the clock has passed it: the position stands below it until a later push,
+/// and that would hand it again.
 #[tokio::test]
-async fn a_commit_no_longer_ahead_leaves_the_set() {
+async fn a_commit_dated_ahead_leaves_the_set_once_the_position_has_reached_it() {
     let mut state = State::tidewater();
     state.answered_at = Some("Sun, 23 Aug 2026 12:00:00 GMT");
     push(&mut state, AHEAD_SHA, "2026-08-24T00:00:00Z");
     let fake = Fake::start(&state).await;
     let source = everything(fake.base_url());
     let (_, cursor) = run(&*source, None).await;
-    assert_eq!(
-        position(&cursor, PAYOUT)["commits_seen_ahead"],
-        json!({ AHEAD_SHA: "2026-08-24T00:00:00Z" })
-    );
+    let known = json!({ AHEAD_SHA: "2026-08-24T00:00:00Z" });
+    assert_eq!(position(&cursor, PAYOUT)["commits_seen_ahead"], known);
 
     state.answered_at = Some("Tue, 25 Aug 2026 12:00:00 GMT");
     state.touch_pull(PAYOUT, 142, "2026-08-25T09:00:00Z");
     fake.remount(&state).await;
     let (items, cursor) = run(&*source, Some(&cursor)).await;
     assert!(keys(&items, Kind::Commit).is_empty(), "{items:?}");
+    assert_eq!(position(&cursor, PAYOUT)["commits_seen_ahead"], known);
+
+    let new = "b".repeat(40);
+    push(&mut state, &new, "2026-08-25T10:00:00Z");
+    fake.remount(&state).await;
+    let (items, cursor) = run(&*source, Some(&cursor)).await;
+    assert_eq!(keys(&items, Kind::Commit), [new]);
     let entry = position(&cursor, PAYOUT);
     assert!(entry.get("commits_seen_ahead").is_none(), "{entry}");
 }
@@ -604,6 +611,94 @@ async fn issues_read_again_past_the_cap_end_there_and_the_run_succeeds() {
     );
 }
 
+/// The forge's clock is wrong once. Without a position the next run would read that
+/// listing as a first sync does, meet the cap and fail, and so would every later one.
+#[tokio::test]
+async fn issues_read_again_past_the_cap_that_believe_no_stamp_keep_their_position() {
+    let mut state = State::tidewater();
+    let fake = Fake::start(&state).await;
+    let source = source(
+        fake.base_url(),
+        json!({ "prs_per_repo": 0, "commits_per_repo": 0 }),
+    );
+    let (_, cursor) = run(&*source, None).await;
+    let stood = position(&cursor, PAYOUT);
+
+    state.answered_at = Some("Thu, 01 Jan 1970 00:00:00 GMT");
+    fake.remount(&state).await;
+    without_an_end(&fake).await;
+    let (items, after) = run(&*source, Some(&cursor)).await;
+    assert!(keys(&items, Kind::Issue).len() >= 10_000);
+    let entry = position(&after, PAYOUT);
+    for field in ["issues_updated_to", "issues_seen_at_watermark"] {
+        assert!(!entry[field].is_null(), "{field}");
+        assert_eq!(entry[field], stood[field]);
+    }
+    assert_eq!(entry["ahead_owed"], Kind::Issue.owed());
+    assert!(entry["ahead_walked_at"].is_string());
+
+    state.answered_at = None;
+    fake.remount(&state).await;
+    without_an_end(&fake).await;
+    let (idle, same) = run(&*source, Some(&after)).await;
+    assert!(idle.is_empty(), "{}", idle.len());
+    assert_eq!(same, after);
+    let asked = issue_queries(&fake).await;
+    assert!(asked.iter().all(|q| q.contains("since=")), "{asked:?}");
+}
+
+/// Every issue is gone, so the read hands nothing. Not stored, it would be made on
+/// every run.
+#[tokio::test]
+async fn a_read_again_that_hands_nothing_is_stored_once() {
+    let mut state = State::tidewater();
+    let fake = Fake::start(&state).await;
+    let source = source(
+        fake.base_url(),
+        json!({ "prs_per_repo": 0, "commits_per_repo": 0 }),
+    );
+    let (_, cursor) = run(&*source, None).await;
+    state.issues.insert(PAYOUT.to_owned(), Vec::new());
+    fake.remount(&state).await;
+
+    let stored_once = async |cursor: String| {
+        let (idle, after) = run(&*source, Some(&cursor)).await;
+        assert!(idle.is_empty(), "{idle:?}");
+        assert_ne!(after, cursor);
+        let (idle, same) = run(&*source, Some(&after)).await;
+        assert!(idle.is_empty(), "{idle:?}");
+        assert_eq!(same, after);
+        after
+    };
+    let read = stored_once(taken_to_2099(&cursor, Kind::Issue)).await;
+    let entry = position(&read, PAYOUT);
+    assert!(entry.get("issues_updated_to").is_none(), "{entry}");
+    assert!(entry["ahead_walked_at"].is_string(), "{entry}");
+    let left = stored_once(taken_to_2099(&read, Kind::Issue)).await;
+    assert_eq!(position(&left, PAYOUT)["ahead_owed"], Kind::Issue.owed());
+    let paid = stored_once(a_day_later(&left)).await;
+    let entry = position(&paid, PAYOUT);
+    assert!(entry.get("ahead_owed").is_none(), "{entry}");
+}
+
+/// The clock passed the position while nobody read the kind.
+#[tokio::test]
+async fn a_kind_switched_on_after_the_clock_passed_its_position_is_read_again() {
+    let (server, moving, source, cursor) = pulls_under_a_budget(5).await;
+    let healthy = position(&cursor, PAYOUT);
+    moving.with(|world| world.repos[0]["description"] = json!("Reworded"));
+    let off = gitea(&server, json!({ "prs_per_repo": 0, "commits_per_repo": 0 }));
+    let (_, left) = run(&*off, Some(&taken_to_2099(&cursor, Kind::Pull))).await;
+    let passed = edited(&left, |entry| {
+        assert_eq!(entry["ahead_owed"], Kind::Pull.owed());
+        for field in [Kind::Pull.mark(), Kind::Pull.boundary()] {
+            entry[field] = healthy[field].clone();
+        }
+    });
+    let (handed, _) = until_idle(&*source, passed, Kind::Pull).await;
+    assert_eq!(handed, ["1", "2", "3", "4", "5"]);
+}
+
 #[tokio::test]
 async fn a_first_sync_past_the_issue_cap_still_fails() {
     let fake = Fake::start(&State::tidewater()).await;
@@ -672,15 +767,20 @@ fn pull(n: u64, updated: &str) -> Value {
     support::pull(n, "Work", "", updated, 0)
 }
 
-/// What the runs from `cursor` hand until one is idle, and where they end.
+/// What the runs from `cursor` hand until one is idle, and where they end. An idle
+/// run may store that a read was made or is owed, and the next returns its cursor.
 async fn until_idle(source: &dyn Source, mut cursor: String, kind: Kind) -> (Vec<String>, String) {
     let mut handed = Vec::new();
     for _ in 0..8 {
         let (items, next) = run(source, Some(&cursor)).await;
         if items.is_empty() {
-            assert_eq!(next, cursor, "an idle run returns its cursor");
+            if next != cursor {
+                let (idle, same) = run(source, Some(&next)).await;
+                assert!(idle.is_empty(), "{idle:?}");
+                assert_eq!(same, next, "stored once");
+            }
             handed.sort();
-            return (handed, cursor);
+            return (handed, next);
         }
         handed.extend(keys(&items, kind));
         cursor = next;
@@ -804,6 +904,47 @@ async fn a_catch_up_takes_the_newest_believable_stamp_of_its_window() {
     }
 }
 
+/// The forge's clock is set back while the read to the end is under way. #1 is merged
+/// then, dated before `newest` and above the window. Taken for the watermark,
+/// `newest` would pass over it for good.
+#[tokio::test]
+async fn a_read_to_the_end_seen_past_the_present_reads_again_what_stood_above_its_window() {
+    for (closes_at, the_date) in [
+        ("Thu, 01 Oct 2026 11:20:00 GMT", "2026-10-01T11:20:00Z"),
+        ("Thu, 01 Oct 2026 12:05:00 GMT", "2026-10-01T12:05:00Z"),
+    ] {
+        let (_server, moving, source, cursor) = pulls_under_a_budget(5).await;
+        let restamp = |n: usize, when: &str, answered_at: &'static str| {
+            moving.with(|world| {
+                let pulls = world.pulls.get_mut(PAYOUT).expect("pulls");
+                pulls[n - 1]["updated_at"] = json!(when);
+                world.answered_at = Some(answered_at);
+            });
+        };
+        restamp(5, "2026-10-01T11:59:00Z", "Thu, 01 Oct 2026 12:00:00 GMT");
+        let (first, after) = run(&*source, Some(&taken_to_2099(&cursor, Kind::Pull))).await;
+        assert_eq!(keys(&first, Kind::Pull), ["4", "5"]);
+
+        restamp(1, "2026-10-01T11:10:00Z", "Thu, 01 Oct 2026 11:15:00 GMT");
+        let (next, after) = run(&*source, Some(&after)).await;
+        assert_eq!(keys(&next, Kind::Pull), ["2", "3"]);
+        let entry = position(&after, PAYOUT);
+        assert_eq!(entry["pulls_catching_up"]["newest"], json!(second(4)));
+
+        moving.with(|world| world.answered_at = Some(closes_at));
+        let (rest, settled) = until_idle(&*source, after, Kind::Pull).await;
+        assert_eq!(rest, ["1", "5"], "{closes_at}");
+        let entry = position(&settled, PAYOUT);
+        for stored in [
+            &entry["pulls_updated_to"],
+            &entry["pulls_catching_up"]["newest"],
+        ] {
+            let believable = stored.as_str().is_none_or(|date| date <= the_date);
+            assert!(believable, "{stored} at {closes_at}");
+        }
+    }
+}
+
 /// `main` and `feature` at one commit, a budget of two a run, synced in full.
 async fn commits_under_a_budget() -> (wiremock::MockServer, Moving, Box<dyn Source>, String) {
     let base = support::commit(&sha(1), "start", &at(0));
@@ -875,7 +1016,7 @@ async fn a_commit_pushed_while_such_a_catch_up_stood_arrives() {
 }
 
 /// Read again at once, the newest two would use up the budget and the push would
-/// lose its oldest.
+/// lose its oldest. The run that finishes the catch-up has one commit left to hand.
 #[tokio::test]
 async fn commits_are_not_read_again_while_a_catch_up_stands() {
     let (_server, moving, source, cursor) = commits_under_a_budget().await;
@@ -899,14 +1040,57 @@ async fn commits_are_not_read_again_while_a_catch_up_stands() {
 }
 
 /// The forge's clock went back two minutes, and the push is dated after the
-/// position.
+/// position. No date is believed, and the position has to stand all the same: without
+/// one the second push would be cut as a first sync is.
 #[tokio::test]
 async fn a_commit_position_just_past_the_present_hands_a_push_over_the_budget() {
     let (_server, moving, source, cursor) = commits_under_a_budget().await;
     moving.with(|world| world.answered_at = Some("Thu, 01 Oct 2026 07:58:00 GMT"));
     push_onto(&moving, "main", &[11, 12, 13, 14, 15], second);
-    let (handed, _) = until_idle(&*source, cursor, Kind::Commit).await;
-    assert_eq!(handed, shas(&[1, 11, 12, 13, 14, 15]), "each once");
+    let (handed, after) = until_idle(&*source, cursor, Kind::Commit).await;
+    assert_eq!(handed, shas(&[11, 12, 13, 14, 15]), "each once");
+    let entry = position(&after, PAYOUT);
+    assert_eq!(entry["commits_since"], json!(at(0)));
+    assert_eq!(entry["commits_at_watermark"], json!(shas(&[1])));
+    assert!(entry.get("commits_catching_up").is_none(), "{entry}");
+    assert!(entry["ahead_walked_at"].is_string(), "{entry}");
+    assert_eq!(entry["ahead_owed"], Kind::Commit.owed());
+
+    moving.with(|world| world.answered_at = Some("Thu, 01 Oct 2026 08:30:00 GMT"));
+    let pushed = |n: u64| at(1200 + i64::try_from(n).expect("small"));
+    push_onto(&moving, "main", &[21, 22, 23, 24, 25], pushed);
+    let (handed, after) = until_idle(&*source, after, Kind::Commit).await;
+    assert_eq!(handed, shas(&[21, 22, 23, 24, 25]), "each once");
+    let entry = position(&after, PAYOUT);
+    assert_eq!(entry["commits_since"], json!(pushed(25)));
+    assert!(entry.get("commits_seen_ahead").is_none(), "{entry}");
+    assert_eq!(entry["ahead_owed"], Kind::Commit.owed());
+
+    let (handed, paid) = run(&*source, Some(&a_day_later(&after))).await;
+    assert_eq!(keys(&handed, Kind::Commit).len(), 2, "under the budget");
+    let entry = position(&paid, PAYOUT);
+    assert!(entry.get("ahead_owed").is_none(), "{entry}");
+    assert_eq!(entry["commits_since"], json!(pushed(25)));
+}
+
+/// The second run hands exactly what is left, and counts as cut all the same. The
+/// third finds nothing in the window, and would leave 20, dated below the position,
+/// unread for as long as the source is quiet.
+#[tokio::test]
+async fn the_run_that_finishes_a_commit_catch_up_makes_the_read_it_owes() {
+    let (_server, moving, source, cursor) = commits_under_a_budget().await;
+    push_onto(&moving, "main", &[11, 12, 13, 14], |n| {
+        format!("2099-02-{n}T00:00:00Z")
+    });
+    push_onto(&moving, "feature", &[20], second);
+    let past = taken_to_2099(&cursor, Kind::Commit);
+    let (handed, settled) = until_idle(&*source, past, Kind::Commit).await;
+    assert_eq!(handed, shas(&[1, 11, 12, 13, 14, 20]), "each once");
+    let entry = position(&settled, PAYOUT);
+    assert_eq!(entry["commits_since"], json!(second(20)));
+    assert!(entry.get("commits_catching_up").is_none(), "{entry}");
+    assert!(entry["ahead_walked_at"].is_string(), "{entry}");
+    assert!(entry.get("ahead_owed").is_none(), "{entry}");
 }
 
 /// The branch that moved is read down to the position first, and what that handed

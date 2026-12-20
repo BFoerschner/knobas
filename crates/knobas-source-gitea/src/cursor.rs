@@ -173,21 +173,23 @@ pub(crate) struct RepoCursor {
     pub issues_seen_ahead: BTreeMap<u64, String>,
     /// The commits dated ahead, by object id, each with its date. Carried from run
     /// to run, because a run walks only the branches that moved. One leaves once
-    /// its date has passed.
+    /// `commits_since` has reached its date: until then nothing else says that it was
+    /// delivered.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commits_seen_ahead: BTreeMap<String, DateTime<Utc>>,
     /// When a run last read a kind of this repository again because its position
     /// stood past the forge's clock (#3239), by knobas' clock. No run does so again
     /// for a day, or two proxies whose clocks differ would start the read over
-    /// before it ends. Written only by a run that read one again, and kept after
-    /// that, though nothing is dated ahead any more.
+    /// before it ends. Written only by a run that read one again, also where it
+    /// handed nothing, and kept after that, though nothing is dated ahead any more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead_walked_at: Option<DateTime<Utc>>,
     /// The kinds such a read is owed for (#3227): a run found their position past
-    /// the forge's clock and resumed from it, because the day was not over, a
-    /// catch-up stood, or it did not read the kind. The clock may pass the position
-    /// before the read is made, and what changed until then would stay unread for
-    /// good. A kind leaves once it was read again.
+    /// the forge's clock and did not read them again, for whatever reason, or it did
+    /// and had to leave the position there. The clock may pass it before the next
+    /// read, and what changed until then would stay unread for good. Stored also by a
+    /// run that handed nothing. A kind leaves once it was read again and its position
+    /// is at or before the clock.
     #[serde(default, skip_serializing_if = "Kinds::is_none")]
     pub ahead_owed: Kinds,
 }
@@ -238,9 +240,9 @@ impl Kinds {
 /// was past the forge's clock, so what changed since is unread with no bound
 /// known, and the window reaches to the end of the listing.
 ///
-/// `newest` rises to a later record the window meets, and is lowered to the
-/// watermark where it stands past the forge's clock and the watermark does not
-/// (#3239).
+/// `newest` rises to a later record the window meets. Where it stands past the
+/// forge's clock it is lowered (#3239): to the watermark, where that does not, and
+/// beside none to `below`, or to the clock where `below` is later.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PullsCatchUp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
