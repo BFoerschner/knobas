@@ -17,6 +17,7 @@ const STOPPED: CloneEvent = { entity_id: REPO, path: PATH, state: "stopped", rem
 
 let clones: Clones;
 let emit: (event: CloneEvent) => void;
+/** Answers the last press on *Stop*. */
 let answerStop: (answer: CloneAnswer) => void;
 
 async function settle() {
@@ -104,6 +105,20 @@ test("a clone that failed as it was stopped says why, whichever comes first", as
   expect(clones.marks[REPO]).toBeUndefined();
   emit(FAILED);
   expect(clones.marks[REPO]?.kind).toBe("failed");
+});
+
+test("a second press on Stop, answered while the first still removes the folder, leaves Cloning standing", async () => {
+  await stopPressed();
+  const answerFirst = answerStop;
+  void clones.stop(REPO);
+  answerStop({ status: "not_cloning" });
+  await settle();
+  expect(clones.marks[REPO]?.kind).toBe("running");
+  emit(STOPPED);
+  answerFirst({ status: "stopped", path: PATH, removed: true });
+  await settle();
+  expect(clones.marks[REPO]).toBeUndefined();
+  expect(toasts.items).toHaveLength(1);
 });
 
 test("a clone that was stopped goes back to Clone, whichever comes first", async () => {

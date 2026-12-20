@@ -148,7 +148,8 @@ export function createClones(ports: ClonePorts = realClonePorts, apps: Apps = sh
       const subject = subjects.get(entityId);
       try {
         const answer = await ports.cloneRepo(entityId, true);
-        // `not_cloning`: the clone ended by itself, and its own last event has said how or is about to (#3214).
+        // `not_cloning`: the clone ended by itself, or an earlier press is still removing its folder. Either way its own
+        // last event has said how it ended, or is about to (#3214).
         if (answer.status === "stopped") {
           // One that failed as it was stopped keeps its reason.
           if (marks[entityId]?.kind === "running") delete marks[entityId];
