@@ -705,6 +705,8 @@ async fn a_browse_looks_none_of_its_items_up() {
     ] {
         sqlx::query(statement).execute(&pool).await.unwrap();
     }
+    // Run logs, which a browse neither reads nor counts (#3166).
+    testing::seed_pipeline_logs(&pool, 300).await.unwrap();
     let withdrawn: i64 =
         sqlx::query_scalar("select count(*) from knobas.entity where deleted_at is not null")
             .fetch_one(&pool)

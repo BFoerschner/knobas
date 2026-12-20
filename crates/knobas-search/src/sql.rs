@@ -3516,6 +3516,20 @@ mod tests {
         seen
     }
 
+    /// A browse reads no run log beside the mirror, whose rows its pipelines
+    /// already are (#3166), and reads them where they are all it is asked of.
+    #[test]
+    fn a_browse_reads_the_run_logs_only_without_the_mirror() {
+        let browse = |corpora: &[&Corpus]| {
+            let built = search_sql(corpora, None, false, &filters(&[], &[], None, &[]), 10, 40);
+            // The match stage alone: a drawn row reads its pipeline's log.
+            let (matched, _) = built.sql().split_once("totals as").expect("a match stage");
+            matched.contains("sync.pipeline_log")
+        };
+        assert!(!browse(crate::corpus::ALL));
+        assert!(browse(&[&crate::corpus::PIPELINE_LOG]));
+    }
+
     #[test]
     fn user_text_never_enters_the_sql_string() {
         let evil = "'; drop schema knobas cascade; --";
