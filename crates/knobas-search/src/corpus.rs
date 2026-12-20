@@ -1302,6 +1302,24 @@ pub(crate) const LIVE_ITEM_PICKED: Corpus = Corpus {
     ..LIVE_ITEM
 };
 
+/// The mirror for **a browse**, a filter and no word (#3150): `sync.item` alone,
+/// live when it is not one of the withdrawn entities and its source is not
+/// switched off, both read once a statement (`knobas_core::live_by_exclusion!`),
+/// as [`LIVE_ITEM_MATCH`] is. Every filter is answered off the row itself, as
+/// [`LIVE_ITEM`] answers it. No `fts`: there is no word to match.
+///
+/// Through [`LIVE_ITEM`]'s relation each item was joined to its search copy, of
+/// which a browse reads nothing, and to its entity. The planner chose both joins by
+/// the size of their files, and on a mirror that had held expired items it probed an
+/// index of each for every item: about 190,000 buffers for `in:tc`, 26,668 rows,
+/// where this reads 5,500.
+pub(crate) const LIVE_ITEM_BROWSED: Corpus = Corpus {
+    relation: "sync.item i",
+    scope: Some(knobas_core::live_by_exclusion!("i")),
+    matched: None,
+    ..LIVE_ITEM
+};
+
 /// [`LIVE_ITEM`] on a mirror whose every search copy holds its six columns
 /// (migration `0084`): the same rows, its match stage read off the copy alone
 /// ([`LIVE_ITEM_MATCH`]). What [`mirror`] hands out once every copy holds its
