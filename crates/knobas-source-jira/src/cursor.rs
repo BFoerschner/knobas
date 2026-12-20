@@ -143,8 +143,9 @@ pub(crate) struct JiraCursor {
     #[serde(default, skip_serializing_if = "Tickets::is_empty")]
     pub tickets: Tickets,
     /// When a whole walk was first not swept after, because Jira still had a
-    /// ticket that its search index lacked (#3186), or because the walk missed
-    /// more tickets than a run asks for (#3206), by knobas' clock. A day
+    /// ticket that its search index lacked (#3186), because the walk missed
+    /// more than a run asks for (#3206), or because Jira didn't say what became of
+    /// a ticket or a project (#3211), by knobas' clock. A day
     /// later the walk is made again and swept, whatever it misses: an index may
     /// never list such a ticket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +164,25 @@ pub(crate) struct Tickets(std::collections::BTreeMap<String, Vec<(u64, u64)>>);
 impl Tickets {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// The projects a ticket is named of, in order.
+    pub(crate) fn project_names(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
+    /// The `most` named tickets of `project` with the highest numbers, the
+    /// highest first.
+    pub(crate) fn newest_of(&self, project: &str, most: usize) -> Vec<String> {
+        self.0
+            .get(project)
+            .into_iter()
+            .flatten()
+            .rev()
+            .flat_map(|(first, last)| (*first..=*last).rev())
+            .take(most)
+            .map(|number| format!("{project}-{number}"))
+            .collect()
     }
 
     /// How many projects a ticket is named of.
