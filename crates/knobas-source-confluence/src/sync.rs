@@ -126,7 +126,7 @@
 
 use chrono::{DateTime, Utc};
 use knobas_http::{NextLink, PageWalk, Walked};
-use knobas_source::watermark::Bounds;
+use knobas_source::watermark::{Bounds, Cql, MinuteLiteral};
 use knobas_source::{Sink, SourceError};
 
 use crate::ConfluenceConfig;
@@ -544,8 +544,10 @@ impl SyncRun<'_> {
         sink.walked(done, shown_of, PAGES).await;
 
         // The pages the listing lacks that were read by id and have something
-        // new (#3184), but for those the walk has met since. Each is handed as
-        // a row of the walk.
+        // new (#3184), but for those the walk has met since. None moves the
+        // watermark: its ceiling is read off the index, and an index that lists
+        // no page gives none. Their versions are in `seen_in_window`, which is
+        // what keeps the next run from handing them again.
         for mut raw in missing.news {
             let id = raw.content.id.clone();
             if !delivered.insert(id.clone()) {
@@ -556,7 +558,6 @@ impl SyncRun<'_> {
             handed.insert(id);
             sink.item(item).await?;
             emitted += 1;
-            watermark = watermark.max(seen_of(&raw).map(|seen| seen.u));
         }
 
         // A whole walk read the search index, and the sweep after it retires
@@ -608,6 +609,7 @@ impl SyncRun<'_> {
                 walked_positions.insert(id.clone(), position);
             }
             let item = self.mapped(&mut raw, &mut users).await?;
+            seen_in_window.extend(seen_of(&raw));
             walked_pages.insert(id.clone());
             handed.insert(id.clone());
             sent_threads.insert(id.clone(), thread(&raw));
@@ -642,10 +644,19 @@ impl SyncRun<'_> {
                 knobas_source::watermark::since(Some(held), offset, offset)
             })
         });
+        // But not the pages it left unread, whose comments may be older than
+        // that (#3184). For them it starts where a run from the position would
+        // have.
+        let comments_since = match ConfluenceCursor::lower_bound(dropped.as_ref(), offset) {
+            Some(at) if !unread.is_empty() => comments_since.map(|since| since.min(at)),
+            _ => comments_since,
+        };
         // But not on a run handed no cursor whose page walk met no page
         // (#3182). The engine sweeps after such a run whatever it says of the
         // walk, and one page a comment led to would have it retire all others.
-        // The next run is handed the position this one returns.
+        // The next run is handed the position this one returns. A backfill is
+        // handed no cursor either. It is never swept after, and leaves the
+        // comments to that run too.
         let commented = if cursor.is_none() && met_nothing {
             Commented::default()
         } else {
@@ -658,6 +669,7 @@ impl SyncRun<'_> {
                 &mut delivered,
                 &Settled {
                     unread: &unread,
+                    position: previous.as_ref().or(dropped.as_ref()),
                     threads: &sent_threads,
                 },
                 &mut comments_seen,
@@ -668,6 +680,7 @@ impl SyncRun<'_> {
         };
         emitted += commented.handed.len();
         handed.extend(commented.handed.iter().cloned());
+        seen_in_window.extend(commented.seen);
         owed.extend(commented.owed);
 
         // The places among siblings (#1138). A full sync read them off the
@@ -872,16 +885,22 @@ impl SyncRun<'_> {
         listing: &[(String, Option<i64>)],
         offset_secs: i32,
     ) -> Result<Looked, SourceError> {
-        let since = ConfluenceCursor::lower_bound(Some(held), offset_secs);
+        // To the minute, as the page walk's query and the next position's window
+        // are.
+        let since = ConfluenceCursor::lower_bound(Some(held), offset_secs)
+            .map(|at| Cql::floor(at, offset_secs));
         let mut missing = Missing::default();
         let listed: std::collections::HashSet<&str> =
             listing.iter().map(|(id, _)| id.as_str()).collect();
-        let lacking: Vec<&String> = held
+        let mut lacking: Vec<&String> = held
             .pages
             .iter()
             .flatten()
             .filter(|id| !listed.contains(id.as_str()))
             .collect();
+        // The owed first (#3184), or ten others refused for good would keep the
+        // run from ever asking for them.
+        lacking.sort_by_key(|id| !held.owed.contains(*id));
         let mut refused: usize = 0;
         for id in lacking {
             if missing.waiting.len() >= STOP_ASKING_AFTER {
@@ -1130,7 +1149,10 @@ impl SyncRun<'_> {
                     continue;
                 };
                 if !delivered.insert(page_id.clone()) {
-                    if settled.unread.contains(&page_id) {
+                    let known = settled
+                        .position
+                        .is_some_and(|c| c.already_delivered(&raw.content.id, number));
+                    if !known && settled.unread.contains(&page_id) {
                         commented.owed.insert(page_id);
                     }
                     continue;
@@ -1138,6 +1160,7 @@ impl SyncRun<'_> {
                 let mut target = self.api.content(&page_id, EXPAND).await?;
                 let item = self.mapped(&mut target, users).await?;
                 sink.item(item).await?;
+                commented.seen.extend(seen_of(&target));
                 commented.handed.insert(page_id);
             }
         }
@@ -1319,6 +1342,9 @@ enum Answer {
 struct Settled<'a> {
     /// Those no read has answered.
     unread: &'a Pages,
+    /// The position the run was handed, resumed from or not: a comment it knows
+    /// is in the mirror, or its page is owed already.
+    position: Option<&'a ConfluenceCursor>,
     /// The comments each page sent so far carried.
     threads: &'a Threads,
 }
@@ -1328,6 +1354,9 @@ struct Settled<'a> {
 struct Commented {
     /// The pages it pushed.
     handed: Pages,
+    /// Their versions, for a run that reads one by its id while the index lacks
+    /// it to know it was handed.
+    seen: Vec<Seen>,
     /// The pages with a new comment that the run could not read (#3184).
     owed: Pages,
 }
@@ -5084,7 +5113,7 @@ mod tests {
         assert_eq!(ids(&handed.items), ["111"]);
         assert!(!reads_by_id(&fake).contains(&"content 110".to_owned()));
         assert_eq!(owed_by(&after), json!(["110"]));
-        fake.content_fails_for.clear();
+        // The ten are still refused, and it is asked for before them.
         let (handed, after) = run_at(&fake, &all, &after, noon()).await;
         assert_eq!(ids(&handed.items), ["110"]);
         assert!(comments_in(&handed.items[0]).contains("New."));
@@ -5105,10 +5134,13 @@ mod tests {
             let late = plain_comment(comment, "2026-08-22T10:45:00.000Z", 1, "mara", "Late.");
             a_comment_lands_on(&fake, page, late);
         }
+        // A later edit, which the walk meets: its watermark passes the comments.
+        edit(&fake, "104", "2026-08-22T11:30:00.000Z");
         let due = noon() + hours(24);
         let (walked, after) = run_at(&fake, &all, &first, due).await;
         assert_eq!(ids(&walked.items), ["100", "104"]);
         assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(watermark(&after), "2026-08-22T11:30:00Z");
         assert_eq!(owed_by(&after), json!(["102", "103"]));
         fake.content_fails_for.clear();
         let (handed, after) = run_at(&fake, &all, &after, due + hours(1)).await;
@@ -5141,9 +5173,10 @@ mod tests {
         assert_eq!(owed_by(&after), json!(["101"]));
         fake.content_fails_for = vec![("100", 403)];
         let (handed, after) = run_at(&fake, &all, &after, due).await;
-        // The other two are newer than the watermark or on it, and the walk that
-        // met none left no version of them in the window.
-        assert_eq!(ids(&handed.items), ["101", "102", "200"]);
+        // 102 is on the watermark, and the walk that met none left no version of
+        // it in the window, so it comes once more.
+        assert_eq!(ids(&handed.items), ["101", "102"]);
+        assert_eq!(watermark(&after), watermark(&first));
         assert!(comments_in(&handed.items[0]).contains("Unread."));
         assert!(owed_by(&after).is_null(), "{after}");
         let (idle, again) = run_at(&fake, &all, &after, due).await;
@@ -5172,6 +5205,93 @@ mod tests {
         edit(&fake, "103", "2026-08-22T11:01:00.000Z");
         let (handed, after) = run_at(&fake, &all, &after, noon()).await;
         assert_eq!(ids(&handed.items), ["103"]);
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    /// An index that lists no page gives the run no ceiling, so a page read by
+    /// id could carry the watermark past an edit of one that was refused.
+    #[tokio::test]
+    async fn a_page_read_by_id_never_moves_the_watermark() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = EVERY.to_vec();
+        edit(&fake, "102", "2026-08-22T10:50:00.000Z");
+        fake.content_fails_for = vec![("102", 403)];
+        edit(&fake, "101", "2026-08-22T13:00:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["101"]);
+        assert_eq!(watermark(&after), watermark(&first));
+
+        fake.content_fails_for.clear();
+        fake.unlisted.lock().unwrap().clear();
+        let (handed, _) = run_at(&fake, &all, &after, noon()).await;
+        assert_eq!(
+            ids(&handed.items),
+            ["102"],
+            "its edit is still in the window"
+        );
+    }
+
+    /// A comment the position already knows is no new one, also on a walk that
+    /// doesn't resume from it.
+    #[tokio::test]
+    async fn a_delivered_comment_on_a_refused_page_owes_nothing() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let late = plain_comment("900", "2026-08-22T10:45:00.000Z", 1, "mara", "Late.");
+        a_comment_lands_on(&fake, "102", late);
+        let (handed, position) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["102"]);
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        fake.lost_by_the_walk = vec!["102"];
+        fake.content_fails_for = vec![("102", 403)];
+        let (walked, after) = run_at(&fake, &all, &position, noon() + hours(24)).await;
+        assert_eq!(ids(&walked.items), ["100", "103", "104"]);
+        assert!(owed_by(&after).is_null(), "{after}");
+    }
+
+    /// A whole walk handed the newest page from a read by its id, and a comment
+    /// led to another. The next run reads both by id again and knows them.
+    #[tokio::test]
+    async fn a_page_handed_from_a_read_by_id_is_not_handed_again() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        let new = page("200", "Not listed yet", "2026-08-22T10:44:00.000Z", 1);
+        fake.pages.lock().unwrap().push(new);
+        let note = plain_comment("900", "2026-08-22T10:45:00.000Z", 1, "mara", "New.");
+        a_comment_lands_on(&fake, "200", note);
+        *fake.unlisted.lock().unwrap() = vec!["104", "200"];
+        let due = noon() + hours(24);
+        let (walked, after) = run_at(&fake, &all, &first, due).await;
+        assert_eq!(ids(&walked.items), ["100", "102", "103", "104", "200"]);
+        let (idle, again) = run_at(&fake, &all, &after, due).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    /// The query starts at the full minute, so the window a kept page is held
+    /// in does too. A tighter one would forget the version of 101, and hand it
+    /// again once it is listed.
+    #[tokio::test]
+    async fn a_kept_page_in_the_first_minute_of_the_window_is_not_forgotten() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        edit(&fake, "101", "2026-08-22T10:38:30.000Z");
+        edit(&fake, "104", "2026-08-22T10:40:59.000Z");
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        edit(&fake, "103", "2026-08-22T10:40:59.000Z");
+        let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["103"]);
+        fake.unlisted.lock().unwrap().clear();
         let (idle, again) = run_at(&fake, &all, &after, noon()).await;
         assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
         assert_eq!(again, after);
