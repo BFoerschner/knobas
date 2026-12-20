@@ -815,3 +815,384 @@ async fn a_tombstoned_item_leaves_search_but_keeps_its_mirror_row() {
         .unwrap();
     assert_eq!(title, token, "the mirror row survives the tombstone");
 }
+
+// -- #3231: what PostgreSQL can't hold of an item -----------------------------
+
+/// `n` characters PostgreSQL can't compress much. 6,000 fit in no index of it.
+fn noise(n: usize) -> String {
+    let mut text = String::new();
+    while text.len() < n {
+        text.push_str(&Uuid::new_v4().simple().to_string());
+    }
+    text.truncate(n);
+    text
+}
+
+/// `item`, of an author too long for the index on them.
+fn too_large(item: SyncItem) -> SyncItem {
+    SyncItem {
+        author: Some(noise(6000)),
+        ..item
+    }
+}
+
+/// What `source`'s activity lines say was not stored.
+async fn logged(pool: &PgPool, source: &str) -> Vec<serde_json::Value> {
+    sqlx::query_scalar("select detail -> 'not_stored' from knobas.activity where actor = $1")
+        .bind(format!("sync:{source}"))
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// The titles of `source`'s live items, by key, as both tables hold them.
+async fn titles(pool: &PgPool, source: &str) -> Vec<(String, String, String)> {
+    sqlx::query_as(
+        "select i.payload ->> 'key', i.title, e.title
+           from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.source_id = $1 and e.deleted_at is null
+          order by 1",
+    )
+    .bind(source)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn titled(pairs: &[(&str, &str)]) -> Vec<(String, String, String)> {
+    pairs
+        .iter()
+        .map(|(key, title)| ((*key).to_owned(), (*title).to_owned(), (*title).to_owned()))
+        .collect()
+}
+
+/// **One item the database can't index is left out, named, and stops nothing
+/// else**: not its batch, not the next one, not the position. The activity line
+/// keeps what the source's row says only until the next run.
+#[tokio::test]
+async fn an_item_too_large_to_index_is_not_stored_and_its_batch_is_written() {
+    let (pool, id) = fixture().await;
+    configure(&pool, &id).await;
+    let mut items = many(&id, knobas_sync::BATCH + 2);
+    items[250] = too_large(items[250].clone());
+    let n = items.len();
+
+    let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, items), None)
+        .await
+        .unwrap();
+    assert_eq!(report.upserted, n as u64 - 1);
+    assert_eq!(
+        report.left_out,
+        Some(format!(
+            "1 item too large to index was not stored: {id}:BULK-250"
+        ))
+    );
+    let stored = titles(&pool, &id).await;
+    assert_eq!(stored.len(), n - 1);
+    assert!(stored.iter().all(|(key, ..)| key != "BULK-250"));
+    assert_eq!(cursor_of(&pool, &id).await, Some(format!("at-{n}")));
+
+    assert_eq!(
+        logged(&pool, &id).await,
+        [serde_json::json!({ "count": 1, "ids": [format!("{id}:BULK-250")] })]
+    );
+}
+
+/// Also where that item was all the source had to say, and its position is the
+/// same: the activity line is the only word of it that stays.
+#[tokio::test]
+async fn a_run_whose_only_item_was_not_stored_is_in_the_activity() {
+    let (pool, id) = fixture().await;
+    let source = FakeSource::new(&id, vec![too_large(item(&id, "A", "a", false))]);
+    knobas_sync::run_once(&pool, &source, Some("at-1".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        logged(&pool, &id).await,
+        [serde_json::json!({ "count": 1, "ids": [format!("{id}:A")] })]
+    );
+}
+
+/// An item left out and then, in a later batch, handed as gone is nothing that is
+/// missing.
+#[tokio::test]
+async fn an_item_not_stored_that_is_gone_by_the_end_is_not_named() {
+    let (pool, id) = fixture().await;
+    let mut items = vec![too_large(item(&id, "A", "a", false))];
+    items.extend(many(&id, knobas_sync::BATCH));
+    items.push(too_large(item(&id, "A", "a", true)));
+    let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, items), None)
+        .await
+        .unwrap();
+    assert_eq!(report.left_out, None);
+}
+
+/// Each reason the database was seen to give: too many words for the search
+/// index, and a value too long for an index on the item.
+#[tokio::test]
+async fn each_thing_too_large_to_index_leaves_only_its_item_out() {
+    let (pool, id) = fixture().await;
+    let words: String = (0..130_000).map(|_| format!("w{} ", noise(9))).collect();
+    let plain = |key: &str| item(&id, key, key, false);
+    let items = vec![
+        plain("a"),
+        SyncItem {
+            body_text: words,
+            ..plain("b-words")
+        },
+        SyncItem {
+            title: noise(6000),
+            ..plain("c-title")
+        },
+        too_large(plain("d-author")),
+        SyncItem {
+            web_url: Some(format!("https://example.com/{}", noise(6000))),
+            ..plain("e-address")
+        },
+        plain(&format!("f-{}", noise(6000))),
+        plain("g"),
+    ];
+    let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, items), None)
+        .await
+        .unwrap();
+    assert_eq!(report.upserted, 2);
+    assert_eq!(titles(&pool, &id).await, titled(&[("a", "a"), ("g", "g")]));
+    let says = report.left_out.unwrap();
+    assert!(
+        says.starts_with("5 items too large to index were not stored: ")
+            && says.ends_with(" and 2 more"),
+        "{says}"
+    );
+}
+
+/// Two in one batch are both found, in one half or in two.
+#[tokio::test]
+async fn two_such_items_in_one_batch_are_both_found() {
+    let (pool, id) = fixture().await;
+    for (first, second) in [(1, 5), (0, 1), (6, 7)] {
+        let mut items = many(&id, 8);
+        for at in [first, second] {
+            items[at] = too_large(items[at].clone());
+        }
+        let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, items), None)
+            .await
+            .unwrap();
+        assert_eq!(report.upserted, 6);
+        assert_eq!(
+            report.left_out,
+            Some(format!(
+                "2 items too large to index were not stored: {id}:BULK-{first}, \
+                 {id}:BULK-{second}"
+            ))
+        );
+    }
+}
+
+/// **A NUL is taken out and the item is stored**, wherever it stood. Nobody is
+/// told: nothing of the text is missing.
+#[tokio::test]
+async fn a_nul_is_removed_and_the_item_is_stored() {
+    let (pool, id) = fixture().await;
+    let odd = SyncItem {
+        title: "Ber\0th".to_owned(),
+        body_text: "north\0 quay".to_owned(),
+        author: Some("ma\0ra".to_owned()),
+        web_url: Some("https://example.com/\x001".to_owned()),
+        payload: serde_json::json!({
+            "key": "N", "a\0b": ["x\0y", { "deep\0er": "\0" }], "written": "\\u0000", "n": 1.5,
+        }),
+        ..item(&id, "N", "", false)
+    };
+    let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, vec![odd]), None)
+        .await
+        .unwrap();
+    assert_eq!((report.upserted, report.left_out), (1, None));
+    let stored: (String, String, String, String, serde_json::Value) = sqlx::query_as(
+        "select title, body_text, author, web_url, payload from sync.item where entity_id = $1",
+    )
+    .bind(format!("{id}:N"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        (
+            "Berth".to_owned(),
+            "north quay".to_owned(),
+            "mara".to_owned(),
+            "https://example.com/1".to_owned(),
+            serde_json::json!({
+                "key": "N", "ab": ["xy", { "deeper": "" }], "written": "\\u0000", "n": 1.5,
+            }),
+        )
+    );
+}
+
+/// A date before the first one PostgreSQL knows is no date, and leaves the one it
+/// stored. It isn't moved to the nearest it knows.
+#[tokio::test]
+async fn a_date_postgres_cannot_hold_is_no_date() {
+    use chrono::TimeZone as _;
+    let (pool, id) = fixture().await;
+    let at = |year| chrono::Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).single();
+    let dated = |key: &str, year| SyncItem {
+        updated_at: at(year),
+        ..item(&id, key, "dated", false)
+    };
+    let run = async |items| {
+        knobas_sync::run_once(&pool, &FakeSource::new(&id, items), None)
+            .await
+            .unwrap()
+    };
+    run(vec![dated("old", 2026), dated("far", -4711)]).await;
+    let report = run(vec![
+        dated("old", -5000),
+        dated("new", -4712),
+        dated("far", -4711),
+    ])
+    .await;
+    assert_eq!(report.left_out, None);
+    let stored: Vec<(String, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "select payload ->> 'key', item_updated_at from sync.item where source_id = $1 order by 1",
+    )
+    .bind(&id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        [
+            ("far".to_owned(), at(-4711)),
+            ("new".to_owned(), None),
+            ("old".to_owned(), at(2026)),
+        ]
+    );
+}
+
+/// An id is never changed: without its NUL it is another item's, whose copy it
+/// would overwrite.
+#[tokio::test]
+async fn an_id_with_a_nul_is_not_stored_and_fails_no_run() {
+    let (pool, id) = fixture().await;
+    let odd = SyncItem {
+        entity: EntityRef::new(&id, "TIDE\0-1"),
+        ..item(&id, "TIDE-1", "the odd one", false)
+    };
+    let items = vec![item(&id, "TIDE-1", "the plain one", false), odd];
+    let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, items), None)
+        .await
+        .unwrap();
+    assert_eq!(report.upserted, 1);
+    assert_eq!(
+        report.left_out.as_deref(),
+        Some("1 item whose id holds a NUL was not stored")
+    );
+    assert_eq!(
+        logged(&pool, &id).await,
+        [serde_json::json!({ "count": 1, "ids": [format!("{id}:TIDE\\0-1")] })],
+        "by its own id, and not by the plain one's"
+    );
+    assert_eq!(
+        titles(&pool, &id).await,
+        titled(&[("TIDE-1", "the plain one")])
+    );
+}
+
+/// **The copy the mirror holds stays as it was, in both tables, and no sweep takes
+/// it**: the source still has the item. Its kind arrived, so what the walk did not
+/// meet leaves, also where nothing else of the kind was handed.
+#[tokio::test]
+async fn an_item_not_stored_keeps_the_copy_the_mirror_holds() {
+    let (pool, id) = fixture().await;
+    let both = vec![
+        item(&id, "A", "as it was", false),
+        item(&id, "B", "gone soon", false),
+    ];
+    knobas_sync::run_once(&pool, &FakeSource::new(&id, both), None)
+        .await
+        .unwrap();
+    let grown = vec![too_large(item(&id, "A", "renamed", false))];
+    let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, grown), None)
+        .await
+        .unwrap();
+    assert_eq!((report.upserted, report.swept), (0, 1));
+    assert_eq!(titles(&pool, &id).await, titled(&[("A", "as it was")]));
+
+    // Handed again in a form that fits, it is stored.
+    let fits = vec![item(&id, "A", "renamed", false)];
+    let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, fits), None)
+        .await
+        .unwrap();
+    assert_eq!(report.left_out, None);
+    assert_eq!(titles(&pool, &id).await, titled(&[("A", "renamed")]));
+}
+
+/// The tombstone hold doesn't count them either: eleven of twenty would be held.
+#[tokio::test]
+async fn items_not_stored_are_not_counted_by_the_hold() {
+    let (pool, id) = fixture().await;
+    knobas_sync::run_once(&pool, &FakeSource::new(&id, many(&id, 20)), None)
+        .await
+        .unwrap();
+    let mut items = many(&id, 20);
+    for item in items.iter_mut().take(11) {
+        *item = too_large(item.clone());
+    }
+    let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, items), None)
+        .await
+        .unwrap();
+    assert_eq!((report.upserted, report.swept), (9, 0));
+    assert_eq!(titles(&pool, &id).await.len(), 20);
+}
+
+/// An item handed as deleted needs nothing of what it holds: its copy goes, and
+/// nothing is left to say.
+#[tokio::test]
+async fn a_refused_tombstone_tombstones_the_copy() {
+    let (pool, id) = fixture().await;
+    let live = vec![
+        item(&id, "A", "stays", false),
+        item(&id, "B", "goes", false),
+    ];
+    knobas_sync::run_once(&pool, &FakeSource::new(&id, live), None)
+        .await
+        .unwrap();
+    let gone = vec![
+        too_large(item(&id, "B", "goes", true)),
+        too_large(item(&id, "C", "never held", true)),
+    ];
+    let source = FakeSource::new(&id, gone);
+    let report = knobas_sync::run_once(&pool, &source, Some("at-2".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!((report.deleted, report.left_out), (1, None));
+    assert_eq!(titles(&pool, &id).await, titled(&[("A", "stays")]));
+    assert!(deleted_at(&pool, &format!("{id}:B")).await.is_some());
+}
+
+/// More than a hundred is not about an item, so the run fails and writes nothing.
+/// A hundred still go through.
+#[tokio::test]
+async fn more_than_the_ceiling_fails_the_run_and_writes_nothing() {
+    let (pool, id) = fixture().await;
+    configure(&pool, &id).await;
+    let of = |n| {
+        let mut items = many(&id, 102);
+        items.iter_mut().take(n).for_each(|item| {
+            *item = too_large(item.clone());
+        });
+        FakeSource::new(&id, items)
+    };
+    let err = knobas_sync::run_once(&pool, &of(101), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, knobas_sync::SyncError::Source(SourceError::Sink(_))),
+        "{err:?}"
+    );
+    assert!(titles(&pool, &id).await.is_empty());
+    assert_eq!(cursor_of(&pool, &id).await.as_deref(), Some("before"));
+
+    let report = knobas_sync::run_once(&pool, &of(100), None).await.unwrap();
+    assert_eq!(report.upserted, 2);
+}

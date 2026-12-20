@@ -1605,9 +1605,9 @@ async fn apply_health_and_backoff(deps: &SchedulerDeps, source_id: &str, result:
     // count it either.
     let held_by_knobas = result.stopped_on_local_quota();
     let (state, detail) = match result.outcome {
-        // What the adapter left out (#2374) is the one detail an `ok`
-        // carries: the credential worked, and the row says what it did not
-        // bring in. A run that left nothing out clears it.
+        // What is missing is the one detail an `ok` carries, whether the mirror
+        // could not store it (#3231) or the adapter left it out (#2374): the
+        // credential worked, and the row says what the run did not bring in. A run that left nothing out clears it.
         SyncOutcome::Ok => (Some(AuthState::Ok), result.left_out.as_deref()),
         SyncOutcome::Unauthorized if result.error.as_deref() == Some(MISSING_SECRET_MESSAGE) => {
             (Some(AuthState::MissingSecret), result.error.as_deref())

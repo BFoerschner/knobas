@@ -11,7 +11,7 @@
 //! | Call | Path | Parameters |
 //! |---|---|---|
 //! | [`current_user`](ConfluenceApi::current_user) | `rest/api/user/current` | *(none)* |
-//! | [`search`](ConfluenceApi::search) | `rest/api/content/search` | `cql`, `start`, `limit`, `expand` (`space` alone for the thin read by ids, #3171) |
+//! | [`search`](ConfluenceApi::search) | `rest/api/content/search` | `cql`, `start`, `limit`, `expand` (`space` alone for the thin read by ids after a whole walk under a space list, #3171, #3224) |
 //! | [`follow`](ConfluenceApi::follow) | whatever `_links.next` said | *(the server's own)* |
 //! | [`comments`](ConfluenceApi::comments) | `rest/api/content/{id}/child/comment` | `limit`, `start`, `expand` |
 //! | [`content`](ConfluenceApi::content) | `rest/api/content/{id}` | `expand` |
@@ -49,8 +49,8 @@ pub(crate) const COMMENT_EXPAND: &str = "version,container";
 /// to 200 rows a request rather than 50.
 pub(crate) const POSITIONS_EXPAND: &str = "extensions.position";
 
-/// What the search for pages by id asks a record to carry after a changed
-/// space list (#3171): which space it is in.
+/// What the search for pages by id asks a record to carry after a whole walk
+/// under a space list (#3171, #3224): which space it is in.
 pub(crate) const SPACE_EXPAND: &str = "space";
 
 /// What a page's record is asked to carry.

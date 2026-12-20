@@ -6,9 +6,10 @@
 //!  "tz_offset_secs":7200,                 // the zone that watermark was queried in
 //!  "seen":[{"i":"98307","n":3,"u":"2026-08-22T10:40:00Z"}],
 //!  "positions":{"98307":0,"98311":1},     // each placed page's place (#1138)
-//!  "pages":["98307","98311"],             // every page the mirror holds (#3152)
+//!  "pages":["98307","98311"],             // the pages the mirror holds (#3152), but see `unswept`
 //!  "walked_at":"2026-08-22T09:00:00Z",    // the last whole walk (#3152)
-//!  "owed":["98311"]}                      // pages with an undelivered comment (#3184)
+//!  "owed":["98311"],                      // pages with an undelivered comment or edit (#3184, #3224)
+//!  "unswept":true}                        // rows wait that `pages` doesn't name (#3224)
 //! ```
 //!
 //! `seen` is the price of correctness. **CQL resolves to the minute**, so the
@@ -78,7 +79,8 @@ fn newest_first(a: &Seen, b: &Seen) -> std::cmp::Ordering {
 pub(crate) struct ConfluenceCursor {
     pub v: u8,
     /// The newest `version.when` this source has delivered, or `None` for a
-    /// source that has never delivered anything.
+    /// source that has never delivered anything. A page that a whole walk met and
+    /// could not hand counts too: it is owed, or back for the next run (#3224).
     pub modified_to: Option<DateTime<Utc>>,
     /// The instance's UTC offset when that watermark was taken.
     pub tz_offset_secs: i32,
@@ -102,7 +104,7 @@ pub(crate) struct ConfluenceCursor {
     /// without a version bump; an envelope written before the field matches
     /// no list, so every source syncs in full once after the upgrade. Left out
     /// where a full sync is still owed: after a backfill (#3142), and after a
-    /// run under another list that may not be swept (#3171).
+    /// run under another list that met no page (#3171).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     /// Every page the mirror holds from this source, for a run to find the
@@ -110,7 +112,9 @@ pub(crate) struct ConfluenceCursor {
     /// the ones the search index lacks (#3171): about ten bytes a page. A run
     /// that is not swept after keeps the ones its walk did not meet, of a space
     /// taken out of the list too, and a page that answers no record waits here
-    /// for the next whole walk.
+    /// for the next whole walk. Only a whole walk that could not settle every
+    /// page takes out the ones a read found gone, whose rows wait under
+    /// [`Self::unswept`].
     ///
     /// `None` is a cursor written before #3152, which can't tell a page that
     /// is gone from one it never named. Its next run compares nothing, and
@@ -119,10 +123,10 @@ pub(crate) struct ConfluenceCursor {
     pub pages: Option<Pages>,
     /// When a run last walked the pages whole, by knobas' clock. A page gone
     /// without a record costs such a walk, at most once a day
-    /// (`crate::sync::SyncRun::missing`). A walk nothing is swept after keeps
-    /// the one it found: a backfill, one that met no page, and one after which
-    /// a page was refused (#3171). Only a walk such a page cost is stamped
-    /// though refused, so that the next is a day away.
+    /// (`crate::sync::SyncRun::missing`), and so do more missing pages than a run
+    /// asks for, and [`Self::unswept`] (#3224). A backfill and a walk that met no
+    /// page keep the one they found. Any other whole walk is stamped, swept
+    /// after or not, so that the next is a day away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walked_at: Option<DateTime<Utc>>,
     /// The pages with a comment the mirror doesn't have: a run's comment walk
@@ -132,13 +136,32 @@ pub(crate) struct ConfluenceCursor {
     /// handed it, or `pages` no longer names it. One that `pages` never named is
     /// not owed (#3199).
     ///
-    /// Also a page whose edit or new place the mirror doesn't have, because its
-    /// comments were refused when it was to be handed (#3199).
+    /// Also a page whose edit or new place the mirror may lack (#3199, #3224): its
+    /// comments could not be read when it was to be handed, or the run asked for
+    /// it, by its id or among the pages read again, and that failed, or an earlier
+    /// failure ended the reads before it. The window moves past such an edit with
+    /// the next page handed. The reads by id add at most 500 from one run, and the
+    /// pages read again as many as were to be.
     ///
     /// Left out of the JSON when empty, as it nearly always is, so it came
     /// without a version bump.
     #[serde(default, skip_serializing_if = "Pages::is_empty")]
     pub owed: Pages,
+    /// Whether the mirror still holds rows of pages that a read found gone and
+    /// `pages` no longer names (#3224). A whole walk over many missing pages asks
+    /// for a part of them and is not swept after. It takes out the names it
+    /// settled, so that the next one asks for others. The rows leave with the
+    /// first whole walk that is swept after, which this owes: an ordinary run
+    /// makes it once the last one is a day old.
+    ///
+    /// Also whether such a walk was owed and not swept after, from a position
+    /// without a list or without `pages`: rows may wait that it never named
+    /// (#3142).
+    ///
+    /// Left out of the JSON when false, so it came without a version bump. An
+    /// older build drops it, and the rows wait for its next whole walk.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unswept: bool,
 }
 
 /// The content ids [`ConfluenceCursor::pages`] holds (#3152).
@@ -186,6 +209,7 @@ impl ConfluenceCursor {
             pages: None,
             walked_at: None,
             owed: Pages::new(),
+            unswept: false,
         }
     }
 
@@ -233,6 +257,12 @@ impl ConfluenceCursor {
     /// (#3184).
     pub(crate) fn with_owed(mut self, owed: Pages) -> Self {
         self.owed = owed;
+        self
+    }
+
+    /// This cursor, recording whether rows wait that it doesn't name (#3224).
+    pub(crate) fn with_unswept(mut self, unswept: bool) -> Self {
+        self.unswept = unswept;
         self
     }
 
@@ -347,6 +377,7 @@ impl ConfluenceCursor {
             pages: None,
             walked_at: None,
             owed: Pages::new(),
+            unswept: false,
         }
     }
 }
@@ -515,5 +546,17 @@ mod tests {
         let cursor = ConfluenceCursor::parse(old).unwrap();
         assert!(cursor.owed.is_empty());
         assert_eq!(cursor.encode(), old);
+    }
+
+    /// #3224: only a position whose rows wait says so.
+    #[test]
+    fn a_position_that_owes_no_walk_keeps_its_bytes() {
+        let old = r#"{"v":5,"modified_to":"2026-08-22T10:40:00Z","tz_offset_secs":0,"seen":[],"positions":{},"scope":"","pages":["98307"],"walked_at":"2026-08-22T09:00:00Z"}"#;
+        let cursor = ConfluenceCursor::parse(old).unwrap();
+        assert!(!cursor.unswept);
+        assert_eq!(cursor.encode(), old);
+        let owes = cursor.with_unswept(true).encode();
+        assert!(owes.ends_with(r#","unswept":true}"#), "{owes}");
+        assert!(ConfluenceCursor::parse(&owes).unwrap().unswept);
     }
 }
