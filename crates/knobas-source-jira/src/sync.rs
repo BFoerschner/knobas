@@ -802,6 +802,8 @@ mod tests {
         moved: HashMap<&'static str, &'static str>,
         /// Tickets the index lists only once the walk has passed.
         indexed_after_the_walk: Vec<&'static str>,
+        /// A ticket the index lists only from the second question by key on.
+        indexed_after_a_question: Option<&'static str>,
         /// The status every read of one issue by key fails with.
         issue_status: Option<u16>,
         calls: Mutex<Vec<String>>,
@@ -823,6 +825,7 @@ mod tests {
                 indexed_as: HashMap::new(),
                 moved: HashMap::new(),
                 indexed_after_the_walk: Vec::new(),
+                indexed_after_a_question: None,
                 issue_status: None,
                 calls: Mutex::new(Vec::new()),
             }
@@ -1032,10 +1035,12 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push(format!("key:{key} {within}"));
+                let not_yet = self.indexed_after_a_question == Some(key) && self.count("key:") == 1;
                 let hits: Vec<serde_json::Value> = self
                     .index()
                     .into_iter()
                     .filter(|i| i["key"] == key && in_projects(jql, i) && in_filter(jql, i))
+                    .filter(|_| !not_yet)
                     .collect();
                 return Ok(serde_json::from_value(serde_json::json!({
                     "startAt": 0, "maxResults": max_results,
@@ -1063,10 +1068,11 @@ mod tests {
                 .iter()
                 .filter(|i| in_projects(jql, i) && in_filter(jql, i))
                 .filter(|i| {
-                    !self
+                    let mut later = self
                         .indexed_after_the_walk
                         .iter()
-                        .any(|key| i["key"] == *key)
+                        .chain(&self.indexed_after_a_question);
+                    !later.any(|key| i["key"] == *key)
                 })
                 .filter(|i| {
                     let updated = i["fields"]["updated"]
@@ -1693,6 +1699,21 @@ mod tests {
     async fn a_ticket_indexed_only_after_the_walk_is_kept() {
         let (mut api, high, cursor) = narrowed_by_a_filter().await;
         api.indexed_after_the_walk = vec!["PAY-228"];
+        let (_, whole, _) = run_at(&api, &high, 0, &cursor).await;
+        assert!(!whole);
+    }
+
+    /// It caught up between the two questions. Asked for the scope first, it
+    /// would answer no and then yes, which reads as a ticket the filter doesn't
+    /// match.
+    #[tokio::test]
+    async fn a_ticket_indexed_between_the_two_questions_is_kept() {
+        let (mut api, _, cursor) = narrowed_by_a_filter().await;
+        for key in ["OPS-77", "PAY-231"] {
+            api.field_of(key)["priority"] = json!({ "name": "High" });
+        }
+        api.indexed_after_a_question = Some("PAY-228");
+        let high = cfg(json!({ "jql_filter": "priority = High" }));
         let (_, whole, _) = run_at(&api, &high, 0, &cursor).await;
         assert!(!whole);
     }
