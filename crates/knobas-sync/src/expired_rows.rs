@@ -251,13 +251,25 @@ const MARKS_MISSING: &str = "select off >= $1 and off >= $2 * pages
                lateral pg_visibility_map_summary(c.oid::regclass) m
          where c.oid = 'sync.item'::regclass) t";
 
+/// Whether the file has `$1` pages at all, and whether the map can be asked. So a
+/// small mirror is left alone, without the extension.
+const ASKABLE: &str = "select pg_relation_size('sync.item')
+         / current_setting('block_size')::bigint >= $1,
+       exists(select from pg_extension where extname = 'pg_visibility')";
+
+/// The SQLSTATE of a role that may not ask the map, on a server somebody else
+/// runs.
+const INSUFFICIENT_PRIVILEGE: &str = "42501";
+
 /// What marks them. `sync.item` alone: a stamp touches no other table a search
 /// matches in. With an analyze, which autovacuum owes after a stamp anyway, so
 /// the launcher's kept plans are made anew once and not twice.
 const MARK: &str = "vacuum (analyze) sync.item";
 
-/// The oldest open transaction of somebody else's that a vacuum has to spare old
-/// versions of rows for: a run, a backup, an analyze of autovacuum's.
+/// The open transaction of somebody else's that a vacuum has to spare the oldest
+/// versions of rows for: a run, a backup, an analyze of autovacuum's. That goes by
+/// transaction ids and not by when it began: a run takes its id at its first
+/// write, which may be long after.
 ///
 /// Nothing else holds one back on the app's own server. A prepared transaction
 /// has no backend to list, but `max_prepared_transactions` is 0 unless somebody
@@ -269,7 +281,7 @@ const OLDEST_OPEN: &str = "select a.pid, a.xact_start from pg_stat_activity a
   where a.datname = current_database() and a.pid <> pg_backend_pid()
     and a.xact_start is not null
     and (a.backend_xid is not null or a.backend_xmin is not null)
-  order by a.xact_start
+  order by greatest(age(a.backend_xid), age(a.backend_xmin)) desc
   limit 1";
 
 /// Whether the transaction [`OLDEST_OPEN`] answered is still open.
@@ -578,15 +590,31 @@ impl Inner {
     /// the planner then stops counting on marks that are gone. After that the
     /// transaction is remembered and waited out.
     async fn mark_where_due(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
-        if let Err(error) = sqlx::query("create extension if not exists pg_visibility")
-            .execute(&mut *conn)
-            .await
+        let (large, askable): (bool, bool) = sqlx::query_as(ASKABLE)
+            .bind(self.limit.at_least)
+            .fetch_one(&mut *conn)
+            .await?;
+        if !large {
+            return Ok(());
+        }
+        if !askable
+            && let Err(error) = sqlx::query("create extension if not exists pg_visibility")
+                .execute(&mut *conn)
+                .await
         {
             tracing::debug!(%error, "no pg_visibility: the mirror's marks are left to autovacuum");
             return Ok(());
         }
-        if !self.marks_missing(conn).await? {
-            return Ok(());
+        match self.marks_missing(conn).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(sqlx::Error::Database(error))
+                if error.code().as_deref() == Some(INSUFFICIENT_PRIVILEGE) =>
+            {
+                tracing::debug!(%error, "the mirror's marks are left to autovacuum");
+                return Ok(());
+            }
+            Err(error) => return Err(error),
         }
         let last = *self
             .held_back_by
