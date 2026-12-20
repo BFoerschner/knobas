@@ -166,6 +166,11 @@ pub struct Corpus {
     /// live pipelines, and a second detail branch spelling the mirror's path
     /// and state again cost every keystroke about 3 ms of planning, over an
     /// empty table too (2,500 items, `just responsiveness-probe`).
+    ///
+    /// Such a corpus answers every filter as [`LIVE_ITEM`] does, over the same
+    /// expressions of `i`, and holds an item once at most. So where there is no
+    /// word it finds nothing the mirror does not, and a browse of both leaves
+    /// it out (#3166).
     pub(crate) drawn_as_mirror: bool,
     /// The author column, if the corpus has one. `None` means the corpus can
     /// hold nothing of anybody's, so an author filter excludes it entirely

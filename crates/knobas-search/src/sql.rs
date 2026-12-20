@@ -1097,10 +1097,17 @@ fn build_with(
 
     let mut narrowly = false;
     sql.push_str("m as materialized (\n");
+    let mut first = true;
     for (index, corpus) in corpora.iter().enumerate() {
-        if index > 0 {
+        // With no word every row of such a corpus is one the mirror's branch
+        // gives too (`Corpus::drawn_as_mirror`, #3166).
+        if text.is_none() && mirror.is_some() && corpus.drawn_as_mirror {
+            continue;
+        }
+        if !first {
             sql.push_str("  union all\n");
         }
+        first = false;
         if broad.is_some() && Some(index) == mirror {
             narrowly = true;
             let _ = writeln!(
