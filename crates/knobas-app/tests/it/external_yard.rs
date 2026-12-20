@@ -446,6 +446,54 @@ async fn the_source_s_keep_times_are_listed_set_applied_and_dropped_with_it() {
     assert_eq!(row, None, "the keep times went with their source");
 }
 
+/// **A source removed with its items kept loses none the reader chose to keep**
+/// (#3235). Added again under its id, its first run goes by the reader's keep
+/// times and not by the adapter's, which would expire them, and what expires is
+/// deleted for good.
+#[tokio::test]
+async fn items_kept_past_their_source_keep_the_reader_s_keep_times() {
+    use knobas_app::sources::keeps::set_source_keep;
+    use knobas_source::expiry::Keep;
+    let (pool, connector) = scratch("yard-kept-items").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    let config = || serde_json::json!({ "lanes": true, "now": NOON });
+    let source = add_source(&pool, &registry, "yard", config()).await;
+    for state in ["done", "failed", "removed", "aborted"] {
+        let keep = Some(Keep::Forever);
+        set_source_keep(&pool, &registry, "yard", "transfer", state, keep)
+            .await
+            .unwrap();
+    }
+    let mut conn = connector.connect().await.unwrap();
+    knobas_sync::expiry::at(
+        at(NOON),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
+    )
+    .await
+    .unwrap();
+    let kept = transfers(&pool).await;
+
+    let secrets: std::sync::Arc<dyn knobas_secrets::SecretStore> =
+        std::sync::Arc::new(knobas_secrets::MemoryStore::new());
+    let live = knobas_app::sources::live::LiveSources::default();
+    knobas_app::sources::crud::delete(&pool, &secrets, &live, "yard", false)
+        .await
+        .unwrap();
+    let source = add_source(&pool, &registry, "yard", config()).await;
+    // Long past what the adapter suggests for any of them.
+    knobas_sync::expiry::at(
+        at("2026-12-20T12:00:00Z"),
+        knobas_sync::run_from_stored_cursor(&mut conn, &pool, source.as_ref()),
+    )
+    .await
+    .unwrap();
+    let left = transfers(&pool).await;
+    assert_eq!(left.len(), kept.len(), "every transfer is still there");
+    assert_eq!(left, kept);
+}
+
 /// A lane's keep times, set on the page (#2753): its dialog lists each
 /// resting state for the lane and for each flow seen in it, with where each
 /// value comes from; a value set at the lane is what its flows inherit; one
