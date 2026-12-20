@@ -431,7 +431,11 @@ async fn a_run_that_hands_a_record_keeps_the_walk_owed() {
         let changed = change(&mut state, kind);
         fake.remount(&state).await;
         let (handed, after) = run(&*source, Some(&passed)).await;
-        assert_eq!(keys(&handed, kind), [changed.clone()], "{kind:?}");
+        assert_eq!(
+            keys(&handed, kind),
+            std::slice::from_ref(&changed),
+            "{kind:?}"
+        );
         assert_eq!(position(&after, PAYOUT)["ahead_owed"], kind.owed());
 
         let (walked, _) = run(&*source, Some(&a_day_later(&after))).await;
