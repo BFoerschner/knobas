@@ -4,7 +4,8 @@
   knobas kept it for the links and notes that point at it; **turned off**,
   when the reader turned its source off. Two banners, because the remedies
   differ: nothing undoes a withdrawal (a *Refresh* that finds the item again
-  does), and re-enabling the source undoes the other. Both show when both hold.
+  does), and re-enabling the source undoes the other. Both show when both hold;
+  a run's page that stays after its run left says the first in its own line (#3156).
   Under them, a failed *Refresh*'s line (#2107), the detail kept as it was, with
   its own *Try again*: the ticket page has no header button to point at, and a
   retry is what the line is for.

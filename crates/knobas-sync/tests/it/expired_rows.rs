@@ -145,6 +145,51 @@ async fn an_expired_item_is_deleted_with_every_row_the_mirror_keeps_of_it() {
     assert_eq!(clear(&f).await, 0, "and nothing is left to do");
 }
 
+/// **What the engine keeps of an item without a key goes too.** No cascade
+/// reaches `sync.item_leaves_with` and `sync.item_readable`. A slip that leaves
+/// at a run's end has its stored parent dropped there; one the run refuses on
+/// arrival, with its parent, keeps it, and here is where it goes. What can be
+/// read of an item is dropped as it expires, so a row of it is put there by hand:
+/// the pass leaves none behind, whoever wrote it.
+#[tokio::test]
+async fn what_is_kept_of_a_deleted_item_without_a_key_goes_with_it() {
+    let mut f = Fixture::alone("expired-beside").await;
+    f.source.slips_leave = true;
+    f.hands(vec![
+        run("parent", "done", Some(noon())),
+        run("on", "running", None),
+    ]);
+    f.hands_slips(vec![slip("refused", "parent"), slip("stays", "on")]);
+    f.run_at(noon()).await.unwrap();
+    f.hands(done(&["parent"]));
+    f.hands_slips(vec![slip("refused", "parent")]);
+    two_days_on(&f).await;
+    assert_eq!(f.slips().await, [left("refused"), stays("stays")]);
+    for key in ["refused", "stays"] {
+        sqlx::query(
+            "insert into sync.item_readable (entity_id, source_id, kind, state, vals)
+             values ($1, $2, 'slip', 'sent', 0)",
+        )
+        .bind(f.id(key))
+        .bind(&f.source.id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    }
+    let kept = async |key: &str| {
+        let mut kept = Vec::new();
+        for table in ["sync.item_leaves_with", "sync.item_readable"] {
+            kept.push(rows(&f, table, "entity_id", &f.id(key)).await);
+        }
+        kept
+    };
+    assert_eq!(kept("refused").await, [1, 1], "still there as it expired");
+
+    assert_eq!(clear(&f).await, 2);
+    assert_eq!(kept("refused").await, [0, 0]);
+    assert_eq!(kept("stays").await, [1, 1], "a live item's stay");
+}
+
 /// **Only what expired.** An item the adapter tombstoned and one a sweep took
 /// keep their rows. So does a live one past its keep time that no run has
 /// judged yet.
@@ -627,6 +672,43 @@ async fn an_expired_parent_stays_until_the_last_live_item_under_it_has_left() {
     assert_eq!(f.written().await, ["other"]);
 }
 
+/// **Only a live item keeps its parent.** Two runs expire as they arrive, each
+/// with a slip under it that the mirror holds. One slip is refused with its run
+/// and stays for the time observed on it: expired itself, it needs no parent any
+/// more, and the run goes with the first pass. The other is linked, so it is
+/// live, and its run stays.
+#[tokio::test]
+async fn an_expired_child_that_is_kept_does_not_keep_its_parent() {
+    let mut f = Fixture::alone("expired-child-kept").await;
+    f.source.slips_leave = true;
+    let slips = || vec![slip("a-observed", "goes"), slip("b-linked", "waits")];
+    f.hands([done(&["goes", "waits"]), vec![run("on", "running", None)]].concat());
+    f.hands_slips(slips());
+    f.run_at(noon()).await.unwrap();
+    f.link("b-linked", "on").await;
+    f.hands(done(&["goes", "waits"]));
+    f.hands_slips(slips());
+    two_days_on(&f).await;
+    assert_eq!(f.slips().await, [left("a-observed"), stays("b-linked")]);
+    for (child, parent) in [("a-observed", "goes"), ("b-linked", "waits")] {
+        let named: i64 = rows(&f, "sync.item_leaves_with", "parent_id", &f.id(parent)).await;
+        assert_eq!(named, 1, "{child} still names {parent}");
+    }
+    execute(
+        &f,
+        "insert into knobas.heartbeat (at, entity_id) values ('2026-12-01T12:00:00Z', $1)",
+        &f.id("a-observed"),
+    )
+    .await;
+
+    assert_eq!(clear(&f).await, 1);
+    assert_eq!(
+        f.written().await,
+        ["a-observed", "b-linked", "on", "waits"],
+        "the parent of the expired one went"
+    );
+}
+
 /// What an adapter that hands a slip alone gets, once its run was deleted: the
 /// slip is written and stays, as one whose parent was never mirrored does
 /// (ADR-0068), until a run hands the parent again, past its keep time.
@@ -719,6 +801,30 @@ async fn a_parent_stays_for_an_item_only_a_refresh_has_written() {
     f.run_at(later).await.unwrap();
     assert_eq!(f.slips().await, [left("child")]);
     assert_eq!(clear(&f).await, 2);
+}
+
+/// **A refresh still writes an item the mirror holds live**, though it holds no
+/// parent of it: such an item stays, so what its source says of it now has to
+/// reach the reader.
+#[tokio::test]
+async fn a_refresh_writes_a_live_item_whose_parent_is_not_held() {
+    let mut f = Fixture::alone("expired-refreshed-live").await;
+    f.source.slips_leave = true;
+    f.hands_slips(vec![slip("held", "never-mirrored")]);
+    f.run_at(noon()).await.unwrap();
+
+    let changed = vec![Step::Slip(slip("held", "nor-this-one"))];
+    *f.source.walk.lock().unwrap() = Some(changed);
+    assert_eq!(
+        f.refresh_at(noon(), "held").await.unwrap(),
+        RefreshOutcome::Refreshed
+    );
+    let title: String = sqlx::query_scalar("select title from sync.live_item where entity_id = $1")
+        .bind(f.id("held"))
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(title, "held of nor-this-one");
 }
 
 /// A refresh of an item past its keep time says *gone* while the mirror still
@@ -1091,11 +1197,30 @@ async fn blocks(conn: &mut sqlx::PgConnection) -> i64 {
 /// **A pass at rest is cheap and writes nothing.** It comes after every run, and
 /// what is kept only grows. Beside 80,000 observations, 10,000 blocks and as many
 /// links of live items, five hundred kept items were 209,751 blocks when each
-/// table was asked an item at a time. They are asked together, and ten times as
-/// many kept items cost no more than ten times that.
+/// table was asked an item at a time. They are asked together now, for 206 blocks, and
+/// five thousand for 482.
+///
+/// **Whatever the statistics say**, which a sync or a big pass has just made wrong.
+/// So once with none at all: then the planner, left to choose, expects each id to
+/// be named often and reads whole tables. And once analyzed.
 #[tokio::test]
 async fn a_pass_with_nothing_to_delete_reads_little_and_locks_nothing() {
     let f = Fixture::alone("expired-at-rest").await;
+    for table in [
+        "knobas.entity",
+        "knobas.heartbeat",
+        "knobas.block",
+        "knobas.link",
+        "knobas.worklog",
+        "sync.item",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "alter table {table} set (autovacuum_enabled = false)"
+        )))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    }
     for sql in [
         "insert into knobas.entity (id, kind, deleted_at, expired)
          select 'rest:' || g, 'run', case when g > 20000 then now() end, g > 20000
@@ -1124,14 +1249,21 @@ async fn a_pass_with_nothing_to_delete_reads_little_and_locks_nothing() {
         "insert into knobas.worklog (entity_id, started_at, seconds, comment, block_ids)
          select 'rest:' || g, timestamptz '2026-12-01T12:00:00Z', 60, '', '{}'
            from generate_series(20001, 25000) g where g % 4 = 3",
-        "analyze",
     ] {
         sqlx::query(sql)
             .execute(&f.pool)
             .await
             .unwrap_or_else(|error| panic!("{sql}: {error}"));
     }
-    for (kept, at_most) in [(500, 1_500), (5_000, 15_000)] {
+    for (analyzed, kept, at_most) in [
+        (false, 500, 450),
+        (false, 5_000, 1_000),
+        (true, 500, 450),
+        (true, 5_000, 1_000),
+    ] {
+        if analyzed {
+            sqlx::query("analyze").execute(&f.pool).await.unwrap();
+        }
         // The first so many of them alone are still marked.
         let mut tx = f.pool.begin().await.unwrap();
         sqlx::query(
@@ -1157,11 +1289,12 @@ async fn a_pass_with_nothing_to_delete_reads_little_and_locks_nothing() {
                 after = last;
             }
             walked = blocks(&mut tx).await - before;
-            println!("{kept} kept, counted {counted}: {walked} blocks");
+            println!("analyzed {analyzed}, {kept} kept, counted {counted}: {walked} blocks");
         }
         assert!(
             walked <= at_most,
-            "{walked} blocks to delete nothing beside {kept} kept items, {at_most} allowed"
+            "{walked} blocks to delete nothing beside {kept} kept items, {at_most} allowed \
+             (analyzed: {analyzed})"
         );
         // With the batches' transaction still open, somebody else can have every
         // kept item's row: no batch holds one. The last one is taken here, so

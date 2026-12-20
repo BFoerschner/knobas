@@ -44,7 +44,8 @@
   `#/builds/recent` is *All pipelines*; `#/builds/folder/<source id>/<group>/…` a folder by project, and
   `#/builds/folder/~repo/<repository id>` one by repository (`~repo` alone: *No repository*), which turns the rail to
   *By repository*; `#/builds/<entity id>` selects that pipeline. `#/build/<pipeline>/<run>` is the
-  run page (#853, `TfRun.svelte`) with its pipeline selected on the left;
+  run page (#853, `TfRun.svelte`) with its pipeline selected on the left,
+  as long as the list holds it (#3156);
   `#/build/<run>` finds the run's pipeline and moves to that address.
 -->
 <script lang="ts" module>
@@ -375,6 +376,21 @@
     if (runScope !== null) lastPlace.value = runScopeHash(runScope);
     else if (selected !== null) lastPlace.value = pipelineHash(selected.entity_id);
   });
+  /** The run page's address, its tab aside; `null` anywhere else. */
+  const runAt = $derived(head === "build" && rest.length >= 2 ? `${rest[0]}\u0000${rest[1]}` : null);
+  /** The address whose run page has drawn its run, until the address changes. */
+  let runDrawnAt = $state<string | null>(null);
+  /** The pipeline last selected: the row the run page was drawn under. */
+  let lastSelected = $state.raw<RailPipeline | null>(null);
+  $effect.pre(() => {
+    if (selected !== null) lastSelected = selected;
+    if (runDrawnAt !== runAt) runDrawnAt = null;
+  });
+  /**
+   * The run page's pipeline. One that left the list on a read again stays for a page that drew its run, while the address
+   * does (#3156), so the page keeps its run and its open dialogs, and says itself that the run is gone.
+   */
+  const runPipeline = $derived(runAt === null ? null : (selected ?? (runDrawnAt === runAt ? lastSelected : null)));
   /** The page you are on where the rail's filter leaves it out; `null` while the job's reasons are still being read. */
   const outside = $derived(
     selected === null || (scope === "job" && reasons === null) || kept.some((p) => p.entity_id === selected.entity_id) ? null : selected,
@@ -975,8 +991,8 @@
         {syncRevision}
         ondrawn={() => (recentDrawn = true)}
       />
-    {:else if head === "build" && selected !== null && rest.length >= 2}
-      <TfRun pipeline={selected} {rest} {job} runs={ports.runs} {crumbs} {sync} />
+    {:else if runPipeline !== null}
+      <TfRun pipeline={runPipeline} {rest} {job} runs={ports.runs} {crumbs} {sync} ondrawn={() => (runDrawnAt = runAt)} />
     {:else if head === "build"}
       {@render crumbs([{ name: "Builds", href: "#/builds" }, { name: "Run" }])}
       {@render bare()}
