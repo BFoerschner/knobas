@@ -697,7 +697,7 @@ variant refresh-answer {
 refresh: func(instance: instance, entity: string) -> result<refresh-answer, source-error>;
 ```
 
-`Source::refresh`: read one item by id. `entity` is an `EntityRef` string in the instance's namespace. knobas calls it after a write lands, on the item the write's receipt names or else the write's target, before it runs the source for what the write changed elsewhere. It also calls it when the reader presses *Refresh* on an item's detail. It never overlaps a run of the same source.
+`Source::refresh`: read one item by id. `entity` is an `EntityRef` string in the instance's namespace. knobas calls it after a write lands, on the item the write's receipt names or else the write's target, before it runs the source for what the write changed elsewhere. It also calls it when the reader presses *Refresh* on an item's detail. Neither overlaps a run of the same source. A run asks it too, once your `sync` has returned: for the items a refresh brought into the mirror and no run has handed yet, at most eight a run (#3183). There `gone` retires the item and every other answer changes nothing.
 
 - `item` is the item as the source holds it now, in the shape `sync` hands to `sink.item`: same entity, kind, title and declared paths. The host converts it as a sync item, rebuilding a page's search text, and writes it through the run's own item write.
 - `gone` means the source no longer has the item; the engine tombstones it.

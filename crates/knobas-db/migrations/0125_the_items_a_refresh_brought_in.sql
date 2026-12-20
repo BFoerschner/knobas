@@ -21,10 +21,10 @@
 -- ## When it is written
 --
 -- `knobas_sync::refresh` adds a row where the mirror held no live copy of the
--- item before the read and holds one after it. A run takes out the rows of the
--- items it handed and those older than a day (`knobas_sync::brought_in`), after
--- its closing cursor update: before it, a source being deleted would wait for
--- the row through the key below, and the run for the source's row.
+-- item before the read and holds one after it. A run takes rows out as its last
+-- step (`knobas_sync::brought_in`), only those nobody holds. The key below makes
+-- a source being deleted take its items' rows, and it then waits for the
+-- source's row, which the run holds by then.
 --
 -- ## The first start
 --

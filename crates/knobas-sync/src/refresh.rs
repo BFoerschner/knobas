@@ -267,9 +267,28 @@ async fn wait_at_most(
     }
 }
 
-/// Tombstone one entity, keeping a tombstone's first time.
-const TOMBSTONE: &str =
-    "update knobas.entity set deleted_at = now() where id = $1 and deleted_at is null";
+/// Tombstone the entities `ids`, which the source says are gone, keeping a
+/// tombstone's first time. The kinds' counts move with them (#2828). Answers how
+/// many it tombstoned.
+pub(crate) async fn tombstone(
+    tx: &mut Transaction<'_, Postgres>,
+    source_id: &str,
+    ids: &[String],
+) -> Result<u64, sqlx::Error> {
+    let shares = Shares::before(tx, source_id, ids).await?;
+    let tombstoned = sqlx::query(
+        "update knobas.entity set deleted_at = now() where id = any($1) and deleted_at is null",
+    )
+    .bind(ids)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    shares.settle(tx, source_id, ids).await?;
+    if tombstoned > 0 {
+        crate::source_changed::stamp(tx, source_id).await?;
+    }
+    Ok(tombstoned)
+}
 
 async fn refresh_locked(
     tx: &mut Transaction<'_, Postgres>,
@@ -423,18 +442,7 @@ async fn refresh_locked(
             }
         }
         RefreshAnswer::Gone => {
-            // The kinds' counts move with the tombstone (#2828).
-            let ids = [entity.to_owned()];
-            let shares = Shares::before(tx, source_id, &ids).await?;
-            let tombstoned = sqlx::query(TOMBSTONE)
-                .bind(entity)
-                .execute(&mut **tx)
-                .await?
-                .rows_affected();
-            shares.settle(tx, source_id, &ids).await?;
-            if tombstoned > 0 {
-                crate::source_changed::stamp(tx, source_id).await?;
-            }
+            tombstone(tx, source_id, &[entity.to_owned()]).await?;
             RefreshOutcome::Gone
         }
         RefreshAnswer::Item(item) => {

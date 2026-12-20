@@ -1165,7 +1165,6 @@ async fn run_locked(
     .bind(settles_a_hold)
     .fetch_optional(&mut **tx)
     .await?;
-    // After that update, never before it (see there).
     brought_in::forget(tx, source_id, may_sweep).await?;
 
     Ok(Locked {

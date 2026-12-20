@@ -14,8 +14,6 @@
 use knobas_source::{RefreshAnswer, Source};
 use sqlx::{PgConnection, Postgres, Transaction};
 
-use crate::kind_count::Shares;
-
 /// The most items one run asks for, the newest first. What it asks for waits
 /// on the source with the run's transaction open.
 const ASKED_AT_MOST: i64 = 8;
@@ -63,7 +61,8 @@ pub(crate) async fn still_there(
     .bind(ASKED_AT_MOST)
     .fetch_all(&mut **tx)
     .await?;
-    // Every read before any write: the counts' lock waits on no network.
+    // Every read before any write, so a run that wrote nothing so far takes no
+    // lock it would hold while the source answers.
     let mut gone: Vec<String> = Vec::new();
     for (entity, payload) in unmet {
         match source.refresh_with_payload(&entity, &payload).await {
@@ -81,37 +80,31 @@ pub(crate) async fn still_there(
     if gone.is_empty() {
         return Ok(0);
     }
-    let shares = Shares::before(tx, source_id, &gone).await?;
-    let tombstoned = sqlx::query(
-        "update knobas.entity set deleted_at = now() where id = any($1) and deleted_at is null",
-    )
-    .bind(&gone)
-    .execute(&mut **tx)
-    .await?
-    .rows_affected();
-    shares.settle(tx, source_id, &gone).await?;
-    crate::source_changed::stamp(tx, source_id).await?;
-    Ok(tombstoned)
+    crate::refresh::tombstone(tx, source_id, &gone).await
 }
 
 /// Forget the items this run handed, and where it `asked` ([`still_there`]),
 /// those brought in more than a day ago. A backfill asks nothing. An old one it
 /// forgot would stay in the mirror for good where the source no longer has it.
 ///
-/// **After the run's closing update of the source's row.** A source being
-/// deleted holds that row and takes its items, and with them these rows. A run
-/// that held one of these first would wait for the source's row, and the delete
-/// for the run.
+/// Only the rows nobody holds. A source being deleted takes its items first, and
+/// with them these rows, and then waits for the source's row, which this run
+/// holds by now (`crate::config::delete`). Waiting for it here would be a
+/// deadlock.
 pub(crate) async fn forget(
     conn: &mut PgConnection,
     source_id: &str,
     asked: bool,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "delete from sync.item_brought_in b
-          using sync.item i
-          where i.entity_id = b.entity_id and b.source_id = $1
-            and (i.synced_at = now() or ($2 and b.at <= now() - interval '24 hours'))",
+        "delete from sync.item_brought_in
+          where entity_id in (
+                select b.entity_id
+                  from sync.item_brought_in b
+                  join sync.item i on i.entity_id = b.entity_id
+                 where b.source_id = $1
+                   and (i.synced_at = now() or ($2 and b.at <= now() - interval '24 hours'))
+                   for update of b skip locked)",
     )
     .bind(source_id)
     .bind(asked)

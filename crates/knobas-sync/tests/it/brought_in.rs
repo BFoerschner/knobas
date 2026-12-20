@@ -487,3 +487,45 @@ async fn an_answer_about_another_item_removes_nothing() {
     assert_eq!(f.asked(), ["2"]);
     assert_eq!(f.live().await, ["1", "2"]);
 }
+
+/// A run the tombstone hold rolls back asks nothing: the hold counts what the
+/// walk lost, before any of these is read.
+#[tokio::test]
+async fn a_held_run_asks_for_no_brought_in_item() {
+    let f = Fixture::synced().await;
+    f.lists(&[
+        "1", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13",
+    ]);
+    f.walks_whole().await;
+    f.refreshes("2").await;
+    f.lists(&["1"]);
+    f.has(&["1"]);
+    let held = knobas_sync::run_once(&f.pool, &f.wiki, None).await;
+    assert!(
+        matches!(held, Err(knobas_sync::SyncError::Held(_))),
+        "{held:?}"
+    );
+    assert!(f.asked().is_empty());
+    assert_eq!(f.live().await.len(), 13);
+}
+
+/// *Remove source and its items* takes the items first, and then waits for the
+/// source's row, which a run at its end holds. The run must not wait for an
+/// item's row in turn.
+#[tokio::test]
+async fn a_run_does_not_wait_for_a_delete_that_took_a_brought_in_item() {
+    let f = Fixture::synced().await;
+    f.refreshes("2").await;
+    f.hours_pass(25).await;
+    let mut delete = f.pool.begin().await.unwrap();
+    sqlx::query("delete from sync.item where entity_id = $1")
+        .bind(f.id("2"))
+        .execute(&mut *delete)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), f.runs_on())
+        .await
+        .expect("the run waited for the delete");
+    delete.commit().await.unwrap();
+    assert_eq!(f.live().await, ["1"]);
+}
