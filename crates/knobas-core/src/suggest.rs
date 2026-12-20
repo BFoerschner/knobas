@@ -1726,9 +1726,6 @@ pub async fn detect_rule_paced(
     run_rule(conn, rule, pacing).await
 }
 
-/// One rule on one connection. Concrete rather than generic over
-/// [`sqlx::Acquire`], so a caller can hold the future across a
-/// `tokio::spawn` -- the generic one is not `Send` for every lifetime.
 /// How often a detection statement another writer overtook is tried.
 const ATTEMPTS: usize = 3;
 
@@ -1743,6 +1740,9 @@ fn overtaken(error: &sqlx::Error) -> bool {
         .is_some_and(|code| code == "40001" || code == "23503")
 }
 
+/// One rule on one connection. Concrete rather than generic over
+/// [`sqlx::Acquire`], so a caller can hold the future across a
+/// `tokio::spawn` -- the generic one is not `Send` for every lifetime.
 async fn run_rule(
     conn: &mut sqlx::PgConnection,
     rule: &Rule,

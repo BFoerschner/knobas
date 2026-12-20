@@ -255,10 +255,11 @@ pub async fn check(
         .filter(|write| write.entity == entity)
         .map(|write| &write.payload)
         .collect();
-    let known = sqlx::query_scalar("select exists (select 1 from knobas.entity where id = $1)")
-        .bind(entity.to_string())
-        .fetch_one(&deps.pool)
-        .await?;
+    let known: bool =
+        sqlx::query_scalar("select exists (select 1 from knobas.entity where id = $1)")
+            .bind(entity.to_string())
+            .fetch_one(&deps.pool)
+            .await?;
     if !known && about_an_item(op) {
         return Err(knobas_core::CoreError::Gone(entity.to_string()).into());
     }

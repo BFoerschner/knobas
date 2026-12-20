@@ -381,12 +381,12 @@ pub async fn update(
     if let Err(gone) = super::still_there(&mut tx, &target).await {
         // A block that names it already may still be moved: only new time on
         // what is gone is refused.
-        let own: Option<String> =
+        let own: Option<Option<String>> =
             sqlx::query_scalar("select entity_id from knobas.block where id = $1")
                 .bind(id)
                 .fetch_optional(&mut *tx)
-                .await?
-                .flatten();
+                .await?;
+        let own = own.flatten();
         if own.as_deref() != entity_id {
             return Err(gone);
         }

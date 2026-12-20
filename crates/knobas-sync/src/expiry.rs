@@ -785,13 +785,12 @@ impl Enforce {
         if tombstones.is_empty() {
             return Ok(HashSet::new());
         }
-        let held: HashMap<String, bool> =
+        let held: Vec<(String, bool)> =
             sqlx::query_as("select id, expired from knobas.entity where id = any($1)")
                 .bind(&tombstones)
                 .fetch_all(conn)
-                .await?
-                .into_iter()
-                .collect();
+                .await?;
+        let held: HashMap<String, bool> = held.into_iter().collect();
         let mut kinds = HashSet::new();
         for id in tombstones {
             let says_nothing = match held.get(&id) {
