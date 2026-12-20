@@ -464,8 +464,13 @@ pub async fn run_from_stored_cursor(
 ///   A stale row is the cheap error and a tombstoned corpus is not, which is
 ///   the same trade *(2)* under [`run_once`]'s *Limitations* already makes.
 ///
-/// Reconciliation therefore stays where it was: a source's first sync, and
-/// [`run_once`] with an explicit `None`.
+/// Reconciliation therefore stays where it was: a source's first sync,
+/// [`run_once`] with an explicit `None`, and a run from a stored position whose
+/// adapter walked a kind whole all the same ([`Sink::walked_whole`]), as after a
+/// changed scope. A backfill takes that last one from nobody: where the run from
+/// the position it discards would have walked a kind whole, its own walk swept
+/// nothing, and the adapter returns a position that still owes the whole walk
+/// ([`Source::sync_anew`], #3142).
 ///
 /// That is also why a run started this way is logged under
 /// [`SyncTrigger::Backfill`] rather than `Manual` (`scheduler::Scheduler::backfill`):
@@ -476,8 +481,9 @@ pub async fn run_from_stored_cursor(
 /// [`SyncTrigger::Backfill`]: crate::run_log::SyncTrigger::Backfill
 ///
 /// The position the run comes back with **is** stored, exactly as any other
-/// run's is, so the next scheduled run is incremental again. Clearing the
-/// stored cursor instead -- the obvious spelling of "run without one" -- would
+/// run's is, so the next scheduled run is incremental again, but for a kind
+/// whose whole walk that position still owes (above). Clearing the stored cursor
+/// instead -- the obvious spelling of "run without one" -- would
 /// leave the next scheduled run a full sweeping sync, which is precisely what
 /// the paragraph above refuses.
 ///

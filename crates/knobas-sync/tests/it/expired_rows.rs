@@ -471,7 +471,7 @@ async fn an_expired_item_stays_while_something_of_the_readers_names_it() {
 #[tokio::test]
 async fn every_column_that_names_an_item_is_judged() {
     let f = Fixture::alone("expired-keys").await;
-    let named: Vec<String> = sqlx::query_scalar(
+    let mut named: Vec<String> = sqlx::query_scalar(
         "select distinct named from (
            select c.conrelid::regclass::text || '.' || a.attname as named
              from pg_constraint c
@@ -483,12 +483,12 @@ async fn every_column_that_names_an_item_is_judged() {
             where t.relkind = 'r' and t.relnamespace = 'knobas'::regnamespace
               and a.attnum > 0 and not a.attisdropped
               and (a.attname = 'entity_id' or a.attcollation = '\"C\"'::regcollation)) n
-          where named <> 'knobas.entity.id'
-          order by named collate \"C\"",
+          where named <> 'knobas.entity.id'",
     )
     .fetch_all(&f.pool)
     .await
     .unwrap();
+    named.sort();
     const OWN: &str = "knobas's own, never expires";
     const KEEPS: &str = "keeps it";
     const STAYS: &str = "stays, and holds again if the item comes back";
@@ -1256,6 +1256,13 @@ async fn a_run_s_expired_items_are_deleted_behind_it() {
     mirrored(&f, &["a", "b"]).await;
     f.do_not_keep_done_runs().await;
     f.hands(vec![run("on", "running", None)]);
+    // No credential to look for: the store here is empty.
+    execute(
+        &f,
+        "update knobas.source_config set auth_kind = 'none' where id = $1",
+        &f.source.id,
+    )
+    .await;
 
     let scheduler = scheduler(&f, Wait::from_secs(3_600)).await;
     let id = scheduler
