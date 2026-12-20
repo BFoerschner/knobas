@@ -1716,3 +1716,119 @@ async fn an_owner_taken_out_of_the_scope_leaves_the_repositories_walked_whole() 
         .expect("idle sync");
     assert!(settled.items.is_empty() && settled.whole.is_empty());
 }
+
+/// A backfill that is handed `discarded`: what it handed, and the position it
+/// returned.
+async fn backfill(source: &dyn Source, discarded: &str) -> (Vec<SyncItem>, String) {
+    let mut sink = VecSink(Vec::new());
+    let next = source
+        .sync_anew(discarded.to_owned(), &mut sink)
+        .await
+        .expect("backfill");
+    assert!(sink.0.iter().all(|i| !i.deleted), "{:?}", sink.0);
+    (sink.0, next)
+}
+
+/// The run from `position` is a full sync that hands what `every` holds, and
+/// the one after it is idle: the walk is owed once, not for ever (#3142).
+async fn owes_the_full_sync(source: &dyn Source, position: String, every: &[SyncItem]) -> String {
+    let mut owed = Walking::default();
+    let after = source.sync(Some(position), &mut owed).await.expect("sync");
+    for kind in ["repo", "branch"] {
+        assert_eq!(ids(&owed.items, kind), ids(every, kind));
+    }
+    assert!(owed.items.iter().all(|i| !i.deleted), "{:?}", owed.items);
+    assert_eq!(owed.whole, ["repo", "branch"]);
+
+    let mut idle = Walking::default();
+    let again = source
+        .sync(Some(after.clone()), &mut idle)
+        .await
+        .expect("idle sync");
+    assert!(idle.items.is_empty(), "{:?}", idle.items);
+    assert!(idle.whole.is_empty(), "{:?}", idle.whole);
+    assert_eq!(again, after);
+    after
+}
+
+/// #3142: a backfill sweeps nothing, so one that comes before the first run
+/// under a narrowed scope must leave that run its full sync, or the owner
+/// taken out stays in the mirror. Its position keeps that owner's
+/// repositories as they stood, which is what a narrowed one looks like; the
+/// backfill reads nothing of them, and a second one keeps them too.
+#[tokio::test]
+async fn a_backfill_after_an_owner_was_taken_out_keeps_its_repositories_in_the_position() {
+    let fake = Fake::start(&State::tidewater().with_elsewhere()).await;
+    let (_, cursor) = full(&*source(fake.base_url(), serde_json::json!({}))).await;
+    let narrowed = source(
+        fake.base_url(),
+        serde_json::json!({ "owners": ["tidewater"] }),
+    );
+    let stood: serde_json::Value = serde_json::from_str(&cursor).unwrap();
+
+    let mut position = cursor;
+    let mut handed = Vec::new();
+    for _ in 0..2 {
+        (handed, position) = backfill(&*narrowed, &position).await;
+        assert_eq!(ids(&handed, "repo"), ["gitea:tidewater/payout-service"]);
+        assert!(
+            handed
+                .iter()
+                .all(|i| i.entity.key.starts_with("tidewater/")),
+            "{handed:?}"
+        );
+        let kept: serde_json::Value = serde_json::from_str(&position).unwrap();
+        assert_eq!(
+            kept["repos"]["elsewhere/unrelated"], stood["repos"]["elsewhere/unrelated"],
+            "{position}"
+        );
+    }
+
+    let after = owes_the_full_sync(&*narrowed, position, &handed).await;
+    assert!(!after.contains("elsewhere/unrelated"), "{after}");
+}
+
+/// A position no run can resume from owes a full sync too: one of another
+/// version, garbage, and one that names no repository. The backfill leaves
+/// the last of the three, so a second one owes it as well (#3142).
+#[tokio::test]
+async fn a_backfill_over_a_position_naming_no_repository_owes_the_whole_walk() {
+    let fake = Fake::start(&State::tidewater()).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (every, cursor) = full(&*source).await;
+    let mut older: serde_json::Value = serde_json::from_str(&cursor).unwrap();
+    older["v"] = serde_json::json!(4);
+    assert!(older["repos"].get("tidewater/payout-service").is_some());
+    let empty = r#"{"v":5,"repos":{}}"#;
+    for discarded in [older.to_string().as_str(), "not json", empty] {
+        let mut position = discarded.to_owned();
+        for _ in 0..2 {
+            let (handed, next) = backfill(&*source, &position).await;
+            position = next;
+            for kind in ["repo", "branch"] {
+                assert_eq!(ids(&handed, kind), ids(&every, kind), "{discarded}");
+            }
+            let kept: serde_json::Value = serde_json::from_str(&position).unwrap();
+            assert_eq!(kept["v"], 5, "{position}");
+            assert!(kept.get("repos").is_none(), "{position}");
+        }
+        owes_the_full_sync(&*source, position, &every).await;
+    }
+}
+
+/// Under an unchanged scope the position is the one the backfill's own walk
+/// ended on, not the one it discards: what moved in between was handed, and
+/// the next run does not hand it again (#3142).
+#[tokio::test]
+async fn a_backfill_under_the_same_scope_keeps_the_position_of_its_own_walk() {
+    let mut state = State::tidewater();
+    let fake = Fake::start(&state).await;
+    let source = source(fake.base_url(), serde_json::json!({}));
+    let (_, cursor) = full(&*source).await;
+    state.touch_pull("tidewater/payout-service", 142, "2026-08-22T14:30:00Z");
+    fake.remount(&state).await;
+    let (_, position) = backfill(&*source, &cursor).await;
+    let (idle, unmoved) = again(&*source, &position).await;
+    assert!(idle.is_empty(), "handed twice: {idle:?}");
+    assert_eq!(unmoved, position);
+}

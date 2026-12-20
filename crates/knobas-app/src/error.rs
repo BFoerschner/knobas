@@ -292,6 +292,7 @@ mod tests {
             tombstones: 17,
             live: 17,
             accepted: false,
+            others: Vec::new(),
         });
         let routed = IpcError::from_sync_error(&held, Some("wiki"));
         assert_eq!(routed.code, IpcErrorCode::Unauthorized);

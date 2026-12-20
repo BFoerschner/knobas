@@ -220,6 +220,27 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// The kinds of the hold that stands, and how many of each would go.
+    async fn standing(&self) -> Vec<(String, u64)> {
+        let health = config::health_of(&self.pool, "library").await.unwrap();
+        let hold = health.and_then(|health| health.hold);
+        hold.map_or_else(Vec::new, |hold| {
+            hold.kinds()
+                .map(|held| (held.kind, held.tombstones))
+                .collect()
+        })
+    }
+
+    /// Accept the hold that stands, as a reader who sees it does.
+    async fn accept(&self) {
+        let health = config::health_of(&self.pool, "library").await.unwrap();
+        let shown = health.and_then(|health| health.hold).expect("a hold");
+        config::accept_tombstones(&self.pool, "library", &shown)
+            .await
+            .unwrap()
+            .expect("the hold that stands");
+    }
+
     /// A library in a database of its own, whose first sync handed `items`.
     async fn holding(label: &str, items: Vec<(&'static str, String, bool)>) -> Self {
         let connector = knobas_db::test_util::scratch_database(label).await;
@@ -469,15 +490,17 @@ async fn a_count_that_cannot_be_read_fails_the_run_and_nine_tombstones_never_ask
     }
     assert_eq!(library.live("book").await, 21, "nothing is tombstoned");
 
-    // Eleven of 21 is held, accepted, and then never asked about.
+    // Eleven of 21 is held, and goes through once accepted. That run is
+    // judged too (#3137), so it needs the count as any other does.
     let eleven: Vec<_> = some("book", "b", 20, true).split_off(9);
     library.hands(eleven);
     assert_eq!(held(library.run().await), ("book".to_owned(), 11, 21));
-    config::accept_tombstones(&library.pool, "library")
-        .await
-        .unwrap()
-        .expect("a hold to accept");
-    let report = library.run_beside(&closed).await.expect("accepted");
+    library.accept().await;
+    match library.run_beside(&closed).await {
+        Err(SyncError::Db(sqlx::Error::PoolClosed)) => {}
+        other => panic!("an accepted run went through unjudged: {other:?}"),
+    }
+    let report = library.run().await.expect("accepted");
     assert_eq!(report.deleted, 11);
 }
 
@@ -658,7 +681,8 @@ fn ask_every_subscriber() {
 
 /// **Below the floor the hold asks nothing at all** (#3112), neither what was
 /// live nor what was tombstoned: told by the statements sent, whatever plan
-/// Postgres has for them. At ten it asks both, and an accepted run neither.
+/// Postgres has for them. At ten it asks both, and so does an accepted run,
+/// which may remove no more than the reader was shown (#3137).
 #[tokio::test]
 async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
     ask_every_subscriber();
@@ -702,14 +726,111 @@ async fn the_hold_asks_its_two_questions_from_ten_tombstones_on() {
         assert_eq!(sent.counts_of_items(), asked, "{what}");
     }
 
-    // 62 are left: 32 more is past half, held, accepted, and then not judged.
+    // 62 are left: 32 more is past half, held, accepted, and judged again.
     library.hands(some("book", "b", 70, true).split_off(38));
     assert_eq!(held(library.run().await), ("book".to_owned(), 32, 62));
-    config::accept_tombstones(&library.pool, "library")
-        .await
-        .unwrap()
-        .expect("a hold to accept");
+    library.accept().await;
     sent.counts_of_items();
     library.run().await.expect("accepted");
-    assert_eq!(sent.counts_of_items(), 0, "an accepted run");
+    assert_eq!(sent.counts_of_items(), 2, "an accepted run");
+}
+
+/// Of two kinds that would lose as many, the hold names the first by name: a
+/// run that finds the same again says the same (#3137).
+#[tokio::test]
+async fn of_two_kinds_with_as_many_the_hold_names_the_first_by_name() {
+    let library = Fixture::holding("hold_floor_tie", shelves()).await;
+    for first in ["film", "book"] {
+        let second = if first == "film" { "book" } else { "film" };
+        library.hands(gone(&[(first, 12), (second, 12)]));
+        assert_eq!(held(library.run().await), ("book".to_owned(), 12, 20));
+        assert_eq!(
+            library.standing().await,
+            named(&[("book", 12), ("film", 12)])
+        );
+    }
+}
+
+/// Twenty books, twenty films and twenty maps.
+fn shelves() -> Vec<(&'static str, String, bool)> {
+    let mut items = some("book", "book", 20, false);
+    items.extend(some("film", "film", 20, false));
+    items.extend(some("map", "map", 20, false));
+    items
+}
+
+/// So many of each kind, handed as deleted.
+fn gone(kinds: &[(&'static str, usize)]) -> Vec<(&'static str, String, bool)> {
+    kinds
+        .iter()
+        .flat_map(|&(kind, n)| some(kind, kind, n, true))
+        .collect()
+}
+
+fn named(kinds: &[(&str, u64)]) -> Vec<(String, u64)> {
+    kinds
+        .iter()
+        .map(|&(kind, n)| (kind.to_owned(), n))
+        .collect()
+}
+
+/// **An accept lets no kind through that the reader was not shown** (#3137).
+/// The hold is one stored before it listed every kind, so it names books, and
+/// films were past the threshold too. The accept's run is held again, and the
+/// hold names both.
+#[tokio::test]
+async fn an_accept_of_one_kind_does_not_let_another_through() {
+    let library = Fixture::holding("hold_second_kind", shelves()).await;
+    sqlx::query("update knobas.source_config set tombstone_hold = $1 where id = 'library'")
+        .bind(serde_json::json!({
+            "kind": "book", "plural": "books", "tombstones": 15, "live": 20, "accepted": true,
+        }))
+        .execute(&library.pool)
+        .await
+        .unwrap();
+    library.hands(gone(&[("book", 15), ("film", 12)]));
+    assert_eq!(held(library.run().await), ("book".to_owned(), 15, 20));
+    assert_eq!(library.live("book").await, 20, "nothing is tombstoned");
+    assert_eq!(library.live("film").await, 20, "nothing is tombstoned");
+    assert_eq!(
+        library.standing().await,
+        named(&[("book", 15), ("film", 12)])
+    );
+}
+
+/// The same for a second kind that was shown, with fewer than go by now.
+#[tokio::test]
+async fn an_accept_does_not_cover_a_second_kind_that_grew() {
+    let library = Fixture::holding("hold_second_grew", shelves()).await;
+    library.hands(gone(&[("book", 15), ("film", 12)]));
+    held(library.run().await);
+    library.accept().await;
+    library.hands(gone(&[("book", 15), ("film", 14)]));
+    held(library.run().await);
+    assert_eq!(library.live("film").await, 20, "nothing is tombstoned");
+    assert_eq!(
+        library.standing().await,
+        named(&[("book", 15), ("film", 14)])
+    );
+}
+
+/// **One accept carries every kind out that it named**, in one run. Maps stay
+/// below the floor: nothing asks about them, and they go with any run that
+/// commits, an accepted one too.
+#[tokio::test]
+async fn one_accept_of_two_kinds_carries_both_out() {
+    let library = Fixture::holding("hold_both_kinds", shelves()).await;
+    library.hands(gone(&[("map", 9), ("film", 12), ("book", 15)]));
+    held(library.run().await);
+    assert_eq!(
+        library.standing().await,
+        named(&[("book", 15), ("film", 12)])
+    );
+    library.accept().await;
+    let report = library.run().await.expect("both were shown");
+    assert_eq!(report.deleted, 36);
+    for (kind, left) in [("book", 5), ("film", 8), ("map", 11)] {
+        assert_eq!(library.live(kind).await, left, "{kind}");
+    }
+    assert!(library.standing().await.is_empty());
 }

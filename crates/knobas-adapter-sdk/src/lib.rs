@@ -515,6 +515,11 @@ pub trait Adapter: Sized + 'static {
     /// your `sync` refuses, so walk without it. Battery clause 40 holds
     /// that the walk is from the top.
     ///
+    /// If a run from `discarded` would have walked a kind whole, because your
+    /// cursor records the scope it was taken under and the reader changed it,
+    /// return a cursor that a run would walk that kind whole from too: the
+    /// backfill swept nothing, and what left the scope would stay (#3142).
+    ///
     /// The default asks `sync(None, sink)`. Built against 1.11.0 or
     /// earlier, it does not exist: knobas asks `sync` with no cursor.
     #[cfg(since_1_12)]

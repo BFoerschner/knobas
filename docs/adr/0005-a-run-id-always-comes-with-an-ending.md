@@ -46,3 +46,7 @@ Turned down: a second run beside the one being closed (two open rows, and the pu
 **A run that was told to stand aside takes no press in either.** It commits nothing (ADR-0031), so every press waits until it is closed and asks again, as with a run that has its verdict. The ticker does not wait. Where a *Backfill* waited and another press started an ordinary run first, the *Backfill* is refused as above.
 
 Turned down: the press waits for the run that reads (the command would have no id for as long as the source takes to answer), and stopping that run (a run a person pressed is never stopped, ADR-0031).
+
+## Amendment (2026-12-20, #3137, ruled by Fable)
+
+**An accept of a held removal is joined to no run but its own.** *Accept removal* starts the one run that may carry the removal out (#2702). Joined to a run that was reading already, the accept was stored for whatever run came next, or used up by a backfill that removes nothing. Now it is refused while another run reads, over IPC as `conflict`. A second press while the accept's own run reads is answered with that run. A *Backfill* is refused while a hold stands.

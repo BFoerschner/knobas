@@ -62,13 +62,17 @@ Move the position only for changes in scope. A sync of two spaces that advanced 
 
 ### A backfill and the cursor it discards
 
-A backfill walks the source from the top and does not resume from the stored cursor. It sweeps nothing (`knobas_sync::run_backfill`), and the cursor it returns is stored, so the next run is incremental again. When a cursor is stored, knobas hands it to you all the same, through `Adapter::sync_anew(discarded, sink)` (1.12.0, #2821):
+A backfill walks the source from the top and does not resume from the stored cursor. It sweeps nothing (`knobas_sync::run_backfill`), and the cursor it returns is stored, so the next run is incremental again, unless a walk from the top was still owed (below). When a cursor is stored, knobas hands it to you all the same, through `Adapter::sync_anew(discarded, sink)` (1.12.0, #2821):
 
 ```rust
 fn sync_anew(&self, discarded: Cursor, sink: &mut Sink) -> Result<Cursor, SourceError>
 ```
 
-The default is `sync(None, sink)`, which is right for a cursor that is a position in time or in a list. Implement it when your cursor **follows items**, as an integration server's holds every process that has not ended, with what a run needs to hand each one again. The walk from the top lists only what the source lists now. A process that ended and dropped out of the listing, or that the server's housekeeping let go, is in no walk, and since a backfill sweeps nothing, the mirror would keep it `running` for good. Hand what the walk lists, then each item `discarded` followed that the walk did not list, as it stands now, rebuilt from what the cursor keeps where the source dropped it (the state your `refresh_with_payload` answers for it, [Refresh](#refresh)). Then return a new cursor, as a full sync does.
+The default is `sync(None, sink)`, which is right for a cursor that is a position in time or in a list and records neither its scope nor the items it holds. Implement it when your cursor **follows items**, as an integration server's holds every process that has not ended, with what a run needs to hand each one again. The walk from the top lists only what the source lists now. A process that ended and dropped out of the listing, or that the server's housekeeping let go, is in no walk, and since a backfill sweeps nothing, the mirror would keep it `running` for good. Hand what the walk lists, then each item `discarded` followed that the walk did not list, as it stands now, rebuilt from what the cursor keeps where the source dropped it (the state your `refresh_with_payload` answers for it, [Refresh](#refresh)). Then return a new cursor, as a full sync does.
+
+Implement it too when your cursor **records its scope**, so that a run under another one walks a kind whole ([below](#saying-you-walked-a-kind-whole)). A reader can take a space out and press *Backfill* before the next sync. The backfill sweeps nothing. If its cursor names the new scope, the next run has nothing left to compare, and the removed space's pages stay in the mirror. So where a run from `discarded` would have walked a kind whole, return a cursor a run would walk it whole from, for example one that records no scope. The next sync then sweeps what left. Where `discarded` was taken under today's scope, record the scope as usual, or every backfill costs a second whole walk (#3142).
+
+From `sync_anew`, hand an item gone only where a run from `discarded` would do so at once. A backfill that hands most of a kind gone is held like any run. The reader's accept then starts an ordinary run from the old cursor, and if that run doesn't find the items gone too, it ends the hold and removes nothing. Keep the rest in the cursor you return, so that the next run finds it.
 
 A `discarded` you cannot read is no reason to fail. A backfill is also how a reader gets past a cursor your `sync` refuses, so walk without it. Clause 40 hands it the cursor of the full sync it just ran and holds that the walk hands every item that sync handed, none tombstoned, and that a run from the cursor it returns hands nothing. The fixture's yard is a worked example (`lanes::anew` in `crates/knobas-wasm-fixture`). [The reference](reference/interface.md#interface-backfill-exported-optional-since-1120) has the rest.
 
@@ -79,7 +83,7 @@ There are two ways a deleted record leaves the mirror.
 - **The sweep.** After a run the engine started without a cursor, knobas tombstones every item of each kind declared `full_sync_exhaustive` that the run did not touch. Declare a kind exhaustive only when a full sync really hands over all of it. A kind your full sync budgets (the newest 100 builds) is not exhaustive, or every run would tombstone the rest.
 - **A tombstone you hand over.** An item with `deleted: true`, its entity and kind set, and anything for the rest. knobas tombstones it.
 
-The engine starts a run without a cursor for a source's first run, when there is nothing to sweep, for a backfill, which deliberately tombstones nothing (`knobas_sync::run_backfill`; it is handed the cursor it discards, [above](#a-backfill-and-the-cursor-it-discards)), and for the first run after a backup is restored, which clears every source's cursor. Otherwise the sweep runs for an established source only when the adapter says it walked a kind whole.
+The engine starts a run without a cursor for a source's first run, when there is nothing to sweep, for a backfill, which deliberately sweeps nothing (`knobas_sync::run_backfill`; it is handed the cursor it discards, [above](#a-backfill-and-the-cursor-it-discards)), and for the first run after a backup is restored, which clears every source's cursor. Otherwise the sweep runs for an established source only when the adapter says it walked a kind whole.
 
 ### Saying you walked a kind whole
 

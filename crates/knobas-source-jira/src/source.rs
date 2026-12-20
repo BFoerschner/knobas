@@ -301,6 +301,16 @@ impl Source for JiraSource {
         self.reader().run(cursor, sink).await
     }
 
+    /// A backfill's walk from the top: the position it returns still owes
+    /// the whole walk `discarded` owed ([`SyncRun::run_anew`], #3142).
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        self.reader().run_anew(&discarded, sink).await
+    }
+
     /// One issue, by a search on its key (#2097, [`crate::refresh`]). A
     /// view's id (`board-3`, `filter-10000`) is not an issue key: it is not
     /// offered here, and is walked instead ([`Self::refresh_under`]). An id of
