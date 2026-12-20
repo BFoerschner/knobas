@@ -1507,10 +1507,13 @@ async fn a_vacuum_beside_a_query(f: &Fixture, rows: &ExpiredRows, ask: impl Fn(&
             .execute(&mut reader)
             .await
     });
-    const READS: &str = "select exists(select from pg_stat_activity
-      where pid = $1 and backend_xmin is not null and query like '%pg_sleep%')";
+    // Once it is seen asleep it is inside the query, and keeps its snapshot until it is
+    // cancelled. A snapshot alone would not say so: the server takes one to parse the
+    // statement too, and gives it back before the query begins.
+    const SLEEPS: &str = "select exists(select from pg_stat_activity
+      where pid = $1 and backend_xmin is not null and wait_event = 'PgSleep')";
     tokio::time::timeout(PATIENCE, async {
-        while !sqlx::query_scalar::<_, bool>(READS)
+        while !sqlx::query_scalar::<_, bool>(SLEEPS)
             .bind(pid)
             .fetch_one(&mut asks)
             .await
@@ -1525,7 +1528,7 @@ async fn a_vacuum_beside_a_query(f: &Fixture, rows: &ExpiredRows, ask: impl Fn(&
     tokio::time::timeout(PATIENCE, rows.idle())
         .await
         .expect("a pass ends");
-    let open: bool = sqlx::query_scalar(READS)
+    let open: bool = sqlx::query_scalar(SLEEPS)
         .bind(pid)
         .fetch_one(&mut asks)
         .await
