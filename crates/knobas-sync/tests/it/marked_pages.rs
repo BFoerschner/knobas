@@ -1612,13 +1612,13 @@ async fn the_vacuums_end_where_the_marks_cannot_be_asked_for_after_them() {
     a_pass(&rows).await;
     assert!(rows.held_back(), "the reader is waited for");
     sqlx::raw_sql("commit").execute(&mut reader).await.unwrap();
-    // What asks below whether the vacuum waits is then newer than the stamps, and the
-    // pass takes none of it for a holder.
-    undisturbed(&f).await;
     let mut asked = 0;
     for _ in 0..8 {
         if rows.held_back() {
             asked += 1;
+            // Each vacuum finds marks missing, and may well bring them all.
+            stamped(&f, 0, 100).await;
+            undisturbed(&f).await;
             let holder = held(&f).await;
             rows.request_held_back();
             answers(&f, 1, VACUUM_WAITS).await;
@@ -1632,6 +1632,68 @@ async fn the_vacuums_end_where_the_marks_cannot_be_asked_for_after_them() {
     assert_eq!(asked, 2, "one behind the reader and the one more");
     let after = pages(&f).await;
     assert!(after.marked == after.all, "{after:?}");
+}
+
+/// The same behind the deletes' own vacuum, which goes through: what asks for the marks
+/// is missing. A query is open at each vacuum, so that one stays due.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_deletes_vacuums_end_where_the_marks_cannot_be_asked_for_after_them() {
+    let f = filled("marks-deletes-unasked", 1_500).await;
+    let _turn = TURN.lock().await;
+    let writer = Elsewhere::writes().await;
+    execute(
+        &f,
+        "update knobas.entity set deleted_at = now(), expired = true
+          where id in (select 'm:' || g from generate_series(1, 1100) g)",
+    )
+    .await;
+    undisturbed_but_for(&f, writer.pid).await;
+    let connections: Arc<dyn knobas_sync::scheduler::RunConnections> =
+        Arc::new(Conns(f.connector.clone()));
+    let analyzer = Analyzer::new(Arc::clone(&connections));
+    let rows =
+        ExpiredRows::with_mark_limit(connections, analyzer.clone(), CancellationToken::new(), FEW);
+    let mut reader = f.connector.connect().await.unwrap();
+    sqlx::raw_sql(READS).execute(&mut reader).await.unwrap();
+    a_pass(&rows).await;
+    // The analyze pass the deletes asked for is somebody to wait for as well.
+    analyzer.idle().await;
+    assert!(rows.held_back(), "the query is waited for");
+    let before = copies(&f).await.0;
+
+    execute(
+        &f,
+        "alter function pg_visibility_map_summary(regclass) rename to not_there",
+    )
+    .await;
+    let mut asked = 0;
+    for _ in 0..40 {
+        sqlx::raw_sql(READS_ON).execute(&mut reader).await.unwrap();
+        // As the scheduler's tick does.
+        if rows.held_back() {
+            asked += 1;
+            a_tick(&rows).await;
+        }
+    }
+    assert_eq!(
+        (asked, copies(&f).await.0 - before),
+        (2, 2),
+        "one behind the query and the one more, and each went through"
+    );
+    execute(
+        &f,
+        "alter function not_there(regclass) rename to pg_visibility_map_summary",
+    )
+    .await;
+
+    sqlx::raw_sql("commit").execute(&mut reader).await.unwrap();
+    writer.commits().await;
+    undisturbed(&f).await;
+    a_pass(&rows).await;
+    no_longer_held_back(&rows).await;
+    let after = pages(&f).await;
+    assert!(after.marked == after.all, "{after:?}");
+    assert_eq!(copies(&f).await.1, 0, "what the deletes left is freed");
 }
 
 /// **`sync.item` gets its own vacuum where the deletes' one failed**, in the same pass:
@@ -1666,6 +1728,13 @@ async fn the_marks_come_though_the_deletes_own_vacuum_failed() {
     assert_eq!(copies(&f).await.1, 0, "the next run's pass frees the rest");
 }
 
+/// A query that is open from here on, with a snapshot as old as the oldest writer.
+const READS: &str = "begin isolation level repeatable read; select id from knobas.entity limit 1";
+
+/// The next one in its place.
+const READS_ON: &str =
+    "commit; begin isolation level repeatable read; select id from knobas.entity limit 1";
+
 /// `deletes`: the deletes' own vacuum is due. `lock`: what somebody holds, so that a
 /// vacuum of it fails.
 async fn five_and_no_more(label: &str, deletes: bool, lock: Option<&'static str>) {
@@ -1695,10 +1764,6 @@ async fn five_and_no_more(label: &str, deletes: bool, lock: Option<&'static str>
     }
     // A query as old as the writer, until the next one takes its place.
     let mut reader = f.connector.connect().await.unwrap();
-    const READS: &str =
-        "begin isolation level repeatable read; select id from knobas.entity limit 1";
-    const READS_ON: &str =
-        "commit; begin isolation level repeatable read; select id from knobas.entity limit 1";
     sqlx::raw_sql(READS).execute(&mut reader).await.unwrap();
 
     let vacuums = async || pages(&f).await.vacuums - 1;
