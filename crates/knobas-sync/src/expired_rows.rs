@@ -201,6 +201,11 @@ const VACUUM_SHARE: f64 = 0.02;
 /// What a search matches and draws from: the rows of a deleted item stay there
 /// to be read and thrown away until a vacuum, and autovacuum comes only once a
 /// fifth of a table is dead (50 rows and 20 %).
+///
+/// It frees their pages for later rows and doesn't shrink an index's file. The
+/// planner prices reading an index whole by the file, so after a big pass a
+/// browse may still be planned as if they were there (its own issue, found
+/// with #3138).
 const VACUUM: &str = "vacuum (analyze) sync.item_search, sync.item_initial, sync.item,
   sync.item_field, knobas.entity";
 
