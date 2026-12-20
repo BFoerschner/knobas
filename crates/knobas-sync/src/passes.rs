@@ -1,6 +1,6 @@
 //! Background passes over the mirror, one of a sort at a time: the analyze
-//! pass ([`crate::analyze`]) and the one that deletes expired items
-//! ([`crate::expired_rows`]). A request that arrives while a pass runs is owed
+//! pass ([`crate::analyze`]) and the one that deletes expired items and marks
+//! the mirror's pages ([`crate::expired_rows`]). A request that arrives while a pass runs is owed
 //! one more pass after it, and any number of such requests are that one pass.
 
 use std::future::Future;
