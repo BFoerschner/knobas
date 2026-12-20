@@ -437,8 +437,9 @@ impl SyncRun<'_> {
         // every full sync, otherwise.
         let mut delivered: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         // The pages found gone, and those that wait, count as handed, so the
-        // comment walk asks for none of them a second time: each answered a
-        // 404 or a 403, or waits behind ten that did.
+        // comment walk asks for none of them: it would hand a page live that
+        // was just found out of scope, or ask a second time for one that was
+        // refused or gone.
         let mut gone = Pages::new();
         delivered.extend(missing.waiting);
         // The pages the position owes, and the ones an item is handed for.
@@ -579,7 +580,7 @@ impl SyncRun<'_> {
             .collect();
         // Settled here, read or not: the comment index may still name a page
         // that is gone, and the comment walk would hand one out of scope as
-        // live, or ask again for one that was just found gone.
+        // live, or ask a second time for one read below.
         delivered.extend(unmet.iter().cloned());
         // A walk that met no page is not followed by a sweep (below), so there
         // is nothing to protect, and reading every page of a wiki the account
@@ -1076,8 +1077,8 @@ impl SyncRun<'_> {
     /// emitted as the **page** it is on (#2073).
     ///
     /// Answers the pages it pushed, and those with a new comment that counted as
-    /// handed already. Where no item was handed for one, because the run could
-    /// not read it, its page is owed. The comment goes into `seen` all the same:
+    /// handed already or that it could not read. Where no item was handed for
+    /// one, its page is owed. The comment goes into `seen` all the same:
     /// a page edited later can carry the watermark past it, and then no run
     /// would meet it again (#3184).
     ///
@@ -1397,7 +1398,8 @@ struct Commented {
     /// Their versions, for a run that reads one by its id while the index lacks
     /// it to know it was handed.
     seen: Vec<Seen>,
-    /// The pages with a new comment that counted as handed already (#3184). A
+    /// The pages with a new comment that counted as handed already, or that
+    /// this walk could not read (#3184, #3199). A
     /// page the run did hand is taken out again at its end, and so is one the
     /// new position doesn't name.
     owed: Pages,
