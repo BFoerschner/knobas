@@ -431,10 +431,10 @@ async fn boards(
 /// page into a read one leaves the unread pages; either way one live board is
 /// on no page of that listing. The listing offers no keyset, and since a
 /// rename moves a row, no order the issue walk's anchoring (`walk.rs`) could
-/// stand on. Every board read is followed by [`gone`] for each view the
-/// previous cursor held that this read did not, so a board missed here would
-/// be delivered as gone. Reading
-/// the listing a second time and keeping the union is what Gitea's
+/// stand on. Every board read of a run is followed by [`gone`] for each view
+/// the previous cursor held that this read did not, and a backfill's leaves
+/// them to the next run (#3142), so a board missed here would be delivered as
+/// gone. Reading the listing a second time and keeping the union is what Gitea's
 /// repository listing does (#1979): a board one listing missed is in the
 /// other unless a second change lands on the same row in the second.
 ///

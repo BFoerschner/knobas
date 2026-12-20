@@ -428,7 +428,8 @@ async fn walk_all(
     //
     // **A narrowed scope is a full sync too (#2186).** A position holding a
     // repository that `owners[]` or `repos[]` no longer admits was taken
-    // under a wider scope, and only a run that walks the narrowed one whole
+    // under a wider scope, or by a backfill that kept it from one
+    // ([`run_anew`]), and only a run that walks the narrowed one whole
     // can tell the engine to retire what fell out of it. Its positions are
     // dropped, so every repository and branch left is emitted again.
     let recovered = GiteaCursor::parse(cursor.as_deref());

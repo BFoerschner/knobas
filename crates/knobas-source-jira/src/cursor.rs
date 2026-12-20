@@ -95,14 +95,18 @@ pub(crate) struct JiraCursor {
     pub seen: Vec<Seen>,
     /// The Jira views the last run delivered (#877), each with the
     /// fingerprint of what it delivered: an unchanged view is not delivered
-    /// again, and one no longer here is delivered as gone. Left out of the
+    /// again, and one no longer here is delivered as gone. A backfill also
+    /// keeps the ones it found gone, for the next run to deliver so (#3142).
+    /// Left out of the
     /// JSON when empty, so a source with no boards keeps the bytes it had --
     /// and an older cursor without the field reads as one with no views.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<SeenView>,
     /// The last run that read the boards (#1700, ruling
     /// D6). Optional with a default, so `CURSOR_VERSION` stayed 4 and an
-    /// envelope written before the field reads as "never read".
+    /// envelope written before the field reads as "never read". So does one a
+    /// backfill left a view gone from Jira in: the next run reads the boards
+    /// (#3142).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_read: Option<BoardRead>,
     /// The ticket scope the watermark was taken under (#2181): the JQL
