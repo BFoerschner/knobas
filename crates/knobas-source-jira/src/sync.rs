@@ -70,6 +70,11 @@
 //! day is counted apart from the one of a walk not swept after (step 3). Where both
 //! are due, one walk serves both, and it is swept unread as that one is.
 //!
+//! **Such a walk from a position that names no ticket retires nothing.** A position
+//! an earlier build left in 2099 is one, and nothing could be asked about a live
+//! ticket the index lacks. The walk stores the names it met and owes another a day
+//! later, which is compared with them.
+//!
 //! # The two things the cursor layer is owed
 //!
 //! [`JiraCursor::since`] documents them and this is where they are honoured;
@@ -587,19 +592,36 @@ impl SyncRun<'_> {
         // (#3186): nothing can be handed for it, because an item is made
         // of the search's record alone, so only a run that isn't swept after
         // keeps it. A backfill is never swept after and asks nothing.
+        //
+        // Nor where the position stood past Jira's present and names no ticket
+        // (#3227). Nobody asked for this walk, and it has nothing to be compared
+        // with: a live ticket that the index lacks now would leave. It stores the
+        // names, and another walk is owed a day later. Not by `unswept_since`, whose
+        // walk is swept unread.
         let stood = previous.as_ref().or(discarded.as_ref());
+        let nameless = ahead && stood.is_some_and(|c| c.tickets.is_empty());
         // A walk that met no ticket read nothing, and pays nothing.
         let walked_whole = since.is_none() && walked > 0;
+        if nameless && walked_whole {
+            tracing::warn!(
+                "jira: the stored position names no ticket to compare this whole walk with, so \
+                 no ticket is retired after it; it is made again in a day"
+            );
+        }
         let ahead_walked_at = if ahead && walked_whole {
             Some(self.now)
         } else {
             stood.and_then(|c| c.ahead_walked_at)
         };
         let owed_before = stood.is_some_and(|c| c.ahead_owed);
-        let ahead_owed = !walked_whole && (owed_before || left_alone);
+        let ahead_owed = if walked_whole {
+            nameless
+        } else {
+            owed_before || left_alone
+        };
         let mut tickets = stood.map(|c| c.tickets.clone()).unwrap_or_default();
         let mut unswept_since = stood.and_then(|c| c.unswept_since);
-        let mut swept = since.is_none() && walked > 0;
+        let mut swept = walked_whole && !nameless;
         if swept && !backfill && !overdue && self.missed_a_live_ticket(&tickets, &met).await? {
             // The first time, kept: without a watermark each run is a whole walk,
             // and a day begun anew by each would never end.
@@ -671,7 +693,9 @@ impl SyncRun<'_> {
         next.tickets = tickets;
         next.unswept_since = unswept_since;
         next.ahead_walked_at = ahead_walked_at;
-        next.ahead_owed = ahead_owed;
+        // A position that a walk without a ticket leaves names nothing either and is
+        // past the present no more, so the next walk has to be told.
+        next.ahead_owed = ahead_owed || nameless;
         Ok(next.encode())
     }
 
@@ -3971,6 +3995,103 @@ mod tests {
         api.indexed_as.clear();
         let (_, whole, _) = run_at(&api, &all, 3, &after).await;
         assert!(whole);
+    }
+
+    // ---- a position past the present that names no ticket ----
+
+    /// `cursor` as a build from before #3186 left it once a ticket dated in 2099
+    /// came by.
+    fn nameless_in_2099(cursor: &str) -> String {
+        let mut position: serde_json::Value = serde_json::from_str(&taken_to_2099(cursor)).unwrap();
+        assert!(
+            position
+                .as_object_mut()
+                .unwrap()
+                .remove("tickets")
+                .is_some()
+        );
+        position.to_string()
+    }
+
+    fn unswept_since(cursor: &str) -> Option<DateTime<Utc>> {
+        let position = crate::cursor::JiraCursor::parse(cursor).unwrap();
+        position.unswept_since
+    }
+
+    /// Every update starts this walk by itself, for a source nobody has touched. The
+    /// index lacks PAY-228 at that moment, and Jira still has it.
+    #[tokio::test]
+    async fn a_walk_from_a_position_past_the_present_without_names_retires_nothing() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let past = nameless_in_2099(&cursor);
+        let (handed, whole, after) = run_by_the_clock(&mut api, 0, &past).await;
+        assert_eq!(handed.len(), 4, "{handed:?}");
+        assert!(!whole, "a live ticket would leave");
+        assert!(api.asked_by_key().is_empty());
+        assert_eq!(
+            names(&after),
+            json!({ "OPS": [[77, 77]], "PAY": [[219, 219], [231, 231], [236, 236]] })
+        );
+        assert!(ahead_owed(&after), "{after}");
+        assert_eq!(unswept_since(&after), None);
+        let (idle, whole, same) = run_by_the_clock(&mut api, 1, &after).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert_eq!(same, after);
+
+        api.indexed_as.clear();
+        let (handed, whole, after) = run_by_the_clock(&mut api, 24, &after).await;
+        assert!(handed.contains(&"PAY-228".to_owned()), "{handed:?}");
+        assert!(whole && !ahead_owed(&after), "{after}");
+    }
+
+    #[tokio::test]
+    async fn the_walk_a_day_after_one_without_names_is_compared_with_them() {
+        let (mut api, cursor) = synced().await;
+        let (_, whole, after) = run_by_the_clock(&mut api, 0, &nameless_in_2099(&cursor)).await;
+        assert!(!whole);
+        assert_eq!(names(&after), every_name());
+        api.asked_by_key();
+        api.indexed_as.insert("PAY-231", None);
+        let (_, whole, after) = run_by_the_clock(&mut api, 24, &after).await;
+        assert!(!whole, "the walk missed a live ticket");
+        assert_eq!(api.asked_by_key(), ["issue:PAY-231"]);
+        assert!(unswept_since(&after).is_some(), "{after}");
+    }
+
+    /// The boards are read, so a position is stored, and it is past the present no
+    /// more. The next walk has no names either.
+    #[tokio::test]
+    async fn a_walk_without_names_that_met_no_ticket_stays_owed() {
+        let (mut api, cursor) = synced().await;
+        for key in ["OPS-77", "PAY-219", "PAY-228", "PAY-231", "PAY-236"] {
+            api.indexed_as.insert(key, None);
+        }
+        let past = nameless_in_2099(&cursor);
+        let all = cfg(json!({}));
+        api.server_now = Some("2026-08-23T15:30:00Z".parse().expect("a time"));
+        let (_, whole, after) = run_at(&api, &all, 2, &past).await;
+        assert!(!whole);
+        assert_ne!(after, past, "the boards were read");
+        assert!(ahead_owed(&after), "{after}");
+
+        api.indexed_as.retain(|key, _| *key == "PAY-228");
+        let (handed, whole, after) = run_at(&api, &all, 3, &after).await;
+        assert_eq!(handed.len(), 4, "{handed:?}");
+        assert!(!whole, "a live ticket would leave");
+        assert!(ahead_owed(&after), "{after}");
+    }
+
+    /// It names every ticket it meets, and reads everything.
+    #[tokio::test]
+    async fn a_backfill_pays_the_walk_owed_after_one_without_names() {
+        let (mut api, cursor) = synced().await;
+        let (.., after) = run_by_the_clock(&mut api, 0, &nameless_in_2099(&cursor)).await;
+        assert!(ahead_owed(&after), "{after}");
+        let (_, position) = backfill(&api, &tickets_alone(), &after).await;
+        assert!(!ahead_owed(&position), "{position}");
+        let (idle, whole, _) = run_by_the_clock(&mut api, 24, &position).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
     }
 
     /// It hands every ticket it meets.

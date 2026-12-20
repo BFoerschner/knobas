@@ -122,7 +122,10 @@
 //! made for this for a day. One follows a day later where more pages were left
 //! unread than a run asks for. And a run that finds the position ahead less than a
 //! day after any whole walk stores that one is owed, and the first run after that
-//! day makes it, wherever the position stands by then.
+//! day makes it, wherever the position stands by then. From a position that records
+//! no page or no space list, as one from before #3152, the walk has nothing to be
+//! compared with. It retires nothing then, stores the names, and is made again a day
+//! later.
 //!
 //! # Why the walk is ordered by `created`
 //!
@@ -913,7 +916,21 @@ impl SyncRun<'_> {
         // backfill, a walk that met no page, one that left a page unsettled. The
         // last one alone takes out the pages a read found gone, and remembers
         // that their rows still wait for a walk that is swept after (#3224).
-        let unswept = met_nothing || unsettled;
+        //
+        // Nor is one swept after that this build makes unasked, for a position past
+        // Confluence's present, where that position names nothing to compare it with
+        // (#3227): a live page that the index lacks now would leave.
+        let names_nothing = was_ahead
+            && dropped
+                .as_ref()
+                .is_some_and(|held| held.scope.is_none() || held.pages.is_none());
+        if names_nothing && !met_nothing {
+            tracing::warn!(
+                "confluence: the stored position names no page to compare this whole walk with, \
+                 so no page is retired after it; it is made again in a day"
+            );
+        }
+        let unswept = met_nothing || unsettled || names_nothing;
         let replaced = dropped.or(discards);
         let positions = replaced
             .as_ref()
@@ -937,6 +954,7 @@ impl SyncRun<'_> {
                     || !not_there.is_empty()
                     || (unsettled && may_lack_names)
                     || left_unread
+                    || names_nothing
             }
             _ => false,
         };
@@ -979,8 +997,11 @@ impl SyncRun<'_> {
         // no page from a position not under this list, or from one unread. One
         // that met a page and is not swept after records it (#3224). Its names
         // may hold pages of a space taken out. An ordinary run reads them by id
-        // and hands them gone, and the next whole walk's search tells them.
-        let recorded = (!still_owed && !(unresumed && met_nothing)).then_some(scope);
+        // and hands them gone, and the next whole walk's search tells them. Nor one
+        // after a walk that met no page from a position that named nothing: a comment
+        // may have led to one, and that would pass for its names (#3227).
+        let recorded =
+            (!still_owed && !((unresumed || names_nothing) && met_nothing)).then_some(scope);
         let recording = |cursor: ConfluenceCursor| {
             cursor
                 .with_positions(positions)
@@ -6612,6 +6633,80 @@ mod tests {
         let (handed, position) = backfill(&fake, &cfg(json!({})), &taken_to_2099(&first)).await;
         assert_eq!(handed.len(), 6);
         assert_eq!(watermark(&position), NEWEST_REAL);
+    }
+
+    // -- a position past the present that names no page (#3227) ---------------
+
+    /// `cursor` as a build from before #3152 left it once a page dated in 2099 came
+    /// by.
+    fn nameless_in_2099(cursor: &str) -> String {
+        let mut position: Value = serde_json::from_str(&unstamped(&taken_to_2099(cursor))).unwrap();
+        assert!(position.as_object_mut().unwrap().remove("pages").is_some());
+        position.to_string()
+    }
+
+    /// An update starts this walk by itself, for a source nobody has touched. The
+    /// index lacks 102 at that moment, and Confluence still has it.
+    #[tokio::test]
+    async fn a_walk_from_a_position_past_the_present_without_its_pages_retires_nothing() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["102"];
+        fake.calls.lock().unwrap().clear();
+        let four = ["100", "101", "103", "104"];
+        let (walked, after) = run_at(&fake, &all, &nameless_in_2099(&first), noon()).await;
+        assert_eq!(ids(&walked.items), four);
+        assert!(walked.whole.is_empty(), "a live page would leave");
+        assert!(reads_by_id(&fake).is_empty(), "{:?}", reads_by_id(&fake));
+        assert_eq!(pages_of(&after), four);
+        assert_eq!(field(&after, "unswept"), json!(true));
+        let (idle, again) = run_at(&fake, &all, &after, noon() + hours(1)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
+
+        fake.unlisted.lock().unwrap().clear();
+        let (walked, after) = run_at(&fake, &all, &after, noon() + hours(24)).await;
+        assert_eq!(ids(&walked.items), EVERY);
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert!(field(&after, "unswept").is_null(), "{after}");
+    }
+
+    #[tokio::test]
+    async fn the_walk_a_day_after_one_without_its_pages_is_compared_with_them() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let (walked, after) = run_at(&fake, &all, &nameless_in_2099(&first), noon()).await;
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(pages_of(&after), EVERY);
+        *fake.unlisted.lock().unwrap() = vec!["103"];
+        fake.calls.lock().unwrap().clear();
+        let (walked, _) = run_at(&fake, &all, &after, noon() + hours(24)).await;
+        assert_eq!(reads_by_id(&fake), ["content 103"]);
+        assert_eq!(sorted(ids(&walked.items)), EVERY);
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+    }
+
+    /// The page the comment led to is the one name the position has then. Taken for
+    /// its names, the next walk would be swept after.
+    #[tokio::test]
+    async fn a_walk_without_its_pages_that_met_no_page_records_no_list() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        only_a_comment_leads_to(&fake, "200", "2026-08-22T10:45:00.000Z");
+        fake.unlisted.lock().unwrap().extend(EVERY);
+        let (walked, after) = run_at(&fake, &all, &nameless_in_2099(&first), noon()).await;
+        assert_eq!(ids(&walked.items), ["200"]);
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(watermark(&after), "2099-01-01T00:00:00Z");
+        assert!(field(&after, "scope").is_null(), "{after}");
+
+        *fake.unlisted.lock().unwrap() = vec!["102"];
+        let (walked, after) = run_at(&fake, &all, &after, noon() + hours(1)).await;
+        assert!(walked.whole.is_empty(), "a live page would leave");
+        assert_eq!(field(&after, "unswept"), json!(true));
     }
 
     // -- a position a few hours ahead, within the day of a whole walk (#3227) --

@@ -153,7 +153,9 @@ pub(crate) struct JiraCursor {
     /// Until then a whole walk asks only for those names. A backfill names every
     /// ticket it meets and sweeps nothing, so one backfill closes this for a
     /// source. An older build drops the names, and a source that ran on one is in
-    /// this state again. A bump would force that walk on every source at once.
+    /// this state again. A bump would force that walk on every source at once. Only
+    /// the walk for a position past Jira's present is not swept after without them,
+    /// because the build makes it unasked (#3227).
     #[serde(default, skip_serializing_if = "Tickets::is_empty")]
     pub tickets: Tickets,
     /// When a whole walk under `scope` was first not swept after, because Jira still had a
@@ -175,7 +177,11 @@ pub(crate) struct JiraCursor {
     /// present less than a day after the last one and resumed from it. The first
     /// run after that day walks whole wherever the position stands by then, or
     /// what changed while it stood ahead would stay unread for good once the clock
-    /// has passed it. Any whole walk that met a ticket clears it. Left out when
+    /// has passed it.
+    ///
+    /// Also after such a walk from a position without `tickets`: it was compared with
+    /// nothing and not swept after, so another is made that has its names. Any whole
+    /// walk that met a ticket clears it, but for the one that set it. Left out when
     /// false, so the version stayed 7.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ahead_owed: bool,

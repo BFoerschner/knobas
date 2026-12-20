@@ -109,8 +109,9 @@ pub(crate) struct ConfluenceCursor {
     /// nothing about pages the old list never asked for. Optional, so it came
     /// without a version bump; an envelope written before the field matches
     /// no list, so every source syncs in full once after the upgrade. Left out
-    /// where a full sync is still owed: after a backfill (#3142), and after a
-    /// run under another list that met no page (#3171).
+    /// where a full sync is still owed: after a backfill (#3142), after a run under
+    /// another list that met no page (#3171), and after one that met none from a
+    /// position past Confluence's present that names nothing (#3227).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     /// Every page the mirror holds from this source, for a run to find the
@@ -124,7 +125,8 @@ pub(crate) struct ConfluenceCursor {
     ///
     /// `None` is a cursor written before #3152, which can't tell a page that
     /// is gone from one it never named. Its next run compares nothing, and
-    /// the list comes with the next run that hands something.
+    /// the list comes with the next run that hands something. Where such a position
+    /// stands past Confluence's present, the walk made for it retires nothing (#3227).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pages: Option<Pages>,
     /// When a run last walked the pages whole, by knobas' clock. A page gone
@@ -168,7 +170,8 @@ pub(crate) struct ConfluenceCursor {
     /// is in no window, and the walk that is swept after reads them all. And
     /// whether a run found this position past that clock less than a day after a
     /// whole walk and resumed from it: what changed until the clock passes it is in
-    /// no window either.
+    /// no window either. And whether a walk from a position past that clock had no
+    /// names to be compared with and was not swept after.
     ///
     /// Left out of the JSON when false, so it came without a version bump. An
     /// older build drops it, and the rows wait for its next whole walk.
