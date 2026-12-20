@@ -396,8 +396,10 @@ impl Heard {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_rows_a_purge_skipped_are_purged_once_the_run_settles() {
     let _serial = SERIAL.lock().await;
-    let pool = knobas_db::test_util::test_pool().await;
-    knobas_db::migrate::run(&pool).await.unwrap();
+    // A database of its own: a scheduler that starts closes every open run
+    // and withdraws every accept in it, other tests' too.
+    let db = knobas_db::test_util::scratch_database("purge_skipped").await;
+    let pool = db.pool(5).await.unwrap();
     let id = configure(&pool).await;
     let a = keys("OLD", 0..knobas_sync::BATCH);
     let b = keys("OLD", knobas_sync::BATCH..2 * knobas_sync::BATCH);
@@ -409,12 +411,10 @@ async fn the_rows_a_purge_skipped_are_purged_once_the_run_settles() {
     let (reached_tx, reached_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
     let source = PausingSource::new(&id, b.clone(), after, Some(reached_tx), Some(release_rx));
-    let scheduler_pool = knobas_db::test_util::test_pool().await;
+    let scheduler_pool = db.pool(5).await.unwrap();
     let scheduler = Scheduler::start(SchedulerDeps {
         pool: scheduler_pool,
-        connections: Arc::new(TestConnections(
-            knobas_db::test_util::test_connector().await,
-        )),
+        connections: Arc::new(TestConnections(db)),
         registry: Arc::new(OneSource(Mutex::new(Some(source)))),
         secrets: Arc::new(MemoryStore::new()),
         events: Arc::new(Silent),

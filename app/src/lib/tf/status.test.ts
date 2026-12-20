@@ -68,6 +68,13 @@ describe("a source whose last run failed (#2929)", () => {
     const held: CredentialHealth = { ...leftOut, hold: { kind: "message", plural: "messages", tombstones: 90, live: 100, accepted: false } };
     const [hold] = sourceReadings([source(run(7, "error", DEADLINE))], [held], [status(7, "error")], NOW);
     expect(hold!.text).toBe("Orchestra: sync held, would remove 90 of 100 messages");
+    const others = [{ kind: "run", plural: "runs", tombstones: 12, live: 15 }];
+    const two: CredentialHealth = { ...held, hold: { ...held.hold!, others } };
+    const [both] = sourceReadings([source(run(7, "error", DEADLINE))], [two], [status(7, "error")], NOW);
+    expect(both!.text).toBe("Orchestra: sync held, would remove 90 of 100 messages and 12 of 15 runs");
+    const agreed: CredentialHealth = { ...held, hold: { ...two.hold!, accepted: true } };
+    const [accepted] = sourceReadings([source(run(7, "error", DEADLINE))], [agreed], [status(7, "error")], NOW);
+    expect(accepted!.text).toBe("Orchestra: removal of 90 messages and 12 runs accepted");
     const away: CredentialHealth = { ...leftOut, state: "unreachable", detail: "connection refused" };
     const [unreachable] = sourceReadings([source(run(7, "error", DEADLINE))], [away], [status(7, "error")], NOW);
     expect(unreachable!.text).toBe("Orchestra unreachable, synced 3 min ago");

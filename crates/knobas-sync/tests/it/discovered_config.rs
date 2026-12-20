@@ -429,3 +429,33 @@ async fn a_recording_run_that_fails_records_nothing_and_the_next_one_backfills()
     assert_eq!(last_trigger(&h).await, "backfill");
     assert_eq!(stored(&h).await["sprint_field"], "customfield_10104");
 }
+
+/// **A run that could record an id while a hold stands records none, and stays
+/// incremental** (#3137): as a backfill it would read nothing, the accept's own
+/// run among them. The run after the hold is settled is the backfill.
+#[tokio::test]
+async fn a_run_that_finds_a_new_field_while_a_hold_stands_stays_incremental() {
+    let h = harness(
+        serde_json::json!({}),
+        Discovery::Fields(vec![("sprint_field", "customfield_10104")]),
+    )
+    .await;
+    with_position(&h, "pos-1").await;
+    let hold = serde_json::json!({
+        "kind": "ticket", "plural": "tickets", "tombstones": 12, "live": 20, "accepted": true,
+    });
+    sqlx::query("update knobas.source_config set tombstone_hold = $1 where id = $2")
+        .bind(hold)
+        .bind(&h.id)
+        .execute(&h.deps.pool)
+        .await
+        .unwrap();
+    assert_eq!(sync_once(&h).await, SyncOutcome::Ok);
+    assert_eq!(*h.handed.lock().unwrap(), [Some("pos-1".to_owned())]);
+    assert_eq!(last_trigger(&h).await, "manual");
+    assert_eq!(stored(&h).await, serde_json::json!({}), "nothing recorded");
+
+    assert_eq!(sync_once(&h).await, SyncOutcome::Ok);
+    assert_eq!(last_trigger(&h).await, "backfill");
+    assert_eq!(stored(&h).await["sprint_field"], "customfield_10104");
+}
