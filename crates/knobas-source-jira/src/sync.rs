@@ -272,7 +272,7 @@ impl SyncRun<'_> {
         // makes it again.
         let overdue = previous.as_ref().is_some_and(|c| self.sweep_is_due(c));
         let previous = match previous {
-            Some(position) if overdue => Some(position.from_the_top()),
+            Some(position) if overdue => Some(position.rewound()),
             previous => previous,
         };
         let since = JiraCursor::lower_bound(previous.as_ref(), offset);

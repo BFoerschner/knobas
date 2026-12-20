@@ -291,7 +291,7 @@ impl JiraCursor {
     /// the tickets, which that walk is compared with (#3186).
     pub(crate) fn under(mut self, scope: &str) -> Self {
         if self.scope.as_deref() != Some(scope) {
-            self = self.from_the_top();
+            self = self.rewound();
             self.scope = Some(scope.to_owned());
         }
         self
@@ -299,7 +299,7 @@ impl JiraCursor {
 
     /// This cursor without its watermark and the overlap's `seen`: a run from
     /// it walks the whole scope.
-    pub(crate) fn from_the_top(mut self) -> Self {
+    pub(crate) fn rewound(mut self) -> Self {
         self.updated_to = None;
         self.seen.clear();
         self
