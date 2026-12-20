@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.21.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.22.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -71,7 +71,11 @@
 //!   `sink.walked-whole` once the walk has ended; with `"deleted"` that is
 //!   the survey the engine retires. **`"left_out": ["<why>", ...]`** has
 //!   it say each line after the walk, in order. The older builds read
-//!   neither and sync as they always did.
+//!   neither and sync as they always did. **`"refuses_position": "<why>"`**
+//!   has a sync handed a cursor fail, `protocol` with that line, after it
+//!   said `sink.position-refused` (1.22.0, #3145). The 1.8.0 to 1.21.0
+//!   builds fail the same and have nothing to say it with. A sync with no
+//!   cursor and a backfill walk as ever.
 //! * **`"fault": "swallow_sink"`** is a misbehaving adapter: it ignores what
 //!   `sink.item` answers and returns its cursor anyway, so the host's own
 //!   hold on a refused item is witnessed. Every refusal a sink answers,
@@ -650,6 +654,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "deleted",
                 "walk_whole",
                 "left_out",
+                "refuses_position",
                 "declares_refresh",
                 "docs_breach",
                 "tickets",
@@ -999,20 +1004,20 @@ impl Fixture {
         let (from, read_at) = match cursor.as_deref() {
             None => (0, None),
             Some(c) => {
-                let bad =
-                    || SourceError::protocol(format!("cursor {c:?} is not one the fixture wrote"));
                 let (count, at) = match c.split_once('@') {
                     Some((count, at)) => (count, Some(at)),
                     None => (c, None),
                 };
+                self.sink_notes.refuse(sink)?;
                 let from = count
                     .parse::<usize>()
                     .ok()
-                    .filter(|n| *n <= self.corpus().len())
-                    .ok_or_else(bad)?;
-                let read_at = at
-                    .map(|at| at.parse::<i64>().map_err(|_| bad()))
-                    .transpose()?;
+                    .filter(|n| *n <= self.corpus().len());
+                let read_at = at.map(str::parse::<i64>).transpose().ok();
+                let (Some(from), Some(read_at)) = (from, read_at) else {
+                    let why = format!("cursor {c:?} is not one the fixture wrote");
+                    return Err(family::sink_notes::refused(sink, &why));
+                };
                 (from, read_at)
             }
         };

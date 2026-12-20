@@ -10,7 +10,7 @@ knobas calls `sync(cursor)` on the source's schedule, never below the descriptor
 fn sync(&self, cursor: Option<Cursor>, sink: &mut Sink) -> Result<Cursor, SourceError>
 ```
 
-`None` is a **full sync**: read the source from the top. knobas asks for one on a source's first run and on a **backfill**, which a reader starts by hand from the source's page to re-fetch unchanged items after a release widens what a payload holds. A backfill of a source with a stored cursor asks `sync_anew` instead, handed that cursor, which is `sync(None)` unless you implement it ([below](#a-backfill-and-the-cursor-it-discards)). It runs no periodic full sync. Every other run is incremental, from the cursor your previous run returned.
+`None` is a **full sync**: read the source from the top. knobas asks for one on a source's first run and on a **backfill**, which a reader starts by hand from the source's page to re-fetch unchanged items after a release widens what a payload holds. A backfill of a source with a stored cursor asks `sync_anew` instead, handed that cursor, which is `sync(None)` unless you implement it ([below](#a-backfill-and-the-cursor-it-discards)). So does a run whose cursor you refused while a removal is held back ([below](#a-cursor-you-cannot-go-on-from)). It runs no periodic full sync. Every other run is incremental, from the cursor your previous run returned.
 
 ## The rules
 
@@ -90,7 +90,7 @@ There are two ways a deleted record leaves the mirror.
 - **The sweep.** After a run the engine started without a cursor, knobas tombstones every item of each kind declared `full_sync_exhaustive` that the run did not touch. Declare a kind exhaustive only when a full sync really hands over all of it. A kind your full sync budgets (the newest 100 builds) is not exhaustive, or every run would tombstone the rest.
 - **A tombstone you hand over.** An item with `deleted: true`, its entity and kind set, and anything for the rest. knobas tombstones it.
 
-The engine starts a run without a cursor for a source's first run, when there is nothing to sweep, for a backfill, which deliberately sweeps nothing (`knobas_sync::run_backfill`; it is handed the cursor it discards, [above](#a-backfill-and-the-cursor-it-discards)), and for the first run after a backup is restored, which clears every source's cursor. Otherwise the sweep runs for an established source only when the adapter says it walked a kind whole.
+The engine starts a run without a cursor for a source's first run, when there is nothing to sweep, for a backfill, which deliberately sweeps nothing (`knobas_sync::run_backfill`; it is handed the cursor it discards, [above](#a-backfill-and-the-cursor-it-discards)), and for the first run after a backup is restored, which clears every source's cursor. Otherwise the sweep runs for an established source in two cases: the adapter says it walked a kind whole, or it refused its cursor while a removal was held back, and the run then read the source from the top ([below](#a-cursor-you-cannot-go-on-from)).
 
 ### Saying you walked a kind whole
 
@@ -116,6 +116,28 @@ An incremental run that walks only what changed cannot say it walked anything wh
 **Before you diff a listing for deletions, check it was served as the configured login.** A server that answers a dead credential as the guest, with `200`, lists only what the guest may see, and a diff against that tombstones the rest. Find what names the user on each listing answer (a response header, a field of the body) and compare it with the configured login on every answer, not once per call; an answer served as anyone else fails the run as `Unauthorized` before you hand anything. The XWiki adapter's v0.2.1 holds every listing to its `XWiki-User` header after v0.2.0, served as the guest, tombstoned all 17 pages of the test wiki. A kept who-am-I is no substitute ([memory.md](memory.md)).
 
 **knobas holds back a run that would tombstone most of a kind.** Before a run with ten tombstones or more commits, the engine counts per kind what it would retire: the sweep's rows and your own new `deleted: true` items alike. When that is at least ten items and more than half of the kind's live items, the run is rolled back: nothing is tombstoned, the cursor does not move, and the source's row in Settings says how many of which kind the run would have removed and asks the reader to check the credential or accept the removal once. It covers a guest answer your own check missed, but it is the last line, not your check: a guest that sees half the wiki still retires the other half one run at a time. A source's first sync and an empty kind have nothing to retire and are never held.
+
+## A cursor you cannot go on from
+
+Your server may no longer have what the cursor names: a journal it rotated, a sequence it reset, changes it keeps for 30 days. If you can walk without it, do that, as the built-in adapters do: walk from the top, and say `walked_whole` for each kind you read whole. If you can't, or won't without the reader's word, say so and fail:
+
+```rust
+let Some(changes) = self.changes_since(&cursor)? else {
+    let why = "the server no longer has the changes since this source's last sync";
+    sink.position_refused(why);
+    return Err(SourceError::protocol(why));
+};
+```
+
+The run fails with your error, and the reader's way on is *Backfill*, which asks `sync_anew`.
+
+While knobas holds a removal back, *Backfill* is refused, because it sweeps nothing and could lose the removal. The note is what gets the reader out. knobas drops what your walk handed and asks `sync_anew` in the same run, and sweeps. That walk removes nothing the reader has not accepted: with no accept, or with one item more or another kind going than they were shown, it is held again and shows its own numbers. Where fewer go than they accepted, the source's row gives both numbers. So hand from `sync_anew` what you still can of the cursor it is given.
+
+This walk is swept, and a backfill's is not. A record that your listing missed and that you only kept in the cursor you return is safe in a backfill. Here, if its kind is `full_sync_exhaustive`, the sweep takes it: the reader is asked to accept its removal, and it is retired if they do. Where your listing lags behind the source, as a search index does, read each missing record by its id before you leave it out.
+
+Say it only for the cursor. A server that doesn't answer, or an answer you can't use, is a failure like any other, and under a hold the note would have the source read whole for it. Clause 60 hands your `sync` a cursor you didn't write and asks that it succeeds or says this first.
+
+Since 1.22.0 (`sink.position-refused`, #3145). A component built on 1.21.0 or earlier can't say it: *Accept removal* runs from the stored cursor, fails with your error, and the hold stays. Its reader can install a release of your adapter built on 1.22.0 and press *Accept removal* or *Sync now* again, or remove the source and add it anew.
 
 ## What the source left out
 

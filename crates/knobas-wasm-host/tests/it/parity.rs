@@ -85,7 +85,14 @@ const SOURCE: Lists<'static> = Lists {
 };
 
 const SINK: Lists<'static> = Lists {
-    carried: &["item", "walked", "otp_key", "walked_whole", "left_out"],
+    carried: &[
+        "item",
+        "walked",
+        "otp_key",
+        "walked_whole",
+        "left_out",
+        "position_refused",
+    ],
     open: &[],
     excepted: &[],
 };

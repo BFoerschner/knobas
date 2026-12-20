@@ -17,7 +17,7 @@ use knobas_source::instance::SourceInstance;
 use knobas_source::{Cursor, Sink, Source, SourceDescriptor, SourceError};
 use knobas_sync::config::{self, AuthKind, InsertConfig};
 use knobas_sync::progress::{ProgressSink, SyncPhase, SyncProgress};
-use knobas_sync::run_log::{self, SyncTrigger};
+use knobas_sync::run_log::{self, SyncOutcome, SyncTrigger};
 use knobas_sync::scheduler::{
     Accepted, AdapterRegistry, Purge, RunConnections, SYNC_CONCURRENCY, Scheduler, SchedulerDeps,
     SchedulerTiming, SourceSyncStatus, SyncEvents, TriggerError,
@@ -117,6 +117,9 @@ impl Drop for AtTheDoor<'_> {
     }
 }
 
+/// The stored position [`Slow`] can't go on from, and says so (#3145).
+const GONE: &str = "gone";
+
 /// An adapter that waits in `sync`, at its door if it has one and then for
 /// its dwell, and records the high-water mark of how many of its instances
 /// were inside `sync` at once.
@@ -195,9 +198,13 @@ impl Source for Slow {
     }
     async fn sync(
         &self,
-        _c: Option<Cursor>,
+        cursor: Option<Cursor>,
         sink: &mut (dyn Sink + Send),
     ) -> Result<Cursor, SourceError> {
+        if cursor.as_deref() == Some(GONE) {
+            sink.position_refused("the server no longer has it").await;
+            return Err(SourceError::protocol("410"));
+        }
         let now = self.inside.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(now, Ordering::SeqCst);
         if let Some(door) = &self.door {
@@ -2008,6 +2015,39 @@ async fn a_backfill_of_a_held_source_is_refused_and_reads_nothing() {
     assert!(t.runs().await.is_empty(), "{:?}", t.runs().await);
     assert_eq!(t.held.inside.load(Ordering::SeqCst), 0);
     assert_eq!(stored(&t.pool, &t.id).await, before);
+    t.done().await;
+}
+
+/// **The accept is the way out of a position the adapter refuses** (#3145):
+/// a backfill is refused still, and the accept's one run reads the source from
+/// the top, ends well and settles the hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_ends_a_hold_on_a_position_the_adapter_refuses() {
+    let t = Reading::idle().await;
+    t.held.door.open();
+    keep_a_hold(&t.pool, &t.id, false).await;
+    sqlx::query("update knobas.source_config set cursor = $2 where id = $1")
+        .bind(&t.id)
+        .bind(GONE)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+    let refused = t.scheduler.backfill(&t.id).await;
+    assert!(
+        matches!(refused, Err(TriggerError::HoldStands)),
+        "{refused:?}"
+    );
+    let run = accept_runs(&t.scheduler, &t.id).await;
+    await_finish(&t.pool, run).await;
+    let runs = t.runs().await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        (runs[0].id, runs[0].outcome, runs[0].trigger),
+        (run, Some(SyncOutcome::Ok), SyncTrigger::Manual),
+        "{runs:?}"
+    );
+    let (cursor, _, hold) = stored(&t.pool, &t.id).await;
+    assert_eq!((cursor.as_deref(), hold), (Some(r#"{"v":1,"n":1}"#), None));
     t.done().await;
 }
 

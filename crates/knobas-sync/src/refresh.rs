@@ -28,7 +28,7 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 use crate::scheduler::SchedulerDeps;
 use crate::{
-    Before, Declared, HOLD_AT_LEAST, HeldBy, PerItem, PgSink, SyncError, check_source_id,
+    Before, Declared, HOLD_AT_LEAST, HeldBy, HoldAt, PerItem, PgSink, SyncError, check_source_id,
     item_read::{self, Compare},
     keep_hold,
     kind_count::Shares,
@@ -394,8 +394,14 @@ async fn refresh_locked(
             )
             .await?;
             if let Some(live_before) = live_before
-                && let Some(hold) =
-                    would_hold(tx, source_id, Before::Counted(&live_before), &plurals).await?
+                && let Some(hold) = would_hold(
+                    tx,
+                    source_id,
+                    Before::Counted(&live_before),
+                    &plurals,
+                    HoldAt::MostOfAKind,
+                )
+                .await?
             {
                 return Err(SyncError::Held(hold));
             }

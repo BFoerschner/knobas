@@ -4,7 +4,7 @@ edition.workspace = true
 # The `knobas:adapter` interface version this SDK binds (#2028), not the
 # workspace's: `wit/adapter.wit`'s package version, which a test holds it to.
 # A WIT minor bumps this with it, in the same §10.8 entry.
-version = "1.21.0"
+version = "1.22.0"
 license.workspace = true
 
 # The Rust SDK of the adapter standard (spec #1192, ADR-0028): the
@@ -127,3 +127,8 @@ v1_19 = []
 # `opens_at.beside`. The fixture's `v1_20` turns it on. `v1_19` wins over
 # `v1_20` (#2855).
 v1_20 = []
+# Build against the frozen 1.21.0 world (`wit-1.21.0/`), released in
+# v3.4.0-rc19: a kind's `leaves_with_parent` and `unread`, `compares_read`, a
+# view's `zone`. The fixture's `v1_21` turns it on. `v1_20` wins over `v1_21`
+# (#3145).
+v1_21 = []

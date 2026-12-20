@@ -167,7 +167,8 @@ async fn the_decorator_forwards_every_item_untouched_and_returns_the_adapters_cu
     );
 }
 
-/// An adapter that says it walked its one kind whole, and pushes nothing.
+/// An adapter that says it walked its one kind whole and can't go on from its
+/// position, and pushes nothing.
 struct Whole;
 
 #[async_trait::async_trait]
@@ -191,6 +192,7 @@ impl Source for Whole {
         sink: &mut (dyn Sink + Send),
     ) -> Result<Cursor, SourceError> {
         sink.walked_whole("ticket").await;
+        sink.position_refused("journal 4711 is gone").await;
         Ok("done".into())
     }
     async fn write(&self, op: WriteOp) -> Result<knobas_source::WriteReceipt, SourceError> {
@@ -201,7 +203,8 @@ impl Source for Whole {
     }
 }
 
-/// A sink that keeps the kinds it heard were walked whole.
+/// A sink that keeps the kinds it heard were walked whole, and the position it
+/// heard was refused.
 #[derive(Default)]
 struct HearsWhole(Vec<String>);
 
@@ -213,17 +216,21 @@ impl Sink for HearsWhole {
     async fn walked_whole(&mut self, kind: &str) {
         self.0.push(kind.to_owned());
     }
+    async fn position_refused(&mut self, why: &str) {
+        self.0.push(why.to_owned());
+    }
 }
 
-/// The engine's sweep reads a kind walked whole off its own sink (#2186), so
-/// the progress decorator that the scheduler wraps every run in hands it on.
+/// The engine reads a kind walked whole (#2186) and a refused position (#3145)
+/// off its own sink, so the progress decorator that the scheduler wraps every
+/// run in hands both on.
 #[tokio::test]
-async fn the_decorator_hands_on_a_kind_walked_whole() {
+async fn the_decorator_hands_on_a_kind_walked_whole_and_a_refused_position() {
     let recorder: Arc<dyn ProgressSink> = Arc::new(Recorder::default());
     let observed = Observed::new(&Whole, "flood", 8, Instant::now(), recorder);
     let mut sink = HearsWhole::default();
     observed.sync(Some("at".into()), &mut sink).await.unwrap();
-    assert_eq!(sink.0, ["ticket"]);
+    assert_eq!(sink.0, ["ticket", "journal 4711 is gone"]);
 }
 
 /// The progress decorator hands a code key on to the engine's sink
