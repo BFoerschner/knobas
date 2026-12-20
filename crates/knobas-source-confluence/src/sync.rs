@@ -1103,9 +1103,8 @@ impl SyncRun<'_> {
             // reads, or behind ten of its kind that can't be settled. The ones
             // behind ten are not owed for it: the owed are asked for first, so one
             // that answers would be handed on every second run.
-            let behind_the_end = ended && !is_owed;
-            if at >= asked || behind_the_end || *waits >= STOP_ASKING_AFTER {
-                if at < asked && behind_the_end {
+            if at >= asked || ended || *waits >= STOP_ASKING_AFTER {
+                if at < asked && ended {
                     missing.owed.insert(id.clone());
                 }
                 missing.waiting.insert(id.clone());
