@@ -628,8 +628,9 @@ async fn walk_all(
     // the next run lists again and walks nothing, which costs the listing.
     // A read that came to be owed is stored all the same (#3227): the run that
     // sees a position past the forge's clock is the only one sure to. So is one
-    // that was made (#3239), or each run would make it again. Both happen at most
-    // once a day in a repository, and the next run returns its cursor.
+    // that was made (#3239), or each run would make it again. A repository makes one
+    // a day at most and owes each kind once until then, and the next run returns its
+    // cursor.
     let read_again_or_owed = next.repos.iter().any(|(name, entry)| {
         let stood = previous.repo(name);
         entry.ahead_owed != stood.ahead_owed || entry.ahead_walked_at != stood.ahead_walked_at
@@ -1271,9 +1272,9 @@ struct Clock {
     /// is never a position.** One pull request, issue or commit dated in 2099
     /// would take the watermark of its kind there, and every later run would find
     /// nothing and end fine. A commit's date is written by the machine of the
-    /// person who committed, so one wrong clock is enough. The present becomes a
-    /// watermark in one place alone: a walk of the pull requests from the top that
-    /// is cut before it met one that is not dated ahead ([`pulls`]).
+    /// person who committed, so one wrong clock is enough. The present itself is
+    /// taken only for the `newest` of a pull-request catch-up, where every record it
+    /// has read is dated ahead ([`pulls`], [`pulls_catch_up`]).
     present: DateTime<Utc>,
     /// This machine's, for [`RepoCursor::ahead_walked_at`] alone.
     now: DateTime<Utc>,
@@ -1681,8 +1682,8 @@ async fn branches(
 /// and a merge among it would stay unseen. So the walk starts from none and reads to
 /// the end of the listing ([`PullsFrom::to_the_end`]): a cut leaves a catch-up
 /// beside no watermark, over as many runs as it takes. A catch-up whose `newest`
-/// alone stands there is gone on with, since the watermark says what is unread
-/// ([`pulls_catch_up`]).
+/// alone stands there is gone on with. Its watermark says what is unread, and one
+/// beside none reads to the end anyway ([`pulls_catch_up`]).
 async fn pulls(
     source: &crate::GiteaSource,
     at: RepoRef<'_>,

@@ -932,16 +932,29 @@ async fn a_read_to_the_end_seen_past_the_present_reads_again_what_stood_above_it
         assert_eq!(entry["pulls_catching_up"]["newest"], json!(second(4)));
 
         moving.with(|world| world.answered_at = Some(closes_at));
-        let (rest, settled) = until_idle(&*source, after, Kind::Pull).await;
-        assert_eq!(rest, ["1", "5"], "{closes_at}");
-        let entry = position(&settled, PAYOUT);
-        for stored in [
-            &entry["pulls_updated_to"],
-            &entry["pulls_catching_up"]["newest"],
-        ] {
-            let believable = stored.as_str().is_none_or(|date| date <= the_date);
-            assert!(believable, "{stored} at {closes_at}");
+        let believable = |cursor: &str| {
+            let entry = position(cursor, PAYOUT);
+            for stored in [
+                &entry["pulls_updated_to"],
+                &entry["pulls_catching_up"]["newest"],
+            ] {
+                let believable = stored.as_str().is_none_or(|date| date <= the_date);
+                assert!(believable, "{stored} at {closes_at}");
+            }
+        };
+        let (mut rest, mut cursor) = (Vec::new(), after);
+        // Two more hand something, and the third is idle.
+        for _ in 0..3 {
+            let (items, next) = run(&*source, Some(&cursor)).await;
+            believable(&next);
+            rest.extend(keys(&items, Kind::Pull));
+            cursor = next;
         }
+        let (idle, same) = run(&*source, Some(&cursor)).await;
+        assert!(idle.is_empty(), "{idle:?}");
+        assert_eq!(same, cursor);
+        rest.sort();
+        assert_eq!(rest, ["1", "5"], "{closes_at}");
     }
 }
 
