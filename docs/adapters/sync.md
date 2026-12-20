@@ -63,10 +63,19 @@ Take the position from **the same clock** the next incremental read filters on. 
 `knobas_adapter_sdk::spi::watermark` does this arithmetic for a minute-resolution query. Since #3227 `advanced` takes the source's present as its second argument, so a call written before doesn't compile against the new SDK. A component already built keeps working.
 
 ```rust
-// Once, at the start of the run.
-let present = server_info.time.unwrap_or(machine_now);
-let resume = !watermark::starts_past::<Jql>(since, offset_secs, present);
-// The ceiling: the newest stamp at or before `present`.
+use knobas_adapter_sdk::spi::watermark::{self, Bounds, Jql};
+
+// Once, at the start of the run. `stored` and `stored_offset` are the cursor's,
+// `offset_secs` is the server's UTC offset now.
+let present = server_time.unwrap_or(machine_now);
+let since = watermark::since(stored, stored_offset, offset_secs);
+let resumes = !watermark::starts_past::<Jql>(since, offset_secs, present);
+// `None` walks the source from the top.
+let since = since.filter(|_| resumes);
+
+// After the walk. `ceiling` is the newest stamp at or before `present`, probed
+// before the walk; `newest` is the newest the walk handed.
+let bounds = Bounds { previous: stored.filter(|_| resumes), ceiling };
 let next = watermark::advanced::<Jql, _>(bounds, present, newest, offset_secs, &seen_in_window);
 ```
 

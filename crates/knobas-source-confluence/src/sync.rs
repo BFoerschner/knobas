@@ -192,8 +192,8 @@ const SWEEP_PAGE_SIZE: u32 = 200;
 
 /// How long after a whole walk the next one may be made for a page gone without
 /// a record ([`SyncRun::missing`], #3152), for more missing pages than a run
-/// asks for, or for rows the position no longer names (#3224). Where the
-/// account can't read the trash, every deletion is such a page, and a busy wiki
+/// asks for, for rows the position no longer names (#3224), or for a position
+/// past Confluence's present (#3227). Where the account can't read the trash, every deletion is such a page, and a busy wiki
 /// would otherwise walk whole on most runs.
 const WALK_AGAIN_AFTER_HOURS: i64 = 24;
 
@@ -6267,6 +6267,25 @@ mod tests {
             "{:?}",
             fake.calls()
         );
+    }
+
+    /// The bound rendered in another zone may let a page dated ahead through, and
+    /// the next answer may be in a third. Neither takes the ceiling or the zone.
+    #[tokio::test]
+    async fn a_second_answer_dated_ahead_is_asked_past_once_more() {
+        let mut fake = Fake::new(vec![
+            page("101", "Winter", "2026-01-10T12:00:00.000+01:00", 1),
+            // An hour ahead, and before the bound as it reads in +02:00.
+            page("200", "Soon", "2026-01-12T01:30:00.000+00:00", 1),
+            page("300", "Imported", "2099-07-01T00:00:00.000+02:00", 1),
+        ]);
+        fake.answered_at = Some("2026-01-12T00:00:00Z".parse().expect("a time"));
+        let (_, first) = run(&fake, &cfg(json!({})), None).await.unwrap();
+        let probes = second_probes(&fake);
+        assert_eq!(probes.len(), 2, "{probes:?}");
+        assert!(probes[1].contains(r#"<= "2026-01-11 23:59""#), "{probes:?}");
+        assert_eq!(watermark(&first), "2026-01-10T11:00:00Z");
+        assert_eq!(field(&first, "tz_offset_secs"), json!(3600));
     }
 
     /// The page is dated after this machine's noon and before the answer's

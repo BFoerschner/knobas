@@ -12,6 +12,11 @@
 //!  "unswept":true}                        // rows wait that `pages` doesn't name (#3224)
 //! ```
 //!
+//! **`modified_to` never stands past Confluence's own clock** (#3227). A page
+//! dated in the future would take it there, and no run would find anything after
+//! that. One an earlier build left there is told by
+//! [`ConfluenceCursor::is_ahead`].
+//!
 //! `seen` is the price of correctness. **CQL resolves to the minute**, so the
 //! next query must start *before* the watermark -- and everything in that
 //! window comes back. Dropping the records already delivered turns
@@ -123,7 +128,8 @@ pub(crate) struct ConfluenceCursor {
     /// When a run last walked the pages whole, by knobas' clock. A page gone
     /// without a record costs such a walk, at most once a day
     /// (`crate::sync::SyncRun::missing`), and so do more missing pages than a run
-    /// asks for, and [`Self::unswept`] (#3224). A backfill and a walk that met no
+    /// asks for, [`Self::unswept`] (#3224), and a watermark past Confluence's
+    /// present (#3227). A backfill and a walk that met no
     /// page keep the one they found. Any other whole walk is stamped, swept
     /// after or not, so that the next is a day away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
