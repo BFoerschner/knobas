@@ -112,7 +112,8 @@ pub(crate) struct ConfluenceCursor {
     /// no list, so every source syncs in full once after the upgrade. Left out
     /// where a full sync is still owed: after a backfill (#3142), after a run under
     /// another list that met no page (#3171), and after one that met none from a
-    /// position past Confluence's present that names nothing (#3227).
+    /// position past Confluence's present that names nothing (#3227). A backfill that
+    /// met pages over such a position records it: the walk it owes has to wait a day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     /// Every page the mirror holds from this source, for a run to find the

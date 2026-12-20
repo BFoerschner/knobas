@@ -136,7 +136,8 @@ pub(crate) struct JiraCursor {
     /// envelope written before the field has no recorded scope and matches
     /// none, so every source walks in full once after the upgrade, which also
     /// brings in what a scope widened before this build missed. A backfill
-    /// leaves it out where the whole walk is still owed (#3142).
+    /// leaves it out where the whole walk is still owed at once (#3142), and not where
+    /// that has to wait for the day to end (#3227).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     /// The tickets the runs' walks met, for a whole walk to find the ones the
@@ -169,8 +170,8 @@ pub(crate) struct JiraCursor {
     /// When a run last walked whole because this position stood past Jira's
     /// present (#3227), by knobas' clock: no other does for a day, or a clock
     /// that goes back and forth would cost a walk each time. Counted apart from
-    /// [`Self::unswept_since`]. Written by that walk alone, so the version stayed
-    /// 7.
+    /// [`Self::unswept_since`]. Written by that walk, and by a backfill made in its
+    /// place over a position without `tickets`, so the version stayed 7.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead_walked_at: Option<DateTime<Utc>>,
     /// Whether such a walk is owed (#3227): a run found this position past Jira's
@@ -181,9 +182,9 @@ pub(crate) struct JiraCursor {
     ///
     /// Also after such a walk from a position without `tickets`: it was compared with
     /// nothing and not swept after, so another is made that has its names. And after a
-    /// backfill over a position past Jira's present that met no ticket. Any whole walk
-    /// that met a ticket clears it, but for the one that set it. Left out when false,
-    /// so the version stayed 7.
+    /// backfill over a position past Jira's present that met no ticket, or that met
+    /// some where the position named none. Any whole walk that met a ticket clears it,
+    /// but for the one that set it. Left out when false, so the version stayed 7.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ahead_owed: bool,
 }

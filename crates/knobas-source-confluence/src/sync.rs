@@ -400,9 +400,12 @@ impl SyncRun<'_> {
     /// can't be read is skipped. Where the discarded position named it, it keeps
     /// that name and is owed, and the next run that can read it hands it (#3204).
     ///
-    /// Over a position past Confluence's present that does not name the pages under
-    /// this list it owes the whole walk a day later, and where it met no page it
-    /// returns that position (#3227).
+    /// One that met no page read nothing, and returns the position it was handed, so
+    /// the next run does what it would have done without it (#3227). Over a position
+    /// past Confluence's present that does not name the pages under this list, one
+    /// that met some is the first of the two walks such a position needs. It records
+    /// the list and the names, and owes the walk that is compared with them a day
+    /// later.
     ///
     /// One change can be missed: an edit of a page the index lacks at that
     /// moment, or a comment on it, made since the discarded position. The
@@ -1054,9 +1057,15 @@ impl SyncRun<'_> {
         // may hold pages of a space taken out. An ordinary run reads them by id
         // and hands them gone, and the next whole walk's search tells them. Nor one
         // after a walk that met no page from a position that named nothing: a comment
-        // may have led to one, and that would pass for its names (#3227).
-        let recorded =
-            (!still_owed && !((unresumed || names_nothing) && met_nothing)).then_some(scope);
+        // may have led to one, and that would pass for its names (#3227). But a backfill
+        // that met pages over such a position records it, though the walk is owed: that
+        // has to wait a day, or it would be compared with names off the same index.
+        let is_recorded = if met_nothing {
+            !(still_owed || unresumed || names_nothing)
+        } else {
+            !still_owed || names_nothing
+        };
+        let recorded = is_recorded.then_some(scope);
         let recording = |cursor: ConfluenceCursor| {
             cursor
                 .with_positions(positions)
@@ -1111,10 +1120,10 @@ impl SyncRun<'_> {
             // ([`Self::missing`]). A whole walk hands the pages it meets, or
             // fails above, so one that handed nothing met none, and a cursor it
             // could not resume from, or not read, comes back too. So does the one a
-            // backfill discards where it is past Confluence's present and names
-            // nothing: that is what tells the next walk so (#3227).
+            // backfill discards (#3227): without its watermark the next run would walk
+            // whole, and be swept after, sooner than that position allows.
             (0, _) => Ok(cursor
-                .or_else(|| discarded.filter(|_| names_nothing).map(str::to_owned))
+                .or_else(|| discarded.map(str::to_owned))
                 .unwrap_or_else(|| recording(ConfluenceCursor::empty(offset)))),
             // Items arrived, but neither they nor the previous cursor carry a
             // readable `version.when`; advancing to anything would be a guess.
@@ -6952,6 +6961,61 @@ mod tests {
             assert!(walked.whole.is_empty(), "a live page would leave");
             assert_eq!(field(&after, "unswept"), json!(true));
         }
+    }
+
+    /// Within the day of the first walk, or over a healthy position. Without its
+    /// watermark the next run would walk whole at once.
+    #[tokio::test]
+    async fn a_backfill_that_met_no_page_returns_the_position_it_discards() {
+        let all = cfg(json!({}));
+        for healthy in [false, true] {
+            let fake = Fake::new(a_corpus());
+            let (_, first) = run(&fake, &all, None).await.unwrap();
+            let stood = if healthy {
+                first
+            } else {
+                *fake.unlisted.lock().unwrap() = vec!["102"];
+                let past = nameless_in_2099(&first);
+                run_at(&fake, &all, &past, noon()).await.1
+            };
+            *fake.unlisted.lock().unwrap() = EVERY.to_vec();
+            let (handed, position) = backfill(&fake, &all, &stood).await;
+            assert!(handed.is_empty(), "{handed:?}");
+            assert_eq!(position, stood);
+
+            *fake.unlisted.lock().unwrap() = vec!["102"];
+            let (idle, again) = run_at(&fake, &all, &position, noon() + hours(1)).await;
+            assert!(idle.items.is_empty() && idle.whole.is_empty(), "{healthy}");
+            assert_eq!(again, position);
+        }
+    }
+
+    /// The position holds one page a comment led to. Without a list in the next one the
+    /// walk after would be made at once, and 102 has no name.
+    #[tokio::test]
+    async fn a_backfill_over_a_position_past_the_present_without_a_list_records_the_list() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let mut past: Value = serde_json::from_str(&nameless_in_2099(&first)).unwrap();
+        past.as_object_mut().unwrap().remove("scope");
+        past["pages"] = json!(["200"]);
+        past["unswept"] = json!(true);
+        *fake.unlisted.lock().unwrap() = vec!["102"];
+        let (handed, after) = backfill(&fake, &all, &past.to_string()).await;
+        assert_eq!(handed, BUT_102);
+        assert_eq!(field(&after, "scope"), field(&first, "scope"));
+        assert_eq!(field(&after, "unswept"), json!(true));
+        assert_eq!(field(&after, "walked_at"), json!("2026-08-23T12:00:00Z"));
+        let (idle, again) = run_at(&fake, &all, &after, noon() + hours(1)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
+
+        fake.unlisted.lock().unwrap().clear();
+        let (walked, after) = run_at(&fake, &all, &after, noon() + hours(24)).await;
+        assert_eq!(ids(&walked.items), EVERY);
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert!(field(&after, "unswept").is_null(), "{after}");
     }
 
     /// A page deleted during the silence has a row and no name, so only a walk that is

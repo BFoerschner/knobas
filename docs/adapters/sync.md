@@ -104,6 +104,8 @@ Implement it, last, when your walk from the top **has a budget**, as one that re
 
 From `sync_anew`, hand an item gone only where a run from `discarded` would do so at once. A backfill that hands most of a kind gone is held like any run. The reader's accept then starts an ordinary run from the old cursor, and if that run doesn't find the items gone too, it ends the hold and removes nothing. Keep the rest in the cursor you return, so that the next run finds it.
 
+Where your walk met nothing at all, return `discarded` as it was handed to you. The walk read nothing, and a cursor without its position would have the next sync walk whole, and be swept after, sooner than it should (#3227).
+
 A `discarded` you cannot read is no reason to fail. A backfill is also how a reader gets past a cursor your `sync` refuses, so walk without it. Clause 40 hands it the cursor of the full sync it just ran and holds that the walk hands every item that sync handed, none tombstoned, and that a run from the cursor it returns hands nothing. The fixture's yard is a worked example (`lanes::anew` in `crates/knobas-wasm-fixture`). [The reference](reference/interface.md#interface-backfill-exported-optional-since-1120) has the rest.
 
 ## Deletions

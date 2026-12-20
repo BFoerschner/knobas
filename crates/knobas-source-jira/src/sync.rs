@@ -286,9 +286,14 @@ impl SyncRun<'_> {
     /// * **The tickets it did not meet.** They stay named in the position
     ///   returned, and that run asks Jira for them, if they are not too many
     ///   (#3186, #3206).
-    /// * **A position past Jira's present** (#3227). Where this walk met no ticket it
-    ///   read nothing, so the position returned owes the whole walk that one from
-    ///   `discarded` would have made.
+    /// * **A walk that met no ticket** read nothing (#3227). The position returned is
+    ///   then the one discarded, but for the views, so the next run does what it
+    ///   would have done without the backfill.
+    /// * **A position that stood past Jira's present and names no ticket** (#3227).
+    ///   Where this walk met tickets it is the first of the two such a position
+    ///   needs. The position returned has their names and the scope, and owes the
+    ///   walk that is compared with them a day later. Without the scope that would
+    ///   follow at once, off the same index.
     /// * **The views.** They are never said to be walked whole, so one Jira no
     ///   longer lists is found only against the position, which goes on
     ///   holding it. Such a position has no board stamp: the next run reads
@@ -600,9 +605,15 @@ impl SyncRun<'_> {
         // (#3227). Nobody asked for this walk, and it has nothing to be compared
         // with: a live ticket that the index lacks now would leave. It stores the
         // names, and another walk is owed a day later. Not by `unswept_since`, whose
-        // walk is swept unread.
+        // walk is swept unread. So it is after a backfill over such a position, or over
+        // one that still owes a walk for it.
         let stood = previous.as_ref().or(discarded.as_ref());
-        let nameless = ahead && stood.is_some_and(|c| c.tickets.is_empty());
+        let owed_before = stood.is_some_and(|c| c.ahead_owed);
+        let unread_ahead = discarded
+            .as_ref()
+            .is_some_and(|c| c.is_ahead(offset, present));
+        let unread = unread_ahead || (backfill && owed_before);
+        let nameless = (ahead || unread) && stood.is_some_and(|c| c.tickets.is_empty());
         // A walk that met no ticket read nothing, and pays nothing.
         let walked_whole = since.is_none() && walked > 0;
         if nameless && walked_whole {
@@ -611,17 +622,13 @@ impl SyncRun<'_> {
                  no ticket is retired after it; it is made again in a day"
             );
         }
-        let ahead_walked_at = if ahead && walked_whole {
+        let ahead_walked_at = if (ahead || nameless) && walked_whole {
             Some(self.now)
         } else {
             stood.and_then(|c| c.ahead_walked_at)
         };
-        let owed_before = stood.is_some_and(|c| c.ahead_owed);
-        // The position a backfill leaves has no watermark then, and is past the
-        // present no more.
-        let unread_ahead = discarded
-            .as_ref()
-            .is_some_and(|c| c.is_ahead(offset, present));
+        // Also after a backfill that met nothing over a position past the present: the
+        // clock may pass it before the next run looks.
         let ahead_owed = if walked_whole {
             nameless
         } else {
@@ -684,7 +691,13 @@ impl SyncRun<'_> {
             // not have. Real Jira always sets the field, and mockd synthesizes
             // it for the fixture's one null, so this is a tolerated shape and
             // not a supported one.
-            (0, _) | (_, None) => previous.unwrap_or_else(|| JiraCursor::empty(offset)),
+            //
+            // A backfill that met no ticket leaves the half it was to replace
+            // (#3227). Without its watermark the next run would walk whole, and be
+            // swept after, sooner than the position allows.
+            (0, _) | (_, None) => previous
+                .or_else(|| discarded.filter(|_| walked == 0))
+                .unwrap_or_else(|| JiraCursor::empty(offset)),
             (_, Some(w)) => JiraCursor::advanced(bounds, present, w, offset, &seen_in_window),
         };
         let dated_ahead = seen_in_window.iter().filter(|s| s.u > present).count();
@@ -697,7 +710,7 @@ impl SyncRun<'_> {
         }
         next.views = now;
         next.board_read = board_read;
-        next.scope = (!still_owed).then_some(scope);
+        next.scope = (!still_owed || (nameless && walked_whole)).then_some(scope);
         next.tickets = tickets;
         next.unswept_since = unswept_since;
         next.ahead_walked_at = ahead_walked_at;
@@ -4104,6 +4117,81 @@ mod tests {
         assert_eq!(handed.len(), 4, "{handed:?}");
         assert!(!whole, "a live ticket would leave");
         assert!(ahead_owed(&after), "{after}");
+    }
+
+    /// The index is empty, and a first press or an ordinary run that read the boards
+    /// leaves a position that names nothing. The next press meets all but PAY-228. Were
+    /// the walk after it made at once, it would be compared with those four names.
+    #[tokio::test]
+    async fn a_backfill_over_a_position_that_names_nothing_is_the_first_walk() {
+        for after_an_ordinary_run in [false, true] {
+            let (mut api, cursor) = synced().await;
+            for key in ["OPS-77", "PAY-219", "PAY-228", "PAY-231", "PAY-236"] {
+                api.indexed_as.insert(key, None);
+            }
+            let past = nameless_in_2099(&cursor);
+            let marked = if after_an_ordinary_run {
+                api.server_now = Some("2026-08-23T15:30:00Z".parse().expect("a time"));
+                run_at(&api, &cfg(json!({})), 2, &past).await.2
+            } else {
+                backfill(&api, &tickets_alone(), &past).await.1
+            };
+            assert!(ahead_owed(&marked), "{marked}");
+
+            api.indexed_as.retain(|key, _| *key == "PAY-228");
+            let (handed, after) = backfill(&api, &tickets_alone(), &marked).await;
+            assert_eq!(handed.len(), 4, "{handed:?}");
+            let position = crate::cursor::JiraCursor::parse(&after).unwrap();
+            assert!(position.scope.is_some() && position.ahead_owed, "{after}");
+            assert_eq!(position.ahead_walked_at, Some(noon()));
+            assert!(!position.tickets.contains("PAY-228") && position.tickets.contains("PAY-231"));
+            let (idle, whole, _) = run_by_the_clock(&mut api, 1, &after).await;
+            assert!(
+                idle.is_empty() && !whole,
+                "{after_an_ordinary_run}: {idle:?}"
+            );
+
+            api.indexed_as.clear();
+            let (handed, whole, after) = run_by_the_clock(&mut api, 24, &after).await;
+            assert!(handed.contains(&"PAY-228".to_owned()), "{handed:?}");
+            assert!(whole && !ahead_owed(&after), "{after}");
+        }
+    }
+
+    /// The index is emptied for a rebuild, within the day of the first walk. Without
+    /// its watermark the position would have the second walk made at once.
+    #[tokio::test]
+    async fn a_backfill_that_met_no_ticket_brings_no_walk_forward() {
+        let (mut api, cursor) = synced().await;
+        api.indexed_as.insert("PAY-228", None);
+        let (.., walked) = run_by_the_clock(&mut api, 0, &nameless_in_2099(&cursor)).await;
+        for key in ["OPS-77", "PAY-219", "PAY-231", "PAY-236"] {
+            api.indexed_as.insert(key, None);
+        }
+        let (handed, position) = backfill(&api, &tickets_alone(), &walked).await;
+        assert!(handed.is_empty(), "{handed:?}");
+        assert!(updated_to(&position).is_some(), "{position}");
+        assert_eq!(updated_to(&position), updated_to(&walked));
+        assert_eq!(names(&position), names(&walked));
+        assert!(ahead_owed(&position), "{position}");
+
+        api.indexed_as.retain(|key, _| *key == "PAY-228");
+        let (idle, whole, _) = run_by_the_clock(&mut api, 2, &position).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+    }
+
+    /// The clock may pass the position before the next run looks, and then nothing but
+    /// the debt tells of it.
+    #[tokio::test]
+    async fn a_backfill_that_met_no_ticket_stores_that_a_walk_is_owed() {
+        let (mut api, cursor) = synced().await;
+        for key in ["OPS-77", "PAY-219", "PAY-228", "PAY-231", "PAY-236"] {
+            api.indexed_as.insert(key, None);
+        }
+        let past = taken_to_2099(&cursor);
+        let (_, position) = backfill(&api, &tickets_alone(), &past).await;
+        assert!(ahead_owed(&position), "{position}");
+        assert_eq!(names(&position), every_name());
     }
 
     /// The reader asked for this walk, and its sweep is what they asked for.
