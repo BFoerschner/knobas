@@ -724,6 +724,56 @@ async fn a_tombstoned_item_is_not_a_result() {
     assert!(run(&pool, query()).await.is_empty());
 }
 
+/// A browse of the run logs alone gives their pipelines (#3166): the statement
+/// leaves the logs out only where it reads the mirror too, which gives each of
+/// those pipelines itself.
+#[tokio::test]
+async fn a_browse_of_the_run_logs_alone_gives_their_pipelines() {
+    let pool = pool().await;
+    let tag = token("g");
+    let source = format!("sq-{tag}");
+    let (logged, plain) = (format!("{source}:logged"), format!("{source}:plain"));
+    for id in [&logged, &plain] {
+        seed(
+            &pool,
+            id,
+            "build_config",
+            &source,
+            "Deploy payouts",
+            "",
+            None,
+            days_ago(1),
+        )
+        .await;
+    }
+    sqlx::query(
+        "insert into sync.pipeline_log (pipeline_id, run_id, first_line, body)
+         values ($1, $1 || ':run', 1, 'Step 1/1: ledger posted')",
+    )
+    .bind(&logged)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let browse = search_sql(
+        &[&corpus::PIPELINE_LOG],
+        None,
+        false,
+        &EffectiveFilters {
+            sources: vec![source],
+            ..EffectiveFilters::default()
+        },
+        10,
+        50,
+    );
+    let rows = run(&pool, browse).await;
+    let found: Vec<(Option<&str>, i64)> = hits(&rows)
+        .iter()
+        .map(|row| (row.entity_id.as_deref(), row.kind_total))
+        .collect();
+    assert_eq!(found, [(Some(logged.as_str()), 1)]);
+}
+
 /// The injection attempt, executed rather than merely inspected.
 ///
 /// The unit test asserts the text never enters the statement; this asserts that
