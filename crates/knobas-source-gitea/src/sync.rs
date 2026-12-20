@@ -124,7 +124,8 @@
 //!   everything past the cap on every full sync.
 //! * **An incremental run reconciles nothing**, for any kind: the engine sweeps
 //!   only after a run that walked the kind whole, and this adapter's own diff
-//!   only sees a branch that a *walked* repository stopped listing. A run this
+//!   only sees a branch that a *walked* repository stopped listing, so a
+//!   repository deleted at the forge stays until then (#3152). A run this
 //!   adapter makes a full sync although it was handed a cursor (an unreadable
 //!   one, one naming no repository, a narrowed scope) is not incremental: it
 //!   says it walked `repo` and `branch` whole (`Sink::walked_whole`, #2186),
@@ -143,7 +144,8 @@
 //!
 //! A **backfill** sweeps nothing, so the full sync a position owes is still
 //! owed after one: [`run_anew`] returns a position the next run reads as the
-//! same full sync (#3142).
+//! same full sync (#3142). Nor does it hand a deleted branch as gone. Its
+//! position keeps the name, and the next run does (#3144).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::OnceLock;
@@ -353,17 +355,23 @@ fn carry_skipped_forward(previous: &GiteaCursor, skipped: &[String], next: &mut 
     }
 }
 
-/// Leave in `next`, a backfill's position, the full sync that `discarded`
-/// owed ([`run_anew`]).
+/// Leave in `next`, a backfill's position, what a run from `discarded` would
+/// have found gone or walked whole ([`run_anew`]).
 fn keep_owed(config: &crate::config::GiteaConfig, discarded: &str, next: &mut GiteaCursor) {
     let held = GiteaCursor::parse(Some(discarded)).unwrap_or_else(GiteaCursor::empty);
     if held.repos.is_empty() {
         next.repos.clear();
         return;
     }
-    let mut out_of_scope = held.repos;
-    out_of_scope.retain(|name, _| !in_scope(config, name));
-    next.repos.extend(out_of_scope);
+    for (name, stood) in held.repos {
+        if !in_scope(config, &name) {
+            next.repos.insert(name, stood);
+        } else if let Some(walked) = next.repos.get_mut(&name) {
+            for (branch, head) in stood.branches {
+                walked.branches.entry(branch).or_insert(head);
+            }
+        }
+    }
 }
 
 /// The unit of the walk reading: the UI prints "120 of 300 repositories".
@@ -382,17 +390,23 @@ pub(crate) async fn run(
 /// returns (#3142).
 ///
 /// A run from `discarded` may owe a full sync, after which the engine
-/// retires what the run did not return. A backfill sweeps nothing, so its
-/// position must owe the same:
+/// retires what the run did not return, and it hands a branch the forge no
+/// longer has as gone. A backfill does neither, so its position must owe the
+/// same:
 ///
 /// * **A narrowed scope.** The repositories `owners[]` or `repos[]` no longer
 ///   admits stay in the position as they stood, unread, so the next run finds
 ///   it narrowed.
 /// * **An unreadable position, or one naming no repository.** The position
 ///   returned names none either, which every run reads as a full sync.
+/// * **A branch only `discarded` remembers.** It stays under its repository
+///   with the head it had (#3144). The next run reads it by name, as it does
+///   any the listing lacks, and hands it as gone on a 404. So does a walk of
+///   that repository ([`walk_one`]), which the engine judges as a walk.
 ///
-/// A branch or a repository in scope that only `discarded` still remembers
-/// is not handed as gone here (#3144).
+/// A repository in scope that this walk did not find keeps nothing: no
+/// ordinary run hands one as gone either (module docs, *Two holes stay
+/// open*).
 pub(crate) async fn run_anew(
     source: &crate::GiteaSource,
     discarded: &str,

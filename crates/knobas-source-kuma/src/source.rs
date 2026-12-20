@@ -263,7 +263,7 @@ impl Source for KumaSource {
     /// anything is *emitted*: an unchanged corpus emits nothing and hands the
     /// cursor straight back, and any difference at all emits every monitor plus
     /// a tombstone for each one that has gone. [`crate::cursor`] is where that
-    /// is argued out, including why the deletion is reported here rather than
+    /// is argued out, including why the deletion is reported here and not only
     /// left to the engine's sweep.
     async fn sync(
         &self,
@@ -298,12 +298,33 @@ impl Source for KumaSource {
             // strings to decide whether the run is worth an activity line.
             return Ok(raw);
         }
+        // Every monitor of the document was just handed, whatever the
+        // position said. Saying so lets the sweep retire a monitor the mirror
+        // holds and no position names (#3144). Not for a document that names
+        // none: the tombstones below would be all the run hands of the kind,
+        // and the sweep would take them for a roster and retire the rest.
+        if of > 0 {
+            sink.walked_whole(crate::KIND_MONITOR).await;
+        }
         if let Some(before) = previous.as_ref() {
             for (id, name) in before.vanished(&current) {
                 sink.item(map::tombstone(&self.id, id, name)).await?;
             }
         }
         Ok(current.encode())
+    }
+
+    /// A backfill's walk: every monitor, none handed as gone. The position it
+    /// returns still names what `discarded` named and the document no longer
+    /// does, for the next run to hand as gone ([`Position::after_a_backfill`],
+    /// #3144).
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        let walked = self.sync(None, sink).await?;
+        Ok(Position::after_a_backfill(&walked, &discarded).encode())
     }
 
     /// Pause or resume one monitor, or create one, over the socket.io channel
