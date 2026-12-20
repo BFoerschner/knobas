@@ -375,6 +375,19 @@
     if (runScope !== null) lastPlace.value = runScopeHash(runScope);
     else if (selected !== null) lastPlace.value = pipelineHash(selected.entity_id);
   });
+  /** The run page's address, its tab aside; `null` anywhere else. */
+  const runAt = $derived(head === "build" && rest.length >= 2 ? `${rest[0]}\u0000${rest[1]}` : null);
+  /** The pipeline the run page was last drawn under, and that page's address. */
+  let drawnRun = $state.raw<{ at: string; pipeline: RailPipeline } | null>(null);
+  $effect.pre(() => {
+    if (runAt !== null && selected !== null) drawnRun = { at: runAt, pipeline: selected };
+    else if (untrack(() => drawnRun)?.at !== runAt) drawnRun = null;
+  });
+  /**
+   * The run page's pipeline. One that left the list on a read again stays while the address does (#3156), so the page
+   * keeps its run and its open dialogs, and says itself that the run is gone.
+   */
+  const runPipeline = $derived(runAt === null ? null : (selected ?? (drawnRun?.at === runAt ? drawnRun.pipeline : null)));
   /** The page you are on where the rail's filter leaves it out; `null` while the job's reasons are still being read. */
   const outside = $derived(
     selected === null || (scope === "job" && reasons === null) || kept.some((p) => p.entity_id === selected.entity_id) ? null : selected,
@@ -975,8 +988,8 @@
         {syncRevision}
         ondrawn={() => (recentDrawn = true)}
       />
-    {:else if head === "build" && selected !== null && rest.length >= 2}
-      <TfRun pipeline={selected} {rest} {job} runs={ports.runs} {crumbs} {sync} />
+    {:else if runPipeline !== null}
+      <TfRun pipeline={runPipeline} {rest} {job} runs={ports.runs} {crumbs} {sync} />
     {:else if head === "build"}
       {@render crumbs([{ name: "Builds", href: "#/builds" }, { name: "Run" }])}
       {@render bare()}

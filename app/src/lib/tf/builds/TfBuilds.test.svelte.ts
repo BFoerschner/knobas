@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import type { RailPipeline, RunRow } from "../../ipc/entity";
 import * as entityIpc from "../../ipc/entity";
+import { windowListen } from "../../ipc/shared-listen";
 import { sessionFilter, sessionValue } from "../filter/filter-state.svelte";
 import TfBuilds, { type BuildsPorts } from "./TfBuilds.svelte";
 import { runsRead } from "./runs-read.svelte";
@@ -31,7 +32,14 @@ vi.mock("../../ipc/entity", async (original) => ({
     (await import("../refresh.fixture")).detailOf(id, {}, id.includes(":build:") ? "build" : id.includes(":buildType:") ? "build_config" : "ticket"),
   ),
   jobPipelines: vi.fn(async () => []),
+  // The run page in Builds reads through the bridge: its view and the ticket dialog's projects, where a test says.
+  entityView: vi.fn((await original<typeof import("../../ipc/entity")>()).entityView),
+  listProjects: vi.fn((await original<typeof import("../../ipc/entity")>()).listProjects),
 }));
+vi.mock("../../ipc/shared-listen", async (original) => {
+  const real = await original<typeof import("../../ipc/shared-listen")>();
+  return { ...real, windowListen: vi.fn(real.windowListen) };
+});
 
 let target: HTMLElement;
 let page: ReturnType<typeof mount> | null = null;
@@ -62,6 +70,7 @@ afterEach(() => {
   sessionFilter("builds-group").scope = null;
   sessionValue("builds-group").value = null;
   vi.unstubAllGlobals();
+  for (const mocked of [entityIpc.entityView, entityIpc.listProjects, windowListen]) vi.mocked(mocked).mockReset();
 });
 
 async function settle() {
@@ -168,6 +177,73 @@ test("a run's address no pipeline ran says so", async () => {
   draw(["teamcity:build:1"], "build", [], { view: () => Promise.resolve(null) });
   await settle();
   expect(target.querySelector(".tf-bmain .tf-empty")?.textContent).toContain("knobas does not hold this run.");
+});
+
+test("a run page stays up with its open ticket dialog when its pipeline leaves the list, and goes with its address (#3156)", async () => {
+  const id = "teamcity:buildType:Payout_IntegrationTests";
+  const view = (section?: string | null) => ({
+    actions: [],
+    sections: [
+      {
+        id: "tests",
+        title: "Tests",
+        count: 1,
+        deferred: false,
+        blocks: section === "tests" ? [{ type: "entities", title: null, rows: [{ entity_id: null, title: "gives_up_after_max_attempts", meta: null, tone: "err", chip: "new", url: null }] }] : [],
+      },
+    ],
+  });
+  vi.mocked(entityIpc.entityView).mockImplementation(((_id: string, section?: string | null) => Promise.resolve(view(section))) as unknown as typeof entityIpc.entityView);
+  vi.mocked(entityIpc.listProjects).mockResolvedValue([{ source_id: "jira", key: "WEB", name: "Web" }] as never);
+  const synced = new Set<(event: never) => void>();
+  vi.mocked(windowListen).mockImplementation(((event: string, handler: (event: never) => void) => {
+    if (event === "sync:state") synced.add(handler);
+    return Promise.resolve(() => void synced.delete(handler));
+  }) as unknown as typeof windowListen);
+  let left = false;
+  const props = $state({ rest: [id, "teamcity:build:1187"], syncRevision: 0 });
+  const ports: BuildsPorts = {
+    recent: QUIET_RECENT,
+    pipelines: () => Promise.resolve(left ? LIST.filter((p) => p.entity_id !== id) : LIST),
+    runs: (pipelineId) => (left ? Promise.reject({ code: "not_found", message: `${pipelineId} is not a pipeline in the mirror`, source_id: null }) : Promise.resolve(runsOf(pipelineId))),
+  };
+  page = mount(TfBuilds, {
+    target,
+    props: {
+      ready: true,
+      head: "build",
+      job: null,
+      ports,
+      get rest() {
+        return props.rest;
+      },
+      get syncRevision() {
+        return props.syncRevision;
+      },
+    },
+  });
+  const title = () => document.querySelector<HTMLInputElement>(".tf-dialog [aria-label='Ticket title']");
+  await settle();
+  [...target.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Create ticket…")!.click();
+  await settle();
+  title()!.value = "Retries give up one too early";
+  title()!.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+  left = true;
+  props.syncRevision += 1;
+  for (const hear of [...synced]) hear({ payload: { source_id: "teamcity", running: false } } as never);
+  await settle();
+  expect(names()).not.toContain("Payout_IntegrationTests");
+  expect(target.querySelector(".tf-bmain h1")?.textContent).toContain("Payout_IntegrationTests #1187");
+  expect(title()?.value).toBe("Retries give up one too early");
+  expect([...target.querySelectorAll(".tf-bmain .tf-banner")].map((b) => b.textContent)).toEqual(["knobas no longer holds this run. This is how it was last read."]);
+  // Another address of the pipeline that left, and then the first one again: nothing is kept for either.
+  for (const runId of ["teamcity:build:1186", "teamcity:build:1187"]) {
+    props.rest = [id, runId];
+    await settle();
+    expect(target.querySelector(".tf-bmain .tf-empty")?.textContent).toContain("knobas does not hold this run.");
+    expect(title()).toBeNull();
+  }
 });
 
 test("Builds draws every pipeline the read answers and drops none by the source list (#1295)", async () => {
