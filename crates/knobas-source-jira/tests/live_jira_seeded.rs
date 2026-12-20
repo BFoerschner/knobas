@@ -3716,7 +3716,7 @@ async fn take_back(
 /// the favourite filters brings both in. Then it deletes the version. Jira
 /// keeps the filter's JQL as saved, still lists the board and still answers
 /// its configuration, and answers the query itself 400, which is the arm
-/// `views::read` and `views::boards` leave a view out on. The next full sync
+/// `views::refused` leaves a view out on. The next full sync
 /// succeeds without the probe board and filter, and with the seed's boards
 /// and favourite filter (the control: the views were read). [`Probes`]
 /// takes the board, the filter and the version back, passing or failing.
