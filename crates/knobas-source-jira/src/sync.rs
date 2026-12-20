@@ -18,8 +18,11 @@
 //!    did not meet are first read by their key from the database
 //!    ([`SyncRun::first_the_index_lacks`], #3186). Where Jira still has one in
 //!    scope, the run says nothing whole and nothing is retired. A day later
-//!    the walk is made again and swept, whatever it misses. A backfill
-//!    sweeps nothing, so the position it returns still owes that walk where
+//!    the walk is made again and swept, whatever it misses. Where the run was
+//!    started by the reader accepting a held removal, the accept is spent on it
+//!    all the same, and the walk a day later is judged anew. Before the run
+//!    says the tickets whole, Jira is asked once more who the account is. A
+//!    backfill sweeps nothing, so the position it returns still owes that walk where
 //!    the one it discards did ([`SyncRun::run_anew`], #3142).
 //! 4. Query `updated >= watermark − 2 minutes ORDER BY created ASC, id ASC`,
 //!    paging with `startAt` until `total` is reached -- ordered by keys an
@@ -511,11 +514,15 @@ impl SyncRun<'_> {
             unswept_since = unswept_since.or(Some(self.now));
             swept = false;
         }
+        // Who answers, once more (#3186). Jira serves a token that expired
+        // during the walk as nobody, who sees fewer tickets and gets a 404 for
+        // the others, and the engine would retire them on this word.
         if swept {
+            crate::identity::confirm(self.api, self.cfg).await?;
             sink.walked_whole(crate::KIND_TICKET).await;
         }
-        // The tickets the mirror holds now: what this walk met, and unless it
-        // is swept after, every one named before.
+        // The tickets named now: what this walk met, and unless it is swept
+        // after, every one named before.
         if swept && !backfill {
             tickets = met;
             unswept_since = None;
@@ -604,9 +611,16 @@ impl SyncRun<'_> {
     /// Which tickets a filter matches only the index can say, and only of a
     /// ticket it holds as new as the database does. The scope is asked last,
     /// since the index may have caught up since the walk.
+    ///
+    /// **A read that neither answers nor says the ticket is gone keeps it**
+    /// ([`answered`]): failed, the run would leave its position where it was and
+    /// make the same walk again, so one such ticket would stop the source for
+    /// good.
     async fn the_index_lacks(&self, key: &str) -> Result<bool, SourceError> {
-        let Some(stamp) = self.api.issue_stamp(key).await? else {
-            return Ok(false);
+        let stamp = match answered(key, self.api.issue_stamp(key).await)? {
+            None => return Ok(true),
+            Some(None) => return Ok(false),
+            Some(Some(stamp)) => stamp,
         };
         if stamp.key != key {
             return Ok(false);
@@ -615,12 +629,12 @@ impl SyncRun<'_> {
             return Ok(true);
         }
         let held = held_by(&stamp);
-        let anywhere = self.indexed(key, Within::Anywhere, held, "updated").await?;
-        Ok(anywhere.is_none()
-            || self
-                .indexed(key, Within::Scope, held, "updated")
-                .await?
-                .is_some())
+        let anywhere = self.indexed(key, Within::Anywhere, held, "updated").await;
+        if answered(key, anywhere)?.flatten().is_none() {
+            return Ok(true);
+        }
+        let scope = self.indexed(key, Within::Scope, held, "updated").await;
+        Ok(answered(key, scope)?.is_none_or(|record| record.is_some()))
     }
 
     /// The run-start probe (#1622): the newest `updated` in this source's
@@ -728,6 +742,25 @@ impl SyncRun<'_> {
     }
 }
 
+/// What a read of the ticket `key` after a whole walk answered, or `None` where
+/// Jira refused or failed it (#3186). A credential it rejected and a source that
+/// does not answer are about the source and not the ticket, and stay failures.
+fn answered<T>(key: &str, read: Result<T, SourceError>) -> Result<Option<T>, SourceError> {
+    match read {
+        Ok(answer) => Ok(Some(answer)),
+        Err(
+            error @ (SourceError::Unreachable(_)
+            | SourceError::Unauthorized {
+                status: None | Some(401),
+            }),
+        ) => Err(error),
+        Err(error) => {
+            tracing::warn!(key, %error, "jira: a ticket a whole walk missed could not be read");
+            Ok(None)
+        }
+    }
+}
+
 /// Whether a record's worklog container needs reading whole: it carries
 /// fewer than its `total`, or it is absent, which is never read as "no
 /// worklogs" (see [`SyncRun::complete`]).
@@ -804,8 +837,14 @@ mod tests {
         indexed_after_the_walk: Vec<&'static str>,
         /// A ticket the index lists only from the second question by key on.
         indexed_after_a_question: Option<&'static str>,
-        /// The status every read of one issue by key fails with.
+        /// The status every read of one issue by key fails with, 0 for none:
+        /// a connection that died.
         issue_status: Option<u16>,
+        /// The status every search for one key fails with.
+        key_search_status: Option<u16>,
+        /// How many times `/myself` names the account before it answers as
+        /// nobody: a token that expires during the run.
+        named_times: Option<usize>,
         calls: Mutex<Vec<String>>,
     }
 
@@ -827,6 +866,8 @@ mod tests {
                 indexed_after_the_walk: Vec::new(),
                 indexed_after_a_question: None,
                 issue_status: None,
+                key_search_status: None,
+                named_times: None,
                 calls: Mutex::new(Vec::new()),
             }
         }
@@ -959,7 +1000,8 @@ mod tests {
 
         async fn myself(&self) -> Result<Myself, SourceError> {
             self.calls.lock().unwrap().push("myself".to_owned());
-            let Some(name) = self.answered_as else {
+            let expired = self.named_times.is_some_and(|n| self.count("myself") > n);
+            let Some(name) = self.answered_as.filter(|_| !expired) else {
                 return Err(SourceError::Unauthorized { status: Some(401) });
             };
             Ok(serde_json::from_value(serde_json::json!({ "name": name })).unwrap())
@@ -1035,6 +1077,9 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push(format!("key:{key} {within}"));
+                if let Some(status) = self.key_search_status {
+                    return Err(failure(status));
+                }
                 let not_yet = self.indexed_after_a_question == Some(key) && self.count("key:") == 1;
                 let hits: Vec<serde_json::Value> = self
                     .index()
@@ -1134,15 +1179,7 @@ mod tests {
         async fn issue_stamp(&self, key: &str) -> Result<Option<crate::model::Issue>, SourceError> {
             self.calls.lock().unwrap().push(format!("issue:{key}"));
             if let Some(status) = self.issue_status {
-                return Err(match status {
-                    401 | 403 => SourceError::Unauthorized {
-                        status: Some(status),
-                    },
-                    _ => SourceError::Protocol {
-                        status: Some(status),
-                        message: format!("HTTP {status}"),
-                    },
-                });
+                return Err(failure(status));
             }
             let now = self.moved.get(key).copied().unwrap_or(key);
             Ok(self.issues.iter().find(|i| i["key"] == now).map(|issue| {
@@ -1168,6 +1205,20 @@ mod tests {
                 "startAt": 0, "maxResults": all.len(), "total": all.len(), "worklogs": all
             }))
             .unwrap())
+        }
+    }
+
+    /// A failure as the client classifies it; 0 is a connection that died.
+    fn failure(status: u16) -> SourceError {
+        match status {
+            0 => SourceError::Unreachable("connection reset".to_owned()),
+            401 | 403 => SourceError::Unauthorized {
+                status: Some(status),
+            },
+            _ => SourceError::Protocol {
+                status: Some(status),
+                message: format!("HTTP {status}"),
+            },
         }
     }
 
@@ -1729,10 +1780,10 @@ mod tests {
         assert_eq!(api.asked_by_key(), ["issue:PAY-219"]);
     }
 
-    /// A failure is never *gone*.
+    /// What is about the source and not the ticket fails the run.
     #[tokio::test]
     async fn a_failed_issue_read_after_a_whole_walk_fails_the_run() {
-        for status in [500, 403] {
+        for status in [401, 0] {
             let (mut api, cursor) = synced().await;
             api.indexed_as.insert("PAY-228", None);
             api.issue_status = Some(status);
@@ -1740,9 +1791,55 @@ mod tests {
             let error = run(&api, &pay(), Some(cursor), &mut sink)
                 .await
                 .expect_err("the run fails");
-            assert_eq!(error.status(), Some(status));
+            assert_eq!(error.status(), Some(status).filter(|s| *s != 0));
             assert!(sink.whole.is_empty(), "{:?}", sink.whole);
         }
+    }
+
+    /// One ticket Jira always refuses or fails on must not stop the source: the
+    /// run keeps it, stores where it stands, and the day runs.
+    #[tokio::test]
+    async fn a_ticket_that_answers_403_or_500_is_kept_and_the_run_ends() {
+        for status in [403, 500] {
+            let (mut api, cursor) = synced().await;
+            api.indexed_as.insert("PAY-228", None);
+            api.issue_status = Some(status);
+            let (_, whole, after) = run_at(&api, &pay(), 0, &cursor).await;
+            assert!(!whole, "{status}");
+            assert_eq!(unswept_since(&after), Some(noon()));
+            assert_eq!(names(&after), every_name());
+            api.asked_by_key();
+            let (idle, whole, again) = run_at(&api, &pay(), 1, &after).await;
+            assert!(idle.is_empty() && !whole, "{idle:?}");
+            assert_eq!(again, after);
+            assert!(api.asked_by_key().is_empty());
+            let (_, whole, _) = run_at(&api, &pay(), 24, &after).await;
+            assert!(whole, "and then the sweep decides");
+        }
+    }
+
+    /// Jira may refuse a query that names a key its index doesn't know.
+    #[tokio::test]
+    async fn a_key_search_refused_with_400_keeps_the_ticket() {
+        let (mut api, high, cursor) = narrowed_by_a_filter().await;
+        api.key_search_status = Some(400);
+        let (_, whole, after) = run_at(&api, &high, 0, &cursor).await;
+        assert!(!whole);
+        assert_eq!(unswept_since(&after), Some(noon()));
+    }
+
+    /// The token expires during the walk, and Jira answers the rest as nobody.
+    #[tokio::test]
+    async fn an_answer_as_nobody_after_the_walk_fails_the_run_before_it_says_whole() {
+        let (mut api, cursor) = synced().await;
+        api.calls.lock().unwrap().clear();
+        api.named_times = Some(1);
+        let mut sink = Walking::default();
+        let error = run(&api, &pay(), Some(cursor), &mut sink)
+            .await
+            .expect_err("the run fails");
+        assert_eq!(error.status(), Some(401));
+        assert!(sink.whole.is_empty(), "{:?}", sink.whole);
     }
 
     /// No ticket met: the engine sweeps nothing, so nothing needs a read, and

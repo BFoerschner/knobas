@@ -5,7 +5,7 @@
 //!  "updated_to":"2026-08-22T11:48:00Z",   // the newest `updated` delivered
 //!  "tz_offset_secs":7200,                 // the zone that watermark was queried in
 //!  "seen":[{"k":"PAY-231","u":"2026-08-22T11:48:00Z","h":"3f0c1a92be44d7e5"}],
-//!  "tickets":{"PAY":[[1,229],[231,231]]}} // every ticket the mirror holds (#3186)
+//!  "tickets":{"PAY":[[1,229],[231,231]]}} // the tickets the runs met (#3186)
 //! ```
 //!
 //! `seen` is the price of correctness. JQL resolves to the minute, so the next
@@ -128,8 +128,9 @@ pub(crate) struct JiraCursor {
     /// leaves it out where the whole walk is still owed (#3142).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
-    /// The tickets the mirror holds from this source, for a whole walk to find
-    /// the ones the search index lacks (#3186). An ordinary run adds what it
+    /// The tickets the runs' walks met, for a whole walk to find the ones the
+    /// search index lacks (#3186). Nearly every ticket the mirror holds: one that
+    /// only a refresh brought back is not named until a walk meets it. An ordinary run adds what it
     /// met and takes nothing out, since such a run retires nothing either. A
     /// whole walk that is swept after names what it met, and one that is not
     /// keeps the names it found too. So it may name a ticket deleted since,
