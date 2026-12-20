@@ -834,6 +834,7 @@ checks=$((checks + 1))
 out=$(local_word Darwin 172.17.0.1 stall.sh url) && fail "and gives it no URL, whatever an \`ip\` there says" "$out"
 checks=$((checks + 1))
 out=$(local_word Linux "" stall.sh url) && fail "nor on a Linux with no Docker bridge" "$out"
+check_contains "which it says" "$out" "the suite holds its own socket here"
 check_eq "a plain Linux engine here gets the stall's URL" \
   "http://host.docker.internal:8298/" "$(local_word Linux 127.0.0.3 stall.sh url)"
 
@@ -843,7 +844,8 @@ check_eq "a plain Linux engine here gets the stall's URL" \
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${@: -1}" >>"$HOME/curl"\nexit 7\n' >"$disp/bin/curl"
 chmod +x "$disp/bin/curl"
 asked() { rm -f "$disp/curl"; local_word "$1" "$2" canary.sh status >/dev/null; sort -u "$disp/curl"; }
-check_eq "a Mac's canary is on its loopback" "http://127.0.0.1:8299/" "$(asked Darwin "")"
+check_eq "a Mac's canary is on its loopback" "http://127.0.0.1:8299/" "$(asked Darwin 127.0.0.3)"
+check_eq "and so is one on a Linux with no Docker bridge" "http://127.0.0.1:8299/" "$(asked Linux "")"
 check_eq "a plain Linux engine's canary is on the bridge" "http://127.0.0.3:8299/" "$(asked Linux 127.0.0.3)"
 if [ "$failures" -gt 0 ]; then
   echo "live-test: $failures of $checks checks failed" >&2

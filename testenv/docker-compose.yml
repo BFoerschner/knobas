@@ -260,8 +260,8 @@ services:
     # there: to the bridge gateway, 172.17.0.1.
     #
     # A bridge-gateway client cannot reach a socket bound to the machine's
-    # 127.0.0.1, so on a remote target canary.sh binds the canary on that
-    # bridge address (README.md, "Live products on a remote machine (WSL)").
+    # 127.0.0.1, so on a Linux engine canary.sh binds the canary on that
+    # bridge address, a remote target's or this machine's (README.md, "Live products on a remote machine (WSL)").
     # The products' published ports stay on 127.0.0.1, deliberately, so this
     # environment's developer credentials are never off-host; Kuma does not
     # need them, since it reaches each product on the compose network.
