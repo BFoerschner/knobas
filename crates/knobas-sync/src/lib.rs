@@ -68,8 +68,9 @@
 //! has it ([`Sink::position_refused`]). The same run then reads the source
 //! from the top instead (`CursorSource::Anew`, #3145) and sweeps. That walk is
 //! held for any item it would tombstone that an accept does not cover: the
-//! threshold above is not applied to it. Where it removes fewer of a kind than
-//! were held back, the source's row gives both numbers.
+//! threshold above is not applied to it. It asks for no item a refresh brought
+//! in either, which the next run does (#3205). Where it removes fewer of a kind
+//! than were held back, the source's row gives both numbers.
 
 pub mod alerts;
 pub mod analyze;
@@ -364,9 +365,10 @@ fn check_source_id(id: &str) -> Result<(), SyncError> {
 ///
 /// **Since #3183 an item a refresh brought in, which no run has handed yet, is
 /// kept apart from all three.** No position names it, and the listing a walk
-/// reads may lag behind it. The sweep spares it for a day. Each run but a
-/// backfill asks the source for at most eight of them by id, until a read
-/// fails, and tombstones those it says are gone (the `brought_in` module).
+/// reads may lag behind it. The sweep spares it for a day. Each run asks the
+/// source for at most eight of them by id, until a read fails, and tombstones
+/// those it says are gone (the `brought_in` module). A backfill and a walk from
+/// the top after a refused position ask for none (#3205).
 ///
 /// # Errors
 ///
@@ -625,6 +627,17 @@ impl CursorSource {
             CursorSource::Anew { .. } => HoldAt::AnyItem,
             _ => HoldAt::MostOfAKind,
         }
+    }
+
+    /// Whether a run started this way asks the source again for the items a
+    /// refresh brought in and it did not hand (#3183), and tombstones those
+    /// the source no longer has. That comes after the hold has judged the
+    /// run. So not a backfill, which removes nothing, and not a walk that is
+    /// held for any item ([`Self::Anew`], #3205): nothing goes there that the
+    /// hold did not judge. Either leaves the question to the next run and
+    /// forgets no item by its age.
+    fn asks_again(&self) -> bool {
+        self.may_sweep() && self.holds_at() != HoldAt::AnyItem
     }
 }
 
@@ -949,6 +962,7 @@ async fn run_locked(
     let discards_the_stored_position = from.discards_the_stored_position();
     let settles_a_hold = from.settles_a_hold();
     let hold_at = from.holds_at();
+    let asks_again = from.asks_again();
     let refused_before = match &from {
         CursorSource::Anew { why, .. } => Some(why.clone()),
         _ => None,
@@ -1182,7 +1196,8 @@ async fn run_locked(
     }
     // The run read from the top because its position was refused (#3145): its
     // row says so, and where fewer went than were held back. Before anything
-    // expires, which the hold never named.
+    // expires, which the hold never named. Nothing else goes in this walk
+    // (#3205), so the numbers are what it removed.
     let left_out = match refused_before {
         None => left_out,
         Some(why) => {
@@ -1199,8 +1214,10 @@ async fn run_locked(
     // What a refresh brought in and this run did not hand (#3183): the source
     // is asked for it by its id, and one it no longer has leaves here. After
     // the hold, which counts what a walk lost, and these are read one by one.
-    // A backfill removes nothing, so it leaves the question to the next run.
-    let asked = if may_sweep {
+    // A backfill removes nothing, and a walk from the top after a refused
+    // position removes nothing the hold did not judge (#3205), so each leaves
+    // the question to the next run.
+    let asked = if asks_again {
         Some(brought_in::ask_again(tx, source, source_id).await?)
     } else {
         None
