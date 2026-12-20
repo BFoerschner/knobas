@@ -334,6 +334,11 @@ impl SyncRun<'_> {
     /// Nor does it hand a page as gone. The position keeps every page the
     /// discarded one named, whatever list that was taken under, and the next
     /// run reads by id those it doesn't find (#3152, #3171).
+    ///
+    /// One change can be missed: an edit of a page the index lacks at that
+    /// moment, or a comment on it, made since the discarded position. The
+    /// watermark moves past it, so the page shows its old state until it changes
+    /// again (the ruling on #3184).
     pub(crate) async fn run_anew(
         &self,
         discarded: &str,
