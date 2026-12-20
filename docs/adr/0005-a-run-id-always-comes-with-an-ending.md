@@ -41,7 +41,7 @@ Turned down: a second run beside the one being closed (two open rows, and the pu
 
 ## Amendment (2026-12-20, #3135, ruled by Fable)
 
-**A backfill is joined only to a backfill.** A *Backfill* pressed while an ordinary run was reading was answered with that run's id, and the page said that everything is read again while nothing was. Now the press starts nothing and is refused: `TriggerError::RunInFlight`, over IPC a `conflict` that says to press again when the sync has ended. Whoever asks for a sync while a backfill reads is still joined to it, and so is a second *Backfill*.
+**A backfill is joined only to a backfill.** A *Backfill* pressed while an ordinary run was reading was answered with that run's id, and the page said that everything is read again while nothing was. Now the press starts nothing and is refused: `TriggerError::RunInFlight`, over IPC a `conflict` that says to press again when the sync has ended. The page reads `conflict` as "a sync is running" and goes on showing the source as syncing until that sync's own ending. Whoever asks for a sync while a backfill reads is still joined to it, and so is a second *Backfill*.
 
 **A run that was told to stand aside takes no press in either.** It commits nothing (ADR-0031), so every press waits until it is closed and asks again, as with a run that has its verdict. The ticker does not wait. Where a *Backfill* waited and another press started an ordinary run first, the *Backfill* is refused as above.
 
