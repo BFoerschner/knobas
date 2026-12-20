@@ -22,6 +22,13 @@
 //!    only): every page's place among its siblings (#1138). A reorder makes
 //!    no new version, so step 5 never sees it. Sent before the walk, so the
 //!    places the cursor records are never newer than what the mirror holds.
+//!    The same listing shows which pages of the cursor are no longer there
+//!    ([`SyncRun::missing`], #3152). Each is read by its id and handed as
+//!    deleted once that read says so, from its record in the trash where that
+//!    read is a 404. One that answers no record at all makes the run walk
+//!    whole, at most once a day, and such a walk hands a page the index lacks
+//!    from a read by its id. A page the cursor does not name is back, and
+//!    is read again with the moved ones (step 7).
 //! 5. Query `lastmodified >= watermark − 2 minutes order by created asc, id
 //!    asc`, each result asked from the last page read, until one offers no
 //!    `_links.next` ([`crate::walk`], #1976).
@@ -117,7 +124,7 @@ use knobas_source::{Sink, SourceError};
 use crate::ConfluenceConfig;
 use crate::api::{COMMENT_EXPAND, ConfluenceApi, EXPAND, POSITIONS_EXPAND};
 use crate::cql::{Order, build_comment_cql, build_cql, build_ids_cql, build_positions_cql};
-use crate::cursor::{ConfluenceCursor, Positions, Seen};
+use crate::cursor::{ConfluenceCursor, Pages, Positions, Seen};
 use crate::map;
 use crate::model::RawContent;
 use crate::users::Directory;
@@ -132,7 +139,8 @@ use crate::walk::ContentWalk;
 /// this adapter emits claims `full_sync_exhaustive: true`, which is the
 /// engine's licence to tombstone every row a `cursor: None` run did not
 /// return, and since #2186 every row any walk from no watermark did not
-/// return (a changed space list, an unreadable cursor) -- so a truncated walk reported as `Ok` authorises deleting whatever
+/// return (a changed space list, an unreadable cursor, a page gone without a
+/// record) -- so a truncated walk reported as `Ok` authorises deleting whatever
 /// fell off the end. The walk is `order by created asc`, so what falls off
 /// the end is the *most recently created* work: the pages someone is reading
 /// today.
@@ -153,6 +161,17 @@ const COMMENT_PAGE_SIZE: u32 = 100;
 /// 9.2's own cap on a content search that expands no body (it answers
 /// `"limit": 200` to a request for 1000, measured for #1138).
 const SWEEP_PAGE_SIZE: u32 = 200;
+
+/// How long after a whole walk a page gone without a record waits before it
+/// may cost another ([`SyncRun::missing`], #3152). Where the account can't
+/// read the trash, every deletion is such a page, and a busy wiki would
+/// otherwise walk whole on most runs.
+const WALK_AGAIN_AFTER_HOURS: i64 = 24;
+
+/// How many pages gone without a record, or refused, a run asks for while
+/// their walk is not due ([`SyncRun::missing`], #3152). An account that lost sight of a
+/// whole wiki would otherwise ask for every page of it, twice, on every run.
+const STOP_ASKING_AFTER: usize = 10;
 
 /// One search and every page `_links.next` leads on to, with the
 /// [`MAX_PAGES`] refusal in the one place it lives.
@@ -248,6 +267,9 @@ pub(crate) struct SyncRun<'a> {
     /// kind.
     pub source_id: &'a str,
     pub base_url: &'a str,
+    /// When the run starts, by this machine's clock. It decides only when a
+    /// whole walk may be repeated (#3152), never what leaves the mirror.
+    pub now: DateTime<Utc>,
 }
 
 /// What the run-start probe witnessed.
@@ -299,6 +321,9 @@ impl SyncRun<'_> {
     /// backfill sweeps nothing, so that walk is still owed: the position
     /// records no space list, which matches none, and the next run walks
     /// whole.
+    ///
+    /// Nor does it hand a page as gone. The position keeps the pages its walk
+    /// did not list, and the next run reads them by id (#3152).
     pub(crate) async fn run_anew(
         &self,
         discarded: &str,
@@ -335,29 +360,56 @@ impl SyncRun<'_> {
         // A cursor taken under another space list is no cursor (#2181): the
         // run syncs this list in full, as it does an unreadable one.
         let scope = crate::cql::scope_key(self.cfg);
-        let previous = cursor
+        let mut previous = cursor
             .as_deref()
             .and_then(|raw| ConfluenceCursor::taken_under(&scope, raw));
-        let cursor = cursor.filter(|_| previous.is_some());
-        let since = ConfluenceCursor::lower_bound(previous.as_ref(), offset);
-        // The list the returned position records: none where a backfill
-        // discards a position a run would have walked whole from.
-        let still_owed = discarded.is_some_and(|raw| {
-            let held = ConfluenceCursor::taken_under(&scope, raw);
-            ConfluenceCursor::lower_bound(held.as_ref(), offset).is_none()
-        });
+        // The position a backfill discards, where a run could have resumed
+        // from it. The list the returned position records is none where such
+        // a run would have walked whole.
+        let held = discarded.and_then(|raw| ConfluenceCursor::taken_under(&scope, raw));
+        let still_owed =
+            discarded.is_some() && ConfluenceCursor::lower_bound(held.as_ref(), offset).is_none();
         let recorded = (!still_owed).then_some(scope);
-        let cql = build_cql(self.cfg, since, offset, Order::Ascending);
         // The positions sweep goes **before** the walk, so the places the
         // cursor records are never newer than the ones the mirror received.
         // Swept after, a drag made once the walk had delivered a page would be
         // recorded as delivered, and that page is not re-read: the mirror
         // would keep the old place for good. Swept before, the same drag only
         // shows up as a difference on the next run, which re-reads the page.
-        let swept = match previous {
+        let mut swept = match previous {
             Some(_) => Some(self.positions_sweep(sink).await?),
             None => None,
         };
+        // The pages that listing no longer names (#3152), but for a run that
+        // walks whole anyway. One that is gone without a record to hand makes
+        // this run walk whole too: it drops its position, as after a changed
+        // space list, and the sweep takes the page.
+        // The cursor itself stays: should that walk hand nothing, it is what
+        // the run returns, and it still names the page.
+        let cursor = cursor.filter(|_| previous.is_some());
+        let looked = match (&previous, &swept) {
+            (Some(held), Some(listing))
+                if ConfluenceCursor::lower_bound(Some(held), offset).is_some() =>
+            {
+                self.missing(held, listing).await?
+            }
+            _ => Looked::At(Missing::default()),
+        };
+        // The rows swept so far, on which the walk reading counts on.
+        let swept_rows = swept.as_ref().map_or(0, |s| s.len() as u64);
+        // The position such a walk drops. The walk may not lose sight of the
+        // pages it names, nor of its watermark where no page it meets has one.
+        let mut dropped: Option<ConfluenceCursor> = None;
+        let missing = match looked {
+            Looked::At(missing) => missing,
+            Looked::OwesTheWholeWalk => {
+                dropped = previous.take();
+                swept = None;
+                Missing::default()
+            }
+        };
+        let since = ConfluenceCursor::lower_bound(previous.as_ref(), offset);
+        let cql = build_cql(self.cfg, since, offset, Order::Ascending);
 
         let mut emitted: usize = 0;
         // The entity ids this run has already handed to the sink, so the
@@ -365,6 +417,18 @@ impl SyncRun<'_> {
         // one wasted request and one wasted upsert per commented page on
         // every full sync, otherwise.
         let mut delivered: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        // The pages found gone, and those that wait, count as handed, so the
+        // comment walk asks for none of them: each answers a 404 or a 403,
+        // which would fail the run.
+        let mut gone = Pages::new();
+        delivered.extend(missing.waiting);
+        for mut raw in missing.gone {
+            let item = self.tombstone(&mut raw, &mut users).await?;
+            delivered.insert(raw.content.id.clone());
+            gone.insert(raw.content.id.clone());
+            sink.item(item).await?;
+            emitted += 1;
+        }
         // Every record this run *saw* in the window -- see the module docs.
         // Skipped ones belong here as much as emitted ones.
         let mut seen_in_window: Vec<Seen> = Vec::new();
@@ -383,6 +447,8 @@ impl SyncRun<'_> {
         // Every walked page's place among its siblings. A full sync walks
         // every page, so this is the whole map and it needs no sweep (#1138).
         let mut walked_positions = Positions::new();
+        // And every page it walked: on a whole walk, the pages in scope.
+        let mut walked_pages = Pages::new();
 
         // Paged so a page leaving the listing cannot hide another
         // (`crate::walk`, #1976).
@@ -395,7 +461,6 @@ impl SyncRun<'_> {
         // On an incremental run the sweep's rows come first (#1389): the walk
         // counts on from them, over both totals, so the bar the sweep filled
         // is the one the walk finishes rather than a second one from zero.
-        let swept_rows = swept.as_ref().map_or(0, |s| s.len() as u64);
         let reading = |walked: u64, of: Option<u64>| {
             (swept_rows + walked, of.map(|n| swept_rows + n.max(walked)))
         };
@@ -424,6 +489,7 @@ impl SyncRun<'_> {
                         u,
                     });
                 }
+                walked_pages.insert(raw.content.id.clone());
                 if let Some(position) = map::position_of(&raw.raw) {
                     walked_positions.insert(raw.content.id.clone(), position);
                 }
@@ -451,6 +517,71 @@ impl SyncRun<'_> {
         // its bar at the end.
         let (done, shown_of) = reading(walked, of);
         sink.walked(done, shown_of, PAGES).await;
+
+        // The walk a lost page cost read the search index, and the sweep
+        // after it retires every page it did not hand. So each page the
+        // dropped position named and the index lacks is read by its id, and
+        // one Confluence still answers is handed with the rest (#3152).
+        // Compared with what the walk met, not with the listing it began on:
+        // the index may have dropped a page in between. A page that answers
+        // neither way is the sweep's to retire.
+        //
+        // A walk that met no page is not followed by a sweep (below), so
+        // there is nothing to protect, and reading every page of a wiki the
+        // account lost sight of would cost as many requests on every run.
+        let mut unmet: Vec<String> = dropped
+            .iter()
+            .flat_map(|position| position.pages.iter().flatten())
+            .filter(|id| !walked_pages.contains(*id))
+            .cloned()
+            .collect();
+        let lost_everything = dropped.is_some() && walked_pages.is_empty();
+        if lost_everything {
+            delivered.extend(unmet.drain(..));
+        }
+        let mut refused = false;
+        for id in &unmet {
+            // Settled here either way: the comment index may still name a
+            // page that is gone, and the comment walk would hand one out of
+            // scope as live, or fail the run on a 404.
+            delivered.insert(id.clone());
+            let mut raw = match self.live_page(id).await? {
+                Answer::Live(raw) => *raw,
+                Answer::NotLive => continue,
+                // With no record to hand, only a run that isn't swept after
+                // keeps this page. Then the other reads protect nothing
+                // either, so the rest are not asked for.
+                Answer::Refused => {
+                    refused = true;
+                    break;
+                }
+            };
+            if let Some(position) = map::position_of(&raw.raw) {
+                walked_positions.insert(id.clone(), position);
+            }
+            let item = self.mapped(&mut raw, &mut users).await?;
+            walked_pages.insert(id.clone());
+            sent_threads.insert(id.clone(), thread(&raw));
+            sink.item(item).await?;
+            emitted += 1;
+        }
+        if refused {
+            tracing::warn!(
+                "confluence: a page the search index lacks is refused (403), so no page is \
+                 retired after this whole walk"
+            );
+            // Every page stays named, and settled for the comment walk. The
+            // walk counts as made, so the next try is a day away.
+            delivered.extend(unmet.iter().cloned());
+            walked_pages.extend(unmet);
+        }
+
+        // A walk a lost page cost may meet only older pages, or none. Its
+        // position never falls below the watermark of the one it dropped:
+        // the next run's window would open years back, and with no watermark
+        // at all it would walk whole too and compare with nothing.
+        let floor = dropped.as_ref().and_then(|position| position.modified_to);
+        let watermark = watermark.max(floor);
 
         // A full sync has just delivered every page with its whole
         // discussion, so the comment walk owes it only the `seen` entries the
@@ -480,25 +611,69 @@ impl SyncRun<'_> {
         // The places among siblings (#1138). A full sync read them off the
         // walk; an incremental run sweeps them, because a reorder makes no
         // new version and no `lastmodified` bound reaches it.
+        let mut listed = Pages::new();
         let positions = match swept {
             None => walked_positions,
             Some(swept) => {
                 let known = previous.as_ref().and_then(|c| c.positions.as_ref());
-                let moved = ids_to_reread(known, &swept, &delivered);
+                let named = previous.as_ref().and_then(|c| c.pages.as_ref());
+                let moved = ids_to_reread(known, named, &swept, &delivered);
                 emitted += self
                     .reread(&moved, &mut delivered, &mut users, sink)
                     .await?;
+                // A page that is back and that the re-read did not find is
+                // left out, so the next run asks for it again.
+                listed.extend(
+                    swept
+                        .iter()
+                        .map(|(id, _)| id)
+                        .filter(|id| named.is_none_or(|named| named.contains(*id)))
+                        .cloned(),
+                );
                 swept
                     .into_iter()
                     .filter_map(|(id, position)| position.map(|p| (id, p)))
                     .collect()
             }
         };
+        // The pages the position names, and when they were last walked whole
+        // (#3152). A backfill is not swept after, so it keeps both of the
+        // position it discards: the pages its walk did not list, and the time.
+        // So does a run that lost everything, places included.
+        let before = dropped.filter(|_| lost_everything);
+        let positions = before
+            .as_ref()
+            .and_then(|position| position.positions.clone())
+            .unwrap_or(positions);
+        let (pages, walked_at) = match (since, held) {
+            _ if before.is_some() => (delivered, before.and_then(|position| position.walked_at)),
+            (None, Some(held)) => {
+                walked_pages.extend(held.pages.into_iter().flatten());
+                (walked_pages, held.walked_at)
+            }
+            (None, None) => (walked_pages, discarded.is_none().then_some(self.now)),
+            (Some(_), _) => {
+                listed.extend(delivered);
+                listed.extend(missing.kept);
+                listed.retain(|id| !gone.contains(id));
+                (listed, previous.as_ref().and_then(|c| c.walked_at))
+            }
+        };
+        let recording = |cursor: ConfluenceCursor| {
+            cursor
+                .with_positions(positions)
+                .with_scope(recorded)
+                .with_pages(pages, walked_at)
+                .encode()
+        };
 
         // A walk from no watermark read every page in scope, whatever the
         // engine handed us: say so, so it reconciles the pages this walk did
         // not return (#2186) -- a space taken out of the list among them.
-        if since.is_none() {
+        // Not a walk a lost page cost that met no page: one the comment walk
+        // handed would otherwise have the engine sweep all the others. Nor one
+        // after which Confluence refused a page, which may be live.
+        if since.is_none() && !lost_everything && !refused {
             sink.walked_whole(crate::KIND_PAGE).await;
         }
 
@@ -507,23 +682,17 @@ impl SyncRun<'_> {
             // move. Returning the *input string* rather than a re-encoded
             // struct makes that byte-identical by construction. A placed page
             // deleted since stays in the input's `positions` until the next
-            // run that delivers something; it costs a few bytes, never a
-            // request.
-            (0, _) => Ok(cursor.unwrap_or_else(|| {
-                ConfluenceCursor::empty(offset)
-                    .with_positions(positions)
-                    .with_scope(recorded)
-                    .encode()
-            })),
+            // run that delivers something, at the cost of a few bytes. One
+            // still waiting in `pages` is read again by each run
+            // ([`Self::missing`]).
+            (0, _) => Ok(cursor.unwrap_or_else(|| recording(ConfluenceCursor::empty(offset)))),
             // Items arrived, but neither they nor the previous cursor carry a
             // readable `version.when`; advancing to anything would be a guess.
             // The places are recorded all the same, or the pages just re-read
             // would be re-read on every run.
-            (_, None) => Ok(previous
-                .unwrap_or_else(|| ConfluenceCursor::empty(offset))
-                .with_positions(positions)
-                .with_scope(recorded)
-                .encode()),
+            (_, None) => Ok(recording(
+                previous.unwrap_or_else(|| ConfluenceCursor::empty(offset)),
+            )),
             // The ceiling clamp and the never-backwards floor are the shared
             // watermark's (#1622): an edit made *during* the walk does not
             // carry the position past the run's start, and a ceiling older
@@ -531,15 +700,16 @@ impl SyncRun<'_> {
             // the configured spaces) does not drag it back.
             (_, Some(w)) => {
                 let bounds = Bounds {
-                    previous: previous.as_ref().and_then(|c| c.modified_to),
+                    previous: previous.as_ref().and_then(|c| c.modified_to).or(floor),
                     ceiling: witnessed.ceiling,
                 };
-                Ok(
-                    ConfluenceCursor::advanced(bounds, w, offset, &seen_in_window, &comments_seen)
-                        .with_positions(positions)
-                        .with_scope(recorded)
-                        .encode(),
-                )
+                Ok(recording(ConfluenceCursor::advanced(
+                    bounds,
+                    w,
+                    offset,
+                    &seen_in_window,
+                    &comments_seen,
+                )))
             }
         }
     }
@@ -585,8 +755,132 @@ impl SyncRun<'_> {
         Ok(swept)
     }
 
-    /// Read the pages the sweep found moved again, whole, and push them.
-    /// Answers how many it pushed.
+    /// The pages `held` names and the listing lacks, each read by its id
+    /// (#3152).
+    ///
+    /// **Nothing goes on the listing's word.** It is the search index, which
+    /// lags a write and may be rebuilt, and the content endpoint does not lag.
+    /// So a page it answers as current is kept, and one it answers out of
+    /// scope, or as not current, is gone.
+    ///
+    /// **A 404** is a page in the trash, one purged, or one out of the
+    /// account's sight. The first may still answer its record to a read of
+    /// the trash, and the tombstone made from it leaves the row its title and
+    /// its text. That second read decides nothing else: whatever it answers
+    /// instead, its failure included, leaves the page without a record. One
+    /// made from the id alone would blank the row. The sweep after a whole
+    /// walk only stamps it, so such a page costs that walk, at most once in
+    /// [`WALK_AGAIN_AFTER_HOURS`]. Until then it waits in the position, and
+    /// each run asks for it again. A run that has met [`STOP_ASKING_AFTER`] of
+    /// them, refused ones included, asks for no more, and the rest wait too.
+    ///
+    /// **A 403** is an answer about that page, not about the account, which
+    /// the run has just confirmed. It doesn't say the page is gone, so the page
+    /// waits like the ones above, and never makes the whole walk due. Any
+    /// other failure of the first read fails the run, a 401 included.
+    async fn missing(
+        &self,
+        held: &ConfluenceCursor,
+        listing: &[(String, Option<i64>)],
+    ) -> Result<Looked, SourceError> {
+        let mut missing = Missing::default();
+        let listed: std::collections::HashSet<&str> =
+            listing.iter().map(|(id, _)| id.as_str()).collect();
+        let lacking: Vec<&String> = held
+            .pages
+            .iter()
+            .flatten()
+            .filter(|id| !listed.contains(id.as_str()))
+            .collect();
+        let mut refused: usize = 0;
+        for id in lacking {
+            if missing.waiting.len() >= STOP_ASKING_AFTER {
+                missing.waiting.insert(id.clone());
+                continue;
+            }
+            match self.api.content(id, EXPAND).await {
+                Ok(raw) if !is_page(&raw) || (is_current(&raw) && self.in_scope(&raw)) => {
+                    missing.kept.insert(id.clone());
+                }
+                Ok(raw) => missing.gone.push(raw),
+                Err(error) if error.status() == Some(404) => {
+                    match self.api.trashed(id, EXPAND).await {
+                        Ok(raw) if is_whole_trashed_page(&raw) => missing.gone.push(raw),
+                        _ if self.walk_is_due(held.walked_at) => {
+                            return Ok(Looked::OwesTheWholeWalk);
+                        }
+                        _ => {
+                            missing.waiting.insert(id.clone());
+                        }
+                    }
+                }
+                Err(error) if error.status() == Some(403) => {
+                    refused += 1;
+                    missing.waiting.insert(id.clone());
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if refused > 0 {
+            tracing::warn!(
+                refused,
+                "confluence: pages the search index lacks are refused (403); keeping them"
+            );
+        }
+        Ok(Looked::At(missing))
+    }
+
+    /// Whether Confluence answers the page `id` as current and in scope.
+    async fn live_page(&self, id: &str) -> Result<Answer, SourceError> {
+        match self.api.content(id, EXPAND).await {
+            Ok(raw) if is_page(&raw) && is_current(&raw) && self.in_scope(&raw) => {
+                Ok(Answer::Live(Box::new(raw)))
+            }
+            Ok(_) => Ok(Answer::NotLive),
+            Err(error) if error.status() == Some(404) => Ok(Answer::NotLive),
+            Err(error) if error.status() == Some(403) => Ok(Answer::Refused),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether a page gone without a record may cost a whole walk now. A time
+    /// later than now is a clock that was set back, and holds nothing.
+    fn walk_is_due(&self, walked_at: Option<DateTime<Utc>>) -> bool {
+        walked_at.is_none_or(|at| {
+            at > self.now || self.now - at >= chrono::Duration::hours(WALK_AGAIN_AFTER_HOURS)
+        })
+    }
+
+    /// The tombstone of a page found gone, from the record it last answered.
+    /// The comments of one that is not current are the ones that record
+    /// carries: they are not asked for, since a 404 there would fail the run.
+    async fn tombstone(
+        &self,
+        raw: &mut RawContent,
+        users: &mut Directory,
+    ) -> Result<knobas_source::SyncItem, SourceError> {
+        if is_current(raw) {
+            self.complete(raw).await?;
+        }
+        users.annotate(self.api, raw).await;
+        let mut item = map::to_sync_item(self.source_id, self.base_url, raw);
+        item.deleted = true;
+        Ok(item)
+    }
+
+    /// Whether the page is in a space this source reads. A space key is
+    /// matched without case, so a key typed `eng` that CQL scopes to `ENG` is
+    /// not read as gone -- the wrong way, a page wrongly gone is a page
+    /// tombstoned.
+    fn in_scope(&self, raw: &RawContent) -> bool {
+        self.cfg.spaces.is_empty()
+            || raw.raw["space"]["key"]
+                .as_str()
+                .is_some_and(|key| self.cfg.spaces.iter().any(|s| s.eq_ignore_ascii_case(key)))
+    }
+
+    /// Read the pages the sweep found moved, or back, again, whole, and push
+    /// them. Answers how many it pushed.
     ///
     /// Through a search by id rather than one request per page: a reorder
     /// renumbers every sibling, so the pages come in groups. They do not move
@@ -720,11 +1014,14 @@ impl SyncRun<'_> {
     /// By id and not by CQL, which is what lets it follow a write at once:
     /// the search index lags a write, the content endpoint does not.
     ///
-    /// * `404` is [`Gone`](knobas_source::RefreshAnswer::Gone): deleted, or out
-    ///   of the account's sight, which no run would deliver either. So is a
-    ///   page whose status is not `current` (in the trash, a draft) and one in
-    ///   a space this source is not configured for: a run's `type = page`
-    ///   search answers neither, and a full sync would tombstone it.
+    /// * `404` is [`Gone`](knobas_source::RefreshAnswer::Gone): deleted, in
+    ///   the trash, or out of the account's sight, which no run would deliver
+    ///   either. The trash is not asked, as a run asks it ([`Self::missing`]):
+    ///   the engine only stamps the row, so it needs no record. A page in a
+    ///   space this source is not configured for is gone too, and so is a
+    ///   record whose status is not `current`, should the endpoint ever
+    ///   answer one: a run's `type = page` search answers neither, and a full
+    ///   sync would tombstone it.
     /// * A record that is not a page (a blog post, a comment) is
     ///   [`NotOffered`](knobas_source::RefreshAnswer::NotOffered): this
     ///   adapter emits one kind.
@@ -740,29 +1037,20 @@ impl SyncRun<'_> {
             Err(error) if error.status() == Some(404) => return Ok(RefreshAnswer::Gone),
             Err(error) => return Err(error),
         };
-        if raw.content.content_type.as_deref() != Some("page") {
+        if !is_page(&raw) {
             return Ok(RefreshAnswer::NotOffered);
         }
-        // A record that names no status is read as current, as the run reads
-        // every search row it is handed; a space key is matched without
-        // case, so a key typed `eng` that CQL scopes to `ENG` is not read as
-        // gone -- the wrong way, a page wrongly gone is a page tombstoned.
-        let current = raw.raw["status"].as_str().is_none_or(|s| s == "current");
-        let in_scope = self.cfg.spaces.is_empty()
-            || raw.raw["space"]["key"]
-                .as_str()
-                .is_some_and(|key| self.cfg.spaces.iter().any(|s| s.eq_ignore_ascii_case(key)));
-        if !current || !in_scope {
+        if !is_current(&raw) || !self.in_scope(&raw) {
             return Ok(RefreshAnswer::Gone);
         }
         let item = self.mapped(&mut raw, &mut Directory::new(&whoami)).await?;
         Ok(RefreshAnswer::Item(item))
     }
 
-    /// One page record as the item every path emits it: its comments
+    /// One page record as the item every path emits a live page: its comments
     /// completed, its mentions' users looked up, mapped. The page walk, the
     /// re-read of moved pages, the comment walk and the refresh all pass
-    /// here, so the four cannot map one page four ways.
+    /// here, so none can map a page its own way.
     async fn mapped(
         &self,
         raw: &mut RawContent,
@@ -866,21 +1154,83 @@ fn thread(raw: &RawContent) -> std::collections::BTreeSet<(String, Option<u64>)>
         .unwrap_or_default()
 }
 
-/// The swept pages whose place differs from the one the mirror last received,
-/// less the ones this run already delivered fresh (#1138).
+/// What reading the pages the listing lacks came to ([`SyncRun::missing`]).
+enum Looked {
+    /// Each of them is settled.
+    At(Missing),
+    /// One is gone without a record to make a tombstone from, and the whole
+    /// walk that retires it is due.
+    OwesTheWholeWalk,
+}
+
+/// What Confluence says of one page read by its id ([`SyncRun::live_page`]).
+enum Answer {
+    Live(Box<RawContent>),
+    /// Gone, or out of scope.
+    NotLive,
+    /// A 403, which says neither.
+    Refused,
+}
+
+/// The pages an ordinary run found its listing to lack.
+#[derive(Default)]
+struct Missing {
+    /// Gone, each with the record its tombstone is made from.
+    gone: Vec<RawContent>,
+    /// Still there.
+    kept: Pages,
+    /// Gone without a record, until a whole walk is due. Refused. Or not
+    /// asked for after ten of either.
+    waiting: Pages,
+}
+
+fn is_page(raw: &RawContent) -> bool {
+    raw.content.content_type.as_deref() == Some("page")
+}
+
+/// A record that names no status is read as current, as the run reads every
+/// search row it is handed.
+fn is_current(raw: &RawContent) -> bool {
+    raw.raw["status"].as_str().is_none_or(|s| s == "current")
+}
+
+/// Whether a read of the trash answered what a tombstone can be made from: a
+/// page that says it is trashed, with its title and its body. A thinner
+/// record would blank the row.
+fn is_whole_trashed_page(raw: &RawContent) -> bool {
+    is_page(raw)
+        && raw.raw["status"] == "trashed"
+        && raw
+            .content
+            .title
+            .as_deref()
+            .is_some_and(|title| !title.trim().is_empty())
+        && raw.raw["body"]["storage"]["value"].is_string()
+}
+
+/// The swept pages to read again, less the ones this run already delivered
+/// fresh: those whose place differs from the one the mirror last received
+/// (#1138), and those the position does not name (#3152). One of the latter
+/// came back from the trash or into the spaces, perhaps without a new version,
+/// so no `lastmodified` bound reaches it.
 ///
 /// With no recorded places at all -- a cursor from before #1138 -- every
-/// placed page counts as moved, since nothing says it did not.
+/// placed page counts as moved, since nothing says it did not. With no
+/// recorded pages (`named`), none counts as back.
 fn ids_to_reread<'s>(
     known: Option<&Positions>,
+    named: Option<&Pages>,
     swept: &'s [(String, Option<i64>)],
     delivered: &std::collections::BTreeSet<String>,
 ) -> Vec<&'s str> {
     swept
         .iter()
-        .filter(|(id, position)| match known {
-            Some(known) => known.get(id).copied() != *position,
-            None => position.is_some(),
+        .filter(|(id, position)| {
+            let moved = match known {
+                Some(known) => known.get(id).copied() != *position,
+                None => position.is_some(),
+            };
+            moved || named.is_some_and(|named| !named.contains(id))
         })
         .map(|(id, _)| id.as_str())
         .filter(|id| !delivered.contains(*id))
@@ -952,6 +1302,48 @@ mod tests {
         /// Answer every search page with the result's `totalSize`, the way a
         /// server that reports one does (#1381).
         reports_total: bool,
+        /// Pages the search index leaves out while the content endpoint
+        /// answers them: an index that lags, or is being rebuilt.
+        unlisted: Mutex<Vec<&'static str>>,
+        /// Pages the page walk alone does not meet: the index dropped them
+        /// after the positions sweep had listed them.
+        lost_by_the_walk: Vec<&'static str>,
+        /// The status every read of one page by id fails with.
+        content_status: Option<u16>,
+        /// Pages whose read by id fails, each with its status.
+        content_fails_for: Vec<(&'static str, u16)>,
+        /// What the trash answers in place of the page's own record.
+        trash: Trash,
+    }
+
+    /// What a read with `status=trashed` answers (#3152). Which accounts may
+    /// read the trash, and how full the record is, no live run has shown.
+    enum Trash {
+        /// The page's record, if the page is in the trash.
+        Reads,
+        /// 404, as for an account that may not see the trash.
+        Hidden,
+        /// The failure with this status.
+        Fails(u16),
+        /// This record, whatever was asked.
+        Answers(Value),
+    }
+
+    /// A failure as the client classifies it (`crate::http`).
+    fn refused_with(status: u16) -> SourceError {
+        match status {
+            401 | 403 => SourceError::Unauthorized {
+                status: Some(status),
+            },
+            _ => SourceError::Protocol {
+                status: Some(status),
+                message: format!("HTTP {status}"),
+            },
+        }
+    }
+
+    fn in_the_trash(page: &Value) -> bool {
+        page["status"] == json!("trashed")
     }
 
     impl Fake {
@@ -971,6 +1363,11 @@ mod tests {
                 users: std::collections::BTreeMap::new(),
                 user_fault: None,
                 reports_total: false,
+                unlisted: Mutex::new(Vec::new()),
+                lost_by_the_walk: Vec::new(),
+                content_status: None,
+                content_fails_for: Vec::new(),
+                trash: Trash::Reads,
             }
         }
 
@@ -1066,8 +1463,15 @@ mod tests {
                     .map(|key| key.trim_matches('"').to_owned())
                     .collect()
             });
+            let mut unlisted = self.unlisted.lock().unwrap().clone();
+            // The page walk's order, which no other query has.
+            if cql.contains("id asc") {
+                unlisted.extend(&self.lost_by_the_walk);
+            }
             let mut rows: Vec<Value> = pages
                 .into_iter()
+                // A search answers current content alone.
+                .filter(|p| !in_the_trash(p) && !unlisted.iter().any(|id| p["id"] == json!(id)))
                 .filter(|p| match (&spaces, p["space"]["key"].as_str()) {
                     (Some(keys), Some(key)) => keys.iter().any(|k| k == key),
                     _ => true,
@@ -1240,6 +1644,15 @@ mod tests {
             _limit: u32,
         ) -> Result<crate::model::ContentPage, SourceError> {
             self.calls.lock().unwrap().push(format!("comments {id}"));
+            if self
+                .pages
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == json!(id) && in_the_trash(p))
+            {
+                return Err(refused_with(404));
+            }
             let held = self.detached_comments.lock().unwrap();
             let rows = held.get(id).cloned().unwrap_or_default();
             Ok(envelope(rows, None))
@@ -1254,10 +1667,17 @@ mod tests {
             if let Some(fault) = &self.fault {
                 return Err(clone_fault(fault));
             }
+            if let Some(status) = self.content_status {
+                return Err(refused_with(status));
+            }
+            if let Some((_, status)) = self.content_fails_for.iter().find(|(page, _)| *page == id) {
+                return Err(refused_with(*status));
+            }
             let pages = self.pages.lock().unwrap().clone();
             let mut row = pages
                 .into_iter()
-                .find(|p| p["id"] == json!(id))
+                // The endpoint's `status` defaults to `[current]`.
+                .find(|p| p["id"] == json!(id) && !in_the_trash(p))
                 .ok_or_else(|| SourceError::Protocol {
                     status: Some(404),
                     message: format!("No content found with id: {id}"),
@@ -1268,6 +1688,28 @@ mod tests {
                 object.remove("children");
             }
             Ok(serde_json::from_value(row).expect("the fake holds well-formed records"))
+        }
+
+        async fn trashed(
+            &self,
+            id: &str,
+            _expand: &str,
+        ) -> Result<crate::model::RawContent, SourceError> {
+            self.calls.lock().unwrap().push(format!("trashed {id}"));
+            let record = match &self.trash {
+                Trash::Hidden => None,
+                Trash::Fails(status) => return Err(refused_with(*status)),
+                Trash::Answers(record) => Some(record.clone()),
+                Trash::Reads => self
+                    .pages
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["id"] == json!(id) && in_the_trash(p))
+                    .cloned(),
+            };
+            let record = record.ok_or_else(|| refused_with(404))?;
+            Ok(serde_json::from_value(record).expect("the fake holds well-formed records"))
         }
 
         async fn user_by_key(&self, key: &str) -> Result<Value, SourceError> {
@@ -1339,6 +1781,11 @@ mod tests {
         ConfluenceConfig::from_json(&value).expect("a valid configuration")
     }
 
+    /// When every run of these tests starts, but for the ones that say.
+    fn noon() -> DateTime<Utc> {
+        "2026-08-23T12:00:00Z".parse().expect("a time")
+    }
+
     async fn run(
         fake: &Fake,
         cfg: &ConfluenceConfig,
@@ -1350,6 +1797,7 @@ mod tests {
             cfg,
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run(cursor, &mut sink)
         .await?;
@@ -1543,6 +1991,13 @@ mod tests {
                 unimplemented!()
             }
             async fn content(
+                &self,
+                _id: &str,
+                _expand: &str,
+            ) -> Result<crate::model::RawContent, SourceError> {
+                unimplemented!()
+            }
+            async fn trashed(
                 &self,
                 _id: &str,
                 _expand: &str,
@@ -1755,6 +2210,7 @@ mod tests {
             .unwrap();
         assert!(idle.is_empty(), "{:?}", ids(&idle));
         assert_eq!(again, first);
+        assert!(reads_by_id(&fake).is_empty(), "{:?}", fake.calls());
     }
 
     /// A cursor written before #1138 carries no places. Its first run cannot
@@ -1995,7 +2451,7 @@ mod tests {
         // The page was fetched whole by id -- the comment record itself
         // carries no body, and mapping from it would mirror an empty page.
         assert!(
-            fake.calls().contains(&format!("content {page_id}")),
+            reads_by_id(&fake) == [format!("content {page_id}")],
             "{:?}",
             fake.calls()
         );
@@ -2333,6 +2789,7 @@ mod tests {
             cfg,
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run(cursor, &mut sink)
         .await
@@ -2358,6 +2815,7 @@ mod tests {
         let (idle, whole, _) = run_whole(&fake, &eng, Some(after)).await;
         assert!(idle.is_empty(), "{:?}", ids(&idle));
         assert!(whole.is_empty(), "{whole:?}");
+        assert!(reads_by_id(&fake).is_empty(), "{:?}", fake.calls());
     }
 
     /// A backfill that is handed `discarded`: the pages it handed, none of them
@@ -2373,6 +2831,7 @@ mod tests {
             cfg,
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run_anew(discarded, &mut sink)
         .await
@@ -2497,6 +2956,7 @@ mod tests {
             cfg: &cfg(json!({})),
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run(None, &mut Failing)
         .await;
@@ -2536,6 +2996,7 @@ mod tests {
             cfg: &cfg(json!({})),
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run(None, &mut sink)
         .await;
@@ -2574,6 +3035,7 @@ mod tests {
                 cfg: &config,
                 source_id: "confluence",
                 base_url: "http://127.0.0.1:8090",
+                now: noon(),
             }
             .run(previous.clone(), &mut sink)
             .await;
@@ -2656,6 +3118,7 @@ mod tests {
             cfg: &cfg(json!({})),
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run(None, &mut sink)
         .await;
@@ -2675,6 +3138,7 @@ mod tests {
             cfg: &cfg(json!({ "page_size": 2 })),
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .run(cursor, &mut sink)
         .await
@@ -2791,6 +3255,7 @@ mod tests {
             cfg,
             source_id: "confluence",
             base_url: "http://127.0.0.1:8090",
+            now: noon(),
         }
         .refresh(id)
         .await
@@ -2840,6 +3305,7 @@ mod tests {
         let synced = items.iter().find(|i| i.entity.key == "104").unwrap();
 
         let item = refreshed(refresh_of(&fake, &cfg, "104").await.unwrap());
+        assert_eq!(reads_by_id(&fake), ["content 104"]);
         assert_eq!(item.entity, synced.entity);
         assert_eq!(item.kind, synced.kind);
         assert_eq!(item.title, synced.title);
@@ -2866,7 +3332,8 @@ mod tests {
     }
 
     /// **A page in the trash is gone**: no run's `type = page` search answers
-    /// one, so the mirror must not hold it either.
+    /// one, so the mirror must not hold it either. Confluence answers the
+    /// read by id with a 404, and the refresh asks the trash nothing.
     #[tokio::test]
     async fn a_trashed_page_is_gone() {
         let mut p = page(
@@ -2878,6 +3345,19 @@ mod tests {
         p["status"] = json!("trashed");
         let fake = Fake::new(vec![p]);
         let answer = refresh_of(&fake, &cfg(json!({})), "104").await.unwrap();
+        gone(answer);
+        assert_eq!(reads_by_id(&fake), ["content 104"]);
+    }
+
+    /// A record that says it is not current is gone too, should the endpoint
+    /// ever answer one.
+    #[tokio::test]
+    async fn a_page_whose_record_is_not_current_is_gone() {
+        let mut p = page("104", "SEPA", "2026-08-22T10:40:00.000Z", 3);
+        p["status"] = json!("draft");
+        let answer = refresh_of(&Fake::new(vec![p]), &cfg(json!({})), "104")
+            .await
+            .unwrap();
         gone(answer);
     }
 
@@ -2930,5 +3410,763 @@ mod tests {
         });
         let error = refresh_of(&fake, &cfg(json!({})), "104").await.unwrap_err();
         assert!(matches!(error, SourceError::Protocol { .. }), "{error:?}");
+    }
+
+    // -- pages gone from Confluence (#3152) -----------------------------------
+
+    /// The pages read by id, plainly or in the trash, in order.
+    fn reads_by_id(fake: &Fake) -> Vec<String> {
+        fake.calls()
+            .into_iter()
+            .filter(|c| c.starts_with("content ") || c.starts_with("trashed "))
+            .collect()
+    }
+
+    /// One run from `cursor` at `now`: what it handed and said, and where it
+    /// ended.
+    async fn run_at(
+        fake: &Fake,
+        cfg: &ConfluenceConfig,
+        cursor: &str,
+        now: DateTime<Utc>,
+    ) -> (Walking, String) {
+        let mut sink = Walking::default();
+        let next = SyncRun {
+            api: fake,
+            cfg,
+            source_id: "confluence",
+            base_url: "http://127.0.0.1:8090",
+            now,
+        }
+        .run(Some(cursor.to_owned()), &mut sink)
+        .await
+        .expect("the run succeeds");
+        (sink, next)
+    }
+
+    fn hours(n: i64) -> chrono::Duration {
+        chrono::Duration::hours(n)
+    }
+
+    fn trash(fake: &Fake, id: &str) {
+        for p in fake.pages.lock().unwrap().iter_mut() {
+            if p["id"] == json!(id) {
+                p["status"] = json!("trashed");
+            }
+        }
+    }
+
+    /// Purged, or out of the account's sight: no read answers it.
+    fn purge(fake: &Fake, id: &str) {
+        fake.pages.lock().unwrap().retain(|p| p["id"] != json!(id));
+    }
+
+    fn edit(fake: &Fake, id: &str, when: &str) {
+        for p in fake.pages.lock().unwrap().iter_mut() {
+            if p["id"] == json!(id) {
+                p["version"]["when"] = json!(when);
+                p["version"]["number"] = json!(7);
+            }
+        }
+    }
+
+    /// The ids `position` keeps of the pages in scope.
+    fn pages_of(position: &str) -> Vec<String> {
+        let position: Value = serde_json::from_str(position).unwrap();
+        sorted(
+            position["pages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|id| id.as_str().expect("an id").to_owned())
+                .collect(),
+        )
+    }
+
+    /// The position without the time of its last whole walk.
+    fn unstamped(position: &str) -> String {
+        let mut position: Value = serde_json::from_str(position).unwrap();
+        position.as_object_mut().unwrap().remove("walked_at");
+        position.to_string()
+    }
+
+    const EVERY: [&str; 5] = ["100", "101", "102", "103", "104"];
+
+    /// The listing of an ordinary run no longer names a page its position
+    /// holds, and the page's own read answers 404. Its record in the trash
+    /// makes the tombstone, so the row keeps the title and the text.
+    #[tokio::test]
+    async fn a_page_in_the_trash_leaves_with_the_next_run_under_its_own_title() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        trash(&fake, "101");
+        let (found, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&found.items), ["101"]);
+        let gone = &found.items[0];
+        assert!(gone.deleted);
+        assert_eq!(gone.title, "Payments architecture overview");
+        assert!(gone.body_text.contains("Payments architecture overview"));
+        assert_eq!(gone.payload["space"]["key"], "ENG");
+        assert!(found.whole.is_empty(), "{:?}", found.whole);
+        assert_eq!(reads_by_id(&fake), ["content 101", "trashed 101"]);
+        assert_eq!(pages_of(&after), ["100", "102", "103", "104"]);
+        assert_eq!(watermark(&after), watermark(&first));
+
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    /// The comments of a page that is not current are not asked for: the
+    /// tombstone has the ones its record carries.
+    #[tokio::test]
+    async fn a_trashed_page_is_not_asked_for_its_comments() {
+        let mut corpus = a_corpus();
+        corpus[1] = page_without_comments("101", "Payments", "2026-08-11T00:00:00.000Z", 1);
+        let fake = Fake::new(corpus);
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        trash(&fake, "101");
+        let before = fake.calls().len();
+        let (found, _) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&found.items), ["101"]);
+        assert!(found.items[0].deleted);
+        assert!(
+            !fake.calls()[before..].iter().any(|c| c == "comments 101"),
+            "{:?}",
+            fake.calls()
+        );
+    }
+
+    /// Nothing but a trashed page with its title and body makes a tombstone.
+    /// Anything else is treated as a page that answers 404 on both reads.
+    #[tokio::test]
+    async fn a_trash_read_that_answers_no_trashed_page_makes_no_tombstone() {
+        let record = || {
+            let mut p = page("101", "Payments", "2026-08-11T00:00:00.000Z", 1);
+            p["status"] = json!("trashed");
+            p
+        };
+        let mut current = record();
+        current["status"] = json!("current");
+        let mut untitled = record();
+        untitled["title"] = json!("");
+        let mut bodiless = record();
+        bodiless.as_object_mut().unwrap().remove("body");
+        let mut another_kind = record();
+        another_kind["type"] = json!("blogpost");
+        for answered in [current, untitled, bodiless, another_kind] {
+            let mut fake = Fake::new(a_corpus());
+            let all = cfg(json!({}));
+            let (_, first) = run(&fake, &all, None).await.unwrap();
+            purge(&fake, "101");
+            fake.trash = Trash::Answers(answered.clone());
+            let (waits, again) = run_at(&fake, &all, &first, noon()).await;
+            assert!(waits.items.is_empty(), "{answered}: {:?}", waits.items);
+            assert_eq!(again, first);
+        }
+    }
+
+    /// The trash read can only improve a tombstone, so its failure fails
+    /// nothing. The page is gone by its own read, and the whole walk takes it.
+    #[tokio::test]
+    async fn a_failed_trash_read_costs_a_walk_and_not_the_run() {
+        for status in [400, 500] {
+            let mut fake = Fake::new(a_corpus());
+            let all = cfg(json!({}));
+            let (_, first) = run(&fake, &all, None).await.unwrap();
+            trash(&fake, "101");
+            fake.trash = Trash::Fails(status);
+            let (walked, _) = run_at(&fake, &all, &unstamped(&first), noon()).await;
+            assert_eq!(ids(&walked.items), ["100", "102", "103", "104"]);
+            assert!(walked.items.iter().all(|i| !i.deleted));
+            assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        }
+    }
+
+    /// With no record there is nothing to make a tombstone from but an id,
+    /// and one made from that would blank the row. So the run walks whole and
+    /// says so, and the sweep takes the page with its row as it stands.
+    #[tokio::test]
+    async fn a_page_confluence_answers_404_for_makes_the_run_walk_whole() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        let (walked, after) = run_at(&fake, &all, &unstamped(&first), noon()).await;
+        assert_eq!(ids(&walked.items), ["100", "102", "103", "104"]);
+        assert!(walked.items.iter().all(|i| !i.deleted));
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(pages_of(&after), ["100", "102", "103", "104"]);
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
+    }
+
+    /// That walk reads the search index too, and the sweep after it takes what
+    /// the walk did not hand. A page the index lacks and Confluence still
+    /// answers is read by its id and handed with the rest.
+    #[tokio::test]
+    async fn a_due_walk_keeps_a_page_the_index_lacks_and_confluence_answers_current() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        *fake.unlisted.lock().unwrap() = vec!["102"];
+        fake.trash = Trash::Hidden;
+        let due = noon() + hours(24);
+        let (walked, after) = run_at(&fake, &all, &first, due).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(sorted(ids(&walked.items)), ["100", "102", "103", "104"]);
+        assert!(walked.items.iter().all(|i| !i.deleted));
+        assert_eq!(pages_of(&after), ["100", "102", "103", "104"]);
+        assert!(
+            !reads_by_id(&fake)
+                .iter()
+                .any(|read| ["content 100", "content 103", "content 104"].contains(&read.as_str())),
+            "a page the walk met is not read again: {:?}",
+            reads_by_id(&fake)
+        );
+        let (idle, again) = run_at(&fake, &all, &after, due).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    /// The walk is held to what it met itself. The listing the run began on
+    /// may name a page the index has dropped since.
+    #[tokio::test]
+    async fn a_page_the_listing_named_and_the_walk_lost_is_kept() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.lost_by_the_walk = vec!["102"];
+        fake.trash = Trash::Hidden;
+        let (walked, after) = run_at(&fake, &all, &first, noon() + hours(24)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(sorted(ids(&walked.items)), ["100", "102", "103", "104"]);
+        assert_eq!(pages_of(&after), ["100", "102", "103", "104"]);
+    }
+
+    /// One that answers from a space out of scope is not handed, so the sweep
+    /// takes it with its row as it stands.
+    #[tokio::test]
+    async fn a_page_out_of_scope_after_a_due_walk_is_left_to_the_sweep() {
+        let mut fake = Fake::new(vec![
+            page_in("ENG", "100", "2026-08-17T10:00:00.000Z"),
+            page_in("ENG", "101", "2026-08-18T10:00:00.000Z"),
+            page_in("ENG", "103", "2026-08-22T11:48:00.000Z"),
+        ]);
+        let eng = cfg(json!({ "spaces": ["ENG"] }));
+        let (_, first) = run(&fake, &eng, None).await.unwrap();
+        purge(&fake, "100");
+        fake.pages.lock().unwrap()[0]["space"]["key"] = json!("OPS");
+        fake.trash = Trash::Hidden;
+        let (walked, after) = run_at(&fake, &eng, &first, noon() + hours(24)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(ids(&walked.items), ["103"]);
+        assert_eq!(pages_of(&after), ["103"]);
+    }
+
+    /// Where the run can't find out, it fails, and nothing is swept.
+    #[tokio::test]
+    async fn a_failed_read_after_a_due_walk_fails_the_run() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.lost_by_the_walk = vec!["102"];
+        fake.trash = Trash::Hidden;
+        fake.content_fails_for = vec![("102", 500)];
+        let mut sink = Walking::default();
+        let error = SyncRun {
+            api: &fake,
+            cfg: &all,
+            source_id: "confluence",
+            base_url: "http://127.0.0.1:8090",
+            now: noon() + hours(24),
+        }
+        .run(Some(first), &mut sink)
+        .await
+        .unwrap_err();
+        assert_eq!(error.status(), Some(500), "{error:?}");
+        assert!(sink.whole.is_empty(), "{:?}", sink.whole);
+    }
+
+    /// The comment index can still name a page that is in the trash. The page
+    /// is handed gone already, and the comment walk must not read it: its 404
+    /// would fail the run.
+    #[tokio::test]
+    async fn a_comment_still_listed_on_a_trashed_page_does_not_fail_the_run() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        a_comment_lands_on(
+            &fake,
+            "101",
+            plain_comment("900", "2026-08-22T10:45:00.000Z", 1, "mara", "Late."),
+        );
+        trash(&fake, "101");
+        let (found, _) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&found.items), ["101"]);
+        assert!(found.items[0].deleted);
+    }
+
+    /// The comment index can lag the page's own answer. A page the due walk
+    /// left to the sweep is not asked for by the comment walk, which would
+    /// hand one out of scope as live and fail the run on a 404.
+    #[tokio::test]
+    async fn a_comment_still_listed_does_not_undo_what_a_due_walk_found() {
+        let mut fake = Fake::new(vec![
+            page_in("ENG", "100", "2026-08-17T10:00:00.000Z"),
+            page_in("ENG", "101", "2026-08-18T10:00:00.000Z"),
+            page_in("ENG", "103", "2026-08-22T11:48:00.000Z"),
+        ]);
+        let eng = cfg(json!({ "spaces": ["ENG"] }));
+        let (_, first) = run(&fake, &eng, None).await.unwrap();
+        for (comment, page) in [("900", "100"), ("901", "101")] {
+            let late = plain_comment(comment, "2026-08-22T11:50:00.000Z", 1, "mara", "Late.");
+            a_comment_lands_on(&fake, page, late);
+        }
+        purge(&fake, "100");
+        fake.pages.lock().unwrap()[0]["space"]["key"] = json!("OPS");
+        fake.trash = Trash::Hidden;
+        let (walked, _) = run_at(&fake, &eng, &first, noon() + hours(24)).await;
+        assert_eq!(ids(&walked.items), ["103"]);
+    }
+
+    /// Nor is one that waits for its walk.
+    #[tokio::test]
+    async fn a_comment_still_listed_on_a_waiting_page_does_not_fail_the_run() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let late = plain_comment("900", "2026-08-22T10:45:00.000Z", 1, "mara", "Late.");
+        a_comment_lands_on(&fake, "101", late);
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        let (waits, again) = run_at(&fake, &all, &first, noon()).await;
+        assert!(waits.items.is_empty(), "{:?}", ids(&waits.items));
+        assert_eq!(again, first);
+    }
+
+    /// The newest page gone, or an index that answers only old ones: the
+    /// watermark stays, or the next window would open as far back as they are.
+    #[tokio::test]
+    async fn a_due_walk_never_moves_the_watermark_back() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "104");
+        fake.trash = Trash::Hidden;
+        let due = noon() + hours(24);
+        let (walked, after) = run_at(&fake, &all, &first, due).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(watermark(&after), watermark(&first));
+        let (idle, again) = run_at(&fake, &all, &after, due).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    /// Such a walk is made once in 24 hours. Until it is due, a page without
+    /// a record waits in the position and every run asks for it again.
+    #[tokio::test]
+    async fn a_second_page_gone_within_a_day_waits_for_its_walk() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        let nearly = noon() + hours(24) - chrono::Duration::seconds(1);
+        for now in [noon(), noon() + hours(1), nearly] {
+            let (waits, again) = run_at(&fake, &all, &first, now).await;
+            assert!(waits.items.is_empty(), "{:?}", ids(&waits.items));
+            assert!(waits.whole.is_empty(), "{:?}", waits.whole);
+            assert_eq!(again, first);
+        }
+        let (walked, after) = run_at(&fake, &all, &first, noon() + hours(24)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(walked.items.len(), 4);
+
+        // The walk starts the day again.
+        purge(&fake, "102");
+        let (waits, again) = run_at(&fake, &all, &after, noon() + hours(47)).await;
+        assert!(waits.items.is_empty() && waits.whole.is_empty());
+        assert_eq!(again, after);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_page_stays_in_the_position_while_another_changes() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        edit(&fake, "103", "2026-08-22T11:00:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &first, noon() + hours(1)).await;
+        assert_eq!(ids(&handed.items), ["103"]);
+        assert_eq!(pages_of(&after), EVERY);
+        let (walked, _) = run_at(&fake, &all, &after, noon() + hours(24)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE], "the stamp is the walk's");
+    }
+
+    /// A clock set back leaves a stamp from the future. It must not put the
+    /// walk off until that time comes again.
+    #[tokio::test]
+    async fn a_stamp_later_than_now_does_not_hold_the_walk() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        let (walked, _) = run_at(&fake, &all, &first, noon() - hours(1)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+    }
+
+    /// The listing is the search index, which lags and is rebuilt. A page it
+    /// lacks that Confluence answers as current is kept, and nothing is
+    /// handed for it.
+    #[tokio::test]
+    async fn a_page_the_listing_lacks_and_confluence_answers_current_is_kept() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        let (idle, again) = run_at(&fake, &all, &first, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, first);
+        assert_eq!(reads_by_id(&fake), ["content 101"], "the plain read alone");
+
+        edit(&fake, "103", "2026-08-22T11:00:00.000Z");
+        let (_, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(pages_of(&after), EVERY);
+    }
+
+    /// A page moved to a space the source does not read answers its record
+    /// from there. It is handed gone from that record, as is one whose record
+    /// says it is not current.
+    #[tokio::test]
+    async fn a_page_moved_out_of_the_spaces_leaves_with_the_next_run() {
+        let moved = |p: &mut Value| p["space"]["key"] = json!("OPS");
+        let archived = |p: &mut Value| p["status"] = json!("archived");
+        let changes: [&dyn Fn(&mut Value); 2] = [&moved, &archived];
+        for change in changes {
+            let fake = Fake::new(two_spaces());
+            let eng = cfg(json!({ "spaces": ["ENG"] }));
+            let (_, first) = run(&fake, &eng, None).await.unwrap();
+            for p in fake.pages.lock().unwrap().iter_mut() {
+                if p["id"] == json!("101") {
+                    change(p);
+                }
+            }
+            *fake.unlisted.lock().unwrap() = vec!["101"];
+            let (found, after) = run_at(&fake, &eng, &first, noon()).await;
+            assert_eq!(ids(&found.items), ["101"]);
+            assert!(found.items[0].deleted);
+            assert_eq!(found.items[0].title, "ENG 101");
+            assert_eq!(pages_of(&after), ["103"]);
+        }
+    }
+
+    /// A position from before the list compares nothing: it names no page, so
+    /// it can't say one is missing. It gains the list with the next run that
+    /// hands something.
+    #[tokio::test]
+    async fn a_position_without_its_pages_compares_nothing_and_records_them() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let mut old: Value = serde_json::from_str(&unstamped(&first)).unwrap();
+        old.as_object_mut().unwrap().remove("pages");
+        let old = old.to_string();
+        let (idle, again) = run_at(&fake, &all, &old, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, old);
+        assert!(reads_by_id(&fake).is_empty(), "{:?}", fake.calls());
+
+        edit(&fake, "103", "2026-08-22T11:00:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &old, noon()).await;
+        assert_eq!(ids(&handed.items), ["103"], "and no other page");
+        assert_eq!(pages_of(&after), EVERY);
+    }
+
+    /// Restored, a page is listed again and may have made no new version, so
+    /// the window does not reach it. The position does not name it, and that
+    /// is what brings its row back.
+    #[tokio::test]
+    async fn a_page_back_from_the_trash_is_handed_again() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        trash(&fake, "101");
+        let (_, without) = run_at(&fake, &all, &first, noon()).await;
+        for p in fake.pages.lock().unwrap().iter_mut() {
+            p.as_object_mut().unwrap().remove("status");
+        }
+        let (back, after) = run_at(&fake, &all, &without, noon()).await;
+        assert_eq!(ids(&back.items), ["101"]);
+        assert!(!back.items[0].deleted);
+        assert_eq!(pages_of(&after), EVERY);
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    /// A run that could not find out whether a page is gone fails, and the
+    /// next one asks again from the same position.
+    #[tokio::test]
+    async fn a_failed_read_of_a_missing_page_fails_the_run() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        fake.content_status = Some(500);
+        let error = run(&fake, &all, Some(first)).await.unwrap_err();
+        assert_eq!(error.status(), Some(500), "{error:?}");
+    }
+
+    /// A 401 is about the credential, so it fails the run as on any read.
+    #[tokio::test]
+    async fn a_401_on_a_missing_page_fails_the_run() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        fake.content_fails_for = vec![("101", 401)];
+        let error = run(&fake, &all, Some(first)).await.unwrap_err();
+        assert!(
+            matches!(error, SourceError::Unauthorized { status: Some(401) }),
+            "{error:?}"
+        );
+    }
+
+    /// A 403 on one page is an answer about that page. It doesn't say the
+    /// page is gone, and the account was confirmed in the same run, so the
+    /// page is kept and the run goes on.
+    #[tokio::test]
+    async fn a_missing_page_confluence_refuses_is_kept_and_the_run_goes_on() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        fake.content_fails_for = vec![("101", 403)];
+        edit(&fake, "103", "2026-08-22T11:00:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["103"]);
+        assert!(!handed.items[0].deleted);
+        assert_eq!(pages_of(&after), EVERY);
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    /// Nor does it cost a whole walk, however long ago the last one was. The
+    /// trash is not asked about a page that may well be live.
+    #[tokio::test]
+    async fn a_refused_page_never_makes_the_walk_due() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        fake.content_fails_for = vec![("101", 403)];
+        let (idle, again) = run_at(&fake, &all, &unstamped(&first), noon()).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, unstamped(&first));
+        assert_eq!(reads_by_id(&fake), ["content 101"]);
+    }
+
+    /// A space that turns 403 would otherwise cost a read for each of its
+    /// pages on every run.
+    #[tokio::test]
+    async fn refused_pages_count_toward_the_ten() {
+        let (mut fake, first) = a_wiki_out_of_sight(12).await;
+        fake.content_status = Some(403);
+        let (idle, again) = run_at(&fake, &cfg(json!({})), &first, noon()).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, first);
+        assert_eq!(reads_by_id(&fake).len(), 10, "{:?}", reads_by_id(&fake));
+    }
+
+    /// The comment walk's own read would be refused too, and that one ends
+    /// the run as a bad credential.
+    #[tokio::test]
+    async fn a_comment_on_a_refused_page_does_not_fail_the_run() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let late = plain_comment("900", "2026-08-22T10:45:00.000Z", 1, "mara", "Late.");
+        a_comment_lands_on(&fake, "101", late);
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        fake.content_fails_for = vec![("101", 403)];
+        let (idle, again) = run_at(&fake, &all, &first, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, first);
+    }
+
+    /// After a due walk there is no record to hand for a refused page, and
+    /// the sweep would take it. So the run doesn't say the pages were walked
+    /// whole: nothing is swept, every page stays named, and the next try is a
+    /// day away.
+    #[tokio::test]
+    async fn a_page_refused_after_a_due_walk_stops_the_sweep_and_stays_named() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.lost_by_the_walk = vec!["102"];
+        fake.trash = Trash::Hidden;
+        fake.content_fails_for = vec![("102", 403)];
+        let due = noon() + hours(24);
+        let (walked, after) = run_at(&fake, &all, &first, due).await;
+        assert_eq!(ids(&walked.items), ["100", "103", "104"]);
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(pages_of(&after), EVERY);
+        let held: Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(held["walked_at"], json!("2026-08-24T12:00:00Z"));
+
+        let (idle, again) = run_at(&fake, &all, &after, due + hours(1)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after);
+        // The refusal over, the next due walk is swept after.
+        fake.content_fails_for.clear();
+        let (walked, after) = run_at(&fake, &all, &after, due + hours(24)).await;
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(pages_of(&after), ["100", "102", "103", "104"]);
+    }
+
+    /// A backfill hands nothing as gone. Its position keeps the page its walk
+    /// did not list, and the time of the last whole walk that was swept after.
+    #[tokio::test]
+    async fn a_backfill_keeps_in_its_position_the_page_its_walk_did_not_list() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        trash(&fake, "101");
+        let (handed, position) = backfill(&fake, &all, &first).await;
+        assert_eq!(handed, ["100", "102", "103", "104"]);
+        assert_eq!(pages_of(&position), EVERY);
+        let stamp =
+            |position: &str| serde_json::from_str::<Value>(position).unwrap()["walked_at"].clone();
+        assert_eq!(stamp(&first), json!("2026-08-23T12:00:00Z"));
+        assert_eq!(stamp(&position), stamp(&first));
+        let (_, unswept) = backfill(&fake, &all, &unstamped(&first)).await;
+        assert!(stamp(&unswept).is_null(), "{unswept}");
+
+        let mut after = String::new();
+        for _ in 0..2 {
+            let (found, next) = run_at(&fake, &all, &position, noon()).await;
+            assert_eq!(ids(&found.items), ["101"]);
+            assert!(found.items[0].deleted);
+            after = next;
+        }
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "gone once: {:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    /// The walk may find no page at all. A run that handed nothing returns
+    /// the cursor it was given (battery clause 2), and the engine sweeps no
+    /// kind a run handed nothing of, so the last page stays named and leaves
+    /// once there is another.
+    #[tokio::test]
+    async fn a_due_walk_that_meets_no_page_returns_its_cursor() {
+        let mut fake = Fake::new(vec![page("100", "Alone", "2026-07-02T00:00:00.000Z", 1)]);
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "100");
+        fake.trash = Trash::Hidden;
+        let due = noon() + hours(24);
+        let (empty, again) = run_at(&fake, &all, &first, due).await;
+        assert!(empty.items.is_empty() && empty.whole.is_empty());
+        assert_eq!(again, first);
+        let another = page("101", "Another", "2026-08-01T00:00:00.000Z", 1);
+        fake.pages.lock().unwrap().push(another);
+        let (walked, after) = run_at(&fake, &all, &again, due).await;
+        assert_eq!(ids(&walked.items), ["101"]);
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(pages_of(&after), ["101"]);
+    }
+
+    /// A corpus of `n` pages the account then loses sight of, and the position
+    /// a run left while it saw them.
+    async fn a_wiki_out_of_sight(n: usize) -> (Fake, String) {
+        let corpus: Vec<Value> = (0..n)
+            .map(|i| {
+                let when = format!("2026-08-01T{i:02}:00:00.000Z");
+                page(&(100 + i).to_string(), "Seen once", &when, 1)
+            })
+            .collect();
+        let mut fake = Fake::new(corpus);
+        let (_, first) = run(&fake, &cfg(json!({})), None).await.unwrap();
+        fake.pages.lock().unwrap().clear();
+        fake.trash = Trash::Hidden;
+        fake.calls.lock().unwrap().clear();
+        (fake, first)
+    }
+
+    /// Where the walk meets no page the engine sweeps nothing, so there is no
+    /// live page to protect from it. Reading every page the position names
+    /// would be as many requests, on every run for as long as it lasts.
+    #[tokio::test]
+    async fn a_due_walk_that_meets_no_page_reads_none_by_id_after_it() {
+        let (fake, first) = a_wiki_out_of_sight(20).await;
+        let due = noon() + hours(24);
+        for _ in 0..2 {
+            fake.calls.lock().unwrap().clear();
+            let (empty, again) = run_at(&fake, &cfg(json!({})), &first, due).await;
+            assert!(empty.items.is_empty() && empty.whole.is_empty());
+            assert_eq!(again, first);
+            assert_eq!(reads_by_id(&fake), ["content 100", "trashed 100"]);
+        }
+    }
+
+    /// A page only its comment led to is handed on such a run. Said whole,
+    /// that one page would have the engine retire every other.
+    #[tokio::test]
+    async fn a_comment_cannot_make_an_empty_due_walk_whole() {
+        let (fake, first) = a_wiki_out_of_sight(3).await;
+        let new = page("200", "Not listed yet", "2026-08-01T03:00:00.000Z", 1);
+        fake.pages.lock().unwrap().push(new);
+        let note = plain_comment("900", "2026-08-01T04:00:00.000Z", 1, "mara", "New.");
+        a_comment_lands_on(&fake, "200", note);
+        *fake.unlisted.lock().unwrap() = vec!["200"];
+        let due = noon() + hours(24);
+        let (handed, after) = run_at(&fake, &cfg(json!({})), &first, due).await;
+        assert_eq!(ids(&handed.items), ["200"]);
+        assert!(handed.whole.is_empty(), "{:?}", handed.whole);
+        assert_eq!(pages_of(&after), ["100", "101", "102", "200"]);
+        let (before, after): (Value, Value) = (
+            serde_json::from_str(&first).unwrap(),
+            serde_json::from_str(&after).unwrap(),
+        );
+        assert_eq!(after["walked_at"], before["walked_at"]);
+        assert_eq!(after["positions"], before["positions"]);
+    }
+
+    /// While the walk is not due, a run asks for ten pages that answer no
+    /// record and lets the rest wait with them.
+    #[tokio::test]
+    async fn a_run_stops_asking_after_ten_pages_gone_without_a_record() {
+        let (fake, first) = a_wiki_out_of_sight(12).await;
+        let (waits, again) = run_at(&fake, &cfg(json!({})), &first, noon()).await;
+        assert!(waits.items.is_empty() && waits.whole.is_empty());
+        assert_eq!(again, first);
+        assert_eq!(reads_by_id(&fake).len(), 20, "{:?}", reads_by_id(&fake));
+        assert_eq!(pages_of(&again).len(), 12);
+    }
+
+    #[tokio::test]
+    async fn a_second_backfill_still_keeps_the_page() {
+        let fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        trash(&fake, "101");
+        let (_, position) = backfill(&fake, &all, &first).await;
+        let (_, position) = backfill(&fake, &all, &position).await;
+        let (found, _) = run_at(&fake, &all, &position, noon()).await;
+        assert_eq!(ids(&found.items), ["101"]);
+        assert!(found.items[0].deleted);
     }
 }

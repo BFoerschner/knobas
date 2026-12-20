@@ -78,8 +78,8 @@ pub(crate) fn to_sync_item(source_id: &str, base_url: &str, raw: &RawContent) ->
                     webui.trim_start_matches('/')
                 )
             }),
-        // A CQL search cannot report deletions; the engine's full-sync sweep
-        // tombstones what stopped coming back (contract §4.1).
+        // A record that answers is a live page. The run sets this on the
+        // record of one it found gone (`crate::sync`, #3152).
         deleted: false,
     }
 }
