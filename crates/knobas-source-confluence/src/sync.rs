@@ -679,7 +679,15 @@ impl SyncRun<'_> {
                         }
                         continue;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) if rejects_the_credential(&error) => return Err(error),
+                    Err(error) => {
+                        cut_short.count(&error);
+                        cut_short.warn("confluence: too many pages could not be read whole");
+                        return Err(about_the_pages(
+                            &error,
+                            "the comments of more than ten pages could not be read",
+                        ));
+                    }
                 };
                 // Sink failures are never swallowed (SPI doc on `Source::sync`).
                 delivered.insert(raw.content.id.clone());
@@ -1063,7 +1071,10 @@ impl SyncRun<'_> {
             && since.is_none()
             && let Some(error) = first_not_handed
         {
-            return Err(error);
+            return Err(about_the_pages(
+                &error,
+                "the comments of none of the pages could be read",
+            ));
         }
 
         // Nothing happened, but the walk came to be owed (#3227), and the run that
@@ -1626,7 +1637,15 @@ impl SyncRun<'_> {
                         commented.unread.insert(page_id);
                         continue;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) if rejects_the_credential(&error) => return Err(error),
+                    Err(error) => {
+                        skipped.count(&error);
+                        skipped.warn("confluence: too many pages with a new comment failed");
+                        return Err(about_the_pages(
+                            &error,
+                            "more than ten pages with a new comment could not be read",
+                        ));
+                    }
                 };
                 sink.item(item).await?;
                 commented.seen.extend(seen_of(&target));
@@ -1905,6 +1924,26 @@ fn got_no_answer(error: &SourceError) -> bool {
         || error
             .status()
             .is_some_and(knobas_http::retry::status_is_transient)
+}
+
+/// What a run fails with when too many pages do, the last of them with `error`.
+///
+/// Not `error` itself (#3204). A 403 would have the app ask for the password again
+/// and the scheduler stop the source, though the credential is fine, and the words
+/// would be about one page. It keeps the status, because a protocol error without
+/// one is how the scheduler tells its own limit. No answer stays what it is: the
+/// source is tried again later.
+fn about_the_pages(error: &SourceError, what: &str) -> SourceError {
+    match error {
+        SourceError::Unreachable(why) => SourceError::Unreachable(why.clone()),
+        _ => SourceError::Protocol {
+            status: error.status(),
+            message: format!(
+                "Confluence answers, but {what}, so this run stores nothing. The log has the \
+                 counts."
+            ),
+        },
+    }
 }
 
 /// Whether a failed read is about the page it asked for and not about the source
@@ -7834,6 +7873,51 @@ mod tests {
             let (handed, whole, _) = run_whole(&fake, &all, None).await;
             assert_eq!(ids(&handed), ["110", "111"]);
             assert!(whole.is_empty(), "{whole:?}");
+        }
+    }
+
+    /// The credential is fine, so the reader isn't to be asked for it again. One
+    /// more page than a run skips, in the page walk, in the comment walk, and in a
+    /// walk that could hand none.
+    #[tokio::test]
+    async fn too_many_pages_that_fail_are_no_fault_of_the_credential() {
+        let all = cfg(json!({}));
+        for (status, unreachable) in [(403, false), (500, false), (0, true)] {
+            let (mut listed, first) = a_wiki(12).await;
+            for id in first_of(11) {
+                cut_and_refuse(&mut listed, id, status);
+                edit(&listed, id, "2026-08-02T00:00:00.000Z");
+            }
+            listed.comments_fail_for = first_of(11).into_iter().map(|id| (id, status)).collect();
+            let of_the_walk = run(&listed, &all, Some(first)).await.expect_err("it fails");
+            let mut whole = Fake::new(a_corpus());
+            for id in EVERY {
+                cut_and_refuse(&mut whole, id, status);
+            }
+            whole.comments_fail_for = EVERY.into_iter().map(|id| (id, status)).collect();
+            let of_none = run(&whole, &all, None).await.expect_err("it fails");
+            let mut errors = vec![of_the_walk, of_none];
+            // Any number of refused pages is skipped there.
+            if status != 403 {
+                let (mut commented, first) = commented_pages(11).await;
+                let failing = first_of(11).into_iter().map(|id| (id, status));
+                commented.content_fails_for = failing.collect();
+                errors.push(failure_of_the_comment_walk(&commented, &first).await);
+            }
+            for error in errors {
+                match &error {
+                    SourceError::Unreachable(_) => assert!(unreachable, "{error:?}"),
+                    SourceError::Protocol {
+                        status: said,
+                        message,
+                    } => {
+                        assert!(!unreachable, "{error:?}");
+                        assert_eq!(*said, Some(status));
+                        assert!(message.contains("pages"), "{message}");
+                    }
+                    _ => panic!("{status}: {error:?}"),
+                }
+            }
         }
     }
 
