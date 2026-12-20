@@ -613,17 +613,36 @@ impl Inner {
     /// `vacuumed` is whether this pass has just vacuumed for what it deleted
     /// ([`VACUUM`]), which is of `sync.item` too. Beside somebody's transaction
     /// that one did all that can be done, and only the remembering is left.
+    ///
+    /// What is waited for afterwards is what [`mark`](Self::mark) answers, on every
+    /// way out of it: the tick asks for passes as long as something is. Only an
+    /// error of the database leaves it as it was.
     async fn mark_where_due(
         &self,
         conn: &mut PgConnection,
         vacuumed: bool,
     ) -> Result<(), sqlx::Error> {
+        let held_back = self.mark(conn, vacuumed).await?;
+        *self
+            .held_back
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = held_back;
+        Ok(())
+    }
+
+    /// [`mark_where_due`](Self::mark_where_due)'s work. Answers whom the marks wait
+    /// for now, `None` where they are there or nobody's end would bring them.
+    async fn mark(
+        &self,
+        conn: &mut PgConnection,
+        vacuumed: bool,
+    ) -> Result<Option<HeldBack>, sqlx::Error> {
         let (large, askable): (bool, bool) = sqlx::query_as(ASKABLE)
             .bind(self.limit.at_least)
             .fetch_one(&mut *conn)
             .await?;
         if !large {
-            return Ok(());
+            return Ok(None);
         }
         if !askable
             && let Err(error) = sqlx::query("create extension if not exists pg_visibility")
@@ -631,16 +650,16 @@ impl Inner {
                 .await
         {
             tracing::debug!(%error, "no pg_visibility: the mirror's marks are left to autovacuum");
-            return Ok(());
+            return Ok(None);
         }
         match self.marks_missing(conn).await {
             Ok(true) => {}
-            Ok(false) => return Ok(()),
+            Ok(false) => return Ok(None),
             Err(sqlx::Error::Database(error))
                 if error.code().as_deref() == Some(INSUFFICIENT_PRIVILEGE) =>
             {
                 tracing::debug!(%error, "the mirror's marks are left to autovacuum");
-                return Ok(());
+                return Ok(None);
             }
             Err(error) => return Err(error),
         }
@@ -654,7 +673,7 @@ impl Inner {
                 .fetch_one(&mut *conn)
                 .await?
         {
-            return Ok(());
+            return Ok(last);
         }
         let since = match last {
             Some(last) => last.since,
@@ -670,28 +689,18 @@ impl Inner {
             .fetch_optional(&mut *conn)
             .await?;
         if vacuumed && let Some(by) = oldest {
-            self.wait_for(Some(HeldBack { by, since }));
-            return Ok(());
+            return Ok(Some(HeldBack { by, since }));
         }
         tokio::select! {
             biased;
-            () = self.quit.cancelled() => return Ok(()),
+            () = self.quit.cancelled() => return Ok(last),
             vacuumed = sqlx::query(MARK).execute(&mut *conn) => vacuumed?,
         };
-        let held_back = if self.marks_missing(conn).await? {
+        Ok(if self.marks_missing(conn).await? {
             oldest.map(|by| HeldBack { by, since })
         } else {
             None
-        };
-        self.wait_for(held_back);
-        Ok(())
-    }
-
-    fn wait_for(&self, held_back: Option<HeldBack>) {
-        *self
-            .held_back
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = held_back;
+        })
     }
 
     fn held_back(&self) -> Option<HeldBack> {

@@ -482,6 +482,27 @@ async fn marks_nobody_holds_back_are_not_waited_for() {
     later.rollback().await.unwrap();
 }
 
+/// **Nothing is waited for once the marks are there**, whoever made them: here
+/// somebody else's vacuum, after the holder was over. The tick would otherwise ask
+/// for a pass for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn marks_somebody_else_made_are_not_waited_for() {
+    let f = filled("marks-else", 400).await;
+    let holder = open_run(&f).await;
+    stamped(&f, 0, 100).await;
+    let rows = passes(&f, FEW, CancellationToken::new());
+    a_pass(&rows).await;
+    assert!(rows.held_back());
+    holder.commit().await.unwrap();
+    execute(&f, "vacuum (analyze) sync.item").await;
+    let made = pages(&f).await;
+    assert!(made.whole(), "{made:?}");
+
+    a_pass(&rows).await;
+    assert!(!rows.held_back(), "the marks are there");
+    assert_eq!(pages(&f).await.vacuums, made.vacuums, "none was due");
+}
+
 /// **What holds it back need not be a run**, whose end asks for a pass. The
 /// scheduler's tick asks while something does: here no source is due and none runs.
 #[tokio::test(flavor = "multi_thread")]
