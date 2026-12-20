@@ -2589,7 +2589,8 @@ export type SyncTrigger = "schedule" | "manual" | "first_run" | "backfill";
  * A run the engine rolled back because of how much it would have tombstoned
  * (#2702, the tombstone hold): more than half of a kind's live items and at
  * least [`crate::HOLD_AT_LEAST`] of them, or, where the run read the source
- * from the top under a hold, any item that no accept covered (#3145).
+ * from the top under a hold (#3145) or had no position to go on from
+ * ([`no_position`](Self::no_position), #3232), any item that no accept covered.
  *
  * The case it is for: a credential that stopped working, answered by the
  * product as an anonymous guest with a `200` and a smaller listing. Nothing
@@ -2628,7 +2629,14 @@ accepted: boolean,
  * Every other kind that was held back, in the same order (#3137). Absent
  * when there is none, and in a hold stored before the list was kept.
  */
-others?: Array<HeldKind>, };
+others?: Array<HeldKind>, 
+/**
+ * The run had no earlier sync to go on from, and the mirror already held
+ * items of the source (#3232), as where it was removed with its items kept
+ * and added again. The source may still have what the run did not find.
+ * Absent when false, and in a hold stored before it was kept.
+ */
+no_position?: boolean, };
 
 /**
  * What a reader picks for one state word: one of the five tones, or *No

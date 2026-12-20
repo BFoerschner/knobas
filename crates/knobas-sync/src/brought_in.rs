@@ -10,7 +10,9 @@
 //! day the sweep spares it ([`crate::SWEEP`]). A run asks the source for such
 //! items by their id, at most eight of them ([`ask_again`]), which is also how
 //! one deleted before any run met it leaves the mirror. A backfill asks for
-//! none, and neither does a walk from the top after a refused position (#3205).
+//! none, and neither does a run that is held for any item: a walk from the top
+//! after a refused position (#3205), and the first sync of a source added again
+//! over the items it left (#3232).
 //! After that day one answer is enough to forget it, and after
 //! seven it is forgotten without ([`settle`]).
 
@@ -130,9 +132,9 @@ pub(crate) async fn ask_again(
 
 /// Forget the items this run handed, and after a run that `asked`, those a day
 /// old it got an answer for and any a week old. Stamp the others it read, for
-/// the next run's order. `None` is a run that asked for none, a backfill or a
-/// walk from the top after a refused position (#3205): an old one it forgot would
-/// stay in the mirror for good where the source lost it.
+/// the next run's order. `None` is a run that asked for none, a backfill or one
+/// held for any item (#3205, #3232): an old one it forgot would stay in the mirror
+/// for good where the source lost it.
 ///
 /// Only the rows nobody holds. A source being deleted takes its items first, and
 /// with them these rows, and then waits for the source's row, which this run

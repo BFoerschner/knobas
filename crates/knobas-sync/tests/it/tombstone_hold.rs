@@ -349,6 +349,26 @@ impl RunConnections for Connections {
     }
 }
 
+/// Add the wiki source `id`.
+async fn configure(pool: &PgPool, id: &str) {
+    config::insert(
+        pool,
+        &InsertConfig {
+            id: id.to_owned(),
+            adapter_kind: "wiki".into(),
+            display_name: "Team wiki".into(),
+            base_url: String::new(),
+            auth_kind: AuthKind::Method(AuthMethod::Pat),
+            config: serde_json::json!({}),
+            sync_interval_secs: 300,
+            enabled: true,
+            sync_by_hand: false,
+        },
+    )
+    .await
+    .unwrap();
+}
+
 /// A configured wiki source with its credential stored, and the scheduler's
 /// dependencies to run it as a scheduled run is run.
 struct Fixture {
@@ -366,22 +386,7 @@ impl Fixture {
         let pool = knobas_db::test_util::test_pool().await;
         knobas_db::migrate::run(&pool).await.unwrap();
         let id = format!("hold-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-        config::insert(
-            &pool,
-            &InsertConfig {
-                id: id.clone(),
-                adapter_kind: "wiki".into(),
-                display_name: "Team wiki".into(),
-                base_url: String::new(),
-                auth_kind: AuthKind::Method(AuthMethod::Pat),
-                config: serde_json::json!({}),
-                sync_interval_secs: 300,
-                enabled: true,
-                sync_by_hand: false,
-            },
-        )
-        .await
-        .unwrap();
+        configure(&pool, &id).await;
         let store = Arc::new(MemoryStore::new());
         store
             .put(
@@ -583,6 +588,29 @@ impl Fixture {
         fixture.engine_run().await.expect("the first sync commits");
         fixture
     }
+
+    /// [`seeded`](Self::seeded), then the source removed with its items kept and
+    /// added again under the same id (#3232).
+    async fn added_again_over(n: usize) -> Self {
+        let fixture = Self::seeded(n).await;
+        assert!(
+            config::delete(&fixture.pool, &fixture.id, false)
+                .await
+                .unwrap()
+        );
+        configure(&fixture.pool, &fixture.id).await;
+        assert_eq!(fixture.cursor().await, None);
+        assert_eq!(fixture.live().await, i64::try_from(n).unwrap());
+        fixture
+    }
+
+    /// The wiki's next run finds `n` pages.
+    fn lists(&self, n: usize) {
+        self.hands(Next {
+            live: keys("P", n),
+            ..Next::default()
+        });
+    }
 }
 
 fn held(result: Result<knobas_sync::SyncReport, SyncError>) -> knobas_sync::health::TombstoneHold {
@@ -649,8 +677,9 @@ async fn the_threshold_is_more_than_half_and_at_least_ten() {
     assert_eq!(held(wiki.engine_run().await).tombstones, 10);
 }
 
-/// A first sync has nothing live to retire, and neither has an empty kind:
-/// a tombstone handed for a page the mirror never held is no retirement.
+/// A first sync into an empty mirror has nothing live to retire, and neither has
+/// an empty kind: a tombstone handed for a page the mirror never held is no
+/// retirement.
 #[tokio::test]
 async fn a_first_sync_and_an_empty_kind_are_never_held() {
     let wiki = Fixture::new().await;
@@ -1652,4 +1681,156 @@ async fn a_live_page_that_becomes_a_ticket_is_not_held_and_then_goes_as_one() {
     });
     held(wiki.engine_run().await);
     assert_eq!(wiki.waits_for().await, held_kind("ticket", 20, 20));
+}
+
+// -- #3232: a source added again over the items it left ----------------------
+
+/// **The first sync of a source added again removes nothing unasked**, not a
+/// single page: the wiki has no position to check its listing against, and its
+/// index may lack a page that is still there. Nothing of the run is kept.
+#[tokio::test]
+async fn a_source_added_again_over_its_items_is_held_for_a_single_item() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.lists(19);
+    let hold = held(wiki.engine_run().await);
+    assert_eq!((hold.tombstones, hold.live), (1, 20));
+    assert!(hold.no_position, "{hold:?}");
+    assert_eq!(wiki.live().await, 20);
+    assert_eq!(wiki.cursor().await, None);
+    assert_eq!(wiki.waits_for().await, held_kind("page", 1, 20));
+}
+
+/// Also where the source is switched off, whose items no view shows: *Sync now*
+/// runs it all the same.
+#[tokio::test]
+async fn a_source_added_again_is_held_while_it_is_switched_off() {
+    let wiki = Fixture::added_again_over(20).await;
+    sqlx::query("update knobas.source_config set enabled = false where id = $1")
+        .bind(&wiki.id)
+        .execute(&wiki.pool)
+        .await
+        .unwrap();
+    assert_eq!(wiki.live().await, 0);
+    wiki.lists(19);
+    assert_eq!(held(wiki.engine_run().await).tombstones, 1);
+}
+
+/// Where the wiki still lists every page, nobody is asked, whatever is new.
+#[tokio::test]
+async fn a_source_added_again_that_finds_every_item_asks_nothing() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.lists(23);
+    let report = wiki.engine_run().await.unwrap();
+    assert_eq!((report.upserted, report.swept), (23, 0));
+    assert_eq!(wiki.live().await, 23);
+    assert!(wiki.cursor().await.is_some());
+}
+
+/// `run_once` with no position is its caller's choice, and *Load demo data* rests
+/// on its sweep. It keeps the threshold.
+#[tokio::test]
+async fn run_once_without_a_position_keeps_the_threshold() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.lists(19);
+    let report = knobas_sync::run_once(&wiki.pool, &wiki.wiki(), None)
+        .await
+        .unwrap();
+    assert_eq!(report.swept, 1);
+    assert_eq!(wiki.live().await, 19);
+}
+
+/// **An accept is for what was shown, and the runs after it are ordinary ones.**
+/// The accept's run has no position either, so it is judged the same way. It
+/// stores one, and from there four pages of seventeen go unasked.
+#[tokio::test]
+async fn an_accepted_first_sync_removes_what_was_shown_and_the_next_run_keeps_the_threshold() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.lists(17);
+    assert_eq!(held(wiki.engine_run().await).tombstones, 3);
+    wiki.accept().await;
+    let report = wiki.engine_run().await.unwrap();
+    assert_eq!(report.swept, 3);
+    assert_eq!(wiki.live().await, 17);
+    assert_eq!(wiki.standing().await, None);
+
+    wiki.shows_a_guest(13);
+    assert_eq!(wiki.engine_run().await.unwrap().swept, 4);
+    assert_eq!(wiki.live().await, 13);
+}
+
+/// One page more than was shown is held again.
+#[tokio::test]
+async fn an_accept_does_not_cover_one_more_from_a_source_added_again() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.lists(17);
+    assert_eq!(held(wiki.engine_run().await).tombstones, 3);
+    wiki.accept().await;
+    wiki.lists(16);
+    let hold = held(wiki.engine_run().await);
+    assert_eq!(hold.tombstones, 4);
+    assert!(hold.no_position);
+    assert_eq!(wiki.standing().await, Some((4, false)));
+    assert_eq!(wiki.live().await, 20);
+}
+
+/// Without an accept, a later sync that finds the pages ends the hold.
+#[tokio::test]
+async fn a_later_first_sync_that_finds_the_items_ends_the_hold() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.lists(19);
+    held(wiki.engine_run().await);
+    wiki.lists(20);
+    assert_eq!(wiki.engine_run().await.unwrap().swept, 0);
+    assert_eq!(wiki.standing().await, None);
+    assert_eq!(wiki.live().await, 20);
+}
+
+/// A page the wiki itself hands as deleted is counted as one the sweep takes.
+#[tokio::test]
+async fn a_tombstone_handed_by_a_source_added_again_is_held_too() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.hands(Next {
+        live: keys("P", 19),
+        gone: vec!["P-20".to_owned()],
+        ..Next::default()
+    });
+    let hold = held(wiki.engine_run().await);
+    assert_eq!((hold.tombstones, hold.live), (1, 20));
+    assert_eq!(wiki.live().await, 20);
+}
+
+/// The reader is told why: the health the scheduler sends carries the reason, and
+/// its line is the one for a source added again.
+#[tokio::test]
+async fn a_held_first_sync_of_a_source_added_again_tells_the_health_why() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.lists(19);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    let told = wiki.told.0.lock().unwrap().clone();
+    let last = told.last().expect("the run told the source's health");
+    assert!(
+        last.hold.as_ref().is_some_and(|hold| hold.no_position),
+        "{told:?}"
+    );
+    let says = wiki.health().await.detail.unwrap_or_default();
+    assert!(says.contains("no earlier sync to go on from"), "{says}");
+}
+
+/// A backfill sweeps nothing, here as ever, and keeps the threshold: the page the
+/// wiki says is deleted leaves, and the one it doesn't hand stays.
+#[tokio::test]
+async fn a_backfill_of_a_source_added_again_sweeps_nothing_and_is_not_held() {
+    let wiki = Fixture::added_again_over(20).await;
+    wiki.hands(Next {
+        live: keys("P", 18),
+        gone: vec!["P-19".to_owned()],
+        ..Next::default()
+    });
+    assert_eq!(
+        wiki.scheduled_run_in(RunMode::Backfill).await,
+        SyncOutcome::Ok
+    );
+    assert_eq!(wiki.standing().await, None);
+    assert_eq!(wiki.live().await, 19);
+    assert!(wiki.cursor().await.is_some());
 }
