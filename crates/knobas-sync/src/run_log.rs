@@ -263,9 +263,9 @@ pub struct RunResult {
     /// detail.
     pub left_out: Option<String>,
     /// Whether the run dropped a hold the reader accepted in its own commit
-    /// (`SyncReport::spent_hold`): the scheduler tells the health, which the
+    /// (`SyncReport::dropped_hold`): the scheduler tells the health, which the
     /// state alone may not move.
-    pub spent_hold: bool,
+    pub dropped_hold: bool,
 }
 
 /// The message a run the quit interrupted is logged with, and the one thing
@@ -327,7 +327,7 @@ impl RunResult {
             counts: RunCounts::default(),
             error: Some(CANCELLED_MESSAGE.to_owned()),
             left_out: None,
-            spent_hold: false,
+            dropped_hold: false,
         }
     }
 
@@ -340,7 +340,7 @@ impl RunResult {
             counts: RunCounts::default(),
             error: Some(format!("{STOOD_ASIDE_PREFIX}{write}")),
             left_out: None,
-            spent_hold: false,
+            dropped_hold: false,
         }
     }
 
@@ -882,7 +882,7 @@ mod tests {
             cursor: r#"{"v":1,"n":9}"#.to_owned(),
             left_out: None,
             otp_keys: crate::RunOtpKeys::default(),
-            spent_hold: false,
+            dropped_hold: false,
         });
         assert_eq!(counts.upserted, 21);
         assert_eq!(counts.deleted, 4);
@@ -930,7 +930,7 @@ mod tests {
                 },
                 error: Some("401".to_owned()),
                 left_out: None,
-                spent_hold: false,
+                dropped_hold: false,
             },
         )
         .await

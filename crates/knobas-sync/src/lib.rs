@@ -53,10 +53,13 @@
 //! the sweep's rows and the adapter's own new tombstones alike (one with fewer
 //! cannot be held, and counts nothing, #3112), and a run past it and more than
 //! half of a kind's live items is rolled back as [`SyncError::Held`]. The
-//! reader accepts it once (`config::accept_tombstones`) and the next run
-//! goes through. A refresh under a parent (ADR-0047) is judged the same
-//! way, since its walk may hand any number of tombstones; it honours an
-//! accept but leaves it for the run to spend.
+//! reader accepts it once (`Scheduler::accept_tombstones`), which starts the
+//! one run that may carry it out, from the position the held run read: up to
+//! the number the reader was shown, of that kind (#3137). A refresh under a
+//! parent (ADR-0047) is judged the same way, since its walk may hand any
+//! number of tombstones; it honours an accept that covers it but leaves it for
+//! the run to spend. A **backfill** does nothing while a hold stands: the
+//! position it would store is one from which the removal is not found again.
 
 pub mod alerts;
 pub mod analyze;
@@ -164,12 +167,13 @@ pub struct SyncReport {
     #[serde(skip)]
     #[ts(skip)]
     pub otp_keys: RunOtpKeys,
-    /// Whether the run spent the reader's accept of a held run (#2702) and
-    /// dropped the hold in its own commit: the scheduler tells the source's
-    /// health, which no longer carries it. Not on the wire.
+    /// Whether the run dropped a hold in its own commit (#2702): it was
+    /// accepted, or the run no longer tombstones most of a kind. The
+    /// scheduler tells the source's health, which no longer carries it. Not
+    /// on the wire.
     #[serde(skip)]
     #[ts(skip)]
-    pub spent_hold: bool,
+    pub dropped_hold: bool,
 }
 
 /// The code keys one run collected, and whether it walked the entry kind
@@ -214,7 +218,8 @@ pub enum SyncError {
     Db(#[from] sqlx::Error),
     /// The run would have tombstoned more than half of a kind's live items,
     /// at least [`HOLD_AT_LEAST`] of them, and the reader had not accepted
-    /// it (#2702). Rolled back like any failure: nothing is tombstoned and
+    /// it (#2702); or a backfill met such a hold, and read nothing (#3137).
+    /// Rolled back like any failure: nothing is tombstoned and
     /// the cursor does not move. The hold is stored for the source's health
     /// line (`0108`).
     #[error("{}", .0.sentence())]
@@ -658,7 +663,7 @@ async fn run_inner(
         previous,
         left_out,
         otp_keys,
-        spent_hold,
+        dropped_hold,
     } = locked;
     let report = SyncReport {
         source_id,
@@ -668,7 +673,7 @@ async fn run_inner(
         cursor,
         left_out,
         otp_keys,
-        spent_hold,
+        dropped_hold,
     };
 
     let changed_nothing = report.upserted == 0
@@ -800,7 +805,7 @@ struct Locked {
     previous: Option<Cursor>,
     left_out: Option<String>,
     otp_keys: RunOtpKeys,
-    spent_hold: bool,
+    dropped_hold: bool,
 }
 
 /// Everything that happens under the source's advisory lock.
@@ -880,9 +885,16 @@ async fn run_locked(
     };
     let full_sync = cursor.is_none();
 
-    // Whether the reader accepted a held run, read before the adapter runs: an
-    // accept pressed later is the next run's.
-    let accepted = hold_accepted(tx, source_id).await?;
+    // The hold that stands, with the accept this run was started with if it
+    // was (#3137).
+    let standing = standing_hold(tx, source_id).await?;
+    // **A backfill reads nothing while one stands.** It sweeps nothing, so it
+    // can't carry the removal out, and the position it would store is one from
+    // which the removal may never be found again. The press is refused before
+    // it gets here (`Scheduler::trigger`); this is for what does.
+    if !may_sweep && let Some(hold) = standing {
+        return Err(SyncError::Held(hold));
+    }
 
     // What is kept of the source's roles, and whether this run judges them:
     // its first sync does, and a later one while a role is unjudged or missed
@@ -1036,9 +1048,12 @@ async fn run_locked(
     // whatever else moves an item of the source takes that lock first, so
     // that is the mirror as the run found it. Only the purge of a removed
     // source takes none, and it leaves nothing to guard.
-    if !accepted
-        && swept + deleted >= HOLD_AT_LEAST
+    //
+    // An accepted run is judged like any other, since the source may have lost
+    // more by now than the reader was shown (#3137).
+    if swept + deleted >= HOLD_AT_LEAST
         && let Some(hold) = would_hold(tx, source_id, Before::Committed(pool), &plurals).await?
+        && !standing.is_some_and(|accepted| accepted.covers(&hold))
     {
         return Err(SyncError::Held(hold));
     }
@@ -1089,24 +1104,29 @@ async fn run_locked(
         item_read::settle(tx, source_id, compare).await?;
     }
 
-    // A committed run spends the reader's accept, in its own transaction, so
-    // exactly one run goes through on it (#2702), and drops the hold it
-    // spent there too (the final whole-branch review of #2638, finding 12):
-    // a hold that no longer stands is never offered for accepting again,
-    // even where the scheduler's release after the run fails. An accept
-    // pressed while this run ran, which it did not read, is stripped; a hold
-    // this run did not spend stays for the scheduler to drop once it has
-    // judged the run (`config::release_hold`).
-    sqlx::query(
-        "update knobas.source_config
+    // A committed run settles the hold, in its own transaction (#2702): it
+    // carried the accepted removal out, or it judged the source from the same
+    // position and no longer tombstones most of a kind. With the commit and
+    // not after it, so that no second run goes through on one accept, and a
+    // hold a walk keeps once this run is over is not dropped with it (#3137).
+    // A backfill judged nothing and leaves it alone: one that stands by now
+    // was kept after the look above.
+    let dropped_hold: Option<bool> = sqlx::query_scalar(
+        "with was as (
+             select tombstone_hold is not null as held
+               from knobas.source_config where id = $2 for update
+         )
+         update knobas.source_config c
             set cursor = $1,
-                tombstone_hold = case when $3 then null else tombstone_hold - 'accepted' end
-          where id = $2",
+                tombstone_hold = case when $3 then null else c.tombstone_hold end
+           from was
+          where c.id = $2
+      returning was.held and $3",
     )
     .bind(&cursor)
     .bind(source_id)
-    .bind(accepted)
-    .execute(&mut **tx)
+    .bind(may_sweep)
+    .fetch_optional(&mut **tx)
     .await?;
 
     Ok(Locked {
@@ -1117,24 +1137,22 @@ async fn run_locked(
         previous,
         left_out,
         otp_keys,
-        spent_hold: accepted,
+        dropped_hold: dropped_hold.unwrap_or(false),
     })
 }
 
-/// Whether the reader accepted the source's held run (#2702). A source with
+/// The hold that stands on the source (#2702), accepted or not. A source with
 /// no configuration row ([`run_once`] on an unconfigured source) has none.
-pub(crate) async fn hold_accepted(
+pub(crate) async fn standing_hold(
     tx: &mut Transaction<'_, Postgres>,
     source_id: &str,
-) -> Result<bool, SyncError> {
-    let accepted: Option<bool> = sqlx::query_scalar(
-        "select coalesce((tombstone_hold->>'accepted')::boolean, false)
-           from knobas.source_config where id = $1",
-    )
-    .bind(source_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    Ok(accepted.unwrap_or(false))
+) -> Result<Option<health::TombstoneHold>, SyncError> {
+    let stored: Option<Option<serde_json::Value>> =
+        sqlx::query_scalar("select tombstone_hold from knobas.source_config where id = $1")
+            .bind(source_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    Ok(config::hold_from_db(stored.flatten()))
 }
 
 /// How many items of each of `kinds` are live, as `db` sees the mirror: the
@@ -1174,7 +1192,8 @@ pub(crate) enum Before<'a> {
 
 /// The hold this run earns, if any (#2702): of the kinds where it would
 /// tombstone at least [`HOLD_AT_LEAST`] items and more than half of those
-/// live before it, the one with the most.
+/// live before it, the one with the most, and of two with as many the first by
+/// name, so that a run that finds the same again names the same.
 ///
 /// "Would tombstone" is every row of the source whose tombstone is stamped
 /// with this transaction's `now()`: `SWEEP` stamps `now()`, and
@@ -1233,7 +1252,7 @@ pub(crate) async fn would_hold(
                 accepted: false,
             })
         })
-        .max_by_key(|hold| hold.tombstones))
+        .max_by(|a, b| (a.tombstones, &b.kind).cmp(&(b.tombstones, &a.kind))))
 }
 
 /// The threshold itself, ruled on #2702: at least [`HOLD_AT_LEAST`], and
@@ -1248,27 +1267,25 @@ fn past_threshold(tombstones: u64, live: u64) -> bool {
 /// is what the caller reports, and a hold that was not kept only loses the
 /// accept button, never a tombstone.
 ///
-/// An accept already stored is kept. This run read none (a run that reads
-/// one is never held), so the reader pressed *Accept removal* while it was
-/// in flight, and the trigger that press made joined this run rather than
-/// starting another: overwriting it would answer the press with the same
-/// hold again.
+/// Kept **unaccepted**, whatever the one before it was: an accept is given to
+/// one run, and this run's end is its end (#3137). What it would have let
+/// through was not this hold, or the run would have committed.
 pub(crate) async fn keep_hold<'c>(
     db: impl sqlx::PgExecutor<'c>,
     source_id: &str,
     hold: &TombstoneHold,
 ) {
+    let hold = TombstoneHold {
+        accepted: false,
+        ..hold.clone()
+    };
     let value = serde_json::to_value(hold).expect("a TombstoneHold serializes");
-    if let Err(error) = sqlx::query(
-        "update knobas.source_config
-            set tombstone_hold = $2::jsonb || jsonb_build_object(
-                    'accepted', coalesce((tombstone_hold->>'accepted')::boolean, false))
-          where id = $1",
-    )
-    .bind(source_id)
-    .bind(value)
-    .execute(db)
-    .await
+    if let Err(error) =
+        sqlx::query("update knobas.source_config set tombstone_hold = $2 where id = $1")
+            .bind(source_id)
+            .bind(value)
+            .execute(db)
+            .await
     {
         tracing::warn!(source_id, %error, "the held run's hold could not be kept");
     }

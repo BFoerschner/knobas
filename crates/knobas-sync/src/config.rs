@@ -217,7 +217,7 @@ struct RawRow {
 
 /// A stored `tombstone_hold` (`0108`). A value that no longer reads as one
 /// is no hold: it would only ever keep an accept the reader cannot see.
-fn hold_from_db(raw: Option<serde_json::Value>) -> Option<TombstoneHold> {
+pub(crate) fn hold_from_db(raw: Option<serde_json::Value>) -> Option<TombstoneHold> {
     raw.and_then(|value| serde_json::from_value(value).ok())
 }
 
@@ -790,10 +790,12 @@ pub async fn health_all(pool: &PgPool) -> Result<Vec<CredentialHealth>, sqlx::Er
         .collect())
 }
 
-/// Accept the source's held run once (#2702): the next run commits whatever
-/// it tombstones, and the run after that is guarded again. Answers the
-/// source's health with the accepted hold, or `None` when no run is held
-/// (or there is no such source), and then changes nothing.
+/// Accept the source's held run (#2702) for the one run that is about to
+/// start. `Scheduler::accept_tombstones` is its caller, which starts that run
+/// under the same lock: an accept with no run of its own would wait for
+/// whatever run comes next (#3137). Answers the source's health with the
+/// accepted hold, or `None` when no run is held (or there is no such source),
+/// and then changes nothing.
 ///
 /// # Errors
 /// [`sqlx::Error`] if the statement fails.
@@ -814,25 +816,21 @@ pub async fn accept_tombstones(
     Ok(row.map(|r| r.into_health(id).0))
 }
 
-/// Drop the source's hold once a run has committed (#2702): what it held is
-/// settled, by the reader's accept or by a run that no longer tombstones
-/// most of a kind. Answers the health without it when there was one to
-/// drop, which is a change the caller emits; `None` when there was none.
-///
-/// The accept itself is spent in the committed run's own transaction
-/// (`run_locked`), so a run whose drop here fails still lets no second run
-/// through.
+/// Take the accept of the source's held run back: the run it was given to
+/// ended without committing, so the hold waits for an answer again (#3137).
+/// Answers the health where there was an accept, which is a change the caller
+/// emits; `None` when there was none.
 ///
 /// # Errors
 /// [`sqlx::Error`] if the statement fails.
-pub async fn release_hold(
+pub async fn withdraw_accept(
     pool: &PgPool,
     id: &str,
 ) -> Result<Option<CredentialHealth>, sqlx::Error> {
     let row: Option<HealthRow> = sqlx::query_as(
         "update knobas.source_config
-            set tombstone_hold = null
-          where id = $1 and tombstone_hold is not null
+            set tombstone_hold = jsonb_set(tombstone_hold, '{accepted}', 'false')
+          where id = $1 and (tombstone_hold->>'accepted')::boolean
       returning auth_state, auth_checked_at, auth_detail, secret_expires_at, tombstone_hold,
                 true as changed",
     )
@@ -840,6 +838,23 @@ pub async fn release_hold(
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|r| r.into_health(id).0))
+}
+
+/// [`withdraw_accept`] for every source, at the scheduler's start: no run is
+/// in flight then, so an accept that is stored belongs to a run of a process
+/// that is gone (#3137). Answers how many there were.
+///
+/// # Errors
+/// [`sqlx::Error`] if the statement fails.
+pub async fn withdraw_every_accept(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let done = sqlx::query(
+        "update knobas.source_config
+            set tombstone_hold = jsonb_set(tombstone_hold, '{accepted}', 'false')
+          where (tombstone_hold->>'accepted')::boolean",
+    )
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected())
 }
 
 /// Hold a source off until `until`. Persisted, so a dead source is not
