@@ -104,8 +104,8 @@ async fn one_connection(pool: &PgPool, mode: &str) -> PgPool {
 /// to one that fell behind on what other databases' tests create and drop, reads
 /// the catalog again, some 200 blocks that no look asked for. What such a
 /// connection's next plans read again of the mirror's indexes, the first page of
-/// each, is still counted, and the bounds have room for it. The counts are the
-/// whole database's, which here is `pool`'s one connection and `one`'s, with
+/// each, is still counted, and the bounds have room for it: 12 blocks, measured on
+/// #3118. The counts are the whole database's, which here is `pool`'s one connection and `one`'s, with
 /// autovacuum off.
 async fn touched(pool: &PgPool, one: &PgPool) -> i64 {
     // A connection tells what it counted at most once a second, and up to ten
@@ -191,6 +191,48 @@ async fn held(pool: &PgPool, cases: &[Case]) {
     held_by(pool, cases, &Vouchers::default()).await;
 }
 
+/// What the looks at `sources` touch with the items `vouchers` holds, the most of three
+/// readings, and what asking for those items adds: each reading less one without them.
+/// And the sources left to be read whole. `older` ends after the first reading.
+///
+/// **One difference alone says nothing sure**, because the two readings may find the
+/// tables in two states. An item that was withdrawn is in its table twice, and a look
+/// visits both copies until a read has marked the old one's index entry as dead. No read
+/// may, while a transaction older than the withdrawal stands, in whatever database of
+/// the server. Where it ends between the two readings, the first has 64 blocks more, one
+/// for each item the look meets, with or without an item to ask for (#3118,
+/// <https://github.com/BFoerschner/knobas/actions/runs/50629062495>). It ends once, so of
+/// three differences it moves one, and [`middle`] is not that one.
+async fn vouching(
+    pool: &PgPool,
+    one: &PgPool,
+    sources: &[&str],
+    kinds: &[&str],
+    by_author: bool,
+    vouchers: &Vouchers,
+    mut older: Option<sqlx::Transaction<'static, sqlx::Postgres>>,
+) -> (i64, [i64; 3], Vec<String>) {
+    let (mut most, mut added, mut open) = (0, [0; 3], Vec::new());
+    for added in &mut added {
+        let (with, left) = reads(pool, one, sources, kinds, by_author, vouchers).await;
+        if let Some(older) = older.take() {
+            older.commit().await.unwrap();
+        }
+        let none = Vouchers::default();
+        let (without, _) = reads(pool, one, sources, kinds, by_author, &none).await;
+        *added = with - without;
+        most = most.max(with);
+        open.extend(left);
+    }
+    (most, added, open)
+}
+
+/// The middle one of three.
+fn middle(mut of: [i64; 3]) -> i64 {
+    of.sort_unstable();
+    of[1]
+}
+
 /// [`held`], with the live items `vouchers` remembers. What asking for them adds to the
 /// looks is held to [`VOUCHED`] by itself, so that no slack of the looks hides it.
 async fn held_by(pool: &PgPool, cases: &[Case], vouchers: &Vouchers) {
@@ -208,21 +250,20 @@ async fn held_by(pool: &PgPool, cases: &[Case], vouchers: &Vouchers) {
                     + WITHDRAWN_KIND * withdrawn
                     + if vouched.is_empty() { 0 } else { VOUCHED };
                 for by_author in [true, false] {
-                    let (buffers, left) =
-                        reads(pool, &one, sources, kinds, by_author, vouchers).await;
-                    let added = if vouched.is_empty() {
-                        0
+                    let (buffers, added, left) = if vouched.is_empty() {
+                        let (buffers, left) =
+                            reads(pool, &one, sources, kinds, by_author, vouchers).await;
+                        (buffers, [0; 3], left)
                     } else {
-                        let none = Vouchers::default();
-                        buffers - reads(pool, &one, sources, kinds, by_author, &none).await.0
+                        vouching(pool, &one, sources, kinds, by_author, vouchers, None).await
                     };
                     let line = format!(
                         "{sources:?} kinds {kinds:?}, by author {by_author}, {state}, {mode}: \
-                         {buffers} buffers of {most}, {added} for what vouches, left to read \
-                         whole {left:?}"
+                         {buffers} buffers of {most}, {added:?} for what vouches, left to \
+                         read whole {left:?}"
                     );
                     println!("{line}");
-                    if buffers > most || added > VOUCHED || !left.is_empty() {
+                    if buffers > most || middle(added) > VOUCHED || !left.is_empty() {
                         over.push(line);
                         let (ids, kinds, hidden) =
                             (owned(sources), owned(kinds), owned(&["commit"]));
@@ -394,6 +435,32 @@ async fn a_live_item_behind_the_withdrawn_spares_the_source_the_next_read() {
         &vouchers,
     )
     .await;
+}
+
+/// **What the item costs is told apart from what a withdrawal leaves behind**
+/// ([`vouching`]). A transaction in another database, older than the withdrawal, ends
+/// between the first two readings, and their difference alone is 74, over the bound.
+/// (Where another test's transaction is older still, it is not.)
+#[tokio::test]
+async fn an_older_transaction_s_end_is_not_taken_for_what_vouches() {
+    let elsewhere = pool("coverage-elsewhere").await;
+    let pool = pool("coverage-older").await;
+    seed(&pool, "named", 4_000, 2_000).await;
+    let mut older = elsewhere.begin().await.unwrap();
+    sqlx::query("select pg_current_xact_id()")
+        .execute(&mut *older)
+        .await
+        .unwrap();
+    let vouchers = Vouchers::default();
+    let live = withdraw_the_newest_processes(&pool, "named", true).await;
+    vouchers.keep("named", live);
+    let one = one_connection(&pool, "force_custom_plan").await;
+    let (sources, kinds) = (["named"], ["process"]);
+    let (_, added, left) =
+        vouching(&pool, &one, &sources, &kinds, true, &vouchers, Some(older)).await;
+    println!("an older transaction ended after the first reading: {added:?} for what vouches");
+    assert!(middle(added) <= VOUCHED, "{added:?}");
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// Blocks of `item_named_idx` that running `sql` touches for its own sake.
