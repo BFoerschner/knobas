@@ -48,6 +48,52 @@ pub(crate) fn kinds(source: &dyn Source, role: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The kinds of `role` needed for rail and list draws: drops non-searchable
+/// sidecar kinds that are only declared as `opens_at.beside` payloads for
+/// individual item addresses (e.g. Orchestra's large BPMN `model` kind) and
+/// carry no list state, nav counts, or own address.
+fn rail_and_list_kinds(source: &dyn Source, role: &str) -> Vec<String> {
+    let descriptor = source.descriptor();
+    let mut drawn = descriptor
+        .roles
+        .iter()
+        .find(|claim| claim.role == role)
+        .and_then(|claim| claim.page.as_ref())
+        .map(|page| page.draws.clone())
+        .unwrap_or_default();
+    if drawn.is_empty() {
+        return drawn;
+    }
+    let beside_kinds: std::collections::HashSet<&str> = descriptor
+        .payload_paths
+        .iter()
+        .filter_map(|p| p.opens_at.as_ref())
+        .flat_map(|o| o.beside.iter().map(|b| b.kind.as_str()))
+        .collect();
+    if beside_kinds.is_empty() {
+        return drawn;
+    }
+    drawn.retain(|kind| {
+        if !beside_kinds.contains(kind.as_str()) {
+            return true;
+        }
+        let searchable = descriptor
+            .kinds
+            .iter()
+            .find(|info| info.id == *kind)
+            .is_none_or(|info| info.searchable);
+        let has_own_surface = descriptor
+            .payload_paths
+            .iter()
+            .find(|paths| paths.kind == *kind)
+            .is_some_and(|paths| {
+                paths.opens_at.is_some() || !paths.state.is_empty() || !paths.nav_counts.is_empty()
+            });
+        searchable || has_own_surface
+    });
+    drawn
+}
+
 /// When the items of source `source_id` last changed in the mirror: the
 /// stamp the sync keeps per source (#3054,
 /// [`knobas_sync::source_changed`]), moved by a run or a refresh that wrote,
@@ -1000,7 +1046,7 @@ pub(crate) async fn rail(
     source_id: &str,
     role: &str,
 ) -> Option<knobas_source::page::PageRail> {
-    let kinds = kinds(source.as_ref(), role);
+    let kinds = rail_and_list_kinds(source.as_ref(), role);
     if kinds.is_empty() {
         return None;
     }
@@ -1100,9 +1146,10 @@ pub(crate) async fn draw(
         // A list: the records, when the source synced and the counts, each
         // read once with a rail drawn beside it.
         (None, None) => {
+            let list_kinds = rail_and_list_kinds(source.as_ref(), &address.page);
             let ((records, synced), counts) = tokio::join!(
-                reads.newest(pool, source_id, &kinds),
-                reads.counts(pool, source_id, &kinds, &paths)
+                reads.newest(pool, source_id, &list_kinds),
+                reads.counts(pool, source_id, &list_kinds, &paths)
             );
             (records, synced, counts)
         }

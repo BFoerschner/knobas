@@ -555,6 +555,14 @@ impl WasmAdapter {
         self
     }
 
+    /// Persist this adapter's per-source kept memory under `dir` so it survives
+    /// process restarts as long as each source's fingerprint is unchanged.
+    #[must_use]
+    pub fn with_kept_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.slots = Arc::new(family::memory::Slots::in_dir(dir.into()));
+        self
+    }
+
     /// The permissions it holds.
     #[must_use]
     pub fn permissions(&self) -> &[permission::Permission] {
