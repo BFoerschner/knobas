@@ -39,6 +39,7 @@
     checkout,
     file = null,
     line = null,
+    branch = null,
     size = "sm",
     variant = "ghost",
     apps = sharedApps,
@@ -59,6 +60,8 @@
     /** A file inside the checkout, relative to it. */
     file?: string | null;
     line?: number | null;
+    /** Selected remote branch to open in a detached worktree; `null` opens the working tree on disk. */
+    branch?: string | null;
     size?: "sm" | "md";
     /** Ghost by default: *Open in…* is always a ghost, in a header or a row (design system, Header). */
     variant?: "primary" | "ghost" | null;
@@ -139,8 +142,8 @@
   function run(id: string, appName: string) {
     open = false;
     const app = apps.settings?.applications.find((one) => one.id === id);
-    if (file !== null && app) void apps.runFile(entityId, app, file, line);
-    else void apps.run(entityId, appName, { application: id, file, line });
+    if (file !== null && app) void apps.runFile(entityId, app, file, line, branch);
+    else void apps.run(entityId, appName, { application: id, file, line, ...(branch ? { branch } : {}) });
   }
 
   /** What an application's line says it runs: at a file, the file command, or the file's folder for one with none. */
@@ -176,7 +179,7 @@
         class={cls}
         aria-haspopup="menu"
         aria-expanded={open}
-        title="Open {path} in an application"
+        title={branch ? `Open ${path} (${branch}) in an application` : `Open ${path} in an application`}
         onclick={(event) => {
           event.stopPropagation();
           open = !open;

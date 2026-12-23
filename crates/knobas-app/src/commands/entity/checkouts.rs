@@ -216,14 +216,16 @@ pub async fn open_checkout(
     application: Option<String>,
     file: Option<String>,
     line: Option<u32>,
+    branch: Option<String>,
 ) -> Result<Vec<String>, IpcError> {
     let pool = lifecycle.pool()?;
-    crate::checkout::open::open_object(
+    crate::checkout::open::open_object_at(
         &pool,
         Some(lifecycle.registry()),
         &entity_id,
         application.as_deref(),
         &crate::checkout::open::file_object(file.as_deref(), line),
+        branch.as_deref(),
     )
     .await
 }
@@ -277,14 +279,16 @@ pub async fn open_folder(
     entity_id: String,
     application: Option<String>,
     folder: String,
+    branch: Option<String>,
 ) -> Result<Vec<String>, IpcError> {
     let pool = lifecycle.pool()?;
-    crate::checkout::open::open_folder(
+    crate::checkout::open::open_folder_at(
         &pool,
         Some(lifecycle.registry()),
         &entity_id,
         application.as_deref(),
         &folder,
+        branch.as_deref(),
     )
     .await
 }

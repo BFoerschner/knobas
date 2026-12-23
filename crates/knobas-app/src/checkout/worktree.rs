@@ -64,6 +64,9 @@ use crate::sources::paths::declared_paths;
 /// The `knobas.setting` key holding the worktrees knobas made.
 pub const WORKTREES_KEY: &str = "checkout.pull_request_worktrees";
 
+/// The `knobas.setting` key holding the branch worktrees knobas made.
+pub const BRANCH_WORKTREES_KEY: &str = "checkout.branch_worktrees";
+
 /// How long a fetch may take: it is the network.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -368,6 +371,281 @@ pub async fn open(
 
     if let Err(error) = sweep_but(pool, registry, Some(&worktree)).await {
         tracing::warn!(%error, "the closed pull requests' worktrees were not swept");
+    }
+    Ok(worktree)
+}
+
+/// One branch worktree knobas made, as the row keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct BranchRecord {
+    repo: String,
+    branch: String,
+    path: String,
+}
+
+async fn load_branches(pool: &PgPool) -> Result<Vec<BranchRecord>, IpcError> {
+    Ok(read_value(pool, BRANCH_WORKTREES_KEY)
+        .await?
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
+}
+
+async fn save_branches(pool: &PgPool, records: &[BranchRecord]) -> Result<(), IpcError> {
+    let value = serde_json::to_value(records).map_err(IpcError::internal)?;
+    write_value(pool, BRANCH_WORKTREES_KEY, &value).await
+}
+
+async fn resolve_local_branch_sha(git: &Path, worktree: &Path, branch: &str) -> Option<String> {
+    for reference in [
+        format!("refs/remotes/origin/{branch}"),
+        format!("refs/heads/{branch}"),
+    ] {
+        let args: Vec<std::ffi::OsString> = vec![
+            "-C".into(),
+            worktree.as_os_str().to_owned(),
+            "rev-parse".into(),
+            "--verify".into(),
+            "--quiet".into(),
+            reference.into(),
+        ];
+        if let Ok(out) = run(git, args, LOCAL_TIMEOUT).await {
+            let sha = out.trim();
+            if knobas_core::checkout::open::is_sha(sha) {
+                return Some(sha.to_owned());
+            }
+        }
+    }
+    None
+}
+
+async fn move_branch_worktree(
+    git: &Path,
+    worktree: &Path,
+    branch: &str,
+    url: Option<&str>,
+    protocols: &[&str],
+) -> Result<(), (bool, String)> {
+    let shown = worktree.display();
+    if let Some(url) = url {
+        let fetch = Step::FetchBranch {
+            worktree,
+            url,
+            branch,
+            protocols,
+        };
+        match run(git, fetch.args(), FETCH_TIMEOUT).await {
+            Ok(_) => {
+                return run(git, Step::Move { worktree }.args(), LOCAL_TIMEOUT)
+                    .await
+                    .map(|_| ())
+                    .map_err(|why| {
+                        (
+                            true,
+                            format!(
+                                "{shown} stays where it was, because git would not move it to \
+                                 branch {branch}: {why}"
+                            ),
+                        )
+                    });
+            }
+            Err(fetch_err) => {
+                if let Some(sha) = resolve_local_branch_sha(git, worktree, branch).await {
+                    return run(
+                        git,
+                        Step::MoveRev {
+                            worktree,
+                            rev: &sha,
+                        }
+                        .args(),
+                        LOCAL_TIMEOUT,
+                    )
+                    .await
+                    .map(|_| ())
+                    .map_err(|why| {
+                        (
+                            true,
+                            format!(
+                                "{shown} stays where it was, because git would not move it to \
+                                 branch {branch}: {why}"
+                            ),
+                        )
+                    });
+                }
+                return Err((
+                    false,
+                    format!("git could not fetch branch {branch} from {url}: {fetch_err}"),
+                ));
+            }
+        }
+    }
+    let Some(sha) = resolve_local_branch_sha(git, worktree, branch).await else {
+        return Err((
+            false,
+            format!("branch {branch} is not present in the local repository"),
+        ));
+    };
+    run(
+        git,
+        Step::MoveRev {
+            worktree,
+            rev: &sha,
+        }
+        .args(),
+        LOCAL_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|why| {
+        (
+            true,
+            format!(
+                "{shown} stays where it was, because git would not move it to branch {branch}: \
+                 {why}"
+            ),
+        )
+    })
+}
+
+/// Open branch `branch` of this entity's repository in its own detached
+/// linked worktree so the person's primary checkout (and any local edits on
+/// disk) are never touched or mixed into the opened files.
+///
+/// # Errors
+///
+/// [`Invalid`](crate::IpcErrorCode::Invalid) for an invalid branch name,
+/// missing git, or failed fetch; [`NotFound`](crate::IpcErrorCode::NotFound)
+/// for no checkout on this machine; [`Conflict`](crate::IpcErrorCode::Conflict)
+/// for an unmanaged folder at the worktree's place or uncommitted changes in
+/// the branch worktree that would be overwritten.
+pub async fn open_branch(
+    pool: &PgPool,
+    registry: Option<&dyn AdapterRegistry>,
+    entity_id: &str,
+    branch: &str,
+    protocols: &[&str],
+) -> Result<PathBuf, IpcError> {
+    if !knobas_core::checkout::open::is_ref_name(branch, false) {
+        return Err(IpcError::invalid(format!(
+            "branch '{branch}' is not a valid git branch name"
+        )));
+    }
+    let checkout = super::resolve(pool, entity_id).await?;
+    let repo_id = checkout.repo_entity_id.clone().ok_or_else(|| {
+        IpcError::not_found(format!(
+            "{entity_id} is a branch whose repository is not in the mirror"
+        ))
+    })?;
+    let checkout = PathBuf::from(checkout.path.ok_or_else(|| {
+        IpcError::not_found(format!(
+            "{entity_id} has no checkout on this machine to open branch {branch} from"
+        ))
+    })?);
+    let root = match super::clones_root(pool).await? {
+        Some(dir) => {
+            let root = PathBuf::from(dir);
+            if !root.is_absolute() {
+                return Err(IpcError::invalid(format!(
+                    "the clones root '{}' is not an absolute path",
+                    root.display()
+                )));
+            }
+            root
+        }
+        None => std::env::temp_dir().join("knobas-branch-worktrees"),
+    };
+    let (url, name) = match registry {
+        Some(registry) => match super::clone::url_of(pool, registry, &repo_id, protocols).await {
+            Ok((url, name)) => (Some(url), name),
+            Err(_) => {
+                let key = knobas_core::entity::EntityRef::parse(&repo_id)
+                    .map_err(IpcError::invalid)?
+                    .key;
+                let name = knobas_core::checkout::clone::FullName::parse(&key)
+                    .map_err(IpcError::invalid)?;
+                (None, name)
+            }
+        },
+        None => {
+            let key = knobas_core::entity::EntityRef::parse(&repo_id)
+                .map_err(IpcError::invalid)?
+                .key;
+            let name =
+                knobas_core::checkout::clone::FullName::parse(&key).map_err(IpcError::invalid)?;
+            (None, name)
+        }
+    };
+    let git = git().await?;
+
+    let _busy = BUSY.lock().await;
+    let mut records = load_branches(pool).await?;
+    let known = records
+        .iter()
+        .position(|r| r.repo == repo_id && r.branch == branch);
+    let worktree = match known {
+        Some(at) => PathBuf::from(&records[at].path),
+        None => rules::branch_folder(&root, &name, branch).ok_or_else(|| {
+            IpcError::invalid(format!("branch '{branch}' is not a valid git branch name"))
+        })?,
+    };
+    let shown = worktree.display().to_string();
+    if known.is_none() && records.iter().any(|r| Path::new(&r.path) == worktree) {
+        return Err(IpcError::conflict(format!(
+            "{shown} is the worktree of another repository branch"
+        )));
+    }
+
+    let there = exists(&worktree).await;
+    if there && known.is_none() {
+        return Err(IpcError::conflict(format!(
+            "{shown} is already there and knobas did not make it, so it is left alone"
+        )));
+    }
+    if there && !is_worktree(&worktree).await {
+        return Err(IpcError::conflict(format!(
+            "{shown} is no longer a git worktree (its .git is gone), so it is left alone: \
+             remove the folder by hand"
+        )));
+    }
+    if known.is_none() {
+        records.push(BranchRecord {
+            repo: repo_id.clone(),
+            branch: branch.to_owned(),
+            path: shown.clone(),
+        });
+        save_branches(pool, &records).await?;
+    }
+    let made = !there;
+    if made && let Err(why) = add(&git, &checkout, &worktree, known.is_some()).await {
+        if known.is_none() {
+            records.retain(|r| Path::new(&r.path) != worktree);
+            save_branches(pool, &records).await?;
+        }
+        return Err(IpcError::invalid(format!(
+            "git could not add {shown}: {why}"
+        )));
+    }
+
+    if let Err((conflict, message)) =
+        move_branch_worktree(&git, &worktree, branch, url.as_deref(), protocols).await
+    {
+        if made {
+            let _ = run(
+                &git,
+                Step::Discard {
+                    worktree: &worktree,
+                }
+                .args(),
+                LOCAL_TIMEOUT,
+            )
+            .await;
+            records.retain(|r| Path::new(&r.path) != worktree);
+            save_branches(pool, &records).await?;
+        }
+        return Err(if conflict {
+            IpcError::conflict(message)
+        } else {
+            IpcError::invalid(message)
+        });
     }
     Ok(worktree)
 }

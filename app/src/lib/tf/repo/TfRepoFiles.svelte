@@ -2861,7 +2861,7 @@
           {/if}
           {#if fileMade === null}
             <TfRunMenu entityId={repoId} repo={title || repoId} target={{ kind: "file", path: file.path, lines: null, at: null }} {checkout} lines={() => selectedLines(sourceCode, getSelection())} priority={3} />
-            <TfOpenIn entityId={repoId} {title} {checkout} file={file.path} page={file.url} api={drawAs === "openapi" ? specOpener : null} />
+            <TfOpenIn entityId={repoId} {title} {checkout} file={file.path} branch={disk === null ? branch : null} page={file.url} api={drawAs === "openapi" ? specOpener : null} />
             <TfFileMore edit={editHash(repoId, file.path)} {notEditable} history={repoHash(repoId, "commits")} />
           {/if}
         </span>

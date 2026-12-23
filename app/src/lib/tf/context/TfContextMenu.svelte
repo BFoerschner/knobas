@@ -53,6 +53,8 @@
   import { filterKeys } from "../filter-keys";
   import { askText } from "../repo/text-search.svelte";
   import { repoHash } from "../repo/repo";
+  import { activeRepoBranch } from "../repo/active-branch";
+  import { parseTfHash } from "../route";
 
   let {
     onsearch,
@@ -576,22 +578,30 @@
     }
   }
 
+  function branchForOpen(entityId: string): string | null {
+    const route = parseTfHash(location.hash);
+    if (route.view !== "full" || route.head !== "repo" || route.rest[0] !== entityId) return null;
+    if (route.rest[1] === "local") return null;
+    return activeRepoBranch(entityId);
+  }
+
   /**
    * An application on what the menu was opened on, through the store every *Open in…* runs through: a file opens with
    * the application's file command, and one with none opens the file's folder as it opens a folder (`runFile`).
    */
   function runApp(entityId: string, appId: string, name: string, at: CodeAt) {
     const app = apps.settings?.applications.find((one) => one.id === appId) ?? null;
+    const branch = branchForOpen(entityId);
     switch (at.kind) {
       case "repository":
-        return void apps.run(entityId, name, { application: appId });
+        return void apps.run(entityId, name, { application: appId, ...(branch ? { branch } : {}) });
       case "folder":
-        return void apps.runFolder(entityId, name, appId, at.path);
+        return void apps.runFolder(entityId, name, appId, at.path, branch);
       case "commit":
         return void apps.runObject(entityId, name, appId, { kind: "commit", sha: at.sha });
       case "file":
-        if (app === null) return void apps.run(entityId, name, { application: appId, file: at.path, line: at.line });
-        return void apps.runFile(entityId, app, at.path, at.line);
+        if (app === null) return void apps.run(entityId, name, { application: appId, file: at.path, line: at.line, ...(branch ? { branch } : {}) });
+        return void apps.runFile(entityId, app, at.path, at.line, branch);
     }
   }
 

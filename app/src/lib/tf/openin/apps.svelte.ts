@@ -27,7 +27,7 @@ export interface AppsPorts {
   /** `open_object` (#2274); tests that open no code object leave it out. */
   openObject?: (entityId: string, application: string | null, object: OpenObject) => Promise<string[]>;
   /** `open_folder` (2026-11-16); tests that open no folder leave it out. */
-  openFolder?: (entityId: string, application: string, folder: string) => Promise<string[]>;
+  openFolder?: (entityId: string, application: string, folder: string, branch?: string | null) => Promise<string[]>;
 }
 
 export const realAppsPorts: AppsPorts = {
@@ -35,7 +35,7 @@ export const realAppsPorts: AppsPorts = {
   setCheckoutApplications: (drafts, defaultApplication) => setCheckoutApplications(drafts, defaultApplication),
   openCheckout: (entityId, at) => openCheckout(entityId, at),
   openObject: (entityId, application, object) => openObject(entityId, application, object),
-  openFolder: (entityId, application, folder) => openFolder(entityId, application, folder),
+  openFolder: (entityId, application, folder, branch) => openFolder(entityId, application, folder, branch),
 };
 
 export interface Apps {
@@ -58,12 +58,12 @@ export interface Apps {
    */
   runObject(entityId: string, name: string, application: string, object: OpenObject, item?: string | null): Promise<void>;
   /** Run a saved application on a folder of the checkout as on the checkout (2026-11-16), as {@link run} does. */
-  runFolder(entityId: string, name: string, application: string, folder: string): Promise<void>;
+  runFolder(entityId: string, name: string, application: string, folder: string, branch?: string | null): Promise<void>;
   /**
    * Run a saved application on a file (Fable's ruling of 2026-11-16): its file command; one with none opens the file's
    * folder as it opens a folder, and the checkout for a file at its top.
    */
-  runFile(entityId: string, app: CheckoutApplication, file: string, line: number | null): Promise<void>;
+  runFile(entityId: string, app: CheckoutApplication, file: string, line: number | null, branch?: string | null): Promise<void>;
   /** Tests only: forget the settings read (#1743). */
   reset(): void;
 }
@@ -137,15 +137,15 @@ export function createApps(ports: AppsPorts = realAppsPorts): Apps {
       const open = ports.openObject ?? realAppsPorts.openObject!;
       await said(name, item ?? objectName(object), () => open(entityId, application, object));
     },
-    async runFolder(entityId, name, application, folder) {
+    async runFolder(entityId, name, application, folder, branch) {
       const open = ports.openFolder ?? realAppsPorts.openFolder!;
-      await said(name, lastName(folder), () => open(entityId, application, folder));
+      await said(name, lastName(folder), () => (branch ? open(entityId, application, folder, branch) : open(entityId, application, folder)));
     },
-    async runFile(entityId, app, file, line) {
+    async runFile(entityId, app, file, line, branch) {
       const folder = fileFolder(app, file);
-      if (folder === null) return this.run(entityId, app.name, { application: app.id, file, line });
-      if (folder === "") return this.run(entityId, app.name, { application: app.id });
-      return this.runFolder(entityId, app.name, app.id, folder);
+      if (folder === null) return this.run(entityId, app.name, { application: app.id, file, line, ...(branch ? { branch } : {}) });
+      if (folder === "") return this.run(entityId, app.name, { application: app.id, ...(branch ? { branch } : {}) });
+      return this.runFolder(entityId, app.name, app.id, folder, branch);
     },
   };
 }
