@@ -56,8 +56,21 @@ fn instance() -> SourceInstance {
     }
 }
 
+/// The fixture, loaded as a process loads it first: what an earlier load
+/// compiled is forgotten (#2954), so this one compiles, and shares no compiled
+/// code that a call has touched.
 fn load() -> WasmAdapter {
+    forget();
+    load_timed()
+}
+
+fn load_timed() -> WasmAdapter {
     WasmAdapter::load(&knobas_wasm_host::fixture_component()).expect("the fixture loads")
+}
+
+fn forget() {
+    let fixture = std::fs::read(knobas_wasm_host::fixture_component()).expect("it is built");
+    knobas_wasm_host::forget_compiled(&fixture);
 }
 
 fn page() -> serde_json::Value {
@@ -196,8 +209,9 @@ fn what_a_fresh_instance_costs_per_call() {
     ];
     let loads: Vec<Duration> = (0..5)
         .map(|_| {
+            forget();
             let started = Instant::now();
-            drop(load());
+            drop(load_timed());
             started.elapsed()
         })
         .collect();

@@ -12,7 +12,9 @@ version.workspace = true
 # component: this crate's own and `knobas-app`'s; `fake_dns`, for the
 # tests that point a host name at a local server (#1244); and `fake_proxy`,
 # which sends a name through a test's proxy (#1283) and takes the system
-# proxy's place on the external adapters' clients. Off in every shipped build.
+# proxy's place on the external adapters' clients. With it `WasmAdapter::from_bytes`
+# compiles each artifact once a process (#2954): a test that needs a compile of
+# its own calls `forget_compiled` first. Off in every shipped build.
 test-util = []
 
 # CI's check of a real external adapter (#2651, `scripts/xwiki-adapter-check.sh`):
