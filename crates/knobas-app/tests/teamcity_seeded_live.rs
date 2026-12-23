@@ -1518,7 +1518,15 @@ async fn teamcity_s_builds_are_its_runs_on_the_inbox_the_signals_and_the_proposa
     knobas_core::suggest::detect_rule(pool, rule)
         .await
         .expect("the pass");
-    let tray = knobas_core::suggest::proposals(pool, &[], None, 200)
+    // The build's own tray, not the room's: that one draws three proposals an item
+    // (#774), and the seed has four builds that propose the ticket, made by one
+    // statement, so the draw between them is by their random ids (#3267).
+    let of_the_ticket = knobas_core::suggest::proposal_count(pool, &[], Some(&[ticket.to_owned()]))
+        .await
+        .expect("the count");
+    println!("{ticket} has {of_the_ticket} proposals");
+    let members = [build.clone()];
+    let tray = knobas_core::suggest::proposals(pool, &[], Some(&members), 200)
         .await
         .expect("the tray");
     let proposal = tray
