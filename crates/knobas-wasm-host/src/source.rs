@@ -513,11 +513,76 @@ pub(crate) fn docs_deadline(adapter: &WasmAdapter) -> std::time::Duration {
     adapter.limits().deadline.min(limits::PROJECTION_DEADLINE)
 }
 
-/// One docs call (1.5.0): export `name` of a fresh instance, in a store
-/// that allows no host, called with `params` under the docs deadline and the
-/// adapter's memory cap. `None` for every failure, logged as `what` failed,
-/// so `so`. The tree's (#2676) and the mirror's (#2677) drawing calls are
-/// made the same way.
+/// Maximum idle warm WASM instances kept per compiled adapter for pure
+/// drawing calls (`docs_call`: `page_draw`, `rail_draw`, `project`, etc.).
+const PURE_POOL_MAX_IDLE: usize = 4;
+/// Maximum calls a single warm instance serves before being replaced.
+const PURE_POOL_MAX_USES: u32 = 64;
+/// Maximum linear memory + table bytes a warm instance may retain in the pool.
+const PURE_POOL_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// Borrow a warm pure-draw instance matching `adapter`'s memory cap and
+/// permissions, or instantiate a fresh one.
+async fn take_warm_pure(adapter: &WasmAdapter) -> Result<crate::WarmPure, SourceError> {
+    let pooled = {
+        let mut pool = adapter
+            .inner
+            .pure_pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pool.iter()
+            .position(|entry| {
+                entry.memory_mib == adapter.limits.memory_mib
+                    && *entry.permissions == *adapter.permissions
+            })
+            .map(|idx| pool.swap_remove(idx))
+    };
+    if let Some(mut warm) = pooled {
+        warm.store.data_mut().log = limits::LogBudget::new(std::time::Instant::now());
+        warm.store.set_epoch_deadline(1);
+        return Ok(warm);
+    }
+    let mut store = docs_store(adapter);
+    let instance = adapter
+        .inner
+        .pre
+        .instance_pre()
+        .instantiate_async(&mut store)
+        .await
+        .map_err(|e| failed(adapter, &e))?;
+    Ok(crate::WarmPure {
+        store,
+        instance,
+        memory_mib: adapter.limits.memory_mib,
+        permissions: Arc::clone(&adapter.permissions),
+        uses: 0,
+    })
+}
+
+/// Return a healthy warm pure-draw instance to `adapter`'s pool when within
+/// use, memory, and pool-size bounds.
+fn return_warm_pure(adapter: &WasmAdapter, mut warm: crate::WarmPure) {
+    warm.uses += 1;
+    if warm.uses >= PURE_POOL_MAX_USES
+        || warm.store.data().memory.bytes_used() > PURE_POOL_MAX_BYTES
+    {
+        return;
+    }
+    let mut pool = adapter
+        .inner
+        .pure_pool
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pool.len() < PURE_POOL_MAX_IDLE {
+        pool.push(warm);
+    }
+}
+
+/// One docs call (1.5.0): export `name` on a warm (or fresh) pure-draw
+/// instance in a store that allows no host, called with `params` under the
+/// docs deadline and the adapter's memory cap. `None` for every failure,
+/// logged as `what` failed, so `so`. The tree's (#2676) and the mirror's
+/// (#2677) drawing calls are made the same way.
 pub(crate) async fn docs_call<P, T: 'static>(
     adapter: &WasmAdapter,
     index: Option<&ComponentExportIndex>,
@@ -531,12 +596,19 @@ where
     (T,): ComponentNamedList + Lift + Send + Sync,
 {
     let answer = limits::bounded_by(adapter, docs_deadline(adapter), async {
-        let mut store = docs_store(adapter);
-        let func = optional_func::<P, (T,)>(adapter, &mut store, index, name).await?;
+        let index = index
+            .ok_or_else(|| SourceError::protocol(format!("the component exports no {name}")))?;
+        let mut warm = take_warm_pure(adapter).await?;
+        let func = warm
+            .instance
+            .get_typed_func::<P, (T,)>(&mut warm.store, index)
+            .map_err(|e| failed(adapter, &e))?;
         let (answer,) = func
-            .call_async(&mut store, params)
+            .call_async(&mut warm.store, params)
             .await
             .map_err(|e| failed(adapter, &e))?;
+        warm.store.data_mut().report_dropped_log_lines();
+        return_warm_pure(adapter, warm);
         Ok(answer)
     })
     .await;

@@ -261,6 +261,16 @@ pub struct WasmAdapter {
     permissions: Arc<[permission::Permission]>,
 }
 
+/// One idle WASM store and component instance kept warm for pure drawing calls
+/// (`docs_call`: `page_draw`, `rail_draw`, `project`, etc.).
+pub(crate) struct WarmPure {
+    pub(crate) store: Store<HostState>,
+    pub(crate) instance: wasmtime::component::Instance,
+    pub(crate) memory_mib: u32,
+    pub(crate) permissions: Arc<[permission::Permission]>,
+    pub(crate) uses: u32,
+}
+
 struct Inner {
     engine: Engine,
     pre: bindings::HostedPre<HostState>,
@@ -296,6 +306,8 @@ struct Inner {
     /// declares ([`rate`], #2655): the rest are the host's, and its sources
     /// never hand them to it.
     rate_keys: rate::Declared,
+    /// Small pool of warm instances for pure drawing calls (`docs_call`).
+    pub(crate) pure_pool: std::sync::Mutex<Vec<WarmPure>>,
 }
 
 impl std::fmt::Debug for WasmAdapter {
@@ -434,6 +446,7 @@ impl WasmAdapter {
                 compiled,
                 digest,
                 rate_keys: rate::Declared::default(),
+                pure_pool: std::sync::Mutex::new(Vec::new()),
             }),
             hosts: Arc::from([]),
             limits: limits::Limits::default(),
@@ -1073,7 +1086,7 @@ impl HostState {
 
     /// Say how many of the component's log lines were dropped since this
     /// was last said.
-    fn report_dropped_log_lines(&mut self) {
+    pub(crate) fn report_dropped_log_lines(&mut self) {
         let dropped = self.log.take_dropped();
         if dropped > 0 {
             tracing::warn!(

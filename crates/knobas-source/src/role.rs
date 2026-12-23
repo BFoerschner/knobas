@@ -93,6 +93,9 @@ impl RoleClaim {
             state_keys: Vec::new(),
             pace: None,
             draws: Vec::new(),
+            rail_draws: Vec::new(),
+            tab_draws: std::collections::BTreeMap::new(),
+            item_draws: std::collections::BTreeMap::new(),
         });
         self
     }
@@ -106,6 +109,9 @@ impl RoleClaim {
             state_keys: keys.iter().map(|&key| key.to_owned()).collect(),
             pace: None,
             draws: Vec::new(),
+            rail_draws: Vec::new(),
+            tab_draws: std::collections::BTreeMap::new(),
+            item_draws: std::collections::BTreeMap::new(),
         });
         self
     }
@@ -126,6 +132,44 @@ impl RoleClaim {
     pub fn with_page_draws(mut self, kinds: &[&str]) -> Self {
         if let Some(page) = self.page.as_mut() {
             page.draws = kinds.iter().map(|&kind| kind.to_owned()).collect();
+        }
+        self
+    }
+
+    /// The subset of `draws` handed to rail draws. Nothing for a claim with no
+    /// page.
+    #[must_use]
+    pub fn with_page_rail_draws(mut self, kinds: &[&str]) -> Self {
+        if let Some(page) = self.page.as_mut() {
+            page.rail_draws = kinds.iter().map(|&kind| kind.to_owned()).collect();
+        }
+        self
+    }
+
+    /// The subset of `draws` handed to list draws when the `"tab"` view-state
+    /// key equals `tab` (`""` for the default tab). Nothing for a claim with
+    /// no page.
+    #[must_use]
+    pub fn with_page_tab_draws(mut self, tab: &str, kinds: &[&str]) -> Self {
+        if let Some(page) = self.page.as_mut() {
+            page.tab_draws.insert(
+                tab.to_owned(),
+                kinds.iter().map(|&kind| kind.to_owned()).collect(),
+            );
+        }
+        self
+    }
+
+    /// The extra kinds from `draws` handed beside a shown item of `kind` (in
+    /// addition to the item, its parent, `opens_at.with` children, and
+    /// `opens_at.beside` records). Nothing for a claim with no page.
+    #[must_use]
+    pub fn with_page_item_draws(mut self, kind: &str, kinds: &[&str]) -> Self {
+        if let Some(page) = self.page.as_mut() {
+            page.item_draws.insert(
+                kind.to_owned(),
+                kinds.iter().map(|&kind| kind.to_owned()).collect(),
+            );
         }
         self
     }
@@ -171,6 +215,24 @@ pub struct RolePage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub draws: Vec<String>,
+    /// Subset of [`draws`](Self::draws) handed to rail draws. Empty falls back
+    /// to [`draws`](Self::draws). Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub rail_draws: Vec<String>,
+    /// Subset of [`draws`](Self::draws) handed to list draws, keyed by the
+    /// `"tab"` view-state value (`""` for the default tab). Unlisted tabs fall
+    /// back to [`draws`](Self::draws). Left out when empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(optional, type = "Record<string, string[]>")]
+    pub tab_draws: std::collections::BTreeMap<String, Vec<String>>,
+    /// Extra kinds from [`draws`](Self::draws) handed beside a shown item (in
+    /// addition to the item, its parent, `opens_at.with` children, and
+    /// `opens_at.beside` records), keyed by the item's kind. Unlisted kinds
+    /// fall back to [`draws`](Self::draws). Left out when empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(optional, type = "Record<string, string[]>")]
+    pub item_draws: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// The most characters a page's name has: what the nav entry has room for.
@@ -226,6 +288,7 @@ pub fn check_pages(descriptor: &SourceDescriptor) -> Result<(), String> {
         }
         check_keys(role, name, &page.state_keys)?;
         check_draws(role, name, &page.draws, descriptor)?;
+        check_surface_draws(role, name, page, descriptor)?;
         seen.push((role, name));
     }
     Ok(())
@@ -255,6 +318,49 @@ fn check_draws(
                 "role {role:?}'s page {name:?} names kind {kind:?} to draw from twice"
             ));
         }
+    }
+    Ok(())
+}
+
+/// Every surface-specific draw subset names kinds from `page.draws`, each once.
+fn check_surface_draws(
+    role: &str,
+    name: &str,
+    page: &RolePage,
+    descriptor: &SourceDescriptor,
+) -> Result<(), String> {
+    let check_subset = |surface: &str, kinds: &[String]| -> Result<(), String> {
+        for (n, kind) in kinds.iter().enumerate() {
+            if !page.draws.contains(kind) {
+                return Err(format!(
+                    "role {role:?}'s page {name:?}'s {surface} names kind {kind:?}, which is not \
+                     in its draws"
+                ));
+            }
+            if kinds[..n].contains(kind) {
+                return Err(format!(
+                    "role {role:?}'s page {name:?}'s {surface} names kind {kind:?} twice"
+                ));
+            }
+        }
+        Ok(())
+    };
+    check_subset("rail_draws", &page.rail_draws)?;
+    for (tab, kinds) in &page.tab_draws {
+        check_subset(&format!("tab_draws[{tab:?}]"), kinds)?;
+    }
+    for (item_kind, kinds) in &page.item_draws {
+        if !descriptor
+            .entity_kinds
+            .iter()
+            .any(|declared| declared.id == *item_kind)
+        {
+            return Err(format!(
+                "role {role:?}'s page {name:?}'s item_draws names item kind {item_kind:?}, which \
+                 the descriptor does not declare"
+            ));
+        }
+        check_subset(&format!("item_draws[{item_kind:?}]"), kinds)?;
     }
     Ok(())
 }

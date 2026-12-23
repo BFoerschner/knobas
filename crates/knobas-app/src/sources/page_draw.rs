@@ -94,6 +94,58 @@ fn rail_and_list_kinds(source: &dyn Source, role: &str) -> Vec<String> {
     drawn
 }
 
+/// The kinds handed to a rail draw of `role`: `RolePage::rail_draws` if
+/// declared, else [`rail_and_list_kinds`].
+fn rail_kinds(source: &dyn Source, role: &str) -> Vec<String> {
+    if let Some(rail) = source
+        .descriptor()
+        .roles
+        .into_iter()
+        .find(|claim| claim.role == role)
+        .and_then(|claim| claim.page)
+        .map(|page| page.rail_draws)
+        .filter(|kinds| !kinds.is_empty())
+    {
+        return rail;
+    }
+    rail_and_list_kinds(source, role)
+}
+
+/// The kinds handed to a list draw of `address`: `RolePage::tab_draws` for
+/// the address's `"tab"` value (`""` when unset) if declared, else
+/// [`rail_and_list_kinds`].
+fn list_kinds(source: &dyn Source, address: &PageAddress) -> Vec<String> {
+    let tab = address
+        .state
+        .get("tab")
+        .and_then(|values| values.first())
+        .map_or("", String::as_str);
+    if let Some(kinds) = source
+        .descriptor()
+        .roles
+        .into_iter()
+        .find(|claim| claim.role == address.page)
+        .and_then(|claim| claim.page)
+        .and_then(|mut page| page.tab_draws.remove(tab))
+    {
+        return kinds;
+    }
+    rail_and_list_kinds(source, &address.page)
+}
+
+/// Extra kinds from `RolePage::item_draws` handed beside a shown item of
+/// `item_kind`, when declared. `None` falls back to every other kind in
+/// `RolePage::draws`.
+fn item_extra_kinds(source: &dyn Source, role: &str, item_kind: &str) -> Option<Vec<String>> {
+    source
+        .descriptor()
+        .roles
+        .into_iter()
+        .find(|claim| claim.role == role)
+        .and_then(|claim| claim.page)
+        .and_then(|mut page| page.item_draws.remove(item_kind))
+}
+
 /// When the items of source `source_id` last changed in the mirror: the
 /// stamp the sync keeps per source (#3054,
 /// [`knobas_sync::source_changed`]), moved by a run or a refresh that wrote,
@@ -697,10 +749,12 @@ fn view_cache_key(source_id: &str, address: &PageAddress) -> ViewCacheKey {
     )
 }
 
+type KindRows = Arc<Vec<(DateTime<Utc>, PageRecord)>>;
+
 #[derive(Clone)]
 struct StampRecords {
     stamp: DateTime<Utc>,
-    rows: Arc<Vec<(DateTime<Utc>, PageRecord)>>,
+    rows: KindRows,
 }
 
 #[derive(Clone, Copy)]
@@ -861,8 +915,7 @@ impl DrawReads {
                         once.push(kind.clone());
                     }
                 }
-                let mut cached_slices: Vec<Arc<Vec<(DateTime<Utc>, PageRecord)>>> =
-                    Vec::with_capacity(once.len());
+                let mut cached_slices: Vec<KindRows> = Vec::with_capacity(once.len());
                 let mut missing: Vec<String> = Vec::new();
                 {
                     let guard = caches
@@ -1046,7 +1099,7 @@ pub(crate) async fn rail(
     source_id: &str,
     role: &str,
 ) -> Option<knobas_source::page::PageRail> {
-    let kinds = rail_and_list_kinds(source.as_ref(), role);
+    let kinds = rail_kinds(source.as_ref(), role);
     if kinds.is_empty() {
         return None;
     }
@@ -1139,6 +1192,9 @@ pub(crate) async fn draw(
     let (records, synced, counts) = match (shown, names_item(&paths, address)) {
         // An item the mirror does not hold: no counts, no kind of its own.
         (None, Some(own)) => {
+            if let Some(extra) = item_extra_kinds(source.as_ref(), &address.page, own) {
+                kinds = extra;
+            }
             kinds.retain(|kind| kind != own);
             let (records, synced) = reads.newest(pool, source_id, &kinds).await;
             (records, synced, None)
@@ -1146,7 +1202,7 @@ pub(crate) async fn draw(
         // A list: the records, when the source synced and the counts, each
         // read once with a rail drawn beside it.
         (None, None) => {
-            let list_kinds = rail_and_list_kinds(source.as_ref(), &address.page);
+            let list_kinds = list_kinds(source.as_ref(), address);
             let ((records, synced), counts) = tokio::join!(
                 reads.newest(pool, source_id, &list_kinds),
                 reads.counts(pool, source_id, &list_kinds, &paths)
@@ -1157,13 +1213,19 @@ pub(crate) async fn draw(
             // Skip the shown item's own kind AND any `beside` kind already
             // resolved for this item (e.g. an Orchestra process's own BPMN
             // model) so unrelated large records of that kind are not copied
-            // across WASM on every item draw.
+            // across WASM on every item draw. When `item_draws` names the
+            // extra kinds for this item kind, fetch only those.
             let resolved_beside: std::collections::HashSet<&str> = shown
                 .beside
                 .records
                 .iter()
                 .map(|record| record.kind.as_str())
                 .collect();
+            if let Some(extra) =
+                item_extra_kinds(source.as_ref(), &address.page, &shown.record.kind)
+            {
+                kinds = extra;
+            }
             kinds.retain(|kind| {
                 *kind != shown.record.kind && !resolved_beside.contains(kind.as_str())
             });
@@ -1223,10 +1285,16 @@ pub(crate) async fn draw_unread(
     address: &PageAddress,
     list: &super::item_read::UnreadList,
 ) -> Result<Option<(SourceView, DateTime<Utc>)>, sqlx::Error> {
-    let kinds = kinds(source.as_ref(), &address.page);
-    if !kinds.contains(&list.of.kind) {
+    let all_kinds = kinds(source.as_ref(), &address.page);
+    if !all_kinds.contains(&list.of.kind) {
         return Ok(None);
     }
+    let tab_kinds = list_kinds(source.as_ref(), address);
+    let kinds = if tab_kinds.contains(&list.of.kind) {
+        tab_kinds
+    } else {
+        all_kinds
+    };
     let paths = source.descriptor().payload_paths;
     let others: Vec<String> = kinds
         .iter()

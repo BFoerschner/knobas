@@ -216,7 +216,7 @@
   function narrowedPorts(ports: AdapterPagePorts): AdapterPagePorts {
     const asked = (id: string, address: PageAddress) => {
       const under = parentsAt(id, address);
-      askedUnder = JSON.stringify(under);
+      if (addressKey(id, address) === asking) askedUnder = JSON.stringify(under);
       return [{ ...address, state: withoutNew(address.state) }, unreadList(address.state, under)] as const;
     };
     return {
@@ -1146,6 +1146,43 @@
     window.addEventListener("keydown", onkey);
     return () => window.removeEventListener("keydown", onkey);
   });
+  /**
+   * Warm the mirror draw of a same-page link on hover or focus so clicking it
+   * paints from memory in the next frame without contacting the source.
+   */
+  let lastPrefetched: Element | null = null;
+  function prefetchOn(node: HTMLElement) {
+    const on = (event: Event) => {
+      if (page === undefined || !shown()) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const anchor = target.closest<HTMLAnchorElement>("a[href]");
+      if (anchor === lastPrefetched) return;
+      lastPrefetched = anchor;
+      if (anchor === null) return;
+      const href = anchor.getAttribute("href");
+      if (href === null || !href.startsWith("#/")) return;
+      const route = parseTfHash(href);
+      if (route.view !== "full" || route.section !== section) return;
+      const dest = readPagePlace(route.rest, route.query ?? "");
+      if (dest.source === null) return;
+      const address: PageAddress = { page: page.role, path: dest.path, state: canonicalState(dest.state) };
+      const key = addressKey(dest.source, address);
+      if (key === asking || (asking !== null && (onlyPicked(asking, key, view) || onlySearched(asking, key, view)))) return;
+      reads.ahead(dest.source, address);
+    };
+    const clear = () => {
+      lastPrefetched = null;
+    };
+    node.addEventListener("pointerover", on);
+    node.addEventListener("focusin", on);
+    node.addEventListener("pointerleave", clear);
+    return () => {
+      node.removeEventListener("pointerover", on);
+      node.removeEventListener("focusin", on);
+      node.removeEventListener("pointerleave", clear);
+    };
+  }
 </script>
 
 <!-- The zone stands beside the control on every tab, drawn with the view (#3002): the titles of its times have the reader's clock. -->
@@ -1168,7 +1205,7 @@
   {/if}
 {/snippet}
 
-<div class="tf-pv" class:tf-rail-shut={!railOpen} {@attach sideWidth("page-rail")}>
+<div class="tf-pv" class:tf-rail-shut={!railOpen} {@attach sideWidth("page-rail")} {@attach prefetchOn}>
   <TfSideEdge side="page-rail" />
   <TfRailBar label="Scope" value={pickedName} open={railOpen} controls={railId} onpress={() => (railOpen = !railOpen)} onclose={() => (railOpen = false)} />
   <TfPageRail id={railId} name={page?.name ?? ""} lines={railLines} {picked} {memory} onpick={() => (railOpen = false)} onkeep={(row) => (keeping = row.entity === null ? null : { source: row.source, parent: row.entity, label: row.label })} onmark={(row) => { if (row.marks !== null) markScope(row.source, row.marks); }} />
