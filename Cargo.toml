@@ -108,6 +108,16 @@ opt-level = 3
 [profile.dev.package.wasmparser]
 opt-level = 3
 
+# Pure-Rust gzip decompression, optimized in dev and test builds: the 200 MiB
+# gzip-bomb test runs under a 10 s step timeout and times out on a loaded
+# macOS runner when miniz_oxide and crc32fast are unoptimized.
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+
 # sqlx-core 0.9.1 with one patch (ux28, `vendor/sqlx-core/KNOBAS.md`): its
 # `connect_uds` reaches an AF_UNIX socket on Windows too, so knobas can reach
 # its own PostgreSQL where a firewall rule or security software blocks the
