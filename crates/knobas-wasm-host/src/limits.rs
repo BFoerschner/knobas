@@ -288,6 +288,12 @@ impl MemoryCap {
             tables: 0,
         }
     }
+
+    /// Total bytes currently held by this store's linear memories and tables.
+    #[must_use]
+    pub(crate) fn bytes_used(&self) -> usize {
+        self.memories.saturating_add(self.tables)
+    }
 }
 
 impl ResourceLimiter for MemoryCap {

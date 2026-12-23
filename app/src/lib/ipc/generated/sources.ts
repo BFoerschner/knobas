@@ -1768,7 +1768,25 @@ pace?: Pace,
  * is a page knobas draws nothing of from the mirror: it waits for the
  * source, as before. Left out when empty.
  */
-draws?: Array<string>, };
+draws?: Array<string>, 
+/**
+ * Subset of [`draws`](Self::draws) handed to rail draws. Empty falls back
+ * to [`draws`](Self::draws). Left out when empty.
+ */
+rail_draws?: Array<string>, 
+/**
+ * Subset of [`draws`](Self::draws) handed to list draws, keyed by the
+ * `"tab"` view-state value (`""` for the default tab). Unlisted tabs fall
+ * back to [`draws`](Self::draws). Left out when empty.
+ */
+tab_draws?: Record<string, string[]>, 
+/**
+ * Extra kinds from [`draws`](Self::draws) handed beside a shown item (in
+ * addition to the item, its parent, `opens_at.with` children, and
+ * `opens_at.beside` records), keyed by the item's kind. Unlisted kinds
+ * fall back to [`draws`](Self::draws). Left out when empty.
+ */
+item_draws?: Record<string, string[]>, };
 
 /**
  * One run a role view's *Sync now* started or joined (#2106): the source it
