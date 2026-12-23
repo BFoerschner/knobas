@@ -44,6 +44,13 @@ pub(crate) fn parse_offset_secs(s: &str) -> Option<i32> {
     parse_fixed(s).map(|t| t.offset().local_minus_utc())
 }
 
+/// Parse an HTTP `Date` header, such as `Sun, 23 Aug 2026 12:00:00 GMT`.
+pub(crate) fn parse_http_date(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc2822(s)
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
+}
+
 fn parse_fixed(s: &str) -> Option<DateTime<FixedOffset>> {
     DateTime::parse_from_rfc3339(s)
         .or_else(|_| DateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f%z"))
@@ -53,6 +60,17 @@ fn parse_fixed(s: &str) -> Option<DateTime<FixedOffset>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_date_header_parses_and_anything_else_is_none() {
+        assert_eq!(
+            parse_http_date("Sun, 23 Aug 2026 12:00:00 GMT").map(|t| t.to_rfc3339()),
+            Some("2026-08-23T12:00:00+00:00".to_owned())
+        );
+        for bad in ["", "yesterday", "2026-08-23T12:00:00Z"] {
+            assert_eq!(parse_http_date(bad), None, "{bad:?}");
+        }
+    }
 
     /// The shape this container sends, plus the two spellings a differently
     /// configured instance or a proxy may send instead.

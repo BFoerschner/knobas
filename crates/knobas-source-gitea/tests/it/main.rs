@@ -18,6 +18,7 @@ mod refresh_under;
 mod source_action;
 mod stored_tree;
 mod sync;
+mod sync_ahead;
 mod sync_moving;
 mod tickets;
 mod view;
