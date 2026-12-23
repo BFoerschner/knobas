@@ -749,10 +749,12 @@ fn view_cache_key(source_id: &str, address: &PageAddress) -> ViewCacheKey {
     )
 }
 
+type KindRows = Arc<Vec<(DateTime<Utc>, PageRecord)>>;
+
 #[derive(Clone)]
 struct StampRecords {
     stamp: DateTime<Utc>,
-    rows: Arc<Vec<(DateTime<Utc>, PageRecord)>>,
+    rows: KindRows,
 }
 
 #[derive(Clone, Copy)]
@@ -913,8 +915,7 @@ impl DrawReads {
                         once.push(kind.clone());
                     }
                 }
-                let mut cached_slices: Vec<Arc<Vec<(DateTime<Utc>, PageRecord)>>> =
-                    Vec::with_capacity(once.len());
+                let mut cached_slices: Vec<KindRows> = Vec::with_capacity(once.len());
                 let mut missing: Vec<String> = Vec::new();
                 {
                     let guard = caches
