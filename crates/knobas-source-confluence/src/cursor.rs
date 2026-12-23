@@ -9,8 +9,14 @@
 //!  "pages":["98307","98311"],             // the pages the mirror holds (#3152), but see `unswept`
 //!  "walked_at":"2026-08-22T09:00:00Z",    // the last whole walk (#3152)
 //!  "owed":["98311"],                      // pages with an undelivered comment or edit (#3184, #3224)
-//!  "unswept":true}                        // rows wait that `pages` doesn't name (#3224)
+//!  "unswept":true}                        // a whole walk is owed (#3224, #3227)
 //! ```
+//!
+//! **No page takes `modified_to` past Confluence's own clock** (#3227). One dated
+//! in the future would, and no run would find anything after that. It stands there
+//! all the same where an earlier build left it, where that clock was set back, and
+//! after a whole walk from such a position that met no page.
+//! [`ConfluenceCursor::is_ahead`] tells.
 //!
 //! `seen` is the price of correctness. **CQL resolves to the minute**, so the
 //! next query must start *before* the watermark -- and everything in that
@@ -79,8 +85,9 @@ fn newest_first(a: &Seen, b: &Seen) -> std::cmp::Ordering {
 pub(crate) struct ConfluenceCursor {
     pub v: u8,
     /// The newest `version.when` this source has delivered, or `None` for a
-    /// source that has never delivered anything. A page that a whole walk met and
-    /// could not hand counts too: it is owed, or back for the next run (#3224).
+    /// source that has never delivered anything. A page that the page walk met
+    /// and could not hand counts too: it is owed, or back for the next run (#3224,
+    /// #3204).
     pub modified_to: Option<DateTime<Utc>>,
     /// The instance's UTC offset when that watermark was taken.
     pub tz_offset_secs: i32,
@@ -103,8 +110,10 @@ pub(crate) struct ConfluenceCursor {
     /// nothing about pages the old list never asked for. Optional, so it came
     /// without a version bump; an envelope written before the field matches
     /// no list, so every source syncs in full once after the upgrade. Left out
-    /// where a full sync is still owed: after a backfill (#3142), and after a
-    /// run under another list that met no page (#3171).
+    /// where a full sync is still owed: after a backfill (#3142), after a run under
+    /// another list that met no page (#3171), and after one that met none from a
+    /// position past Confluence's present that names nothing (#3227). A backfill that
+    /// met pages over such a position records it: the walk it owes has to wait a day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     /// Every page the mirror holds from this source, for a run to find the
@@ -118,15 +127,18 @@ pub(crate) struct ConfluenceCursor {
     ///
     /// `None` is a cursor written before #3152, which can't tell a page that
     /// is gone from one it never named. Its next run compares nothing, and
-    /// the list comes with the next run that hands something.
+    /// the list comes with the next run that hands something. Where such a position
+    /// stands past Confluence's present, the walk made for it retires nothing (#3227).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pages: Option<Pages>,
     /// When a run last walked the pages whole, by knobas' clock. A page gone
     /// without a record costs such a walk, at most once a day
     /// (`crate::sync::SyncRun::missing`), and so do more missing pages than a run
-    /// asks for, and [`Self::unswept`] (#3224). A backfill and a walk that met no
-    /// page keep the one they found. Any other whole walk is stamped, swept
-    /// after or not, so that the next is a day away.
+    /// asks for, [`Self::unswept`] (#3224), and a watermark past Confluence's
+    /// present (#3227). A backfill and a walk that met no page keep the one they
+    /// found. Any other whole walk is stamped, swept after or not, so that the next is
+    /// a day away, and so is a backfill over a position past that present that
+    /// names no page or records no list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walked_at: Option<DateTime<Utc>>,
     /// The pages with a comment the mirror doesn't have: a run's comment walk
@@ -136,8 +148,8 @@ pub(crate) struct ConfluenceCursor {
     /// handed it, or `pages` no longer names it. One that `pages` never named is
     /// not owed (#3199).
     ///
-    /// Also a page whose edit or new place the mirror may lack (#3199, #3224): its
-    /// comments could not be read when it was to be handed, or the run asked for
+    /// Also a page whose edit or new place the mirror may lack (#3199, #3224, #3204):
+    /// its comments could not be read when it was to be handed, or the run asked for
     /// it, by its id or among the pages read again, and that failed, or an earlier
     /// failure ended the reads before it. The window moves past such an edit with
     /// the next page handed. The reads by id add at most 500 from one run, and the
@@ -155,8 +167,17 @@ pub(crate) struct ConfluenceCursor {
     /// makes it once the last one is a day old.
     ///
     /// Also whether such a walk was owed and not swept after, from a position
-    /// without a list or without `pages`: rows may wait that it never named
-    /// (#3142).
+    /// without a list or without `pages`, or one this build can't read (#3204):
+    /// rows may wait that it never named (#3142). And whether a walk from a position
+    /// past Confluence's present left more pages unread than a run asks for (#3227):
+    /// what changed on them since is in no window, and the walk that is swept after
+    /// reads them all. And whether a run found this position past that clock less
+    /// than a day after a whole walk and resumed from it: what changed until the
+    /// clock passes it is in no window either. And whether a walk from a position
+    /// past that clock, a backfill's included, had no names to be compared with and
+    /// was not swept after. And whether an ordinary run from a position without
+    /// `pages` skipped a page it met (#3204): the mirror may hold the page, and it got
+    /// no name.
     ///
     /// Left out of the JSON when false, so it came without a version bump. An
     /// older build drops it, and the rows wait for its next whole walk.
@@ -239,6 +260,21 @@ impl ConfluenceCursor {
         position.and_then(|c| c.since(current_offset_secs))
     }
 
+    /// Whether a run from this position would ask for nothing but what is dated
+    /// after Confluence's `present` (#3227): some page took the watermark there.
+    pub(crate) fn is_ahead(&self, current_offset_secs: i32, present: DateTime<Utc>) -> bool {
+        let since = self.since(current_offset_secs);
+        watermark::starts_past::<Cql>(since, current_offset_secs, present)
+    }
+
+    /// This position with its watermark at `at`, the newest page a run may
+    /// believe, for a whole walk that met a page and must not carry the old one on
+    /// (#3227). One that met none keeps the stored one.
+    pub(crate) fn held_at(mut self, at: DateTime<Utc>) -> Self {
+        self.modified_to = Some(at);
+        self
+    }
+
     /// This cursor, recording `positions` as the places the mirror now holds.
     pub(crate) fn with_positions(mut self, positions: Positions) -> Self {
         self.positions = Some(positions);
@@ -260,7 +296,7 @@ impl ConfluenceCursor {
         self
     }
 
-    /// This cursor, recording whether rows wait that it doesn't name (#3224).
+    /// This cursor, recording whether a whole walk is owed (#3224, #3227).
     pub(crate) fn with_unswept(mut self, unswept: bool) -> Self {
         self.unswept = unswept;
         self
@@ -339,9 +375,13 @@ impl ConfluenceCursor {
     /// clamp, and the page walk's floor, order and cap, are
     /// [`knobas_source::watermark::advanced`]'s, shared with Jira; the
     /// comments' share repeats its floor and order here, because a second
-    /// call would cut it at the shared cap.
+    /// call would cut it at the shared cap. `present` is Confluence's own clock
+    /// at the run's start: the watermark stops there, and what is dated after it,
+    /// pages and comments alike, shares
+    /// [`AHEAD_CAP`](knobas_source::watermark::AHEAD_CAP) (#3227).
     pub(crate) fn advanced(
         bounds: Bounds,
+        present: DateTime<Utc>,
         newest: DateTime<Utc>,
         tz_offset_secs: i32,
         seen_in_window: &[Seen],
@@ -350,7 +390,13 @@ impl ConfluenceCursor {
         let Advanced {
             watermark,
             mut seen,
-        } = watermark::advanced::<Cql, Seen>(bounds, newest, tz_offset_secs, seen_in_window);
+        } = watermark::advanced::<Cql, Seen>(
+            bounds,
+            present,
+            newest,
+            tz_offset_secs,
+            seen_in_window,
+        );
         // The comments' share: the same band and order, under its own cap.
         // Not a second `watermark::advanced` call, which would cut it at
         // `SEEN_CAP`; that cap is shared with Jira and stays as it is.
@@ -364,8 +410,13 @@ impl ConfluenceCursor {
             .cloned()
             .collect();
         comments.sort_by(newest_first);
-        comments.truncate(COMMENT_SEEN_CAP);
+        // Those dated ahead come first in either share, and have one cap.
+        let ahead = |share: &[Seen]| share.partition_point(|s| s.u > present);
+        let in_window = comments.split_off(ahead(&comments));
+        let (pages_ahead, room) = (ahead(&seen), watermark::AHEAD_CAP);
+        comments.truncate(room - pages_ahead.min(room));
         seen.extend(comments);
+        seen.extend(in_window.into_iter().take(COMMENT_SEEN_CAP));
         seen.sort_by(newest_first);
         Self {
             v: CURSOR_VERSION,
@@ -390,6 +441,42 @@ mod tests {
         s.parse().expect("a test timestamp")
     }
 
+    /// A present that every stamp of these tests is before, but for the ones that
+    /// are about it.
+    const LATER: DateTime<Utc> = DateTime::<Utc>::MAX_UTC;
+
+    /// Comments dated ahead leave the comments of the window their cap, and share
+    /// the one of the pages dated ahead (#3227).
+    #[test]
+    fn a_comment_dated_ahead_counts_against_the_ahead_share() {
+        let at = utc("2026-08-22T10:40:00Z");
+        let records = |prefix: &str, n: usize, u: DateTime<Utc>| -> Vec<Seen> {
+            (0..n)
+                .map(|i| Seen {
+                    i: format!("{prefix}{i}"),
+                    n: Some(1),
+                    u,
+                })
+                .collect()
+        };
+        let far = utc("2099-01-01T00:00:00Z");
+        let pages = records("7", 5, far);
+        let mut comments = records("8", watermark::AHEAD_CAP, far);
+        comments.extend(records("9", COMMENT_SEEN_CAP, at));
+        let cursor = ConfluenceCursor::advanced(Bounds::default(), at, far, 0, &pages, &comments);
+        assert_eq!(cursor.modified_to, Some(at));
+        let held = |prefix: &str| {
+            cursor
+                .seen
+                .iter()
+                .filter(|s| s.i.starts_with(prefix))
+                .count()
+        };
+        assert_eq!(held("7"), 5);
+        assert_eq!(held("8"), watermark::AHEAD_CAP - 5);
+        assert_eq!(held("9"), COMMENT_SEEN_CAP);
+    }
+
     fn seen(id: &str, n: u64, when: &str) -> Seen {
         Seen {
             i: id.to_owned(),
@@ -405,6 +492,7 @@ mod tests {
     fn an_unrecognised_envelope_reads_as_no_cursor() {
         let good = ConfluenceCursor::advanced(
             Bounds::default(),
+            LATER,
             utc("2026-08-22T10:40:00Z"),
             7200,
             &[seen("98307", 3, "2026-08-22T10:40:00Z")],
@@ -457,6 +545,7 @@ mod tests {
     fn the_next_query_starts_before_the_watermark() {
         let cursor = ConfluenceCursor::advanced(
             Bounds::default(),
+            LATER,
             utc("2026-08-22T10:40:00Z"),
             7200,
             &[],
@@ -475,6 +564,7 @@ mod tests {
     fn a_changed_offset_widens_the_window_for_one_run() {
         let cursor = ConfluenceCursor::advanced(
             Bounds::default(),
+            LATER,
             utc("2026-10-25T10:40:00Z"),
             7200,
             &[],
@@ -494,6 +584,7 @@ mod tests {
     fn a_page_is_recognised_by_its_version_not_by_its_timestamp() {
         let cursor = ConfluenceCursor::advanced(
             Bounds::default(),
+            LATER,
             utc("2026-08-22T10:40:00Z"),
             7200,
             &[seen("98307", 3, "2026-08-22T10:40:00Z")],
@@ -521,6 +612,7 @@ mod tests {
         let watermark = utc("2026-08-22T10:40:59Z");
         let cursor = ConfluenceCursor::advanced(
             Bounds::default(),
+            LATER,
             watermark,
             0,
             &[

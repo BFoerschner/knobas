@@ -1176,6 +1176,35 @@ async fn each_page_carries_its_comments_as_seeded() {
     );
 }
 
+/// **A search says when it was answered** (#3227): its `Date` header is the only
+/// clock of Confluence's the adapter sees, and it decides which dates are not
+/// believed. Without one the adapter takes this machine's clock. How the
+/// container renders a date far ahead can't be shown here: no REST call sets
+/// `version.when`.
+#[tokio::test]
+#[ignore = "needs testenv's seeded Confluence: `just atlassian-live`"]
+async fn a_search_answers_with_the_servers_clock() {
+    let seeded = seeded();
+    let response = seeded
+        .http
+        .get(format!(
+            "{}/rest/api/content/search?cql=type%3Dpage&limit=1",
+            seeded.url
+        ))
+        .basic_auth(&seeded.user, Some(&seeded.password))
+        .send()
+        .await
+        .expect("Confluence answers");
+    let date = response
+        .headers()
+        .get(reqwest::header::DATE)
+        .expect("a Date header")
+        .to_str()
+        .expect("a readable header");
+    chrono::DateTime::parse_from_rfc2822(date)
+        .unwrap_or_else(|e| panic!("{date:?} is not the date this adapter parses: {e}"));
+}
+
 /// **The zone this instance renders timestamps in**, read off a timestamp the
 /// server rendered rather than assumed.
 ///

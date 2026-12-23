@@ -158,6 +158,60 @@ pub(crate) struct RepoCursor {
     /// changes every branch is re-emitted, though no head moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
+    /// The pull requests dated after the forge's clock when they were delivered,
+    /// as [`Self::pulls_seen_at_watermark`] keeps its own (#3239). Their dates are
+    /// no position, so nothing else would recognise one on the next run. Rebuilt
+    /// by each walk from the top, at most
+    /// [`AHEAD_CAP`](knobas_source::watermark::AHEAD_CAP) of them.
+    ///
+    /// This and the four fields below are left out of a position that no date past
+    /// the forge's clock ever touched, so the version stayed 5. An older build drops
+    /// them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pulls_seen_ahead: BTreeMap<u64, String>,
+    /// The same of the issues, rebuilt by each run that reads them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub issues_seen_ahead: BTreeMap<u64, String>,
+    /// The commits dated ahead, by object id, each with its date. Carried from run
+    /// to run, because a run walks only the branches that moved. One leaves once
+    /// `commits_since` is later than its date: until then nothing else says that it
+    /// was delivered.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub commits_seen_ahead: BTreeMap<String, DateTime<Utc>>,
+    /// When a run last read a kind of this repository again because its position
+    /// stood past the forge's clock (#3239), by knobas' clock. No run does so again
+    /// for a day, or two proxies whose clocks differ would start the read over
+    /// before it ends. Written only by a run that read one again, also where it
+    /// handed nothing, and kept after that, though nothing is dated ahead any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead_walked_at: Option<DateTime<Utc>>,
+    /// The kinds such a read is owed for (#3227): a run found their position past
+    /// the forge's clock and did not read them again, for whatever reason, or it did
+    /// and had to leave the position there. The clock may pass it before the next
+    /// read, and what changed until then would stay unread for good. Stored also by a
+    /// run that handed nothing. A kind leaves once it was read again and its position
+    /// is at or before the clock.
+    #[serde(default, skip_serializing_if = "Kinds::is_none")]
+    pub ahead_owed: Kinds,
+}
+
+/// Some of the three kinds whose position is a date. One that is not among them is
+/// left out of the cursor.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Kinds {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pulls: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub issues: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commits: bool,
+}
+
+impl Kinds {
+    /// `&self` because serde calls it on a reference.
+    pub(crate) fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Where an incremental pull-request walk the budget stopped picks up
@@ -182,6 +236,15 @@ pub(crate) struct RepoCursor {
 /// that run does not re-read every page above it (see `sync::walk_pulls`).
 /// `below` is `None` only where the cut walk examined nothing, and then the
 /// window has no top.
+///
+/// One may stand beside no [`RepoCursor::pulls_updated_to`] (#3239): the position
+/// was past the forge's clock, so what changed since is unread with no bound
+/// known, and the window reaches to the end of the listing.
+///
+/// `newest` rises to a later record the window meets. Where it stands past the
+/// forge's clock it is lowered (#3239): to the watermark, where that does not, and
+/// beside none to `below`, or to the clock where `below` is later. Every run that
+/// walks the repository stores that, whether or not it reads the pull requests.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PullsCatchUp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,6 +271,8 @@ pub(crate) struct PullsCatchUp {
 /// window, rather than re-reading every page the cut walk delivered (see
 /// `sync::walk_commits`). Absent in a catch-up written before #2039, which
 /// is read from the branch head as before, so no version bump.
+///
+/// `newest` is lowered as the pull requests' is (#3239).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CommitsCatchUp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -333,6 +398,17 @@ mod tests {
                     "1111111111111111111111111111111111111111".to_owned(),
                 )]),
                 default_branch: Some("trunk".to_owned()),
+                pulls_seen_ahead: BTreeMap::from([(160, "00000000000000ff".to_owned())]),
+                issues_seen_ahead: BTreeMap::from([(9, "0000000000000011".to_owned())]),
+                commits_seen_ahead: BTreeMap::from([(
+                    "4444444444444444444444444444444444444444".to_owned(),
+                    at("2099-01-01T00:00:00Z"),
+                )]),
+                ahead_walked_at: Some(at("2026-08-22T15:00:00Z")),
+                ahead_owed: Kinds {
+                    issues: true,
+                    ..Kinds::default()
+                },
             },
         );
         cursor
@@ -340,6 +416,19 @@ mod tests {
 
     fn at(s: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    /// #3239 and #3227 added fields that a position without a date ahead leaves out.
+    #[test]
+    fn a_position_that_owes_no_walk_encodes_as_it_did() {
+        let raw = concat!(
+            r#"{"v":5,"repos":{"tidewater/payout-service":{"#,
+            r#""pulls_updated_to":"2026-08-22T13:50:00Z","#,
+            r#""commits_since":"2026-08-22T11:42:00Z"}}}"#,
+        );
+        let cursor = GiteaCursor::parse(Some(raw)).expect("a position from before");
+        assert!(cursor.repo("tidewater/payout-service").ahead_owed.is_none());
+        assert_eq!(cursor.to_json(), raw);
     }
 
     /// Every watermark field has to survive the trip: a field dropped in
@@ -390,6 +479,26 @@ mod tests {
         assert_eq!(commits.seen_at_newest[0].as_bytes()[0], b'3');
         assert_eq!(commits.branches, vec!["main", "release/1.4"]);
         assert_eq!(commits.page, Some(7));
+        // #3239's, likewise.
+        assert_eq!(repo.pulls_seen_ahead.keys().collect::<Vec<_>>(), [&160]);
+        assert_eq!(repo.issues_seen_ahead.keys().collect::<Vec<_>>(), [&9]);
+        let ahead: Vec<_> = repo.commits_seen_ahead.into_values().collect();
+        assert_eq!(ahead, [at("2099-01-01T00:00:00Z")]);
+        assert_eq!(repo.ahead_walked_at, Some(at("2026-08-22T15:00:00Z")));
+    }
+
+    /// Nothing is dated ahead, so a stored position is the bytes it was (#3239).
+    #[test]
+    fn a_position_with_nothing_dated_ahead_encodes_as_it_did() {
+        let raw = concat!(
+            r#"{"v":5,"repos":{"tidewater/payout-service":{"#,
+            r#""pulls_updated_to":"2026-08-22T13:50:00Z","#,
+            r#""issues_updated_to":"2026-08-22T12:00:00Z","#,
+            r#""commits_since":"2026-08-22T11:42:00Z","#,
+            r#""branches":{"main":"1111111111111111111111111111111111111111"}}}}"#
+        );
+        let cursor = GiteaCursor::parse(Some(raw)).expect("a version-5 cursor is usable");
+        assert_eq!(cursor.to_json(), raw);
     }
 
     /// A commit catch-up written before #2039 carries no `page`. It still
