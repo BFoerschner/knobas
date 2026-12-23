@@ -121,9 +121,9 @@
   import { sideWidth } from "../side-width.svelte";
   import { carriedAt, carriedOn, currentWalk, settleTakenBack, settleWalk, startWalk, stayWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
   import { whenStayed } from "../leave-guard.svelte";
-  import { heldInFlight, LONGEST_WAIT_MS, PACE_MS, PageWatch, silentSources, unanswered } from "./watch.svelte";
+  import { heldInFlight, LONGEST_WAIT_MS, PageWatch, silentSources, unanswered } from "./watch.svelte";
   import { pageHead } from "./head";
-  import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
+  import { chosenPace, paceInForce, paceReady, viewPace } from "./paces.svelte";
   import { keepPlace, pickedView, pickView, placeAt } from "./values-views.svelte";
   import { ownSwitches, pageSwitches } from "./page-switches.svelte";
   import { viewZone } from "../../time/zone";
@@ -252,7 +252,7 @@
       keeps: (from, to) => from[0] === to[0] && trees.get(to[0])?.leadsTo(to[1].path) === true,
       onJump: (to) => trees.get(to[0])?.mark(to[1].path),
     },
-    (kept) => PACE_MS[paceInForce(viewPace(kept), choice, fallback).pace],
+    (kept) => paceInForce(viewPace(kept), choice, fallback).pace,
   );
 
   /**
@@ -385,8 +385,10 @@
   // A new address starts blank, draws its held answer at once and is read at once, a person's read. Shown again, the
   // watch reads it once if its last read is older than the pace.
   let started: string | null = null;
+  /** Whether the reader's pace choice for the active source has settled. */
+  const sourcePaceReady = $derived(source === undefined ? true : paceReady(source.id));
   $effect(() => {
-    const on = ready && visible && asking !== null;
+    const on = ready && visible && asking !== null && sourcePaceReady;
     const shownNow = on && windowShown;
     untrack(() => {
       // Not while the window is hidden either: a new address is read once the reader can see it.
@@ -465,9 +467,15 @@
   $effect(() => {
     if (!ready || !visible || railAsking === null) return;
     const [role, ids] = JSON.parse(railAsking) as [string, string[]];
-    // A shut source reads nothing (user story 17).
+    if (!ids.every((id) => paceReady(id))) return;
+    // A shut source reads nothing (user story 17). A source set to "Only when I press R" draws its rail from the
+    // mirror and only hits the source live on an explicit press (`R`).
     untrack(() => {
-      for (const id of ids) if (!memory.isShut(id)) rails.read(id, role);
+      for (const id of ids) {
+        if (memory.isShut(id)) continue;
+        if (paceInForce(null, chosenPace(id), fallback).pace === "press") continue;
+        rails.read(id, role);
+      }
     });
     return () => rails.stop();
   });
@@ -487,7 +495,10 @@
         rails.draw(id, page.role, true);
       }
       if (!visible) return;
-      for (const id of opened) rails.read(id, page.role);
+      for (const id of opened) {
+        if (paceInForce(null, chosenPace(id), fallback).pace === "press") rails.draw(id, page.role, true);
+        else rails.read(id, page.role);
+      }
     });
   });
   // The rail's open sources join the watch's reads (#2742): a press reads them now, a tick behind (#2744), a follow the
@@ -964,12 +975,12 @@
         return heldInFlight(id, () => ports.pageBranch(id, address, key));
       },
     },
-    // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
+    // Nothing is read past a table while a live read is still pending behind its mirror draw (#2738).
     older: {
       rows: (table) => lookIn(olders, table)?.rows(reads.drawn) ?? [],
-      state: (table) => (reads.synced ? "waiting" : (lookIn(olders, table)?.state(reads.drawn) ?? "more")),
+      state: (table) => (reads.synced && reads.checking ? "waiting" : (lookIn(olders, table)?.state(reads.drawn) ?? "more")),
       more: (table, before) => {
-        if (reads.drawn !== null && !reads.synced) olderOf(table).more(reads.drawn, before);
+        if (reads.drawn !== null && !(reads.synced && reads.checking)) olderOf(table).more(reads.drawn, before);
       },
     },
   };
@@ -1173,7 +1184,7 @@
         <p class="tf-cfail">{source?.display_name || sourceId} has no page {page?.name}.</p>
       {:else if view !== null}
         <!-- The held line under the head (ADR-0042): from when what is drawn is, and that the source is read behind it, or why it did not answer. -->
-        {@const note = { heldAt: reads.heldAt, source: source?.display_name || sourceId || "", failed: reads.failed, synced: reads.synced, reading: reads.reading }}
+        {@const note = { heldAt: reads.heldAt, source: source?.display_name || sourceId || "", failed: reads.failed, synced: reads.synced, reading: reads.reading, checking: reads.checking }}
         {#if !headed}<div class="tf-acts tf-live-bar">{@render live()}</div><TfHeldNote {...note} />{/if}
         {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
           <section aria-label={shown.title} data-section={shown.id}>

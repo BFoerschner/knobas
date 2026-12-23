@@ -2141,7 +2141,9 @@ pub async fn page_rows(
 /// The children of row `key` of `address`'s call tree on source
 /// `source_id` (#2982, [`knobas_source::Source::page_branch`]): what the
 /// page reads when the reader opens a row whose children were not sent.
-/// Read live, stored nowhere. `None` is no branch read.
+/// Settled branches are held in `sync.held_read` across sessions so repeat
+/// expansions do not hit the source again; invalidated when the address's
+/// item changes in the mirror or when any row is still running.
 ///
 /// # Errors
 ///
@@ -2160,7 +2162,47 @@ pub async fn page_branch(
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
     let address = kept_address(lent.source.as_ref(), address);
-    Ok(lent.source.page_branch(&address, key).await?)
+    let ask = super::held::branch_ask(&address, key);
+    if let Some((held_at, value)) = live.held_answer(&lent, &address.page, &ask).await
+        && let Ok(rows) = serde_json::from_value::<Vec<knobas_source::call_tree::CallRow>>(value)
+        && !branch_has_running(&rows)
+    {
+        let changed = match super::page_draw::shown(pool, lent.source.as_ref(), source_id, &address)
+            .await
+        {
+            Some(shown) => {
+                let caught = live.caught().of(source_id);
+                let paths = lent.source.descriptor().payload_paths;
+                super::page_draw::item_changed_at(pool, source_id, &paths, &shown, &caught).await
+            }
+            None => {
+                let caught = live.caught().of_source(source_id);
+                super::page_draw::changed_at(pool, source_id, caught).await
+            }
+        };
+        if changed.is_none_or(|at| at <= held_at) {
+            return Ok(Some(rows));
+        }
+    }
+    let read_at = chrono::Utc::now();
+    let rows = lent.source.page_branch(&address, key).await?;
+    if let Some(rows) = &rows {
+        live.hold_branch_behind(&lent, &address, key, read_at, rows.clone());
+    }
+    Ok(rows)
+}
+
+/// Whether any row (or nested child row) in a call-tree branch carries a
+/// live-counting duration (`since: Some(_)`), meaning it is still running.
+fn branch_has_running(rows: &[knobas_source::call_tree::CallRow]) -> bool {
+    rows.iter().any(|row| {
+        row.quiet.iter().any(|val| {
+            matches!(
+                val,
+                knobas_source::table::ViewValue::Duration { since: Some(_), .. }
+            )
+        }) || branch_has_running(&row.rows)
+    })
 }
 
 /// The most keys one read of a table's rows by key hands the source (#2766),

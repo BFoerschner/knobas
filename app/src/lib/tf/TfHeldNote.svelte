@@ -21,6 +21,7 @@
     failed = null,
     synced = false,
     reading = false,
+    checking = true,
   }: {
     heldAt: string | null | undefined;
     source: string;
@@ -29,6 +30,8 @@
     synced?: boolean;
     /** Another address is being read from the source while the previous view stays drawn (#3035). */
     reading?: boolean;
+    /** Whether the source is being read behind what is drawn; false when settled on-press from the mirror or held read. */
+    checking?: boolean;
   } = $props();
 
   const line = $derived(
@@ -37,8 +40,8 @@
         ? "Reading…"
         : `Reading ${source}…`
       : synced
-        ? syncedLine(heldAt, source, failed)
-        : heldLine(heldAt, source, failed),
+        ? syncedLine(heldAt, source, failed, undefined, checking)
+        : heldLine(heldAt, source, failed, undefined, checking),
   );
   /** Whether the line has been drawn here: its room is kept from then on. */
   let drawn = $state(false);

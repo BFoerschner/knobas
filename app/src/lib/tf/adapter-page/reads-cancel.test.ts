@@ -74,10 +74,22 @@ test("leaving an address cancels its read and frees its slot at once", async () 
 
 test("five J presses leave one read running", async () => {
   const page = reads();
+  for (let n = 1; n <= 5; n += 1) {
+    void page.read("y", at(`transfer/${n}`));
+    await settled();
+  }
+
+  expect(cancelled).toEqual(["transfer/1", "transfer/2", "transfer/3", "transfer/4"]);
+  expect(running()).toEqual(["transfer/5"]);
+});
+
+test("leaving before pageHeld settles never sends page_view", async () => {
+  const page = reads();
   for (let n = 1; n <= 5; n += 1) void page.read("y", at(`transfer/${n}`));
   await settled();
 
-  expect(cancelled).toEqual(["transfer/1", "transfer/2", "transfer/3", "transfer/4"]);
+  expect(viewsSent()).toEqual(["transfer/5"]);
+  expect(cancelled).toEqual([]);
   expect(running()).toEqual(["transfer/5"]);
 });
 

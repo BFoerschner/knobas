@@ -5,10 +5,11 @@
  */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import type { PageAddress, ShownView, SourceView } from "../../ipc/entity";
+import type { Pace, PageAddress, ShownView, SourceView } from "../../ipc/entity";
 import { SUITE_NOW } from "../../shell/test-clock";
 import { PageReads } from "./reads.svelte";
 
+const PACE: Pace = "15s";
 const PACE_MS = 15_000;
 
 const at = (path: string): PageAddress => ({ page: "yard", path, state: {} });
@@ -28,7 +29,7 @@ let holds: Map<string, string>;
 /** Each path's mirror draw, `page_held`'s answer. */
 let draws: Map<string, ShownView>;
 
-function pageReads(): PageReads {
+function pageReads(pace: (view: SourceView) => Pace = () => PACE): PageReads {
   return new PageReads(
     {
       pageView: (_source, address) => {
@@ -42,7 +43,7 @@ function pageReads(): PageReads {
     },
     () => new Set(),
     null,
-    () => PACE_MS,
+    pace,
   );
 }
 
@@ -180,4 +181,88 @@ test("a write sent on a source leaves its remembered answers drawn, but read beh
   expect(drawnText(reads)).toBe("transfer/1 from the source");
   await expect(back).resolves.toBe("answered");
   expect(asked).toEqual(["view transfer/1"]);
+});
+
+test("a mirror draw whose pace in force is press settles immediately without calling pageView and keeps writes enabled", async () => {
+  const action = {
+    write_op: "source_action",
+    label: "Recover",
+    fields: [],
+    confirm: null,
+    primary: true,
+    danger: false,
+    entity: "a:p1",
+    values: {},
+    disabled: null,
+    with_settings: false,
+    line_comments: "none" as const,
+  };
+  const pressView: SourceView = {
+    sections: [
+      {
+        id: "page",
+        title: "page",
+        count: null,
+        deferred: false,
+        blocks: [
+          { type: "page_head", title: "Order", chip: "completed", tone: "ok", sub: null, crumbs: [], facts: [], tabs: [], actions: [action], pace: "press" },
+          { type: "text", text: "ended from mirror", markdown: false },
+        ],
+      },
+    ],
+    actions: [action],
+  };
+  draws.set("process/1", { ...pressView, held_at: "2026-12-16T11:00:00Z", drawn: true });
+  const reads = pageReads((v) => {
+    const head = v.sections[0]?.blocks[0];
+    return head?.type === "page_head" && head.pace !== undefined ? head.pace : "15s";
+  });
+
+  await expect(reads.read("a", at("process/1"))).resolves.toBe("remembered");
+  expect(asked, "only pageHeld asked; pageView never called").toEqual(["held process/1"]);
+  expect(reads.checking).toBe(false);
+  expect(reads.synced).toBe(true);
+  expect(reads.heldAt).toBe("2026-12-16T11:00:00Z");
+  expect(reads.view?.actions[0]?.disabled, "writes are not disabled by fromSync when no live read is pending").toBeNull();
+
+  // Revisiting from session memory asks nothing at all, even hours later.
+  asked = [];
+  vi.setSystemTime(SUITE_NOW + 3_600_000);
+  await expect(reads.read("a", at("process/2"))).resolves.toBe("answered");
+  asked = [];
+  await expect(reads.read("a", at("process/1"))).resolves.toBe("remembered");
+  expect(asked).toEqual([]);
+  expect(reads.checking).toBe(false);
+
+  // Explicit R press still reads the source live.
+  await expect(reads.read("a", at("process/1"), "press")).resolves.toBe("answered");
+  expect(asked).toEqual(["view process/1"]);
+});
+
+test("a fresh non-drawn held answer skips pageView on first open", async () => {
+  draws.set("transfer/fresh", {
+    ...answer("from held_read 3s ago"),
+    held_at: new Date(SUITE_NOW - 3_000).toISOString(),
+  });
+  const reads = pageReads();
+  await expect(reads.read("a", at("transfer/fresh"))).resolves.toBe("remembered");
+  expect(asked).toEqual(["held transfer/fresh"]);
+  expect(drawnText(reads)).toBe("from held_read 3s ago");
+  expect(reads.heldAt).toBeNull();
+  expect(reads.checking).toBe(false);
+});
+
+test("a press-paced view stays fresh in memory across revisits until a write invalidates it", async () => {
+  const reads = pageReads(() => "press");
+  await expect(reads.read("a", at("transfer/p1"))).resolves.toBe("answered");
+  await expect(reads.read("a", at("transfer/p2"))).resolves.toBe("answered");
+  asked = [];
+  vi.setSystemTime(SUITE_NOW + 86_400_000);
+  await expect(reads.read("a", at("transfer/p1"))).resolves.toBe("remembered");
+  expect(asked).toEqual([]);
+
+  // After a write, reopening reads behind.
+  reads.wrote("a");
+  await expect(reads.read("a", at("transfer/p1"))).resolves.toBe("answered");
+  expect(asked).toEqual(["view transfer/p1"]);
 });

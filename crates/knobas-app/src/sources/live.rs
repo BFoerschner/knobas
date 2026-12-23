@@ -962,6 +962,44 @@ impl LiveSources {
         });
     }
 
+    /// Hold a call-tree branch's rows (`page_branch`) in `sync.held_read`
+    /// behind the read, bounded per page per source by [`super::held::BRANCH_HELD_COUNT`]
+    /// and [`super::held::BRANCH_HELD_BYTES`].
+    pub(crate) fn hold_branch_behind(
+        &self,
+        lent: &Lent,
+        address: &knobas_source::page::PageAddress,
+        key: &str,
+        read_at: DateTime<Utc>,
+        rows: Vec<knobas_source::call_tree::CallRow>,
+    ) {
+        let (Some(pool), Some((id, recipe))) = (self.store(), self.recipe_of(lent.generation))
+        else {
+            return;
+        };
+        self.0.pending.fetch_add(1, Ordering::SeqCst);
+        let this = self.clone();
+        let page = address.page.clone();
+        let ask = super::held::branch_ask(address, key);
+        tokio::spawn(async move {
+            if let Ok(answer) = serde_json::to_value(&rows) {
+                super::held::put(&pool, &id, &page, &ask, &recipe, read_at, &answer).await;
+                super::held::bound_entity(
+                    &pool,
+                    &id,
+                    &page,
+                    super::held::BRANCH_ASK,
+                    super::held::BRANCH_HELD_COUNT,
+                    super::held::BRANCH_HELD_BYTES,
+                )
+                .await;
+            }
+            if this.0.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
+                this.0.idle.notify_waiters();
+            }
+        });
+    }
+
     /// A source read other than a view, named `ask` (`run:log`, an
     /// attachment's id), that cannot change once `fixed` says so -- a finished
     /// run's log -- answered from what knobas kept or held when it has it, with

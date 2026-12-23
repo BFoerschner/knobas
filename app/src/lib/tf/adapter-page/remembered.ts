@@ -26,6 +26,8 @@ export interface Remembered {
   heldAt: string | null;
   /** A draw from the mirror (#2738): its writes wait until the source answers. */
   synced: boolean;
+  /** A write on the source may have overtaken this answer: still painted, but read behind (#3058). */
+  stale?: boolean;
 }
 
 /**
@@ -81,7 +83,9 @@ export function unfresh(sourceId: string): void {
   // Every key of the source starts with its id as the array's first element ({@link addressKey}).
   const start = `[${JSON.stringify(sourceId)},`;
   for (const [at, one] of remembered) {
-    if (one.readAt !== null && at.startsWith(start)) remembered.set(at, { ...one, readAt: null });
+    if ((one.readAt !== null || one.stale !== true) && at.startsWith(start)) {
+      remembered.set(at, { ...one, readAt: null, stale: true });
+    }
   }
 }
 

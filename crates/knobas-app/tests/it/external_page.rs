@@ -399,3 +399,67 @@ async fn the_values_view_picked_on_a_page_is_kept_until_its_adapter_goes() {
     .unwrap();
     assert_eq!(values_view::picked(&pool, DESK).await.unwrap(), None);
 }
+
+/// Settled `page_branch` answers are cached in `sync.held_read` across
+/// sessions and invalidated when `held::forget` runs.
+#[tokio::test]
+async fn a_settled_page_branch_is_held_across_sessions() {
+    let (pool, registry, _store) = page_source(
+        "page-branch-held",
+        &[(
+            "yard",
+            serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+        )],
+    )
+    .await;
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+    let address = at("transfer/reefer-89806311", &[]);
+    let first_live = session(&pool);
+    let rows = knobas_app::sources::crud::page_branch(
+        &pool,
+        &secrets,
+        &registry,
+        &first_live,
+        "yard",
+        &address,
+        "feeder-39913917",
+    )
+    .await
+    .expect("first branch read")
+    .expect("fixture returns branch rows");
+    assert!(!rows.is_empty());
+    first_live.settled().await;
+
+    // Verify a row was written under `branch:` in `sync.held_read` and served on a fresh session.
+    let count: i64 = sqlx::query_scalar(
+        "select count(*) from sync.held_read where source_id = 'yard' and ask like 'branch:%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+
+    let second_live = session(&pool);
+    let cached = knobas_app::sources::crud::page_branch(
+        &pool,
+        &secrets,
+        &registry,
+        &second_live,
+        "yard",
+        &address,
+        "feeder-39913917",
+    )
+    .await
+    .expect("cached branch read")
+    .expect("cached rows");
+    assert_eq!(cached, rows);
+
+    knobas_app::sources::held::forget(&pool, "yard").await;
+    let count_after: i64 = sqlx::query_scalar(
+        "select count(*) from sync.held_read where source_id = 'yard' and ask like 'branch:%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count_after, 0);
+}
