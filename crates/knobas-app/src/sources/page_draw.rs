@@ -104,41 +104,54 @@ pub(crate) async fn synced_at(pool: &PgPool, source_id: &str) -> Option<DateTime
 /// their entities, with no sort. The fallback instant is `changed_at`, when
 /// the sync last wrote the row, not `synced_at`, which every run moves and
 /// no index holds (migration `0064`).
-pub(crate) async fn records(pool: &PgPool, source_id: &str, kinds: &[String]) -> Vec<PageRecord> {
+/// Fetch the newest live records of one `kind` of `source_id`, with their
+/// ordering instant.
+async fn records_for_kind(
+    pool: &PgPool,
+    source_id: &str,
+    kind: &str,
+) -> Result<Vec<(DateTime<Utc>, PageRecord)>, sqlx::Error> {
     let limit = i64::try_from(PAGE_DRAW_RECORDS).unwrap_or(i64::MAX);
+    let rows = sqlx::query_as::<_, (String, String, serde_json::Value, DateTime<Utc>)>(
+        "select i.entity_id, i.kind, i.payload,
+                coalesce(i.item_updated_at, i.changed_at) as newest
+           from sync.item i
+           join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
+          where i.source_id = $1 and i.kind = $2
+          order by coalesce(i.item_updated_at, i.changed_at) desc, i.entity_id
+          limit $3",
+    )
+    .bind(source_id)
+    .bind(kind)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, kind, payload, newest)| (newest, PageRecord { id, kind, payload }))
+        .collect())
+}
+
+/// Merge per-kind `(newest, PageRecord)` lists newest first, ties by id.
+fn merge_records(mut drawn: Vec<(DateTime<Utc>, PageRecord)>) -> Vec<PageRecord> {
+    drawn.sort_by(|(a_at, a), (b_at, b)| b_at.cmp(a_at).then_with(|| a.id.cmp(&b.id)));
+    drawn.into_iter().map(|(_, record)| record).collect()
+}
+
+pub(crate) async fn records(pool: &PgPool, source_id: &str, kinds: &[String]) -> Vec<PageRecord> {
     let mut once: Vec<&String> = Vec::with_capacity(kinds.len());
     for kind in kinds {
         if !once.contains(&kind) {
             once.push(kind);
         }
     }
-    let read = once.into_iter().map(|kind| {
-        sqlx::query_as::<_, (String, String, serde_json::Value, DateTime<Utc>)>(
-            "select i.entity_id, i.kind, i.payload,
-                    coalesce(i.item_updated_at, i.changed_at) as newest
-               from sync.item i
-               join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
-              where i.source_id = $1 and i.kind = $2
-              order by coalesce(i.item_updated_at, i.changed_at) desc, i.entity_id
-              limit $3",
-        )
-        .bind(source_id)
-        .bind(kind)
-        .bind(limit)
-        .fetch_all(pool)
-    });
+    let read = once
+        .into_iter()
+        .map(|kind| records_for_kind(pool, source_id, kind));
     let Ok(read) = futures_util::future::try_join_all(read).await else {
         return Vec::new();
     };
-    let mut drawn: Vec<(DateTime<Utc>, PageRecord)> = read
-        .into_iter()
-        .flatten()
-        .map(|(id, kind, payload, newest)| (newest, PageRecord { id, kind, payload }))
-        .collect();
-    // Newest first across the kinds, ties by id as the query breaks them
-    // (`entity_id` compares bytewise, as `str` does).
-    drawn.sort_by(|(a_at, a), (b_at, b)| b_at.cmp(a_at).then_with(|| a.id.cmp(&b.id)));
-    drawn.into_iter().map(|(_, record)| record).collect()
+    merge_records(read.into_iter().flatten().collect())
 }
 
 /// The item a page address shows (#2808, #2937): the item whose kind opens
@@ -613,29 +626,268 @@ pub(crate) async fn counts(
 /// synced ([`synced_at`]), as one read of them answers every draw that asks.
 pub(crate) type Newest = (Arc<Vec<PageRecord>>, Option<DateTime<Utc>>);
 
+/// Maximum per-kind record slices kept in [`DrawCaches`].
+const MAX_CACHED_KINDS: usize = 256;
+/// Maximum drawn rails kept in [`DrawCaches`].
+const MAX_CACHED_RAILS: usize = 64;
+/// Maximum drawn views kept in [`DrawCaches`].
+const MAX_CACHED_VIEWS: usize = 256;
+/// How long a cached list view stands while `now`-based relative filters move.
+const LIST_VIEW_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+type ViewCacheKey = (
+    String,
+    String,
+    String,
+    std::collections::BTreeMap<String, Vec<String>>,
+);
+
+fn view_cache_key(source_id: &str, address: &PageAddress) -> ViewCacheKey {
+    (
+        source_id.to_owned(),
+        address.page.clone(),
+        address.path.clone(),
+        address.state.clone(),
+    )
+}
+
+#[derive(Clone)]
+struct StampRecords {
+    stamp: DateTime<Utc>,
+    rows: Arc<Vec<(DateTime<Utc>, PageRecord)>>,
+}
+
+#[derive(Clone, Copy)]
+struct StampSynced {
+    stamp: DateTime<Utc>,
+    synced: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone)]
+struct StampRail {
+    stamp: DateTime<Utc>,
+    overrides: Vec<knobas_core::state_colours::ToneOverride>,
+    rail: Option<knobas_source::page::PageRail>,
+}
+
+#[derive(Clone)]
+struct StampView {
+    source_stamp: DateTime<Utc>,
+    changed: Option<DateTime<Utc>>,
+    at: DateTime<Utc>,
+    drawn_at: std::time::Instant,
+    view: SourceView,
+}
+
+#[derive(Default)]
+struct DrawCaches {
+    kinds: std::sync::Mutex<std::collections::HashMap<(String, String), StampRecords>>,
+    synced: std::sync::Mutex<std::collections::HashMap<String, StampSynced>>,
+    rails: std::sync::Mutex<std::collections::HashMap<(String, String), StampRail>>,
+    views: std::sync::Mutex<std::collections::HashMap<ViewCacheKey, StampView>>,
+}
+
+impl DrawCaches {
+    fn forget_source(&self, source_id: &str) {
+        self.kinds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(src, _), _| src != source_id);
+        self.synced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(source_id);
+        self.rails
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(src, _), _| src != source_id);
+        self.views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(src, _, _, _), _| src != source_id);
+    }
+
+    fn cached_rail(
+        &self,
+        source_id: &str,
+        role: &str,
+        stamp: DateTime<Utc>,
+        overrides: &[knobas_core::state_colours::ToneOverride],
+    ) -> Option<Option<knobas_source::page::PageRail>> {
+        let guard = self
+            .rails
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = guard.get(&(source_id.to_owned(), role.to_owned()))?;
+        (entry.stamp == stamp && entry.overrides.as_slice() == overrides)
+            .then(|| entry.rail.clone())
+    }
+
+    fn store_rail(&self, source_id: &str, role: &str, entry: StampRail) {
+        let mut guard = self
+            .rails
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.len() >= MAX_CACHED_RAILS {
+            guard.clear();
+        }
+        guard.insert((source_id.to_owned(), role.to_owned()), entry);
+    }
+
+    fn cached_view(
+        &self,
+        source_id: &str,
+        address: &PageAddress,
+        source_stamp: DateTime<Utc>,
+        changed: Option<DateTime<Utc>>,
+        is_list: bool,
+    ) -> Option<(SourceView, DateTime<Utc>)> {
+        let key = view_cache_key(source_id, address);
+        let guard = self
+            .views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = guard.get(&key)?;
+        if entry.source_stamp != source_stamp || entry.changed != changed {
+            return None;
+        }
+        if is_list && entry.drawn_at.elapsed() >= LIST_VIEW_TTL {
+            return None;
+        }
+        Some((entry.view.clone(), entry.at))
+    }
+
+    fn store_view(&self, source_id: &str, address: &PageAddress, entry: StampView) {
+        let key = view_cache_key(source_id, address);
+        let mut guard = self
+            .views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.len() >= MAX_CACHED_VIEWS
+            && let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, v)| v.drawn_at)
+                .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest);
+        }
+        guard.insert(key, entry);
+    }
+}
+
 /// The mirror's reads a draw of a source's kinds makes, under way, by
-/// source and kinds (#3060, #3064): a draw that asks while one is under way
-/// waits for its answer rather than reading again. A page's first paint
-/// draws the rail and the list at the same moment, from the same kinds, so
-/// they read the newest records, when the source last synced and the
-/// [`counts`] once. Nothing is kept past the read: a draw after it reads
-/// them anew.
+/// source and kinds (#3060, #3064), plus stamp-validated caches of per-kind
+/// records, drawn rails, and drawn views so repeat draws between syncs skip
+/// Postgres bulk reads and WASM roundtrips.
 #[derive(Default)]
 pub(crate) struct DrawReads {
     newest: UnderWay<Newest>,
     counts: UnderWay<Option<Arc<Vec<RecordCount>>>>,
+    caches: Arc<DrawCaches>,
 }
 
 impl DrawReads {
+    /// Drop all cached records, rails, and drawn views for `source_id`.
+    pub(crate) fn forget_source(&self, source_id: &str) {
+        self.caches.forget_source(source_id);
+    }
+
     /// [`records`] and [`synced_at`] of `kinds` of source `source_id`, from
-    /// the read under way for them where there is one.
+    /// the read under way for them where there is one, or from the
+    /// stamp-validated per-kind cache when `source_stamp` has not moved.
     pub(crate) async fn newest(&self, pool: &PgPool, source_id: &str, kinds: &[String]) -> Newest {
-        let (pool, source, owned) = (pool.clone(), source_id.to_owned(), kinds.to_vec());
+        let (pool, source, owned, caches) = (
+            pool.clone(),
+            source_id.to_owned(),
+            kinds.to_vec(),
+            Arc::clone(&self.caches),
+        );
         self.newest
             .read(source_id, kinds, async move {
-                let (records, synced) =
-                    tokio::join!(records(&pool, &source, &owned), synced_at(&pool, &source));
-                (Arc::new(records), synced)
+                let Some(stamp) = source_stamp(&pool, &source).await else {
+                    let (records, synced) =
+                        tokio::join!(records(&pool, &source, &owned), synced_at(&pool, &source));
+                    return (Arc::new(records), synced);
+                };
+                let mut once: Vec<String> = Vec::with_capacity(owned.len());
+                for kind in &owned {
+                    if !once.contains(kind) {
+                        once.push(kind.clone());
+                    }
+                }
+                let mut cached_slices: Vec<Arc<Vec<(DateTime<Utc>, PageRecord)>>> =
+                    Vec::with_capacity(once.len());
+                let mut missing: Vec<String> = Vec::new();
+                {
+                    let guard = caches
+                        .kinds
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for kind in &once {
+                        if let Some(entry) = guard
+                            .get(&(source.clone(), kind.clone()))
+                            .filter(|entry| entry.stamp == stamp)
+                        {
+                            cached_slices.push(Arc::clone(&entry.rows));
+                        } else {
+                            missing.push(kind.clone());
+                        }
+                    }
+                }
+                let cached_synced = caches
+                    .synced
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&source)
+                    .filter(|entry| entry.stamp == stamp)
+                    .map(|entry| entry.synced);
+                let missing_fut = async {
+                    if missing.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    let futs = missing
+                        .iter()
+                        .map(|kind| records_for_kind(&pool, &source, kind));
+                    futures_util::future::try_join_all(futs).await
+                };
+                let synced_fut = async {
+                    match cached_synced {
+                        Some(synced) => synced,
+                        None => {
+                            let synced = synced_at(&pool, &source).await;
+                            caches
+                                .synced
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(source.clone(), StampSynced { stamp, synced });
+                            synced
+                        }
+                    }
+                };
+                let (fetched, synced) = tokio::join!(missing_fut, synced_fut);
+                let Ok(fetched) = fetched else {
+                    return (Arc::new(Vec::new()), synced);
+                };
+                if !fetched.is_empty() {
+                    let mut guard = caches
+                        .kinds
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if guard.len() + fetched.len() > MAX_CACHED_KINDS {
+                        guard.clear();
+                    }
+                    for (kind, rows) in missing.into_iter().zip(fetched) {
+                        let rows = Arc::new(rows);
+                        cached_slices.push(Arc::clone(&rows));
+                        guard.insert((source.clone(), kind), StampRecords { stamp, rows });
+                    }
+                }
+                let total: usize = cached_slices.iter().map(|s| s.len()).sum();
+                let mut combined = Vec::with_capacity(total);
+                for slice in cached_slices {
+                    combined.extend(slice.iter().cloned());
+                }
+                (Arc::new(merge_records(combined)), synced)
             })
             .await
     }
@@ -752,6 +1004,16 @@ pub(crate) async fn rail(
     if kinds.is_empty() {
         return None;
     }
+    let (stamp, overrides) = tokio::join!(
+        source_stamp(pool, source_id),
+        knobas_core::state_colours::overrides(pool)
+    );
+    let overrides = overrides.ok();
+    if let (Some(stamp), Some(overrides)) = (stamp, overrides.as_deref())
+        && let Some(cached) = reads.caches.cached_rail(source_id, role, stamp, overrides)
+    {
+        return cached;
+    }
     let paths = source.descriptor().payload_paths;
     let ((records, synced), counts) = tokio::join!(
         reads.newest(pool, source_id, &kinds),
@@ -760,13 +1022,25 @@ pub(crate) async fn rail(
     if records.is_empty() && synced.is_none() {
         return None;
     }
-    let (source, role) = (Arc::clone(source), role.to_owned());
-    tokio::task::spawn_blocking(move || match counts {
-        Some(counts) => source.rail_draw_with_counts(&role, &records, &counts),
-        None => source.rail_draw(&role, &records),
+    let (source, role_owned) = (Arc::clone(source), role.to_owned());
+    let drawn = tokio::task::spawn_blocking(move || match counts {
+        Some(counts) => source.rail_draw_with_counts(&role_owned, &records, &counts),
+        None => source.rail_draw(&role_owned, &records),
     })
     .await
-    .ok()?
+    .ok()?;
+    if let (Some(stamp), Some(overrides)) = (stamp, overrides) {
+        reads.caches.store_rail(
+            source_id,
+            role,
+            StampRail {
+                stamp,
+                overrides,
+                rail: drawn.clone(),
+            },
+        );
+    }
+    drawn
 }
 
 /// `address` drawn from the mirror's records of the page's kinds, and the
@@ -802,13 +1076,26 @@ pub(crate) async fn draw(
         return None;
     }
     let paths = source.descriptor().payload_paths;
+    let is_list = shown.is_none() && names_item(&paths, address).is_none();
+    let is_item = shown.is_some();
+    let src_stamp = if is_list || is_item {
+        source_stamp(pool, source_id).await
+    } else {
+        None
+    };
+    if let Some(src_stamp) = src_stamp
+        && let Some(cached) = reads
+            .caches
+            .cached_view(source_id, address, src_stamp, changed, is_list)
+    {
+        return Some(cached);
+    }
     let (records, synced, counts) = match (shown, names_item(&paths, address)) {
         // An item the mirror does not hold: no counts, no kind of its own.
         (None, Some(own)) => {
             kinds.retain(|kind| kind != own);
-            let (records, synced) =
-                tokio::join!(records(pool, source_id, &kinds), synced_at(pool, source_id));
-            (Arc::new(records), synced, None)
+            let (records, synced) = reads.newest(pool, source_id, &kinds).await;
+            (records, synced, None)
         }
         // A list: the records, when the source synced and the counts, each
         // read once with a rail drawn beside it.
@@ -820,29 +1107,55 @@ pub(crate) async fn draw(
             (records, synced, counts)
         }
         (Some(shown), _) => {
-            kinds.retain(|kind| *kind != shown.record.kind);
-            let parent = parent(pool, source_id, &paths, &shown).await;
-            let (newest, synced) =
-                tokio::join!(records(pool, source_id, &kinds), synced_at(pool, source_id));
+            // Skip the shown item's own kind AND any `beside` kind already
+            // resolved for this item (e.g. an Orchestra process's own BPMN
+            // model) so unrelated large records of that kind are not copied
+            // across WASM on every item draw.
+            let resolved_beside: std::collections::HashSet<&str> = shown
+                .beside
+                .records
+                .iter()
+                .map(|record| record.kind.as_str())
+                .collect();
+            kinds.retain(|kind| {
+                *kind != shown.record.kind && !resolved_beside.contains(kind.as_str())
+            });
+            let (parent, (newest, synced)) = tokio::join!(
+                parent(pool, source_id, &paths, &shown),
+                reads.newest(pool, source_id, &kinds)
+            );
             let mut handed: std::collections::HashSet<String> = std::collections::HashSet::new();
             let records: Vec<PageRecord> = std::iter::once(shown.record)
                 .chain(parent)
                 .chain(shown.children)
                 .chain(shown.beside.records)
-                .chain(newest)
+                .chain(newest.iter().cloned())
                 .filter(|record| handed.insert(record.id.clone()))
                 .collect();
             (Arc::new(records), synced, None)
         }
     };
     let at = synced.or(if records.is_empty() { None } else { changed })?;
-    let (source, address) = (Arc::clone(source), address.clone());
+    let (source, address_owned) = (Arc::clone(source), address.clone());
     let view = tokio::task::spawn_blocking(move || match counts {
-        Some(counts) => source.page_draw_with_counts(&address, &records, &counts),
-        None => source.page_draw(&address, &records),
+        Some(counts) => source.page_draw_with_counts(&address_owned, &records, &counts),
+        None => source.page_draw(&address_owned, &records),
     })
     .await
     .ok()??;
+    if let Some(src_stamp) = src_stamp {
+        reads.caches.store_view(
+            source_id,
+            address,
+            StampView {
+                source_stamp: src_stamp,
+                changed,
+                at,
+                drawn_at: std::time::Instant::now(),
+                view: view.clone(),
+            },
+        );
+    }
     Some((view, at))
 }
 

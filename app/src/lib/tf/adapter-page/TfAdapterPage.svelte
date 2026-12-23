@@ -511,7 +511,9 @@
       for (const one of railSources) {
         // A follow after a write is the watch's own as much as a tick: it asks no source whose rail read is still out,
         // and a silent one only once its wait is over, which doubles with each read that failed (#2770).
+        // A source set to "Only when I press R" is never polled by ticks (explicit `press` still refreshes it).
         const own = how === "tick" || how === "follow";
+        if (how === "tick" && paceInForce(null, chosenPace(one.id), fallback).pace === "press") continue;
         if (memory.isShut(one.id) || (own && (rails.reading(one.id) || !rails.due(one.id, watch.every() ?? LONGEST_WAIT_MS)))) continue;
         rails.read(one.id, page.role, railBehind(how, one.id, source?.id ?? null));
       }

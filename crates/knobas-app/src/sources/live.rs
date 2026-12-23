@@ -566,6 +566,7 @@ impl LiveSources {
         self.0.forgets.fetch_add(1, Ordering::SeqCst);
         self.tried().forget_source(id);
         self.caught().forget_source(id);
+        self.draw_reads().forget_source(id);
         let slot = self.0.built.lock().expect("the built sources").remove(id);
         // A slot a build holds right now is let go: whatever it builds is
         // lent to that read alone, and the next read starts a slot anew.

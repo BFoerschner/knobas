@@ -7,6 +7,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import type { Pace, PageAddress, ShownView, SourceView } from "../../ipc/entity";
 import { SUITE_NOW } from "../../shell/test-clock";
+import { paceInForce } from "./paces.svelte";
+import { REMEMBERED_MOST } from "./remembered";
 import { PageReads } from "./reads.svelte";
 
 const PACE: Pace = "15s";
@@ -109,17 +111,17 @@ test("a press and the watch's tick read the source even within the pace", async 
   expect(asked).toEqual(["view transfer/1", "view transfer/1"]);
 });
 
-test("the 33rd address pushes out the one least recently shown", async () => {
+test("an address past REMEMBERED_MOST pushes out the one least recently shown", async () => {
   const reads = pageReads();
-  for (let n = 1; n <= 32; n += 1) await reads.read("a", at(`transfer/${n}`));
+  for (let n = 1; n <= REMEMBERED_MOST; n += 1) await reads.read("a", at(`transfer/${n}`));
   // The first is shown again, so the second is now the one least recently shown.
   await expect(reads.read("a", at("transfer/1"))).resolves.toBe("remembered");
-  await expect(reads.read("a", at("transfer/33"))).resolves.toBe("answered");
+  await expect(reads.read("a", at(`transfer/${REMEMBERED_MOST + 1}`))).resolves.toBe("answered");
   await settled();
   asked = [];
 
-  await expect(reads.read("a", at("transfer/1")), "still among the 32").resolves.toBe("remembered");
-  await expect(reads.read("a", at("transfer/3")), "still among the 32").resolves.toBe("remembered");
+  await expect(reads.read("a", at("transfer/1")), "still remembered").resolves.toBe("remembered");
+  await expect(reads.read("a", at("transfer/3")), "still remembered").resolves.toBe("remembered");
   expect(asked).toEqual([]);
   const second = reads.read("a", at("transfer/2"));
   expect(reads.view, "pushed out: nothing to paint").toBeNull();
@@ -265,4 +267,14 @@ test("a press-paced view stays fresh in memory across revisits until a write inv
   reads.wrote("a");
   await expect(reads.read("a", at("transfer/p1"))).resolves.toBe("answered");
   expect(asked).toEqual(["view transfer/p1"]);
+});
+
+test("reader choice 'press' overrides adapter view paces while other choices respect view pace", () => {
+  expect(paceInForce("15s", "press", "5s")).toEqual({ pace: "press", whose: "reader" });
+  expect(paceInForce("2s", "press", "5s")).toEqual({ pace: "press", whose: "reader" });
+  expect(paceInForce("1m", "press", "5s")).toEqual({ pace: "press", whose: "reader" });
+  expect(paceInForce("press", "5s", "15s")).toEqual({ pace: "press", whose: "view" });
+  expect(paceInForce("15s", "5s", "5s")).toEqual({ pace: "15s", whose: "view" });
+  expect(paceInForce(null, "1m", "5s")).toEqual({ pace: "1m", whose: "reader" });
+  expect(paceInForce(null, null, "5s")).toEqual({ pace: "5s", whose: "source" });
 });
