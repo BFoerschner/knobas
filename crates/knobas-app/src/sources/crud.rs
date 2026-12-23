@@ -2184,12 +2184,99 @@ pub async fn page_branch(
             return Ok(Some(rows));
         }
     }
+    if let Some(rows) = branch_from_mirror(pool, live, &lent, source_id, &address, key).await {
+        return Ok(Some(rows));
+    }
     let read_at = chrono::Utc::now();
     let rows = lent.source.page_branch(&address, key).await?;
     if let Some(rows) = &rows {
         live.hold_branch_behind(&lent, &address, key, read_at, rows.clone());
     }
     Ok(rows)
+}
+
+/// Answer a call-tree branch for a child item directly from the mirror when the
+/// child item is already settled there (`Pace::OnPress` on its mirror draw and
+/// its `here` row holds complete children without trace truncation), avoiding
+/// a live source request on first expand.
+async fn branch_from_mirror(
+    pool: &PgPool,
+    live: &LiveSources,
+    lent: &super::live::Lent,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+    key: &str,
+) -> Option<Vec<knobas_source::call_tree::CallRow>> {
+    if key.is_empty()
+        || key.contains('|')
+        || super::page_draw::kinds(lent.source.as_ref(), &address.page).is_empty()
+    {
+        return None;
+    }
+    let paths = lent.source.descriptor().payload_paths;
+    let opens = paths.iter().find_map(|paths| {
+        let opens = paths.opens_at.as_ref()?;
+        (opens.page == address.page && opens.key_of(&address.path).is_some()).then_some(opens)
+    })?;
+    let child_address = knobas_source::page::PageAddress {
+        page: address.page.clone(),
+        path: opens.path.replace(knobas_source::page::OpensAt::KEY, key),
+        state: BTreeMap::new(),
+    };
+    let child_shown =
+        super::page_draw::shown(pool, lent.source.as_ref(), source_id, &child_address).await?;
+    let caught = live.caught().of(source_id);
+    let child_changed =
+        super::page_draw::item_changed_at(pool, source_id, &paths, &child_shown, &caught).await;
+    let (view, _) = super::page_draw::draw(
+        pool,
+        live.draw_reads(),
+        &lent.source,
+        source_id,
+        &child_address,
+        Some(child_shown),
+        child_changed,
+    )
+    .await?;
+    let settled = view.every_block().any(|block| {
+        matches!(
+            block,
+            knobas_source::view::Block::PageHead {
+                pace: Some(knobas_source::page::Pace::OnPress),
+                ..
+            }
+        )
+    });
+    if !settled {
+        return None;
+    }
+    let here_row = view.every_block().find_map(|block| match block {
+        knobas_source::view::Block::CallTree { rows } => find_here_row(rows),
+        _ => None,
+    })?;
+    if here_row.unsent.is_some()
+        || here_row
+            .rows
+            .iter()
+            .any(|row| row.key.starts_with("window|"))
+    {
+        return None;
+    }
+    Some(here_row.rows.clone())
+}
+
+fn find_here_row(
+    rows: &[knobas_source::call_tree::CallRow],
+) -> Option<&knobas_source::call_tree::CallRow> {
+    for row in rows {
+        if row.here {
+            return Some(row);
+        }
+        if let Some(found) = find_here_row(&row.rows) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Whether any row (or nested child row) in a call-tree branch carries a

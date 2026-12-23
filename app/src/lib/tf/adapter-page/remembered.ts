@@ -11,8 +11,8 @@
 import type { PageAddress, SourceView } from "../../ipc/entity";
 import { NEW_KEY } from "./unread";
 
-/** How many addresses are kept: the 33rd pushes out the one least recently shown. */
-export const REMEMBERED_MOST = 32;
+/** How many addresses are kept: the next past this pushes out the one least recently shown. */
+export const REMEMBERED_MOST = 256;
 
 /** One address's answer as kept. */
 export interface Remembered {

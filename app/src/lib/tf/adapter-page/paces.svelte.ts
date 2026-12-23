@@ -41,8 +41,13 @@ export function viewPace(view: SourceView | null): Pace | null {
   return pageHead(view)?.pace ?? null;
 }
 
-/** The pace in force and whose it is: the view's own, else the reader's, else the source's default. */
+/**
+ * The pace in force and whose it is: the reader's explicit `"press"` (*Only when I press R*) always wins over view
+ * paces so the page never polls or fires background reads behind a mirror draw; otherwise the view's own, else the
+ * reader's, else the source's default.
+ */
 export function paceInForce(own: Pace | null, choice: Pace | null | undefined, fallback: Pace): { pace: Pace; whose: "view" | "reader" | "source" } {
+  if (choice === "press") return { pace: "press", whose: "reader" };
   if (own !== null) return { pace: own, whose: "view" };
   if (choice !== null && choice !== undefined) return { pace: choice, whose: "reader" };
   return { pace: fallback, whose: "source" };
