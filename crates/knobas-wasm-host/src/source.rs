@@ -607,9 +607,6 @@ where
             .call_async(&mut warm.store, params)
             .await
             .map_err(|e| failed(adapter, &e))?;
-        func.post_return_async(&mut warm.store)
-            .await
-            .map_err(|e| failed(adapter, &e))?;
         warm.store.data_mut().report_dropped_log_lines();
         return_warm_pure(adapter, warm);
         Ok(answer)
