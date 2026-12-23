@@ -89,6 +89,7 @@
   import type { OpenJobPorts } from "../job/open-jobs";
   import type { ArchivePorts } from "../../render/jar-ports";
   import type { DetailRefreshPorts } from "../refresh.svelte";
+  import { clearActiveRepoBranches, setActiveRepoBranch } from "./active-branch";
 
   /** The reads this page makes, injectable so a test needs no bridge. */
   export interface RepoPorts extends OpenJobPorts {
@@ -179,6 +180,7 @@
   /** Forget every repository's branch: a new session, which is what each test is. */
   export function forgetBranches(): void {
     for (const key of Object.keys(chosen)) delete chosen[key];
+    clearActiveRepoBranches();
   }
 
   /** Forget which repositories' headers have looked for a branch to propose: a new session. */
@@ -1039,6 +1041,10 @@
    */
   const at = $derived(repoId === null ? null : (selected && !selected.isDefault ? selected.entityId : null) ?? repoId);
   const branchName = $derived(selected?.name ?? null);
+  const openBranch = $derived(wantsDisk ? null : branchName);
+  $effect(() => {
+    if (repoId !== null) setActiveRepoBranch(repoId, openBranch);
+  });
   /** The `<select>` value and unified branch options (#2523), keeping the active `<option>` node stable across placeholder→live swaps. */
   const selectValue = $derived(wantsDisk ? WORKING_TREE : (branchName ?? ""));
   const selectOptions = $derived(selectBranches(known, branchName, wantsDisk));
@@ -1576,7 +1582,7 @@
             if (branchRefused === null) newBranch = { from: null };
           }}>New branch…</button>
         <TfRunMenu entityId={repoId} repo={repo?.title ?? repoId} target={{ kind: "repository" }} {checkout} priority={1} small={false} />
-        <TfOpenIn entityId={repoId} title={repo?.title ?? ""} {checkout} size="md" variant="ghost" />
+        <TfOpenIn entityId={repoId} title={repo?.title ?? ""} {checkout} branch={openBranch} size="md" variant="ghost" />
         {#if detail !== null}<TfDetailRefresh {detail} {refresh} {reread} page name={shortName} />{/if}
       </div>
     </header>

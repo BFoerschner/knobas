@@ -138,7 +138,7 @@ async function settle() {
 const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
 const layers = createLayers();
 
-async function draw(checkout: CheckoutView, file: string | null = null, page?: string | null) {
+async function draw(checkout: CheckoutView, file: string | null = null, page?: string | null, branch: string | null = null) {
   app = mount(TfOpenIn, {
     target,
     props: {
@@ -146,6 +146,7 @@ async function draw(checkout: CheckoutView, file: string | null = null, page?: s
       title: "tidewater/payout-service",
       checkout,
       file,
+      branch,
       ...(page !== undefined ? { page } : {}),
       readPage: () => Promise.resolve(PAGE),
       browse: (url: string) => browse(url),
@@ -230,4 +231,13 @@ test("a failed clone is said in place with what to do, and Try again starts it a
   button("Try again", target).click();
   await settle();
   expect(calls.clone).toHaveLength(2);
+});
+
+test("when a branch is selected, Open in passes it to openCheckout and openFolder", async () => {
+  await draw(view("/Users/mara/code/payout-service"), "src/sepa/retry.rs", null, "release/2.0");
+  target.querySelector<HTMLButtonElement>("button[aria-haspopup='menu']")!.click();
+  await settle();
+  items()[0]!.click();
+  await settle();
+  expect(calls.open).toEqual([[REPO, { application: "vscode", file: "src/sepa/retry.rs", line: null, branch: "release/2.0" }]]);
 });

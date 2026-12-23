@@ -1779,6 +1779,8 @@ export interface OpenAt {
   file?: string | null;
   /** Fills `{line}`. */
   line?: number | null;
+  /** Open inside a detached worktree for this branch instead of the working tree on disk. */
+  branch?: string | null;
 }
 
 /**
@@ -1797,6 +1799,7 @@ export function openCheckout(entityId: string, at: OpenAt = {}): Promise<string[
     application: at.application ?? null,
     file: at.file ?? null,
     line: at.line ?? null,
+    ...(at.branch != null ? { branch: at.branch } : {}),
   });
 }
 
@@ -1817,8 +1820,8 @@ export function openObject(entityId: string, application: string | null, object:
  * folder): its own command, the folder in the checkout's place. `folder` is
  * relative to the checkout. Answers the argument vector it started.
  */
-export function openFolder(entityId: string, application: string | null, folder: string): Promise<string[]> {
-  return invoke<string[]>("open_folder", { entityId, application, folder });
+export function openFolder(entityId: string, application: string | null, folder: string, branch?: string | null): Promise<string[]> {
+  return invoke<string[]>("open_folder", { entityId, application, folder, ...(branch != null ? { branch } : {}) });
 }
 
 /**

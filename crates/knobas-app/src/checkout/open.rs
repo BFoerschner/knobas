@@ -323,9 +323,43 @@ pub async fn open_object_admitting(
         registry,
         entity_id,
         application,
-        object,
-        None,
+        OpenTarget {
+            object,
+            folder: None,
+            branch: None,
+        },
         protocols,
+    )
+    .await
+}
+
+/// [`open_object`], opening inside a detached worktree for `branch` when one
+/// is named (so local changes on disk in the primary checkout are not opened
+/// in place of the selected branch).
+///
+/// # Errors
+///
+/// As [`open_object`], and [`super::worktree::open_branch`]'s when `branch` is
+/// set.
+pub async fn open_object_at(
+    pool: &PgPool,
+    registry: Option<&dyn AdapterRegistry>,
+    entity_id: &str,
+    application: Option<&str>,
+    object: &Object,
+    branch: Option<&str>,
+) -> Result<Vec<String>, IpcError> {
+    run_at(
+        pool,
+        registry,
+        entity_id,
+        application,
+        OpenTarget {
+            object,
+            folder: None,
+            branch,
+        },
+        &knobas_core::checkout::clone::PROTOCOLS,
     )
     .await
 }
@@ -349,13 +383,34 @@ pub async fn open_folder(
     application: Option<&str>,
     folder: &str,
 ) -> Result<Vec<String>, IpcError> {
+    open_folder_at(pool, registry, entity_id, application, folder, None).await
+}
+
+/// [`open_folder`], opening inside a detached worktree for `branch` when one
+/// is named.
+///
+/// # Errors
+///
+/// As [`open_folder`], and [`super::worktree::open_branch`]'s when `branch` is
+/// set.
+pub async fn open_folder_at(
+    pool: &PgPool,
+    registry: Option<&dyn AdapterRegistry>,
+    entity_id: &str,
+    application: Option<&str>,
+    folder: &str,
+    branch: Option<&str>,
+) -> Result<Vec<String>, IpcError> {
     run_at(
         pool,
         registry,
         entity_id,
         application,
-        &Object::Repository,
-        Some(folder),
+        OpenTarget {
+            object: &Object::Repository,
+            folder: Some(folder),
+            branch,
+        },
         &knobas_core::checkout::clone::PROTOCOLS,
     )
     .await
@@ -554,16 +609,27 @@ fn argv_in(
     .map_err(|error| IpcError::invalid(format!("'{template}' cannot be run: {error}")))
 }
 
-/// The one runner: `object` at the checkout, or at `folder` inside it.
+struct OpenTarget<'a> {
+    object: &'a Object,
+    folder: Option<&'a str>,
+    branch: Option<&'a str>,
+}
+
+/// The one runner: `target.object` at the checkout (or a detached branch
+/// worktree when `target.branch` is set), or at `target.folder` inside it.
 async fn run_at(
     pool: &PgPool,
     registry: Option<&dyn AdapterRegistry>,
     entity_id: &str,
     application: Option<&str>,
-    object: &Object,
-    folder: Option<&str>,
+    target: OpenTarget<'_>,
     protocols: &[&str],
 ) -> Result<Vec<String>, IpcError> {
+    let object = target.object;
+    let branch = target
+        .branch
+        .map(str::trim)
+        .filter(|b| !b.is_empty() && *b != "~working-tree");
     let checkout = super::resolve(pool, entity_id).await?;
     let path = checkout.path.ok_or_else(|| {
         IpcError::not_found(format!(
@@ -571,15 +637,41 @@ async fn run_at(
         ))
     })?;
     let checkout = PathBuf::from(path);
-    let (file, line) = match object {
-        Object::File { path, line, .. } => (Some(file_inside(&checkout, path).await?), *line),
+    // When opening the primary checkout directly (no branch worktree), check
+    // file/folder paths up front as before. When opening a branch worktree,
+    // check lexical bounds up front and verify on disk inside the worktree
+    // once checked out (the file/folder may only exist on that branch).
+    let (mut file, line) = match (object, branch) {
+        (Object::File { path, line, .. }, None) => {
+            (Some(file_inside(&checkout, path).await?), *line)
+        }
+        (Object::File { path, line, .. }, Some(_)) => {
+            if rules::inside(Path::new("/"), path).is_none() {
+                return Err(IpcError::invalid(format!(
+                    "{path} is not a file inside the checkout at {}",
+                    checkout.display()
+                )));
+            }
+            (None, *line)
+        }
         _ => (None, None),
     };
-    // A folder stands in the checkout's place (2026-11-16): the repository's
-    // command runs as it does there, with the folder's `{path}` and `{name}`.
-    let folder = match folder {
-        Some(path) => Some(folder_inside(&checkout, path).await?),
-        None => None,
+    let mut folder = match (target.folder, branch) {
+        (Some(path), None) => Some(folder_inside(&checkout, path).await?),
+        (Some(path), Some(_)) => {
+            if rules::inside(Path::new("/"), path).is_none()
+                || Path::new(path)
+                    .components()
+                    .any(|part| part.as_os_str() == ".git")
+            {
+                return Err(IpcError::invalid(format!(
+                    "{path} is not a folder inside the checkout at {}",
+                    checkout.display()
+                )));
+            }
+            None
+        }
+        (None, _) => None,
     };
     let stored = load(pool).await?;
     let wanted = application
@@ -610,17 +702,32 @@ async fn run_at(
         .to_owned();
     let url = match registry {
         Some(registry) if template.contains("{url}") => {
-            page(pool, registry, entity_id, object).await?
+            let page_obj = match (object, branch) {
+                (
+                    Object::File {
+                        path,
+                        line,
+                        at: None,
+                    },
+                    Some(branch),
+                ) => std::borrow::Cow::Owned(Object::File {
+                    path: path.clone(),
+                    line: *line,
+                    at: Some(branch.to_owned()),
+                }),
+                _ => std::borrow::Cow::Borrowed(object),
+            };
+            page(pool, registry, entity_id, &page_obj).await?
         }
         _ => None,
     };
-    // A pull request opens in its own worktree, never the person's checkout
-    // (#2285, ADR-0035). The template is checked first, so a command that
-    // cannot run fetches nothing.
+    // A pull request or selected branch opens in its own worktree, never the
+    // person's checkout (#2285, ADR-0035). The template is checked first, so a
+    // command that cannot run fetches nothing.
     rules::check_for(&template, kind)
         .map_err(|error| IpcError::invalid(format!("'{template}' cannot be run: {error}")))?;
-    let checkout = match (object, registry) {
-        (Object::PullRequest { number, item, .. }, Some(registry)) => {
+    let checkout = match (object, branch, registry) {
+        (Object::PullRequest { number, item, .. }, _, Some(registry)) => {
             super::worktree::open(
                 pool,
                 registry,
@@ -631,10 +738,21 @@ async fn run_at(
             )
             .await?
         }
-        (Object::PullRequest { .. }, None) => {
+        (Object::PullRequest { .. }, _, None) => {
             return Err(IpcError::invalid(
                 "a pull request opens in its worktree, which needs the source's address",
             ));
+        }
+        (_, Some(branch), _) => {
+            let worktree =
+                super::worktree::open_branch(pool, registry, entity_id, branch, protocols).await?;
+            if let Object::File { path, .. } = object {
+                file = Some(file_inside(&worktree, path).await?);
+            }
+            if let Some(rel) = target.folder {
+                folder = Some(folder_inside(&worktree, rel).await?);
+            }
+            folder.unwrap_or(worktree)
         }
         _ => folder.unwrap_or(checkout),
     };

@@ -33,6 +33,9 @@ use super::open::is_sha;
 /// The folder under the clones root that holds every pull request worktree.
 pub const FOLDER: &str = "pull-requests";
 
+/// The folder under the clones root that holds every branch worktree.
+pub const BRANCH_FOLDER: &str = "branches";
+
 /// Where pull request `number` of `name` is checked out:
 /// `<clones root>/pull-requests/<owner>/<repo>-<number>`.
 ///
@@ -44,6 +47,63 @@ pub fn folder(root: &Path, name: &FullName, number: u64) -> PathBuf {
     root.join(FOLDER)
         .join(name.owner())
         .join(format!("{}-{number}", name.repo()))
+}
+
+/// Deterministic FNV-1a 32-bit hash of `text` so sanitized branch folder names
+/// never collide across slashes or punctuation.
+fn fnv1a_32(text: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in text.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+/// Safe single path segment derived from a validated git branch name.
+fn branch_slug(branch: &str) -> String {
+    let mut clean: String = branch
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = clean.trim_matches(['.', '-']);
+    clean = if trimmed.is_empty() {
+        "branch".to_owned()
+    } else {
+        trimmed.chars().take(40).collect()
+    };
+    format!("{clean}-{:08x}", fnv1a_32(branch))
+}
+
+/// Where branch `branch` of `name` is checked out:
+/// `<clones root>/branches/<owner>/<repo>-<slug>`.
+///
+/// Three levels down, as [`folder`] is, so the clones-root scan never takes a
+/// branch worktree for the repository's primary checkout. `None` if `branch`
+/// is not a valid git ref name.
+#[must_use]
+pub fn branch_folder(root: &Path, name: &FullName, branch: &str) -> Option<PathBuf> {
+    if !super::open::is_ref_name(branch, false) {
+        return None;
+    }
+    Some(root.join(BRANCH_FOLDER).join(name.owner()).join(format!(
+        "{}-{}",
+        name.repo(),
+        branch_slug(branch)
+    )))
+}
+
+/// The ref a code host serves branch `branch` under (`refs/heads/<branch>`).
+/// `None` if `branch` is not a valid git ref name.
+#[must_use]
+pub fn branch_ref(branch: &str) -> Option<String> {
+    super::open::is_ref_name(branch, false).then(|| format!("refs/heads/{branch}"))
 }
 
 /// The ref a code host serves a pull request's head under. Gitea, Forgejo
@@ -71,9 +131,20 @@ pub enum Step<'a> {
         number: u64,
         protocols: &'a [&'a str],
     },
+    /// Fetch a branch's head (`refs/heads/<branch>`) into the worktree's own
+    /// `FETCH_HEAD`.
+    FetchBranch {
+        worktree: &'a Path,
+        url: &'a str,
+        branch: &'a str,
+        protocols: &'a [&'a str],
+    },
     /// Move the worktree to what was fetched. git refuses when a change in
     /// the worktree is in the way, and that refusal stands.
     Move { worktree: &'a Path },
+    /// Move the worktree to a specific commit sha (used when offline and
+    /// falling back to a locally known remote-tracking ref).
+    MoveRev { worktree: &'a Path, rev: &'a str },
     /// Remove the worktree; git refuses one with changes or untracked files.
     Remove { worktree: &'a Path },
     /// Remove a worktree this open made and could not fill: its index is
@@ -124,10 +195,39 @@ impl Step<'_> {
                 args.push(pull_ref(number).into());
                 args
             }
+            Self::FetchBranch {
+                worktree,
+                url,
+                branch,
+                protocols,
+            } => {
+                let mut args = super::clone::protocol_args(url, protocols);
+                args.extend(os(&["-c", "submodule.recurse=false", "-C"]));
+                args.push(worktree.as_os_str().to_owned());
+                args.extend(os(&[
+                    "fetch",
+                    "--no-tags",
+                    "--no-recurse-submodules",
+                    "--no-auto-maintenance",
+                    "--quiet",
+                    "--",
+                    url,
+                ]));
+                args.push(format!("refs/heads/{branch}").into());
+                args
+            }
             Self::Move { worktree } => {
                 let mut args = os(&["-c", "submodule.recurse=false", "-C"]);
                 args.push(worktree.as_os_str().to_owned());
                 args.extend(os(&["checkout", "--detach", "--quiet", "FETCH_HEAD", "--"]));
+                args
+            }
+            Self::MoveRev { worktree, rev } => {
+                let mut args = os(&["-c", "submodule.recurse=false", "-C"]);
+                args.push(worktree.as_os_str().to_owned());
+                args.extend(os(&["checkout", "--detach", "--quiet"]));
+                args.push(rev.into());
+                args.push("--".into());
                 args
             }
             Self::Remove { worktree } | Self::Discard { worktree } => {
@@ -206,6 +306,20 @@ mod tests {
             Path::new("/code/pull-requests/tidewater/payout-service-7")
         );
         assert_eq!(pull_ref(7), "refs/pull/7/head");
+    }
+
+    #[test]
+    fn a_branch_worktree_is_three_levels_under_the_root_and_distinct_per_branch() {
+        let a = branch_folder(Path::new("/code"), &name(), "feature/a").unwrap();
+        let b = branch_folder(Path::new("/code"), &name(), "feature-a").unwrap();
+        assert_ne!(a, b, "punctuation differences must not collide");
+        assert!(a.starts_with("/code/branches/tidewater"));
+        assert_eq!(
+            branch_ref("feature/a").as_deref(),
+            Some("refs/heads/feature/a")
+        );
+        assert_eq!(branch_folder(Path::new("/code"), &name(), "../bad"), None);
+        assert_eq!(branch_ref("-bad"), None);
     }
 
     /// Each step's whole argument list, spelled out: the ADR's table.
