@@ -3281,6 +3281,24 @@ mod tests {
             ..every
         };
         assert_eq!(of(&entry, unread), (none, issues_alone));
+        let commits_ahead = RepoCursor {
+            commits_since: far,
+            ..RepoCursor::default()
+        };
+        let commits_alone = Kinds {
+            commits: true,
+            ..none
+        };
+        assert_eq!(
+            of(
+                &commits_ahead,
+                Kinds {
+                    commits: false,
+                    ..every
+                }
+            ),
+            (none, commits_alone)
+        );
         let walked = |hours: i64| RepoCursor {
             ahead_walked_at: Some(now - chrono::Duration::hours(hours)),
             ..entry.clone()

@@ -1000,6 +1000,88 @@ async fn a_read_to_the_end_goes_on_where_the_cut_fell_on_the_first_row_of_a_deep
     assert!(entry.get("pulls_catching_up").is_none(), "{entry}");
 }
 
+/// Three pull requests share the cut's second. Deletions above the window shift one
+/// unread pull request of that second onto page 1 while page 2 still starts on that
+/// second (`first == upper`). Trusting page 2 would miss the one that shifted up;
+/// stepping back one page delivers it.
+#[tokio::test]
+async fn a_catch_up_steps_back_when_its_page_starts_on_the_windows_top() {
+    let world = World {
+        cap: Some(2),
+        repos: vec![repository(1, "payout-service", &at(0))],
+        pulls: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            vec![
+                pull(1, &second(1)),
+                pull(2, &second(2)),
+                pull(3, &second(4)),
+                pull(4, &second(4)),
+                pull(5, &second(4)),
+                pull(6, &second(6)),
+                pull(7, &second(7)),
+                pull(8, &second(8)),
+            ],
+        )]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(&server, json!({ "prs_per_repo": 2, "commits_per_repo": 0 }));
+    let (_, cursor) = run(&*source, None).await;
+    let (first, after) = run(&*source, Some(&taken_to_2099(&cursor, Kind::Pull))).await;
+    assert_eq!(keys(&first, Kind::Pull), ["7", "8"]);
+
+    let (next, after) = run(&*source, Some(&after)).await;
+    assert_eq!(keys(&next, Kind::Pull), ["5", "6"]);
+    let entry = position(&after, PAYOUT);
+    assert_eq!(entry["pulls_catching_up"]["page"], json!(2));
+    assert_eq!(entry["pulls_catching_up"]["below"], json!(second(4)));
+
+    moving.with(|world| {
+        let pulls = world.pulls.get_mut(PAYOUT).expect("pulls");
+        pulls.retain(|pr| pr["number"].as_u64().is_some_and(|n| n <= 5));
+    });
+    let (rest, settled) = until_idle(&*source, after, Kind::Pull).await;
+    assert_eq!(rest, ["1", "2", "3", "4"], "each once");
+    let entry = position(&settled, PAYOUT);
+    assert!(entry.get("pulls_catching_up").is_none(), "{entry}");
+}
+
+/// Deletions above the window shift an unread pull request onto page 1 so that page 2
+/// now starts strictly below the window's top (`first < upper`). The walk must restart
+/// from page 1 rather than trusting page 2.
+#[tokio::test]
+async fn a_catch_up_restarts_from_page_one_when_its_page_starts_below_the_window() {
+    let world = World {
+        cap: Some(2),
+        repos: vec![repository(1, "payout-service", &at(0))],
+        pulls: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            (1..=8).map(|n| pull(n, &second(n))).collect(),
+        )]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(&server, json!({ "prs_per_repo": 2, "commits_per_repo": 0 }));
+    let (_, cursor) = run(&*source, None).await;
+    let (first, after) = run(&*source, Some(&taken_to_2099(&cursor, Kind::Pull))).await;
+    assert_eq!(keys(&first, Kind::Pull), ["7", "8"]);
+
+    let (next, after) = run(&*source, Some(&after)).await;
+    assert_eq!(keys(&next, Kind::Pull), ["5", "6"]);
+    let entry = position(&after, PAYOUT);
+    assert_eq!(entry["pulls_catching_up"]["page"], json!(2));
+    assert_eq!(entry["pulls_catching_up"]["below"], json!(second(5)));
+
+    moving.with(|world| {
+        let pulls = world.pulls.get_mut(PAYOUT).expect("pulls");
+        pulls.retain(|pr| pr["number"].as_u64().is_some_and(|n| n <= 5));
+    });
+    let (rest, settled) = until_idle(&*source, after, Kind::Pull).await;
+    assert_eq!(rest, ["1", "2", "3", "4"], "each once");
+    let entry = position(&settled, PAYOUT);
+    assert!(entry.get("pulls_catching_up").is_none(), "{entry}");
+}
+
 /// The forge's clock is set back while nobody reads the pull requests, and has passed
 /// `newest` by the time somebody does. #1 is merged in between, above the window. Left
 /// as it was, `newest` would pass over it for good.
@@ -1250,6 +1332,73 @@ async fn the_run_that_finishes_a_commit_catch_up_makes_the_read_it_owes() {
     assert!(entry.get("commits_catching_up").is_none(), "{entry}");
     assert!(entry["ahead_walked_at"].is_string(), "{entry}");
     assert!(entry.get("ahead_owed").is_none(), "{entry}");
+}
+
+/// A run that closes a commit catch-up and still has budget for the owed read again
+/// must not deliver the catch-up window's own commits a second time.
+#[tokio::test]
+async fn the_run_that_closes_a_commit_catch_up_hands_its_window_once() {
+    let (server, moving, source, cursor) = commits_under_a_budget().await;
+    push_onto(&moving, "main", &[11, 12, 13], second);
+    let past = edited(&cursor, |entry| {
+        entry["commits_since"] = json!(second(10));
+        entry["ahead_owed"] = Kind::Commit.owed();
+    });
+    let (first, after) = run(&*source, Some(&past)).await;
+    assert_eq!(keys(&first, Kind::Commit), shas(&[12, 13]));
+    assert!(
+        position(&after, PAYOUT)
+            .get("commits_catching_up")
+            .is_some()
+    );
+
+    let wide = gitea(
+        &server,
+        json!({ "prs_per_repo": 0, "commits_per_repo": 10 }),
+    );
+    let (second_run, _) = run(&*wide, Some(&after)).await;
+    assert_eq!(keys(&second_run, Kind::Commit), shas(&[1, 11, 12, 13]));
+}
+
+/// A pull-request walk cut short by the budget keeps the future-dated pull requests it
+/// did not reach yet in `pulls_seen_ahead`, so the next run does not hand them again.
+#[tokio::test]
+async fn a_cut_walk_keeps_unreached_pull_requests_dated_ahead() {
+    let world = World {
+        repos: vec![repository(1, "payout-service", &at(0))],
+        pulls: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            vec![
+                pull(1, &second(1)),
+                pull(200, "2099-01-01T00:00:00Z"),
+                pull(201, "2099-01-02T00:00:00Z"),
+            ],
+        )]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let wide = gitea(
+        &server,
+        json!({ "prs_per_repo": 10, "commits_per_repo": 0 }),
+    );
+    let (_, cursor) = run(&*wide, None).await;
+    assert!(position(&cursor, PAYOUT)["pulls_seen_ahead"]["200"].is_string());
+    assert!(position(&cursor, PAYOUT)["pulls_seen_ahead"]["201"].is_string());
+
+    moving.with(|world| {
+        let pulls = world.pulls.get_mut(PAYOUT).expect("pulls");
+        pulls.push(pull(202, "2099-01-03T00:00:00Z"));
+    });
+    let one = gitea(&server, json!({ "prs_per_repo": 1, "commits_per_repo": 0 }));
+    let (cut, after) = run(&*one, Some(&cursor)).await;
+    assert_eq!(keys(&cut, Kind::Pull), ["202"]);
+    let seen_ahead = &position(&after, PAYOUT)["pulls_seen_ahead"];
+    assert!(seen_ahead["200"].is_string(), "{seen_ahead}");
+    assert!(seen_ahead["201"].is_string(), "{seen_ahead}");
+    assert!(seen_ahead["202"].is_string(), "{seen_ahead}");
+
+    let (rest, _) = run(&*wide, Some(&after)).await;
+    assert!(keys(&rest, Kind::Pull).is_empty(), "{rest:?}");
 }
 
 /// The branch that moved is read down to the position first, and what that handed
