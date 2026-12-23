@@ -75,7 +75,7 @@ async function startJump(reeferView: SourceView, feederHeld: ShownView | null) {
   );
   await expect(reads.read("yard", REEFER)).resolves.toBe("answered");
   const pending = reads.read("yard", FEEDER);
-  return { reads, jumped, pending, releaseFeeder };
+  return { reads, jumped, pending, releaseFeeder: (v: SourceView | null) => releaseFeeder(v) };
 }
 
 test("a jump in a call tree lands a mirror draw that has no tree while keeping the drawn tree panel (#3035)", async () => {

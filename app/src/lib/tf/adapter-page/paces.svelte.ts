@@ -26,6 +26,11 @@ export function chosenPace(sourceId: string, ports: PacePorts = BRIDGE): Pace | 
   return chosen.get(sourceId, ports.pagePace);
 }
 
+/** Whether `sourceId`'s chosen pace has settled (answered or failed), so a first read knows if `"press"` is in force. */
+export function paceReady(sourceId: string, ports: PacePorts = BRIDGE): boolean {
+  return chosen.get(sourceId, ports.pagePace) !== undefined || chosen.unanswered(sourceId);
+}
+
 /** Choose `pace` for `sourceId`, `null` for its default: drawn at once, then what the backend stored; a failed save rejects. */
 export function choosePace(sourceId: string, pace: Pace | null, ports: PacePorts = BRIDGE): Promise<Pace | null> {
   return chosen.choose(sourceId, pace, ports.setPagePace);

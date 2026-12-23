@@ -32,3 +32,19 @@ pub const PAGE_HELD_BYTES: i64 = 8 * 1024 * 1024;
 /// Both live in `knobas_sync::held_read` since #2749: the write queue names a
 /// write to an address by the title of the answer held for it.
 pub use knobas_sync::held_read::{PAGE_ASK, page_ask};
+
+/// Prefix for cached call-tree branch reads (`page_branch`) in `sync.held_read`,
+/// kept under the page's role entity without needing a schema migration.
+pub const BRANCH_ASK: &str = "branch:";
+
+/// Most call-tree branch reads held per page per source, oldest going first.
+pub const BRANCH_HELD_COUNT: i64 = 256;
+
+/// Most bytes of call-tree branch reads held per page per source.
+pub const BRANCH_HELD_BYTES: i64 = 4 * 1024 * 1024;
+
+/// Held-read ask key for `page_branch(address, key)`.
+#[must_use]
+pub fn branch_ask(address: &knobas_source::page::PageAddress, key: &str) -> String {
+    format!("{BRANCH_ASK}{}\x1f{key}", page_ask(address))
+}

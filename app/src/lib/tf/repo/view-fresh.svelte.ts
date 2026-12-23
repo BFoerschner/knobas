@@ -26,25 +26,27 @@ export const HELD_AFTER_MS = 30_000;
  * the answer drawn is (#2730): a page that keeps its answer after a failed
  * read says so.
  */
-export function heldLine(heldAt: string | null | undefined, source: string, failed: string | null, now: Date = new Date()): string | null {
+export function heldLine(heldAt: string | null | undefined, source: string, failed: string | null, now: Date = new Date(), checking = true): string | null {
   if (heldAt === null || heldAt === undefined) return null;
   const at = new Date(heldAt).getTime();
-  if (Number.isNaN(at) || (failed === null && now.getTime() - at < HELD_AFTER_MS)) return null;
+  if (Number.isNaN(at) || (failed === null && checking && now.getTime() - at < HELD_AFTER_MS)) return null;
   const when = ago(heldAt, now);
   const read = `As knobas read it ${when === "just now" ? "a moment ago" : when}.`;
-  return failed === null ? `${read} Checking ${source}…` : `${read} ${source} did not answer: ${failed}`;
+  if (failed !== null) return `${read} ${source} did not answer: ${failed}`;
+  return checking ? `${read} Checking ${source}…` : read;
 }
 
 /**
  * The line over a view an adapter page drew from the mirror (#2738, ADR-0042): that it is as of the last sync, at
- * `syncedAt`, then that `source` is read behind it, or why it did not answer. Said however recent the sync: a draw is
- * never the source's answer.
+ * `syncedAt`, then that `source` is read behind it (while `checking`), or why it did not answer. Said however recent
+ * the sync: a draw is never the source's answer.
  */
-export function syncedLine(syncedAt: string | null | undefined, source: string, failed: string | null, now: Date = new Date()): string | null {
+export function syncedLine(syncedAt: string | null | undefined, source: string, failed: string | null, now: Date = new Date(), checking = true): string | null {
   if (syncedAt === null || syncedAt === undefined || Number.isNaN(new Date(syncedAt).getTime())) return null;
   const when = ago(syncedAt, now);
   const read = `As of the last sync, ${when === "just now" ? "a moment ago" : when}.`;
-  return failed === null ? `${read} Checking ${source}…` : `${read} ${source} did not answer: ${failed}`;
+  if (failed !== null) return `${read} ${source} did not answer: ${failed}`;
+  return checking ? `${read} Checking ${source}…` : read;
 }
 
 /**

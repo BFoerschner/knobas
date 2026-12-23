@@ -31,11 +31,11 @@
 import { untrack } from "svelte";
 
 import { ipcErrorMessage } from "../../ipc";
-import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
+import type { Pace, PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
 import { arrangedIn, mapBlocks, rearranged } from "../blocks/arrange";
 import { fromSync } from "./from-sync";
 import { addressKey, forget, recall, remember, remembers, unfresh, type Remembered } from "./remembered";
-import { heldInFlight, type Landed, PutOff, type ReadHow } from "./watch.svelte";
+import { heldInFlight, PACE_MS, type Landed, PutOff, type ReadHow } from "./watch.svelte";
 
 /** The page's reads, injectable so a test needs no bridge. */
 export interface PageReadPorts {
@@ -69,6 +69,8 @@ export class PageReads {
   drawn = $state<string | null>(null);
   /** What is drawn is the mirror's draw, as of the last sync at `heldAt`, until the source's answer lands (#2738). */
   synced = $state(false);
+  /** Whether a live source read is in flight behind what is drawn. */
+  checking = $state(false);
   /** A jump in a call tree has no mirror draw and is reading the new address from the source (#3035). */
   reading = $state(false);
   /**
@@ -89,8 +91,8 @@ export class PageReads {
   #turn = 0;
   /** The address read last was reached by a jump in a call tree, which kept what was drawn (#2982). */
   #jumped = false;
-  /** The milliseconds a view is read again after, by its pace in force; `null` for one read only on a press. */
-  readonly #pace: (view: SourceView) => number | null;
+  /** The pace in force for a view: `"press"` skips live source reads when the mirror or a held read answers. */
+  readonly #pace: (view: SourceView) => Pace;
   /** The addresses drawn ahead whose draw has not answered yet: asked once each. */
   readonly #ahead = new Set<string>();
   /** The source read under way, called off when the page leaves it (#3057), and whether it is the watch's tick. */
@@ -100,7 +102,7 @@ export class PageReads {
     ports: PageReadPorts,
     unsaved: () => ReadonlySet<string> = () => new Set(),
     jump: PageJump | null = null,
-    pace: (view: SourceView) => number | null = () => null,
+    pace: (view: SourceView) => Pace = () => "15s",
   ) {
     this.#ports = ports;
     this.#unsaved = unsaved;
@@ -109,24 +111,82 @@ export class PageReads {
   }
 
   /**
-   * Read `address` on `sourceId`: a new address starts blank and asks for its held answer beside the source. The same
-   * address with nothing drawn yet asks for it again: a page hidden before its held answer landed let that one go.
-   * Settles once the source's read has ended: `gone` when a later read or {@link stop} came first.
+   * Read `address` on `sourceId`: a new address asks for its held answer (or mirror draw) first. Where the pace in
+   * force for that answer is `"press"`, or a held source answer is still within its pace, it paints immediately and
+   * settles `remembered` without contacting the source. Otherwise the source is read live behind it; a press, a tick
+   * or a follow always reads the source.
    *
-   * An address whose answer is kept in memory paints it at once and asks for no held answer (#3058). A first read of one
-   * the source answered within its pace reads nothing more and settles `remembered`; a press, a tick or a follow reads.
+   * An address whose answer is kept in memory paints it at once and asks for no held answer (#3058). A first read of
+   * one that is still fresh (within its pace, or at pace `"press"` and not invalidated by a write) reads nothing more
+   * and settles `remembered`.
    */
   read(sourceId: string, address: PageAddress, how: ReadHow = "first"): Promise<Landed> {
     const turn = this.#next();
     const at = addressKey(sourceId, address);
+    const fresh = at !== this.#at;
+    const kept = this.#prepare(sourceId, address, at, fresh);
+    if (kept !== undefined) {
+      const willRead = !(how === "first" && this.#fresh(kept));
+      if (untrack(() => this.drawn !== at) || (!willRead && this.checking)) {
+        this.#paint(at, kept, willRead);
+      }
+      if (!willRead) {
+        this.checking = false;
+        return Promise.resolve("remembered");
+      }
+      return this.#askSource(sourceId, address, at, turn, how, { landed: false });
+    }
+    if (how === "first" && (fresh || untrack(() => this.view === null))) {
+      const source = { landed: false };
+      return this.#ports.pageHeld(sourceId, address).then(
+        (held): Promise<Landed> | Landed => {
+          if (turn !== this.#turn) return "gone";
+          if (held !== null && this.#heldFresh(held)) {
+            const { view: next, heldAt, synced } = heldDraw(held, false);
+            const parsed = heldAt === null ? Number.NaN : Date.parse(heldAt);
+            const readAt = synced ? null : Number.isNaN(parsed) ? Date.now() : parsed;
+            const drawnView = untrack(() => this.view);
+            this.view = synced && this.#jumped && drawnView !== null ? keepCallTree(drawnView, next) : landOver(drawnView, next, this.#unsaved());
+            this.#drawnAt = heldAt;
+            this.answeredAt = readAt;
+            this.heldAt = synced ? heldAt : null;
+            this.synced = synced;
+            this.checking = false;
+            this.reading = false;
+            this.none = false;
+            this.failed = null;
+            this.drawn = at;
+            remember(at, { view: next, readAt, heldAt, synced });
+            return "remembered";
+          }
+          // Send the live read before scheduling the deferred held paint (#2775), so a fast source answer lands first.
+          const pending = this.#askSource(sourceId, address, at, turn, how, source);
+          this.#paintHeldLater(held, at, turn, source);
+          return pending;
+        },
+        () => {
+          if (turn !== this.#turn) return "gone";
+          const source = { landed: false };
+          const pending = this.#askSource(sourceId, address, at, turn, how, source);
+          this.#showReading(at, turn, source);
+          return pending;
+        },
+      );
+    }
     const source = { landed: false };
-    const kept = this.#first(sourceId, address, at, turn, source);
-    if (how === "first" && kept !== undefined && this.#fresh(kept)) return Promise.resolve("remembered");
+    if (fresh || untrack(() => this.view === null)) {
+      this.#askHeldLater(sourceId, address, at, turn, source);
+    }
+    return this.#askSource(sourceId, address, at, turn, how, source);
+  }
+
+  #askSource(sourceId: string, address: PageAddress, at: string, turn: number, how: ReadHow, source: { landed: boolean }): Promise<Landed> {
     // Four of a source's page reads out at once at most; a tick rides the background lane (#2744) and the source's one
     // tick slot, and the read ends where the page leaves it (#3057).
     const tick = how === "tick";
     const under = { left: new AbortController(), tick };
     this.#under = under;
+    this.checking = true;
     const { signal } = under.left;
     // A tick is sent under the signal `heldInFlight` hands it, which a person's read may also abort for its slot.
     const send = (sent?: AbortSignal) => this.#ports.pageView(sourceId, address, tick, sent);
@@ -135,6 +195,7 @@ export class PageReads {
         if (this.#under === under) this.#under = null;
         if (turn !== this.#turn) return "gone";
         source.landed = true;
+        this.checking = false;
         this.failed = null;
         this.heldAt = null;
         this.synced = false;
@@ -151,6 +212,7 @@ export class PageReads {
       (error: unknown): Landed => {
         if (this.#under === under) this.#under = null;
         if (turn !== this.#turn || signal.aborted) return "gone";
+        this.checking = false;
         // A tick that gave its slot to a person's read: nothing to draw, and no failure.
         if (error instanceof PutOff) return "put off";
         // Not `source.landed`: a held answer that comes after the failure still draws, under it (ADR-0042). Drawn a task
@@ -172,11 +234,36 @@ export class PageReads {
   /**
    * Draw `address` on `sourceId` from what knobas holds, asking the source nothing (#2738): the held answer, or the
    * mirror's draw. What a page opened ahead of its first press, or kept hidden, draws, so it opens at once when shown;
-   * {@link PageReads.read} of the same address then reads the source behind it.
+   * {@link PageReads.read} of the same address then reads the source behind it unless its pace is `"press"`.
    */
   draw(sourceId: string, address: PageAddress): void {
     const turn = this.#next();
-    this.#first(sourceId, address, addressKey(sourceId, address), turn, null);
+    const at = addressKey(sourceId, address);
+    const fresh = at !== this.#at;
+    const kept = this.#prepare(sourceId, address, at, fresh);
+    if (kept !== undefined) {
+      if (untrack(() => this.drawn !== at)) this.#paint(at, kept, !this.#fresh(kept));
+      return;
+    }
+    if (fresh || untrack(() => this.view === null)) {
+      this.#ports.pageHeld(sourceId, address).then(
+        (held) => {
+          if (turn !== this.#turn || (this.view !== null && this.drawn === at)) return;
+          if (held === null) return;
+          const holdWrites = !this.#heldFresh(held);
+          const { view: next, heldAt, synced } = heldDraw(held, holdWrites);
+          this.#drawnAt = heldAt;
+          this.answeredAt = null;
+          this.view = synced && this.#jumped && this.view !== null ? keepCallTree(this.view, next) : next;
+          this.heldAt = heldAt;
+          this.synced = synced;
+          this.checking = false;
+          this.reading = false;
+          this.drawn = at;
+        },
+        () => {},
+      );
+    }
   }
 
   /**
@@ -192,7 +279,9 @@ export class PageReads {
       (held) => {
         this.#ahead.delete(at);
         if (held === null || remembers(at)) return;
-        remember(at, { ...heldDraw(held), readAt: null });
+        // Keep the raw view; `#paint` applies `fromSync` only when a source read runs behind it.
+        const { view, heldAt, synced } = heldDraw(held, false);
+        remember(at, { view, readAt: null, heldAt, synced });
       },
       () => this.#ahead.delete(at),
     );
@@ -203,20 +292,35 @@ export class PageReads {
     unfresh(sourceId);
   }
 
-  /** Whether `kept` is the source's answer and its pace has not passed since it was read. */
+  /** Whether `kept` is still fresh enough to skip a live source read on first open. */
   #fresh(kept: Remembered): boolean {
-    const pace = kept.readAt === null ? null : this.#pace(kept.view);
-    return kept.readAt !== null && pace !== null && Date.now() - kept.readAt < pace;
+    if (kept.stale === true) return false;
+    const pace = this.#pace(kept.view);
+    if (pace === "press") return true;
+    const ms = PACE_MS[pace];
+    return kept.readAt !== null && ms !== null && Date.now() - kept.readAt < ms;
   }
 
-  /** Paint `kept`, memory's answer for `at`, over what is drawn (#3058): as current while fresh, else under its held line. */
-  #paint(at: string, kept: Remembered): void {
+  /** Whether a `pageHeld` answer is fresh enough (or `"press"`) to skip a live source read on first open. */
+  #heldFresh(held: ShownView): boolean {
+    const pace = this.#pace(held);
+    if (pace === "press") return true;
+    if (held.drawn === true) return false;
+    const ms = PACE_MS[pace];
+    if (ms === null || held.held_at === null || held.held_at === undefined) return false;
+    const at = Date.parse(held.held_at);
+    return !Number.isNaN(at) && Date.now() - at < ms;
+  }
+
+  /** Paint `kept`, memory's answer for `at`, over what is drawn (#3058). */
+  #paint(at: string, kept: Remembered, willRead: boolean): void {
     const drawnView = untrack(() => this.view);
+    const next = kept.synced && willRead ? fromSync(kept.view) : kept.view;
     // On a jump in a call tree a mirror draw keeps the drawn tree, as the held answer's does (#3035).
-    this.view = kept.synced && this.#jumped && drawnView !== null ? keepCallTree(drawnView, kept.view) : landOver(drawnView, kept.view, this.#unsaved());
+    this.view = kept.synced && this.#jumped && drawnView !== null ? keepCallTree(drawnView, next) : landOver(drawnView, next, this.#unsaved());
     this.#drawnAt = kept.heldAt;
     this.answeredAt = kept.readAt;
-    this.heldAt = this.#fresh(kept) ? null : kept.heldAt;
+    this.heldAt = !willRead && !kept.synced ? null : kept.heldAt;
     this.synced = kept.synced;
     this.reading = false;
     this.none = false;
@@ -225,13 +329,10 @@ export class PageReads {
   }
 
   /**
-   * Start the address `at` when it is new (blank, unless only its view state moved), and ask for its first answer when
-   * it is new or nothing is drawn: it lands while the source has not answered (`source.landed`) and nothing of `at` is
-   * drawn. `source` is `null` where nothing of the source is read ({@link PageReads.draw}). An answer memory keeps for
-   * `at` is painted instead, unless `at`'s is drawn already, and no held answer is asked (#3058): it is that answer.
+   * Prepare for address `at` when it is new (blank, unless only its view state moved or a call-tree jump keeps it)
+   * and recall any answer kept in session memory.
    */
-  #first(sourceId: string, address: PageAddress, at: string, turn: number, source: { landed: boolean } | null): Remembered | undefined {
-    const fresh = at !== this.#at;
+  #prepare(sourceId: string, address: PageAddress, at: string, fresh: boolean): Remembered | undefined {
     if (fresh) {
       // Only the view state changed (a pill, the search, a tab): what is drawn stays until the new address's answer
       // lands over it, so the filter bar keeps its field and its focus, and nothing goes blank under the press (#2734).
@@ -259,46 +360,41 @@ export class PageReads {
       this.none = false;
       this.failed = null;
     }
-    const kept = recall(at);
-    if (kept !== undefined) {
-      if (untrack(() => this.drawn !== at)) this.#paint(at, kept);
-      return kept;
+    return recall(at);
+  }
+
+  #showReading(at: string, turn: number, source: { landed: boolean }): void {
+    if (turn === this.#turn && !source.landed && this.#jumped && this.view !== null && this.drawn !== at) {
+      this.reading = true;
     }
-    // Untracked: the page's read effect calls this, and must not read again each time an answer lands.
-    if (fresh || untrack(() => this.view === null)) {
-      const asked = this.#ports.pageHeld(sourceId, address);
-      // Drawn a task later where the source is read beside it (#2775): the source's answer is often in hand by then and
-      // lands first, so the held answer is never drawn only to be redrawn. Under the source's answer a held answer twenty
-      // minutes old redrew every row a new one sorted between: a 2560 x 1440 first open at 6x drew at 311 to 350 ms,
-      // against 238 to 248 with the source's answer drawn alone. A page drawn ahead of its press reads no source: at once.
-      const later =
-        source === null ? asked : asked.then((held) => new Promise<ShownView | null>((resolve) => setTimeout(() => resolve(held), 0)));
-      const showReading = () => {
-        if (turn === this.#turn && source !== null && !source.landed && this.#jumped && this.view !== null && this.drawn !== at) {
-          this.reading = true;
-        }
-      };
-      later.then(
-        (held) => {
-          if (turn !== this.#turn || source?.landed === true || (this.view !== null && this.drawn === at)) return;
-          if (held === null) {
-            showReading();
-            return;
-          }
-          const { view: next, heldAt, synced } = heldDraw(held);
-          this.#drawnAt = heldAt;
-          this.answeredAt = null;
-          // On a jump in a call tree the mirror's draw lands at once, keeping the drawn tree so no row is lost (#3035).
-          this.view = synced && this.#jumped && this.view !== null ? keepCallTree(this.view, next) : next;
-          this.heldAt = heldAt;
-          this.synced = synced;
-          this.reading = false;
-          this.drawn = at;
-        },
-        showReading,
-      );
-    }
-    return undefined;
+  }
+
+  #paintHeldLater(held: ShownView | null, at: string, turn: number, source: { landed: boolean }): void {
+    // Drawn a task later where the source is read beside it (#2775): the source's answer is often in hand by then and
+    // lands first, so the held answer is never drawn only to be redrawn.
+    setTimeout(() => {
+      if (turn !== this.#turn || source.landed || (this.view !== null && this.drawn === at)) return;
+      if (held === null) {
+        this.#showReading(at, turn, source);
+        return;
+      }
+      const { view: next, heldAt, synced } = heldDraw(held, true);
+      this.#drawnAt = heldAt;
+      this.answeredAt = null;
+      // On a jump in a call tree the mirror's draw lands at once, keeping the drawn tree so no row is lost (#3035).
+      this.view = synced && this.#jumped && this.view !== null ? keepCallTree(this.view, next) : next;
+      this.heldAt = heldAt;
+      this.synced = synced;
+      this.reading = false;
+      this.drawn = at;
+    }, 0);
+  }
+
+  #askHeldLater(sourceId: string, address: PageAddress, at: string, turn: number, source: { landed: boolean }): void {
+    this.#ports.pageHeld(sourceId, address).then(
+      (held) => this.#paintHeldLater(held, at, turn, source),
+      () => this.#showReading(at, turn, source),
+    );
   }
 
   /** Let no read under way land, and call it off: the page is gone, or reads another address. */
@@ -324,14 +420,15 @@ export class PageReads {
   #leave(): void {
     const under = this.#under;
     this.#under = null;
+    this.checking = false;
     under?.left.abort(new DOMException("The page left this read", "AbortError"));
   }
 }
 
-/** What a held answer draws: the view (a mirror draw's writes held until the source answers), its instant, and whether it is the mirror's. */
-function heldDraw(held: ShownView): { view: SourceView; heldAt: string | null; synced: boolean } {
+/** What a held answer draws: the view (with writes held when `holdWrites`), its instant, and whether it is the mirror's. */
+function heldDraw(held: ShownView, holdWrites: boolean): { view: SourceView; heldAt: string | null; synced: boolean } {
   const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
-  return { view: drawn === true ? fromSync(view) : view, heldAt: heldAt ?? null, synced: drawn === true };
+  return { view: drawn === true && holdWrites ? fromSync(view) : view, heldAt: heldAt ?? null, synced: drawn === true };
 }
 
 /** Whether two reads' addresses (`[source, address]` in one string) are the same source's same path. */
