@@ -881,6 +881,8 @@ the ways until #684 and is the rule that ended it; the four after it still are:
 - **The Gitea live suite sweeps.** `tests/live_gitea.rs` removes any leftover
   `knobas-` branch in `payout-service` before it starts, which is how a killed
   run heals (issue #143). It cannot tell a sibling's live branch from a corpse.
+  Two of its tests push such a branch for #3239: `knobas-ahead-…`, with a commit
+  dated in 2099, and `knobas-date-…`, with a pull request.
 - **`just gitea-live-capped` reconfigures the shared container.** It recreates
   Gitea with `MAX_RESPONSE_ITEMS: 1` and uncaps it again from a trap, so for
   the length of that run every other reader of this environment is talking to a

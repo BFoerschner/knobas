@@ -749,8 +749,8 @@ xwiki-adapter:
 # for the WASM host's tests and the registry's: `knobas-wasm-host`'s
 # `fixture_component()` reads it from here. The target comes with the toolchain
 # (`rust-toolchain.toml` lists it), so nothing is installed outside the repo's
-# pin. Release, because wasmtime compiles the component again on every load
-# and a smaller one compiles faster; `test` runs this first.
+# pin. Release, because wasmtime compiles the component again in every test
+# process and a smaller one compiles faster; `test` runs this first.
 #
 # Once against each frozen older world, kept beside the current one under its
 # feature's name (`knobas_wasm_fixture_v1_0.wasm`, #1205; `_v1_3`, #2101;
@@ -1855,9 +1855,10 @@ _require-live-env SOURCE +NAMES:
 # it: no run stops Gitea, only `just live-down gitea` does (#698) -- another
 # worktree's run may be using it by then.
 #
-# WHAT IT CREATES AND WHAT IT REMOVES. The suite is not read-only: three of its
-# tests open a branch through Gitea's own API, two of those a pull request on
-# it, and one of those 51 comments. That is deliberate -- exit criterion B is
+# WHAT IT CREATES AND WHAT IT REMOVES. The suite is not read-only: five of its
+# tests open a branch through Gitea's own API, three of those a pull request on
+# it, one of those 51 comments, and one pushes a commit dated in 2099 (#3239).
+# That is deliberate -- exit criterion B is
 # about what the real server does with something it has just been told -- and
 # all of it is deleted again when each test ends, passing or panicking alike
 # (`live_env::Litter`, whose Drop also checks the removal really happened).

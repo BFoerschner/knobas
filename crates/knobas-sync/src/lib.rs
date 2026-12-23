@@ -1444,6 +1444,11 @@ async fn holds_a_live_item(
 /// its row was made (#3249): every run and every refresh stamps what it writes, so
 /// it was last written before the source was removed and added again.
 ///
+/// Both times are the machine's clock. One that was ahead when the old source last
+/// synced, and was corrected before the source was added again, makes its items look
+/// handed, and they can leave unasked. Set back after the source was added, it makes
+/// handed ones look never handed, which costs a question.
+///
 /// The sweep's alone, after it ran: it leaves `sync.item` as it was, the kind too,
 /// where an item handed as deleted carries this run's stamp.
 async fn never_handed_kinds(

@@ -6,6 +6,7 @@ mod byte_reads;
 mod call_tree;
 mod channels;
 mod code_host;
+mod compiled_once;
 mod credentials;
 mod direct;
 mod docs;

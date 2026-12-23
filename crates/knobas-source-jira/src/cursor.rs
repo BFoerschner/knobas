@@ -5,8 +5,17 @@
 //!  "updated_to":"2026-08-22T11:48:00Z",   // the newest `updated` delivered
 //!  "tz_offset_secs":7200,                 // the zone that watermark was queried in
 //!  "seen":[{"k":"PAY-231","u":"2026-08-22T11:48:00Z","h":"3f0c1a92be44d7e5"}],
-//!  "tickets":{"PAY":[[1,229],[231,231]]}} // the tickets the runs met (#3186)
+//!  "tickets":{"PAY":[[1,229],[231,231]]}, // the tickets the runs met (#3186)
+//!  "ahead_walked_at":"2026-08-22T12:00:00Z"} // the last walk from a position
+//!                                         // past Jira's present (#3227)
 //! ```
+//!
+//! And `"ahead_owed":true` while another such walk is owed.
+//!
+//! **No ticket takes `updated_to` past Jira's own clock** (#3227). One dated in the
+//! future would, and no run would find anything after that. It stands there all the
+//! same where an earlier build left it, and where that clock was set back.
+//! [`JiraCursor::is_ahead`] tells.
 //!
 //! `seen` is the price of correctness. JQL resolves to the minute, so the next
 //! query must start *before* the watermark (interfaces §4.2: the two-minute
@@ -127,7 +136,8 @@ pub(crate) struct JiraCursor {
     /// envelope written before the field has no recorded scope and matches
     /// none, so every source walks in full once after the upgrade, which also
     /// brings in what a scope widened before this build missed. A backfill
-    /// leaves it out where the whole walk is still owed (#3142).
+    /// leaves it out where the whole walk is still owed at once (#3142), and not where
+    /// that has to wait for the day to end (#3227).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     /// The tickets the runs' walks met, for a whole walk to find the ones the
@@ -144,7 +154,9 @@ pub(crate) struct JiraCursor {
     /// Until then a whole walk asks only for those names. A backfill names every
     /// ticket it meets and sweeps nothing, so one backfill closes this for a
     /// source. An older build drops the names, and a source that ran on one is in
-    /// this state again. A bump would force that walk on every source at once.
+    /// this state again. A bump would force that walk on every source at once. Only
+    /// the walk for a position past Jira's present is not swept after without them,
+    /// because the build makes it unasked (#3227).
     #[serde(default, skip_serializing_if = "Tickets::is_empty")]
     pub tickets: Tickets,
     /// When a whole walk under `scope` was first not swept after, because Jira still had a
@@ -155,6 +167,26 @@ pub(crate) struct JiraCursor {
     /// never list such a ticket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unswept_since: Option<DateTime<Utc>>,
+    /// When a run last walked whole because this position stood past Jira's
+    /// present (#3227), by knobas' clock: no other does for a day, or a clock
+    /// that goes back and forth would cost a walk each time. Counted apart from
+    /// [`Self::unswept_since`]. Written by that walk, and by a backfill made in its
+    /// place over a position without `tickets`, so the version stayed 7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead_walked_at: Option<DateTime<Utc>>,
+    /// Whether such a walk is owed (#3227): a run found this position past Jira's
+    /// present less than a day after the last one and resumed from it. The first
+    /// run after that day walks whole wherever the position stands by then, or
+    /// what changed while it stood ahead would stay unread for good once the clock
+    /// has passed it.
+    ///
+    /// Also after such a walk from a position without `tickets`: it was compared with
+    /// nothing and not swept after, so another is made that has its names. And after a
+    /// backfill over a position past Jira's present that met no ticket, or that met
+    /// some where the position named none. Any whole walk that met a ticket clears it,
+    /// but for the one that set it. Left out when false, so the version stayed 7.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ahead_owed: bool,
 }
 
 /// Issue keys, kept as each project's ranges of numbers (#3186). A project
@@ -330,6 +362,8 @@ impl JiraCursor {
             scope: None,
             tickets: Tickets::default(),
             unswept_since: None,
+            ahead_walked_at: None,
+            ahead_owed: false,
         }
     }
 
@@ -369,6 +403,13 @@ impl JiraCursor {
         current_offset_secs: i32,
     ) -> Option<DateTime<Utc>> {
         position.and_then(|c| c.since(current_offset_secs))
+    }
+
+    /// Whether a run from this position would ask for nothing but what is dated
+    /// after Jira's `present` (#3227): some ticket took the watermark there.
+    pub(crate) fn is_ahead(&self, current_offset_secs: i32, present: DateTime<Utc>) -> bool {
+        let since = self.since(current_offset_secs);
+        watermark::starts_past::<Jql>(since, current_offset_secs, present)
     }
 
     /// `None` for anything this version does not recognise -- which the caller
@@ -455,16 +496,23 @@ impl JiraCursor {
     ///
     /// `bounds` carries the previous watermark and the run-start ceiling:
     /// an issue edited during the walk is not where the watermark lands, and
-    /// the watermark never moves back. The floor, the order and the cap are
+    /// the watermark never moves back. Nor does it pass `present`, Jira's own
+    /// clock at the run's start (#3227). The floor, the order and the caps are
     /// [`knobas_source::watermark::advanced`]'s, shared with Confluence.
     pub(crate) fn advanced(
         bounds: Bounds,
+        present: DateTime<Utc>,
         newest: DateTime<Utc>,
         tz_offset_secs: i32,
         seen_in_window: &[Seen],
     ) -> Self {
-        let Advanced { watermark, seen } =
-            watermark::advanced::<Jql, Seen>(bounds, newest, tz_offset_secs, seen_in_window);
+        let Advanced { watermark, seen } = watermark::advanced::<Jql, Seen>(
+            bounds,
+            present,
+            newest,
+            tz_offset_secs,
+            seen_in_window,
+        );
         Self {
             v: CURSOR_VERSION,
             updated_to: Some(watermark),
@@ -475,6 +523,8 @@ impl JiraCursor {
             scope: None,
             tickets: Tickets::default(),
             unswept_since: None,
+            ahead_walked_at: None,
+            ahead_owed: false,
         }
     }
 }
@@ -486,6 +536,9 @@ mod tests {
     fn t(s: &str) -> DateTime<Utc> {
         crate::time::parse_jira_time(s).unwrap()
     }
+
+    /// A present that every stamp of these tests is before.
+    const LATER: DateTime<Utc> = DateTime::<Utc>::MAX_UTC;
 
     /// One record the way a run reports it: key, `updated`, fingerprint.
     ///
@@ -513,6 +566,15 @@ mod tests {
     /// The fingerprint [`saw`] would report for `key`.
     fn h(key: &str) -> String {
         format!("h-{key}")
+    }
+
+    /// #3227's two fields are left out of a position that never stood ahead.
+    #[test]
+    fn a_position_that_owes_no_walk_encodes_as_it_did() {
+        let raw = r#"{"v":7,"updated_to":"2026-08-22T11:48:00Z","tz_offset_secs":0,"seen":[]}"#;
+        let position = JiraCursor::parse(raw).expect("a position from before");
+        assert!(!position.ahead_owed);
+        assert_eq!(position.encode(), raw);
     }
 
     /// #3226 gave the stamp a line. One without it is the stamp it was.
@@ -637,6 +699,7 @@ mod tests {
     fn an_offset_change_widens_the_overlap_once() {
         let c = JiraCursor::advanced(
             Bounds::default(),
+            LATER,
             t("2026-10-25T01:30:00.000+0000"),
             7_200,
             &[],
@@ -649,7 +712,13 @@ mod tests {
     #[test]
     fn issues_already_delivered_at_the_watermark_are_recognised() {
         let updated = t("2026-08-22T11:48:00.000+0000");
-        let c = JiraCursor::advanced(Bounds::default(), updated, 0, &[saw("PAY-231", updated)]);
+        let c = JiraCursor::advanced(
+            Bounds::default(),
+            LATER,
+            updated,
+            0,
+            &[saw("PAY-231", updated)],
+        );
         assert!(c.already_delivered("PAY-231", &h("PAY-231")));
         // Edited since: a different record, so a real change.
         assert!(!c.already_delivered("PAY-231", &edited("PAY-231", updated).h));
@@ -675,6 +744,7 @@ mod tests {
         let one_second = t("2026-09-03T22:54:59.000+0000");
         let c = JiraCursor::advanced(
             Bounds::default(),
+            LATER,
             one_second,
             0,
             &[saw("PAY-240", one_second)],
@@ -697,6 +767,7 @@ mod tests {
         let watermark = t("2026-08-22T11:48:00.000+0000");
         let c = JiraCursor::advanced(
             Bounds::default(),
+            LATER,
             watermark,
             0,
             &[
@@ -754,7 +825,7 @@ mod tests {
             // Genuinely older than the window; the query will not return it.
             saw("PAY-0", t("2026-08-22T11:40:00.000+0000")),
         ];
-        let c = JiraCursor::advanced(Bounds::default(), watermark, offset, &delivered);
+        let c = JiraCursor::advanced(Bounds::default(), LATER, watermark, offset, &delivered);
         let floor = query_floor(&c, offset);
 
         for record in &delivered {
@@ -807,7 +878,7 @@ mod tests {
 
         // Run 3 emitted PAY-3 and skipped PAY-2, having recognised it from run
         // 2. Contract honoured: `advanced` is handed both.
-        let honoured = JiraCursor::advanced(Bounds::default(), newer, 0, &window);
+        let honoured = JiraCursor::advanced(Bounds::default(), LATER, newer, 0, &window);
         assert!(
             would_emit(&honoured, &window).is_empty(),
             "an idle poll must emit nothing"
@@ -815,13 +886,13 @@ mod tests {
         // And it stays settled: the same window yields the same cursor, so the
         // engine reads "same cursor, no items" and writes no activity line.
         assert_eq!(
-            JiraCursor::advanced(Bounds::default(), newer, 0, &window).encode(),
+            JiraCursor::advanced(Bounds::default(), LATER, newer, 0, &window).encode(),
             honoured.encode()
         );
 
         // The same run passing only what it *emitted* -- the reading the old
         // parameter name invited.
-        let run3 = JiraCursor::advanced(Bounds::default(), newer, 0, &window[1..]);
+        let run3 = JiraCursor::advanced(Bounds::default(), LATER, newer, 0, &window[1..]);
         assert_eq!(
             would_emit(&run3, &window),
             vec!["PAY-2"],
@@ -831,7 +902,7 @@ mod tests {
         // It does not converge. Run 4 emits PAY-2; its watermark is still
         // max(newer, older) == newer, so nothing looks wrong -- but its seen
         // now holds only PAY-2, so run 5 emits PAY-3, and so on forever.
-        let run4 = JiraCursor::advanced(Bounds::default(), newer, 0, &[saw("PAY-2", older)]);
+        let run4 = JiraCursor::advanced(Bounds::default(), LATER, newer, 0, &[saw("PAY-2", older)]);
         assert_eq!(run4.updated_to, Some(newer), "the watermark never moved");
         assert_eq!(would_emit(&run4, &window), vec!["PAY-3"]);
     }
@@ -849,7 +920,7 @@ mod tests {
                 )
             })
             .collect();
-        let c = JiraCursor::advanced(Bounds::default(), watermark, 0, &delivered);
+        let c = JiraCursor::advanced(Bounds::default(), LATER, watermark, 0, &delivered);
         assert_eq!(c.seen.len(), knobas_source::watermark::SEEN_CAP);
         // The newest survive the cap: they are the ones the next overlap query
         // will hand back again.
@@ -867,6 +938,7 @@ mod tests {
     fn re_encoding_an_unchanged_cursor_is_byte_identical() {
         let encoded = JiraCursor::advanced(
             Bounds::default(),
+            LATER,
             t("2026-08-22T11:48:00.000+0000"),
             7_200,
             &[
