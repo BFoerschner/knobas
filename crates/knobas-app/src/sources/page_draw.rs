@@ -78,7 +78,7 @@ fn rail_and_list_kinds(source: &dyn Source, role: &str) -> Vec<String> {
             return true;
         }
         let searchable = descriptor
-            .kinds
+            .entity_kinds
             .iter()
             .find(|info| info.id == *kind)
             .is_none_or(|info| info.searchable);

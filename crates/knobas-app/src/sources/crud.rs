@@ -2238,7 +2238,7 @@ async fn branch_from_mirror(
         child_changed,
     )
     .await?;
-    let settled = view.every_block().any(|block| {
+    let settled = view.every_block().into_iter().any(|block| {
         matches!(
             block,
             knobas_source::view::Block::PageHead {
@@ -2250,10 +2250,13 @@ async fn branch_from_mirror(
     if !settled {
         return None;
     }
-    let here_row = view.every_block().find_map(|block| match block {
-        knobas_source::view::Block::CallTree { rows } => find_here_row(rows),
-        _ => None,
-    })?;
+    let here_row = view
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            knobas_source::view::Block::CallTree { rows } => find_here_row(rows),
+            _ => None,
+        })?;
     if here_row.unsent.is_some()
         || here_row
             .rows
