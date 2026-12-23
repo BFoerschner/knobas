@@ -1013,13 +1013,12 @@ async fn a_catch_up_steps_back_when_its_page_starts_on_the_windows_top() {
             PAYOUT.to_owned(),
             vec![
                 pull(1, &second(1)),
-                pull(2, &second(2)),
-                pull(3, &second(4)),
-                pull(4, &second(4)),
-                pull(5, &second(4)),
+                pull(2, &second(3)),
+                pull(3, &second(3)),
+                pull(4, &second(3)),
+                pull(5, &second(5)),
                 pull(6, &second(6)),
                 pull(7, &second(7)),
-                pull(8, &second(8)),
             ],
         )]),
         ..World::default()
@@ -1028,20 +1027,20 @@ async fn a_catch_up_steps_back_when_its_page_starts_on_the_windows_top() {
     let source = gitea(&server, json!({ "prs_per_repo": 2, "commits_per_repo": 0 }));
     let (_, cursor) = run(&*source, None).await;
     let (first, after) = run(&*source, Some(&taken_to_2099(&cursor, Kind::Pull))).await;
-    assert_eq!(keys(&first, Kind::Pull), ["7", "8"]);
+    assert_eq!(keys(&first, Kind::Pull), ["6", "7"]);
 
     let (next, after) = run(&*source, Some(&after)).await;
-    assert_eq!(keys(&next, Kind::Pull), ["5", "6"]);
+    assert_eq!(keys(&next, Kind::Pull), ["4", "5"]);
     let entry = position(&after, PAYOUT);
     assert_eq!(entry["pulls_catching_up"]["page"], json!(2));
-    assert_eq!(entry["pulls_catching_up"]["below"], json!(second(4)));
+    assert_eq!(entry["pulls_catching_up"]["below"], json!(second(3)));
 
     moving.with(|world| {
         let pulls = world.pulls.get_mut(PAYOUT).expect("pulls");
-        pulls.retain(|pr| pr["number"].as_u64().is_some_and(|n| n <= 5));
+        pulls.retain(|pr| pr["number"].as_u64().is_some_and(|n| n <= 4));
     });
     let (rest, settled) = until_idle(&*source, after, Kind::Pull).await;
-    assert_eq!(rest, ["1", "2", "3", "4"], "each once");
+    assert_eq!(rest, ["1", "2", "3"], "each once");
     let entry = position(&settled, PAYOUT);
     assert!(entry.get("pulls_catching_up").is_none(), "{entry}");
 }
@@ -1056,7 +1055,7 @@ async fn a_catch_up_restarts_from_page_one_when_its_page_starts_below_the_window
         repos: vec![repository(1, "payout-service", &at(0))],
         pulls: BTreeMap::from([(
             PAYOUT.to_owned(),
-            (1..=8).map(|n| pull(n, &second(n))).collect(),
+            (1..=7).map(|n| pull(n, &second(n))).collect(),
         )]),
         ..World::default()
     };
@@ -1064,20 +1063,20 @@ async fn a_catch_up_restarts_from_page_one_when_its_page_starts_below_the_window
     let source = gitea(&server, json!({ "prs_per_repo": 2, "commits_per_repo": 0 }));
     let (_, cursor) = run(&*source, None).await;
     let (first, after) = run(&*source, Some(&taken_to_2099(&cursor, Kind::Pull))).await;
-    assert_eq!(keys(&first, Kind::Pull), ["7", "8"]);
+    assert_eq!(keys(&first, Kind::Pull), ["6", "7"]);
 
     let (next, after) = run(&*source, Some(&after)).await;
-    assert_eq!(keys(&next, Kind::Pull), ["5", "6"]);
+    assert_eq!(keys(&next, Kind::Pull), ["4", "5"]);
     let entry = position(&after, PAYOUT);
     assert_eq!(entry["pulls_catching_up"]["page"], json!(2));
-    assert_eq!(entry["pulls_catching_up"]["below"], json!(second(5)));
+    assert_eq!(entry["pulls_catching_up"]["below"], json!(second(4)));
 
     moving.with(|world| {
         let pulls = world.pulls.get_mut(PAYOUT).expect("pulls");
-        pulls.retain(|pr| pr["number"].as_u64().is_some_and(|n| n <= 5));
+        pulls.retain(|pr| pr["number"].as_u64().is_some_and(|n| n <= 4));
     });
     let (rest, settled) = until_idle(&*source, after, Kind::Pull).await;
-    assert_eq!(rest, ["1", "2", "3", "4"], "each once");
+    assert_eq!(rest, ["1", "2", "3"], "each once");
     let entry = position(&settled, PAYOUT);
     assert!(entry.get("pulls_catching_up").is_none(), "{entry}");
 }
