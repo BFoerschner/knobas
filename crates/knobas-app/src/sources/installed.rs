@@ -505,7 +505,12 @@ pub async fn update(
     .execute(&mut *tx)
     .await?;
     // Cannot fail: the kind is installed, so no compiled-in row has it.
-    registry.replace(checked.adapter.with_permissions(held))?;
+    registry.replace(
+        checked
+            .adapter
+            .with_permissions(held)
+            .with_kept_dir(install::kept_memory_dir(store, kind)),
+    )?;
     tx.commit().await?;
     rebuild_sources(pool, live, kind).await?;
     tracing::info!(%kind, ?tag, sha256 = %m.artifact.sha256, "external adapter updated");
@@ -655,6 +660,12 @@ pub async fn uninstall(
     super::values_view::forget_adapter(pool, kind).await?;
     registry.remove(kind);
     drop_unused_artifact(pool, store, &installed.artifact_sha256).await;
+    let kept_dir = install::kept_memory_dir(store, kind);
+    if let Err(error) = tokio::fs::remove_dir_all(&kept_dir).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, %kind, "could not remove uninstalled adapter's kept memory");
+    }
     tracing::info!(%kind, sources = answered.len(), "external adapter uninstalled");
     Ok(answered)
 }
@@ -705,9 +716,11 @@ async fn reinstall_one(
         let limits = row.limits.0.clone();
         let held = install::from_ids(&row.permissions_held);
         let kept = knobas_wasm_host::KeptForms::new(store);
+        let kept_dir = install::kept_memory_dir(store, &kind);
         async move {
             tokio::task::spawn_blocking(move || {
                 install::load_one(&kind, &sha, &bytes, &hosts, &limits, held, &kept)
+                    .map(|adapter| adapter.with_kept_dir(kept_dir))
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))

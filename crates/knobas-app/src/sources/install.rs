@@ -491,7 +491,12 @@ async fn install_origin(
         });
     }
     let template = checked.adapter.template();
-    registry.add(checked.adapter.with_permissions(held))?;
+    registry.add(
+        checked
+            .adapter
+            .with_permissions(held)
+            .with_kept_dir(kept_memory_dir(store, &m.adapter_kind)),
+    )?;
     tracing::info!(kind = %m.adapter_kind, sha256 = %m.artifact.sha256, ?tag, "external adapter installed");
     Ok(InstalledAdapter {
         adapter_kind: m.adapter_kind.clone(),
@@ -608,8 +613,10 @@ pub async fn load_installed(
             Ok(bytes) => {
                 let kind = kind.clone();
                 let kept = KeptForms::new(store);
+                let kept_dir = kept_memory_dir(store, &kind);
                 tokio::task::spawn_blocking(move || {
                     load_one(&kind, &sha256, &bytes, &hosts, &limits, held, &kept)
+                        .map(|adapter| adapter.with_kept_dir(kept_dir))
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
@@ -633,6 +640,12 @@ pub async fn load_installed(
         out.push((kind, outcome));
     }
     Ok(out)
+}
+
+/// Directory under `store` where `kind`'s per-source kept memory is persisted
+/// across restarts.
+pub(crate) fn kept_memory_dir(store: &Path, kind: &str) -> PathBuf {
+    store.join("kept-memory").join(kind)
 }
 
 pub(crate) fn load_one(
