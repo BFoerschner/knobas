@@ -913,14 +913,12 @@ pub async fn test(
 /// cached per-ticket reads (`ticket:transitions`, `ticket:fields`) against
 /// sync updates without caching non-mirrored or test-only entities.
 async fn live_item_stamp(pool: &PgPool, entity_id: &str) -> Option<String> {
-    sqlx::query_scalar(
-        "select md5(payload::text) from sync.item where entity_id = $1 and deleted = false",
-    )
-    .bind(entity_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
+    sqlx::query_scalar("select md5(payload::text) from sync.live_item where entity_id = $1")
+        .bind(entity_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
 }
 
 pub async fn reachable_transitions(
