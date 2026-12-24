@@ -565,6 +565,11 @@ async fn ticket_transitions_and_fields_cache_by_payload_and_invalidate() {
     let f = fixture().await;
     f.live.hold_in(f.pool.clone());
     let entity = f.entity("ticket/1");
+    sqlx::query("insert into knobas.entity (id, kind, title) values ($1, 'ticket', 'Sample')")
+        .bind(&entity)
+        .execute(&f.pool)
+        .await
+        .unwrap();
     sqlx::query(
         "insert into sync.item (entity_id, source_id, kind, title, body_text, payload)
          values ($1, $2, 'ticket', 'Sample', 'Sample', $3)",

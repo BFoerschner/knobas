@@ -470,7 +470,7 @@ pub async fn forget_entity(pool: &PgPool, entity_id: &str) {
             and ask not in ('run:log', 'run:tests', 'run:artifacts')
             and ask not like 'attachment:%'
             and ask not like 'artifact:%'
-            and not (ask like 'view:%' and answer->>'standing' = 'fixed')",
+            and not (ask like 'view:%' and coalesce(answer->>'standing', '') = 'fixed')",
     )
     .bind(entity_id)
     .bind(prefix)
