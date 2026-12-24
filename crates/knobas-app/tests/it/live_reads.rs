@@ -658,7 +658,7 @@ async fn grants_persist_across_restarts_and_skip_reprobes_on_press_pace() {
         .unwrap();
 
     let entity = f.entity("moving/repo");
-    let asks = vec![knobas_source::grants::WriteAsk::op(&entity, "commit_file")];
+    let asks = vec![knobas_source::grants::WriteAsk::new(&entity, "commit_file")];
     let first =
         sources::crud::refused_writes(&f.pool, &f.secrets, &f.registry, &f.live, &asks).await;
     assert_eq!(first.len(), 1);
