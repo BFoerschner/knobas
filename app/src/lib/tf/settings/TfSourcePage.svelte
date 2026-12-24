@@ -189,6 +189,8 @@
 
   // *Run embedded HTML* (#2440), for a wiki: `null` until it is read.
   const wiki = $derived(source.roles.some((claim) => claim.role === WIKI));
+  // A password manager says what it offers in its descriptor (ADR-0056); its page words by hand for one-time codes.
+  const isPasswordSource = $derived(adapter?.passwords !== undefined);
   /** The adapter page this source fills, whose *Live* pace it has (#2743); `undefined` for none. */
   const livePage = $derived(pageOfSource(source.id));
   /** The reader's pace for it: `null` for the default, `undefined` until read. */
@@ -294,8 +296,6 @@
   // The adapter's floor (#1188); an adapter this build does not know offers the
   // 60 s every source had before adapters declared one.
   const floor = $derived(adapter?.min_sync_interval_secs ?? DEFAULT_MIN_SYNC_INTERVAL_SECS);
-  // A password manager says what it offers in its descriptor (ADR-0056); its page words by hand for one-time codes.
-  const isPasswordSource = $derived(adapter?.passwords !== undefined);
 
   // ---- Connection: what is typed, against what is stored ----
   // Read once: the page is keyed on the source, so a list re-read under the
