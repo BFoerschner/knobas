@@ -1783,7 +1783,15 @@ pub async fn refresh_entity<R: tauri::Runtime>(
     if behind == Some(true) {
         knobas_http::behind(read).await
     } else {
-        read.await
+        let answer = read.await?;
+        if matches!(
+            answer,
+            crate::sources::refresh::EntityRefresh::Refreshed
+                | crate::sources::refresh::EntityRefresh::Gone
+        ) {
+            state.live.forget_entity(&entity_id).await;
+        }
+        Ok(answer)
     }
 }
 

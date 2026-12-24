@@ -81,7 +81,7 @@ pub struct ChainStep {
 /// answers it: the step, and its run on the run's branch.
 ///
 /// [`Source::run_chain`]: crate::Source::run_chain
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunChainStep {
     pub step: ChainStep,
     /// The step's run: the run asked about for its own step, the run it built

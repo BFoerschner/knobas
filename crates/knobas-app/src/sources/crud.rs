@@ -909,6 +909,20 @@ pub async fn test(
 /// [`Unauthorized`](knobas_source::SourceError::Unauthorized). Every one of
 /// them reaches the shell as a rejection, and the select falls back to the
 /// corpus-observed offer rather than showing an empty list.
+/// Digest of the live mirrored payload for `entity_id`, used to validate
+/// cached per-ticket reads (`ticket:transitions`, `ticket:fields`) against
+/// sync updates without caching non-mirrored or test-only entities.
+async fn live_item_stamp(pool: &PgPool, entity_id: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "select md5(payload::text) from sync.item where entity_id = $1 and deleted = false",
+    )
+    .bind(entity_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
 pub async fn reachable_transitions(
     pool: &PgPool,
     secrets: &Arc<dyn SecretStore>,
@@ -916,14 +930,25 @@ pub async fn reachable_transitions(
     live: &LiveSources,
     entity_id: &str,
 ) -> Result<Vec<String>, SourcesError> {
-    let source = adapter_for(pool, secrets, registry, live, entity_id).await?;
-    Ok(source.reachable_transitions(entity_id).await?)
+    let lent = live.source(pool, secrets, registry, entity_id).await?;
+    if let Some(stamp) = live_item_stamp(pool, entity_id).await {
+        return Ok(live
+            .stamped_read(
+                &lent,
+                entity_id,
+                "ticket:transitions",
+                &stamp,
+                lent.source.reachable_transitions(entity_id),
+            )
+            .await?);
+    }
+    Ok(lent.source.reachable_transitions(entity_id).await?)
 }
 
 /// What a person may change on `entity_id` besides its status (ADR-0054),
-/// asked of its adapter live as [`reachable_transitions`] is and never
-/// stored. `None` is an adapter that offers no edits, or an entity that is
-/// not a ticket.
+/// cached in memory and `sync.held_read` while the ticket's mirrored payload
+/// is unchanged and invalidated on write or explicit `R` refresh. `None` is an
+/// adapter that offers no edits, or an entity that is not a ticket.
 ///
 /// An answer whose fields break the vocabulary's rules is drawn without
 /// them: each such field is dropped with a log line naming the source, never
@@ -939,15 +964,24 @@ pub async fn ticket_fields(
     live: &LiveSources,
     entity_id: &str,
 ) -> Result<Option<knobas_source::ticket::TicketFields>, SourcesError> {
-    let source = adapter_for(pool, secrets, registry, live, entity_id).await?;
-    let Some(answer) = source.ticket_fields(entity_id).await? else {
-        return Ok(None);
+    let lent = live.source(pool, secrets, registry, entity_id).await?;
+    let read = async {
+        let Some(answer) = lent.source.ticket_fields(entity_id).await? else {
+            return Ok(None);
+        };
+        let (kept, dropped) = knobas_source::ticket::keep_fitting(answer);
+        for why in dropped {
+            tracing::warn!(entity = entity_id, "ticket_fields: a field left out: {why}");
+        }
+        Ok(Some(kept))
     };
-    let (kept, dropped) = knobas_source::ticket::keep_fitting(answer);
-    for why in dropped {
-        tracing::warn!(entity = entity_id, "ticket_fields: a field left out: {why}");
+    if let Some(stamp) = live_item_stamp(pool, entity_id).await {
+        Ok(live
+            .stamped_read(&lent, entity_id, "ticket:fields", &stamp, read)
+            .await?)
+    } else {
+        Ok(read.await?)
     }
-    Ok(Some(kept))
 }
 
 /// The choices of `field` on `entity_id` matching `typed` (ADR-0054), asked
@@ -1405,7 +1439,8 @@ pub async fn older_runs(
 }
 
 /// The chain the run `entity_id` is in, asked of its own source (ADR-0022,
-/// #857), routed like [`view`]. Nothing is stored.
+/// #857), routed like [`view`]. Cached in memory and `sync.held_read` once
+/// the run has finished (ADR-0042), and invalidated on an explicit `R` refresh.
 ///
 /// # Errors
 ///
@@ -1417,8 +1452,16 @@ pub async fn run_chain(
     live: &LiveSources,
     entity_id: &str,
 ) -> Result<Vec<knobas_source::pipeline::RunChainStep>, SourcesError> {
-    let source = adapter_for(pool, secrets, registry, live, entity_id).await?;
-    Ok(source.run_chain(entity_id).await?.unwrap_or_default())
+    let lent = live.source(pool, secrets, registry, entity_id).await?;
+    let fixed = match knobas_core::entity::EntityRef::parse(entity_id) {
+        Ok(entity) => run_finished(pool, registry.as_ref(), &entity).await,
+        Err(_) => false,
+    };
+    Ok(live
+        .fixed_read(&lent, entity_id, "run:chain", fixed, async {
+            Ok(lent.source.run_chain(entity_id).await?.unwrap_or_default())
+        })
+        .await?)
 }
 
 /// The live adapter of run `entity_id`'s source, for the run page's reads

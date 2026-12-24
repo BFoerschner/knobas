@@ -659,7 +659,7 @@ impl LiveSources {
                 }
                 None => None,
             };
-            if !self.echo(&key) {
+            if !self.echo(&key) && !self.on_press_pace(lent).await {
                 self.read_behind(&lent.source, vec![key]);
             }
             return Ok((kept, Some(at), unkept));
@@ -704,7 +704,9 @@ impl LiveSources {
         {
             self.reads()
                 .put_at(key.clone(), Answer::View(Some(view.clone()), before), at);
-            self.read_behind(&lent.source, vec![key]);
+            if !self.on_press_pace(lent).await {
+                self.read_behind(&lent.source, vec![key]);
+            }
             return Ok((Some(view), Some(at), None));
         }
         // A held read of a section that reads a branch's head, older than the
@@ -728,7 +730,9 @@ impl LiveSources {
                 Answer::View(Some(view.clone()), before),
                 synced_at,
             );
-            self.read_behind(&lent.source, vec![key]);
+            if !self.on_press_pace(lent).await {
+                self.read_behind(&lent.source, vec![key]);
+            }
             return Ok((Some(view), Some(synced_at), unkept));
         }
         // Held with the standing its source said, it follows that standing as
@@ -742,7 +746,9 @@ impl LiveSources {
             if standing == Standing::Fixed {
                 return Ok((view, None, unkept));
             }
-            self.read_behind(&lent.source, vec![key]);
+            if !self.on_press_pace(lent).await {
+                self.read_behind(&lent.source, vec![key]);
+            }
             return Ok((view, Some(at), unkept));
         }
         // Never read: what the mirror's own record draws, where the adapter
@@ -763,7 +769,9 @@ impl LiveSources {
                 Answer::View(Some(view.clone()), before),
                 synced_at,
             );
-            self.read_behind(&lent.source, vec![key]);
+            if !self.on_press_pace(lent).await {
+                self.read_behind(&lent.source, vec![key]);
+            }
             return Ok((Some(view), Some(synced_at), unkept));
         }
         // Never read, and the record alone draws nothing: what the records
@@ -782,7 +790,9 @@ impl LiveSources {
                 Answer::View(Some(view.clone()), before),
                 synced_at,
             );
-            self.read_behind(&lent.source, vec![key]);
+            if !self.on_press_pace(lent).await {
+                self.read_behind(&lent.source, vec![key]);
+            }
             return Ok((Some(view), Some(synced_at), unkept));
         }
         // Never read, and it reads a branch's head: read at the commit the
@@ -805,7 +815,9 @@ impl LiveSources {
                 Answer::View(Some(view.clone()), before),
                 synced_at,
             );
-            self.read_behind(&lent.source, vec![key]);
+            if !self.on_press_pace(lent).await {
+                self.read_behind(&lent.source, vec![key]);
+            }
             return Ok((Some(view), Some(synced_at), unkept));
         }
         let fresh = self
@@ -1081,7 +1093,7 @@ impl LiveSources {
         if let Some((Answer::Json(kept), at)) = kept
             && let Ok(answer) = serde_json::from_value::<T>((*kept).clone())
         {
-            if !self.echo(&key) {
+            if !self.echo(&key) && !self.on_press_pace(lent).await {
                 self.read_again_behind(key, read);
             }
             return Ok((answer, Some(at)));
@@ -1093,7 +1105,9 @@ impl LiveSources {
         {
             self.reads()
                 .put_at(key.clone(), Answer::Json(Arc::new(json)), at);
-            self.read_again_behind(key, read);
+            if !self.on_press_pace(lent).await {
+                self.read_again_behind(key, read);
+            }
             return Ok((answer, Some(at)));
         }
         let json = read().await?;
@@ -1664,6 +1678,115 @@ impl LiveSources {
             tokio::spawn(work);
         } else {
             tokio::spawn(behind_lane(work));
+        }
+    }
+
+    /// Whether the source `lent` belongs to is set to *Only when I press R*
+    /// (`Pace::OnPress`), in which case cached/held/mirror views and moving
+    /// reads are returned directly without firing background re-checks.
+    async fn on_press_pace(&self, lent: &Lent) -> bool {
+        let (Some(pool), Some((id, _))) = (self.store(), self.recipe_of(lent.generation)) else {
+            return false;
+        };
+        matches!(
+            super::pace::page_pace(&pool, &id).await,
+            Ok(Some(knobas_source::page::Pace::OnPress))
+        )
+    }
+
+    /// A source read other than a view, named `ask` (e.g. `ticket:transitions`,
+    /// `ticket:fields`), cached in memory and `sync.held_read` for as long as
+    /// `stamp` matches the mirror's current payload digest. When `stamp` moves
+    /// (after a sync or refresh) or [`Self::forget_entity`] drops the entity
+    /// (after a write or explicit `R`), `read` runs live and overwrites the
+    /// single stored row.
+    ///
+    /// # Errors
+    ///
+    /// `read`'s; a failed read is never kept.
+    pub(crate) async fn stamped_read<T, F>(
+        &self,
+        lent: &Lent,
+        entity: &str,
+        ask: &str,
+        stamp: &str,
+        read: F,
+    ) -> Result<T, SourceError>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned,
+        F: std::future::Future<Output = Result<T, SourceError>>,
+    {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Stamped<V> {
+            v: String,
+            data: V,
+        }
+        let key = Key {
+            generation: lent.generation,
+            entity: entity.to_owned(),
+            ask: Ask::Read(ask.to_owned()),
+        };
+        if let Some(Answer::Json(kept)) = self.reads().get(&key)
+            && let Ok(entry) = serde_json::from_value::<Stamped<T>>((*kept).clone())
+            && entry.v == stamp
+        {
+            return Ok(entry.data);
+        }
+        let recipe = self.recipe_of(lent.generation);
+        if let (Some(pool), Some((id, recipe))) = (self.store(), recipe.as_ref())
+            && let Some((at, json)) = super::held::get(&pool, id, entity, ask, recipe).await
+            && let Ok(entry) = serde_json::from_value::<Stamped<T>>(json.clone())
+            && entry.v == stamp
+        {
+            self.reads().put_at(key, Answer::Json(Arc::new(json)), at);
+            return Ok(entry.data);
+        }
+        let answer = read.await?;
+        let wrapped = Stamped {
+            v: stamp.to_owned(),
+            data: &answer,
+        };
+        if let Ok(json) = serde_json::to_value(&wrapped) {
+            self.reads()
+                .put(key.clone(), Answer::Json(Arc::new(json.clone())));
+            self.hold_json(&key, ask, &json, Utc::now()).await;
+        }
+        Ok(answer)
+    }
+
+    /// Drop mutable cached views and reads for `entity` (and its branch-scoped
+    /// keys `{entity}@*`) in memory and in `sync.held_read`, keeping immutable
+    /// fixed views, bytes, logs, tests and attachments. Called on an explicit
+    /// user refresh (`R`) and when a write lands on `entity`.
+    pub async fn forget_entity(&self, entity: &str) {
+        fn is_immutable_read(ask: &str) -> bool {
+            matches!(ask, "run:log" | "run:tests" | "run:artifacts")
+                || ask.starts_with("attachment:")
+                || ask.starts_with("artifact:")
+        }
+        let branch_prefix = format!("{entity}@");
+        {
+            let mut reads = self.reads();
+            let gone: Vec<Key> = reads
+                .entries
+                .iter()
+                .filter(|(key, kept)| {
+                    (key.entity == entity || key.entity.starts_with(&branch_prefix))
+                        && match (&key.ask, &kept.answer) {
+                            (Ask::View(_), Answer::View(_, Standing::Fixed)) => false,
+                            (Ask::View(_), _) => true,
+                            (Ask::Read(ask), Answer::Json(_)) => !is_immutable_read(ask),
+                            _ => false,
+                        }
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in gone {
+                reads.remove(&key);
+            }
+        }
+        if let Some(pool) = self.store() {
+            super::held::forget_entity(&pool, entity).await;
         }
     }
 

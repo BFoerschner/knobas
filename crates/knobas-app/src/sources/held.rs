@@ -10,7 +10,8 @@
 //! the sync held that no page drew.
 
 pub use knobas_sync::held_read::{
-    BOUND, FILES_ROW_CAP, ROW_CAP, bound_entity, forget, get, put, recipe, row_cap, view_ask,
+    BOUND, FILES_ROW_CAP, ROW_CAP, bound_entity, forget, forget_entity, get, put, recipe, row_cap,
+    view_ask,
 };
 
 /// The most addresses of one page held per source (#2730), the oldest read
