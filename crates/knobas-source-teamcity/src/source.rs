@@ -405,6 +405,51 @@ impl Source for TeamCitySource {
         crate::view::draw(&viewer, entity, &key, section).await
     }
 
+    async fn view_with_standing(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+    ) -> Result<
+        knobas_source::view::WithStanding<Option<knobas_source::view::SourceView>>,
+        SourceError,
+    > {
+        let key = self.key_of(entity)?;
+        let viewer = crate::view::Viewer {
+            source_id: &self.id,
+            base_url: &self.base_url,
+            rest: &self.rest,
+        };
+        crate::view::draw_with_standing(&viewer, entity, &key, section, None).await
+    }
+
+    async fn view_with_standing_and_payload(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Result<
+        knobas_source::view::WithStanding<Option<knobas_source::view::SourceView>>,
+        SourceError,
+    > {
+        let key = self.key_of(entity)?;
+        let viewer = crate::view::Viewer {
+            source_id: &self.id,
+            base_url: &self.base_url,
+            rest: &self.rest,
+        };
+        crate::view::draw_with_standing(&viewer, entity, &key, section, Some(payload)).await
+    }
+
+    fn mirror_view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+        payload: &serde_json::Value,
+    ) -> Option<knobas_source::view::SourceView> {
+        let key = self.key_of(entity).ok()?;
+        crate::view::mirror_draw(&self.id, &self.base_url, &key, section, payload)
+    }
+
     /// A configuration's VCS roots, triggers and parameters (#851), off the
     /// record its source view reads and scrubbed the same way.
     async fn pipeline_settings(

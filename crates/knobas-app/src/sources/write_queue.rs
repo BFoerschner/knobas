@@ -831,7 +831,14 @@ pub(crate) async fn flush(
 async fn deliver(state: &crate::sources::SourcesState, write_id: i64) -> Result<(), IpcError> {
     knobas_sync::write_queue::flush_entity_of(state.scheduler.deps(), write_id)
         .await
-        .map_err(IpcError::internal)
+        .map_err(IpcError::internal)?;
+    if let Ok(Some(write)) = knobas_core::write_queue::get(&state.pool, write_id).await
+        && write.state == WriteState::Sent
+        && let Ok(op) = serde_json::from_value::<WriteOp>(write.payload)
+    {
+        state.live.forget_entity(op.target()).await;
+    }
+    Ok(())
 }
 
 /// Everything [`submit`] decides before a row exists, as one function so a

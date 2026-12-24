@@ -38,6 +38,10 @@ struct Seen {
     failing: std::sync::atomic::AtomicBool,
     /// How many times `refused_writes` was asked.
     grants: AtomicUsize,
+    /// How many times `reachable_transitions` was asked.
+    transitions: AtomicUsize,
+    /// How many times `ticket_fields` was asked.
+    fields: AtomicUsize,
     /// The lane each view read was sent on (`knobas_http::current_lane`).
     lanes: Mutex<Vec<knobas_http::Lane>>,
 }
@@ -105,7 +109,30 @@ impl Source for Fake {
         Err(SourceError::protocol("read-only"))
     }
     async fn reachable_transitions(&self, _entity: &str) -> Result<Vec<String>, SourceError> {
-        Ok(vec![self.instance.secret.clone().unwrap_or_default()])
+        self.seen.transitions.fetch_add(1, Ordering::SeqCst);
+        let version = self.seen.version.load(Ordering::SeqCst);
+        Ok(vec![
+            self.instance.secret.clone().unwrap_or_default(),
+            format!("v{version}"),
+        ])
+    }
+    async fn ticket_fields(
+        &self,
+        _entity: &str,
+    ) -> Result<Option<knobas_source::ticket::TicketFields>, SourceError> {
+        self.seen.fields.fetch_add(1, Ordering::SeqCst);
+        let version = self.seen.version.load(Ordering::SeqCst);
+        Ok(Some(
+            serde_json::from_value(serde_json::json!({
+                "fields": [{
+                    "id": "title",
+                    "label": "Title",
+                    "kind": { "type": "text" },
+                    "value": format!("v{version}")
+                }]
+            }))
+            .expect("valid ticket field"),
+        ))
     }
     fn view_standing(&self, entity: &str, _section: Option<&str>) -> Standing {
         if key(entity).starts_with("commit/") {
@@ -450,3 +477,220 @@ impl Fixture {}
 // -- pages show what knobas last read (ADR-0042) ------------------------------
 
 impl Fixture {}
+
+/// When a source is set to *Only when I press R* (`Pace::OnPress`), cached and
+/// held views are served directly with zero background re-reads — across
+/// repeat visits and across restarts — until `forget_entity` (explicit `R`)
+/// drops the mutable cache.
+#[tokio::test]
+async fn on_press_pace_skips_background_rechecks_until_explicit_forget() {
+    let f = fixture().await;
+    f.live.hold_in(f.pool.clone());
+    sources::pace::set_page_pace(&f.pool, &f.id, Some(knobas_source::page::Pace::OnPress))
+        .await
+        .unwrap();
+
+    let entity = f.entity("moving/repo");
+    let first = sources::crud::shown(
+        &f.pool,
+        &f.secrets,
+        &f.registry,
+        &f.live,
+        &entity,
+        Some("branches"),
+    )
+    .await
+    .unwrap()
+    .expect("first view");
+    settled(&f, "hold after first read").await;
+    assert_eq!(f.seen.reads.lock().unwrap().len(), 1);
+
+    // Source moves, repeat read in same session: served from memory, 0 reads behind.
+    f.push();
+    let again = sources::crud::shown(
+        &f.pool,
+        &f.secrets,
+        &f.registry,
+        &f.live,
+        &entity,
+        Some("branches"),
+    )
+    .await
+    .unwrap()
+    .expect("cached view");
+    settled(&f, "no read behind on press pace").await;
+    assert_eq!(again.view, first.view);
+    assert_eq!(f.seen.reads.lock().unwrap().len(), 1);
+
+    // Fresh LiveSources (restart): served from sync.held_read, 0 reads behind.
+    let restarted = LiveSources::with_bound(knobas_app::sources::live::DEFAULT_BOUND);
+    restarted.hold_in(f.pool.clone());
+    let after_restart = sources::crud::shown(
+        &f.pool,
+        &f.secrets,
+        &f.registry,
+        &restarted,
+        &entity,
+        Some("branches"),
+    )
+    .await
+    .unwrap()
+    .expect("held view after restart");
+    restarted.settled().await;
+    assert_eq!(after_restart.view, first.view);
+    assert_eq!(f.seen.reads.lock().unwrap().len(), 1);
+
+    // Explicit forget (R refresh): next open reads live and gets v1.
+    restarted.forget_entity(&entity).await;
+    let refreshed = sources::crud::shown(
+        &f.pool,
+        &f.secrets,
+        &f.registry,
+        &restarted,
+        &entity,
+        Some("branches"),
+    )
+    .await
+    .unwrap()
+    .expect("refreshed view");
+    assert_ne!(refreshed.view, first.view);
+    assert_eq!(f.seen.reads.lock().unwrap().len(), 2);
+}
+
+/// Ticket transitions and editable fields are cached in memory and
+/// `sync.held_read` while the mirrored payload digest is unchanged, and
+/// re-fetched automatically when the payload moves or `forget_entity` runs.
+#[tokio::test]
+async fn ticket_transitions_and_fields_cache_by_payload_and_invalidate() {
+    let f = fixture().await;
+    f.live.hold_in(f.pool.clone());
+    let entity = f.entity("ticket/1");
+    sqlx::query("insert into knobas.entity (id, kind, title) values ($1, 'ticket', 'Sample')")
+        .bind(&entity)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into sync.item (entity_id, source_id, kind, title, body_text, payload)
+         values ($1, $2, 'ticket', 'Sample', 'Sample', $3)",
+    )
+    .bind(&entity)
+    .bind(&f.id)
+    .bind(serde_json::json!({ "status": "To Do" }))
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    // First read hits source; second read and restarted read both hit cache.
+    let t1 =
+        sources::crud::reachable_transitions(&f.pool, &f.secrets, &f.registry, &f.live, &entity)
+            .await
+            .unwrap();
+    let t2 =
+        sources::crud::reachable_transitions(&f.pool, &f.secrets, &f.registry, &f.live, &entity)
+            .await
+            .unwrap();
+    assert_eq!(t1, t2);
+    assert_eq!(f.seen.transitions.load(Ordering::SeqCst), 1);
+
+    let f1 = sources::crud::ticket_fields(&f.pool, &f.secrets, &f.registry, &f.live, &entity)
+        .await
+        .unwrap();
+    let f2 = sources::crud::ticket_fields(&f.pool, &f.secrets, &f.registry, &f.live, &entity)
+        .await
+        .unwrap();
+    assert_eq!(f1, f2);
+    assert_eq!(f.seen.fields.load(Ordering::SeqCst), 1);
+
+    let restarted = LiveSources::with_bound(knobas_app::sources::live::DEFAULT_BOUND);
+    restarted.hold_in(f.pool.clone());
+    assert_eq!(
+        sources::crud::reachable_transitions(&f.pool, &f.secrets, &f.registry, &restarted, &entity)
+            .await
+            .unwrap(),
+        t1
+    );
+    assert_eq!(
+        sources::crud::ticket_fields(&f.pool, &f.secrets, &f.registry, &restarted, &entity)
+            .await
+            .unwrap(),
+        f1
+    );
+    assert_eq!(f.seen.transitions.load(Ordering::SeqCst), 1);
+    assert_eq!(f.seen.fields.load(Ordering::SeqCst), 1);
+
+    // Sync updates payload -> stamp moves -> re-fetched once.
+    f.push();
+    sqlx::query("update sync.item set payload = $2 where entity_id = $1")
+        .bind(&entity)
+        .bind(serde_json::json!({ "status": "In Progress" }))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let t3 =
+        sources::crud::reachable_transitions(&f.pool, &f.secrets, &f.registry, &restarted, &entity)
+            .await
+            .unwrap();
+    let f3 = sources::crud::ticket_fields(&f.pool, &f.secrets, &f.registry, &restarted, &entity)
+        .await
+        .unwrap();
+    assert_ne!(t3, t1);
+    assert_ne!(f3, f1);
+    assert_eq!(f.seen.transitions.load(Ordering::SeqCst), 2);
+    assert_eq!(f.seen.fields.load(Ordering::SeqCst), 2);
+
+    // Explicit forget_entity (write landed or R pressed) -> re-fetched immediately.
+    restarted.forget_entity(&entity).await;
+    sources::crud::reachable_transitions(&f.pool, &f.secrets, &f.registry, &restarted, &entity)
+        .await
+        .unwrap();
+    sources::crud::ticket_fields(&f.pool, &f.secrets, &f.registry, &restarted, &entity)
+        .await
+        .unwrap();
+    assert_eq!(f.seen.transitions.load(Ordering::SeqCst), 3);
+    assert_eq!(f.seen.fields.load(Ordering::SeqCst), 3);
+}
+
+/// Write-permission grants persist in `sync.held_read` across restarts and do
+/// not fire background re-probes when the source is set to `Pace::OnPress`,
+/// until `forget_entity` (explicit `R`) drops them.
+#[tokio::test]
+async fn grants_persist_across_restarts_and_skip_reprobes_on_press_pace() {
+    let f = fixture().await;
+    f.live.hold_in(f.pool.clone());
+    sources::pace::set_page_pace(&f.pool, &f.id, Some(knobas_source::page::Pace::OnPress))
+        .await
+        .unwrap();
+
+    let entity = f.entity("moving/repo");
+    let asks = vec![knobas_source::grants::WriteAsk::new(&entity, "commit_file")];
+    let first =
+        sources::crud::refused_writes(&f.pool, &f.secrets, &f.registry, &f.live, &asks).await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(f.seen.grants.load(Ordering::SeqCst), 1);
+
+    // Aging past GRANTS_FRESH under OnPress pace does not re-probe behind.
+    f.push();
+    f.live.age_reads(chrono::TimeDelta::minutes(10));
+    let same =
+        sources::crud::refused_writes(&f.pool, &f.secrets, &f.registry, &f.live, &asks).await;
+    settled(&f, "no grant re-probe on press pace").await;
+    assert_eq!(same, first);
+    assert_eq!(f.seen.grants.load(Ordering::SeqCst), 1);
+
+    // Restarted LiveSources loads grants from sync.held_read with 0 probes.
+    let restarted = LiveSources::with_bound(knobas_app::sources::live::DEFAULT_BOUND);
+    restarted.hold_in(f.pool.clone());
+    let held =
+        sources::crud::refused_writes(&f.pool, &f.secrets, &f.registry, &restarted, &asks).await;
+    restarted.settled().await;
+    assert_eq!(held, first);
+    assert_eq!(f.seen.grants.load(Ordering::SeqCst), 1);
+
+    // Explicit forget_entity (R refresh) clears grants and re-probes live.
+    restarted.forget_entity(&entity).await;
+    let refreshed =
+        sources::crud::refused_writes(&f.pool, &f.secrets, &f.registry, &restarted, &asks).await;
+    assert_ne!(refreshed, first);
+    assert_eq!(f.seen.grants.load(Ordering::SeqCst), 2);
+}

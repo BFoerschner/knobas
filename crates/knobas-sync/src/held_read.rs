@@ -452,6 +452,56 @@ pub async fn forget(pool: &PgPool, source_id: &str) {
     }
 }
 
+/// Drop mutable reads held for `entity_id` (and its branch-scoped views
+/// `{entity_id}@*`), keeping immutable fixed answers (finished run logs/tests,
+/// attachments, and fixed views): called on an explicit user refresh (`R`) or
+/// after a write lands on the entity. Best effort.
+pub async fn forget_entity(pool: &PgPool, entity_id: &str) {
+    let prefix = format!(
+        "{}@%",
+        entity_id
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    if let Err(error) = sqlx::query(
+        "delete from sync.held_read
+          where (entity_id = $1 or entity_id like $2)
+            and ask not in ('run:log', 'run:tests', 'run:artifacts')
+            and ask not like 'attachment:%'
+            and ask not like 'artifact:%'
+            and not (ask like 'view:%' and coalesce(answer->>'standing', '') = 'fixed')",
+    )
+    .bind(entity_id)
+    .bind(prefix)
+    .execute(pool)
+    .await
+    {
+        tracing::debug!(entity = entity_id, %error, "held_read: entity not forgotten");
+    }
+}
+
+/// Drop every held read of `source_id` whose `ask` starts with `prefix`
+/// (for example `"write:"` when a source refuses a write). Best effort.
+pub async fn forget_source_prefix(pool: &PgPool, source_id: &str, prefix: &str) {
+    let pattern = format!(
+        "{}%",
+        prefix
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    if let Err(error) =
+        sqlx::query("delete from sync.held_read where source_id = $1 and ask like $2")
+            .bind(source_id)
+            .bind(pattern)
+            .execute(pool)
+            .await
+    {
+        tracing::debug!(source = source_id, prefix, %error, "held_read: prefix not forgotten");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;

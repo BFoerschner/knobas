@@ -26,16 +26,16 @@
 use chrono::{DateTime, Utc};
 use knobas_source::SourceError;
 use knobas_source::view::{
-    ActionField, Block, CommitHint, Fact, FieldKind, Setting, SourceView, Tone, ViewAction,
-    ViewRow, ViewSection, ago,
+    ActionField, Block, CommitHint, Fact, FieldKind, Setting, SourceView, Standing, Tone,
+    ViewAction, ViewRow, ViewSection, WithStanding, ago,
 };
 
 use crate::client::{FAILED_TESTS, HttpRest};
 use crate::ids::{config_id, path_escaped};
 use crate::map;
 use crate::rest::{
-    Build, BuildRecord, Change, ConfigRecord, FileEntry, Properties, Revision, RootInstance, Step,
-    TestOccurrence, Trigger, VcsRootEntry, parse_ts,
+    Build, BuildRecord, BuildType, Change, ConfigRecord, FileEntry, Properties, Revision,
+    RootInstance, Step, TestOccurrence, Trigger, VcsRootEntry, parse_ts,
 };
 
 /// A build configuration's tabs, in the order they are drawn.
@@ -67,6 +67,16 @@ impl Tab {
             Tab::VcsRoots => "vcs_roots",
         }
     }
+
+    fn title(self) -> &'static str {
+        match self {
+            Tab::Overview => "Overview",
+            Tab::Parameters => "Parameters",
+            Tab::Steps => "Steps",
+            Tab::Triggers => "Triggers",
+            Tab::VcsRoots => "VCS roots",
+        }
+    }
 }
 
 /// How many builds *Recent builds* lists, and the success rate is over.
@@ -94,17 +104,131 @@ pub(crate) async fn draw(
     key: &str,
     section: Option<&str>,
 ) -> Result<Option<SourceView>, SourceError> {
+    draw_with_standing(viewer, entity, key, section, None)
+        .await
+        .map(|with| with.answer)
+}
+
+/// [`draw`], and whether the answer can no longer change: a finished build's
+/// state, changes, tests, log, artifacts and parameters are fixed once
+/// TeamCity marks it `"finished"`, so knobas keeps them without re-fetching.
+///
+/// For deferred sections that do not read the build record (`changes`, `tests`,
+/// `log`), `payload` (the mirrored record from `sync.item`) tells whether the
+/// build has already finished without an extra request.
+pub(crate) async fn draw_with_standing(
+    viewer: &Viewer<'_>,
+    entity: &str,
+    key: &str,
+    section: Option<&str>,
+    payload: Option<&serde_json::Value>,
+) -> Result<WithStanding<Option<SourceView>>, SourceError> {
     if let Some(id) = key.strip_prefix("buildType:") {
         let id = config_id(entity, id)?;
-        return build_config(viewer, entity, id, section).await.map(Some);
+        return build_config(viewer, entity, id, section)
+            .await
+            .map(|view| WithStanding::unsaid(Some(view)));
     }
     if let Some(id) = key.strip_prefix("build:") {
         let id = build_id(entity, id)?;
-        return build(viewer, entity, id, section).await.map(Some);
+        let (view, finished) = build_with_standing(viewer, entity, id, section, payload).await?;
+        return Ok(if finished {
+            WithStanding::at(Some(view), Standing::Fixed)
+        } else {
+            WithStanding::unsaid(Some(view))
+        });
     }
     Err(SourceError::protocol(format!(
         "teamcity: {entity:?} is neither a build nor a build configuration"
     )))
+}
+
+/// Whether a mirrored TeamCity build payload has reached `state == "finished"`.
+fn payload_finished(payload: Option<&serde_json::Value>) -> bool {
+    payload
+        .and_then(|value| value.get("state"))
+        .and_then(serde_json::Value::as_str)
+        == Some("finished")
+}
+
+/// Draw a build or build configuration's initial view from the mirror's
+/// `sync.item.payload` without any HTTP call (ADR-0042).
+///
+/// Answers `None` for non-overview sections, which only TeamCity's live
+/// endpoints hold, and for payloads that do not parse as the expected record.
+pub(crate) fn mirror_draw(
+    source_id: &str,
+    base_url: &str,
+    key: &str,
+    section: Option<&str>,
+    payload: &serde_json::Value,
+) -> Option<SourceView> {
+    if !matches!(section, None | Some("overview")) {
+        return None;
+    }
+    if key.starts_with("build:") {
+        payload.get("id")?.as_i64()?;
+        let record: BuildRecord = serde_json::from_value(payload.clone()).ok()?;
+        let overview = ViewSection {
+            id: BuildTab::Overview.id().to_owned(),
+            title: BuildTab::Overview.title().to_owned(),
+            count: None,
+            deferred: false,
+            blocks: build_overview_from(source_id, base_url, &record, Utc::now()),
+        };
+        if section == Some("overview") {
+            return Some(SourceView::new(vec![overview]));
+        }
+        let failed_count = record.test_occurrences.as_ref().and_then(|t| t.failed);
+        let mut sections = vec![overview];
+        for tab in BuildTab::ALL.into_iter().skip(1) {
+            sections.push(ViewSection {
+                id: tab.id().to_owned(),
+                title: tab.title().to_owned(),
+                count: if tab == BuildTab::Tests {
+                    failed_count
+                } else {
+                    None
+                },
+                deferred: true,
+                blocks: Vec::new(),
+            });
+        }
+        return Some(SourceView::new(sections));
+    }
+    if key.starts_with("buildType:") {
+        payload.get("id")?.as_str()?;
+        let record: BuildType = serde_json::from_value(payload.clone()).ok()?;
+        let mut facts = Vec::new();
+        if let Some(project) = nonblank(record.project_name.as_deref())
+            .or_else(|| nonblank(record.project_id.as_deref()))
+        {
+            facts.push(fact("Project", project, None));
+        }
+        let mut blocks = vec![Block::Facts { facts }];
+        if let Some(description) = nonblank(record.description.as_deref()) {
+            blocks.push(Block::Text {
+                text: description.to_owned(),
+                markdown: false,
+            });
+        }
+        let overview = tab(Tab::Overview, "Overview", None, blocks);
+        if section == Some("overview") {
+            return Some(SourceView::new(vec![overview]));
+        }
+        let mut sections = vec![overview];
+        for extra in Tab::ALL.into_iter().skip(1) {
+            sections.push(ViewSection {
+                id: extra.id().to_owned(),
+                title: extra.title().to_owned(),
+                count: None,
+                deferred: true,
+                blocks: Vec::new(),
+            });
+        }
+        return Some(SourceView::new(sections));
+    }
+    None
 }
 
 /// A build id as TeamCity issues them: a positive integer.
@@ -868,12 +992,13 @@ pub(crate) const LOG_TAIL_LINES: usize = 400;
 /// The build record is read for the whole view and for the tabs it answers
 /// (*Overview*, *Parameters*, *Artifacts*' download paths); *Changes*,
 /// *Tests* and *Log* read only their own resource.
-async fn build(
+async fn build_with_standing(
     viewer: &Viewer<'_>,
     entity: &str,
     id: i64,
     section: Option<&str>,
-) -> Result<SourceView, SourceError> {
+    payload: Option<&serde_json::Value>,
+) -> Result<(SourceView, bool), SourceError> {
     let wanted = match section {
         None => None,
         Some(asked) => Some(
@@ -1016,7 +1141,11 @@ async fn build(
             blocks,
         });
     }
-    Ok(SourceView::new(sections))
+    let finished = record.as_ref().map_or_else(
+        || payload_finished(payload),
+        |r| r.state.as_deref() == Some("finished"),
+    );
+    Ok((SourceView::new(sections), finished))
 }
 
 fn build_type_id(record: &BuildRecord) -> Option<&str> {
@@ -1027,6 +1156,15 @@ fn build_type_id(record: &BuildRecord) -> Option<&str> {
 /// What happened, where, and for how long; then the configuration, as an
 /// address.
 fn build_overview(viewer: &Viewer<'_>, record: &BuildRecord, now: DateTime<Utc>) -> Vec<Block> {
+    build_overview_from(viewer.source_id, viewer.base_url, record, now)
+}
+
+fn build_overview_from(
+    source_id: &str,
+    base_url: &str,
+    record: &BuildRecord,
+    now: DateTime<Utc>,
+) -> Vec<Block> {
     let o = Outcome::of_state(record.state.as_deref(), record.status.as_deref());
     let mut facts = vec![fact("Outcome", o.word(), Some(o.tone()))];
     let mut push = |label: &str, value: Option<String>| {
@@ -1101,16 +1239,12 @@ fn build_overview(viewer: &Viewer<'_>, record: &BuildRecord, now: DateTime<Utc>)
         blocks.push(Block::Entities {
             title: Some("Configuration".to_owned()),
             rows: vec![ViewRow {
-                entity_id: Some(format!(
-                    "{}:{}",
-                    viewer.source_id,
-                    map::build_config_key(config)
-                )),
+                entity_id: Some(format!("{source_id}:{}", map::build_config_key(config))),
                 title,
                 meta: None,
                 tone: None,
                 chip: None,
-                url: Some(map::build_config_web_url(viewer.base_url, config)),
+                url: Some(map::build_config_web_url(base_url, config)),
                 commit: None,
                 author: None,
             }],
@@ -1571,5 +1705,78 @@ mod tests {
                 ("deploy.token", &ParameterKind::Text),
             ]
         );
+    }
+
+    #[test]
+    fn mirror_draw_builds_overview_and_defers_live_tabs() {
+        let payload = serde_json::json!({
+            "id": 42,
+            "number": "107",
+            "buildTypeId": "Payout_Build",
+            "state": "finished",
+            "status": "SUCCESS",
+            "statusText": "Tests passed: 12",
+            "branchName": "main",
+            "queuedDate": "20261012T195000+0000",
+            "startDate": "20261012T195100+0000",
+            "finishDate": "20261012T195300+0000",
+            "buildType": {
+                "id": "Payout_Build",
+                "name": "Build",
+                "projectName": "Payout"
+            },
+            "testOccurrences": { "failed": 2, "passed": 10, "ignored": 0 },
+            "revisions": { "revision": [{ "version": "abcdef1234567890" }] }
+        });
+        assert!(payload_finished(Some(&payload)));
+
+        let view = mirror_draw("tc", "https://tc.example", "build:42", None, &payload)
+            .expect("build mirror view");
+        let ids: Vec<(&str, bool)> = view
+            .sections
+            .iter()
+            .map(|s| (s.id.as_str(), s.deferred))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("overview", false),
+                ("changes", true),
+                ("tests", true),
+                ("log", true),
+                ("artifacts", true),
+                ("parameters", true),
+            ]
+        );
+        assert_eq!(view.sections[2].count, Some(2));
+        assert!(
+            mirror_draw(
+                "tc",
+                "https://tc.example",
+                "build:42",
+                Some("changes"),
+                &payload
+            )
+            .is_none()
+        );
+
+        let cfg = serde_json::json!({
+            "id": "Payout_Build",
+            "name": "Build",
+            "projectId": "Payout",
+            "projectName": "Payout Service",
+            "description": "Builds and tests payout."
+        });
+        let cfg_view = mirror_draw(
+            "tc",
+            "https://tc.example",
+            "buildType:Payout_Build",
+            None,
+            &cfg,
+        )
+        .expect("config mirror view");
+        assert_eq!(cfg_view.sections[0].id, "overview");
+        assert!(!cfg_view.sections[0].deferred);
+        assert!(cfg_view.sections[1..].iter().all(|s| s.deferred));
     }
 }

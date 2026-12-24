@@ -266,7 +266,8 @@
     submitWrite,
     type EntityRow,
   } from "../../ipc/entity";
-  import { listSources, refreshEntity } from "../../ipc/sources";
+  import { listSources, pagePace, refreshEntity } from "../../ipc/sources";
+  import { chosenPace } from "../adapter-page/paces.svelte";
   import { windowListen } from "../../ipc/shared-listen";
   import type { EscTarget } from "../escape";
   import {
@@ -887,14 +888,25 @@
   function walkRepo(): void {
     const id = repoId;
     if (!ready || id === null || walking || Date.now() - walkedAt < HELD_AFTER_MS) return;
+    const customWalk = untrack(() => ports.walk);
+    const from = untrack(() => sourceId);
+    if (customWalk === undefined && from !== null && untrack(() => chosenPace(from)) === "press") return;
     walking = true;
     walkedAt = Date.now();
-    const walk = untrack(() => ports.walk) ?? ((entity: string) => refreshEntity(entity, true));
+    const walk =
+      customWalk ??
+      (async (entity: string) => {
+        if (from !== null) {
+          const pace = untrack(() => chosenPace(from)) ?? (await pagePace(from).catch(() => null));
+          if (pace === "press") return null;
+        }
+        return refreshEntity(entity, true);
+      });
     void Promise.resolve(id)
       .then(walk)
       .then(
         (ended) => {
-          if (ended.outcome === "refreshed" && repoId === id) return readRow(id, () => repoId === id, true, true);
+          if (ended !== null && ended.outcome === "refreshed" && repoId === id) return readRow(id, () => repoId === id, true, true);
         },
         () => {},
       )
@@ -1285,6 +1297,11 @@
     const answered = asked.length > 0 ? walk((i) => got[i]) : undefined;
     if (answered !== undefined) {
       untrack(() => found(answered));
+      return;
+    }
+    const from = untrack(() => sourceId);
+    if (untrack(() => ports.walk) === undefined && from !== null && untrack(() => chosenPace(from)) === "press") {
+      untrack(() => found({ propose: null, opened: null }));
       return;
     }
     // Before the branches are read the page knows no branch to start on: *main* drew for half a second, then went.
