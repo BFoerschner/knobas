@@ -478,17 +478,14 @@ impl Fixture {}
 
 impl Fixture {}
 
-/// When a source is set to *Only when I press R* (`Pace::OnPress`), cached and
+/// By default (no explicit `page_pace` set — *Only when I press R*), cached and
 /// held views are served directly with zero background re-reads — across
 /// repeat visits and across restarts — until `forget_entity` (explicit `R`)
-/// drops the mutable cache.
+/// drops the mutable cache, or the user opts into background checks.
 #[tokio::test]
 async fn on_press_pace_skips_background_rechecks_until_explicit_forget() {
     let f = fixture().await;
     f.live.hold_in(f.pool.clone());
-    sources::pace::set_page_pace(&f.pool, &f.id, Some(knobas_source::page::Pace::OnPress))
-        .await
-        .unwrap();
 
     let entity = f.entity("moving/repo");
     let first = sources::crud::shown(
@@ -555,6 +552,30 @@ async fn on_press_pace_skips_background_rechecks_until_explicit_forget() {
     .expect("refreshed view");
     assert_ne!(refreshed.view, first.view);
     assert_eq!(f.seen.reads.lock().unwrap().len(), 2);
+
+    // Opting into background checks re-enables read_behind.
+    sources::pace::set_page_pace(
+        &f.pool,
+        &f.id,
+        Some(knobas_source::page::Pace::FifteenSeconds),
+    )
+    .await
+    .unwrap();
+    f.push();
+    let stale = sources::crud::shown(
+        &f.pool,
+        &f.secrets,
+        &f.registry,
+        &restarted,
+        &entity,
+        Some("branches"),
+    )
+    .await
+    .unwrap()
+    .expect("served before read_behind");
+    assert_eq!(stale.view, refreshed.view);
+    restarted.settled().await;
+    assert_eq!(f.seen.reads.lock().unwrap().len(), 3);
 }
 
 /// Ticket transitions and editable fields are cached in memory and
@@ -652,15 +673,12 @@ async fn ticket_transitions_and_fields_cache_by_payload_and_invalidate() {
 }
 
 /// Write-permission grants persist in `sync.held_read` across restarts and do
-/// not fire background re-probes when the source is set to `Pace::OnPress`,
-/// until `forget_entity` (explicit `R`) drops them.
+/// not fire background re-probes under the default `OnPress` pace, until
+/// `forget_entity` (explicit `R`) drops them.
 #[tokio::test]
 async fn grants_persist_across_restarts_and_skip_reprobes_on_press_pace() {
     let f = fixture().await;
     f.live.hold_in(f.pool.clone());
-    sources::pace::set_page_pace(&f.pool, &f.id, Some(knobas_source::page::Pace::OnPress))
-        .await
-        .unwrap();
 
     let entity = f.entity("moving/repo");
     let asks = vec![knobas_source::grants::WriteAsk::new(&entity, "commit_file")];

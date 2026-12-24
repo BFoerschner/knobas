@@ -131,6 +131,13 @@ async fn a_live_view_or_one_that_says_nothing_is_read_every_time() {
 async fn a_view_held_between_sessions_follows_the_standing_it_was_read_with() {
     for (standing, reads_after, earlier) in [("fixed", 1, false), ("moving", 2, true)] {
         let (pool, registry, id, reads) = viewing(standing).await;
+        knobas_app::sources::pace::set_page_pace(
+            &pool,
+            &id,
+            Some(knobas_source::page::Pace::FifteenSeconds),
+        )
+        .await
+        .unwrap();
         let first = LiveSources::default();
         first.hold_in(pool.clone());
         assert_eq!(

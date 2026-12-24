@@ -84,8 +84,16 @@ async fn shown(state: &SourcesState, entity: &str) -> SourceView {
 async fn a_transfer_the_yard_no_longer_has_draws_what_the_mirror_kept() {
     let state = movable("view_payload_kept").await;
     // The store the views read the mirror's payload from, as the app holds
-    // it from bring-up.
+    // it from bring-up. Opt into background re-checks so this test exercises
+    // the read_behind path over a held view.
     state.live.hold_in(state.pool.clone());
+    knobas_app::sources::pace::set_page_pace(
+        &state.pool,
+        "yard",
+        Some(knobas_source::page::Pace::FifteenSeconds),
+    )
+    .await
+    .unwrap();
     state
         .scheduler
         .sync_after_write("yard")

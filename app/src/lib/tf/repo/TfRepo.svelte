@@ -267,7 +267,7 @@
     type EntityRow,
   } from "../../ipc/entity";
   import { listSources, pagePace, refreshEntity } from "../../ipc/sources";
-  import { chosenPace } from "../adapter-page/paces.svelte";
+  import { chosenPace, paceReady } from "../adapter-page/paces.svelte";
   import { windowListen } from "../../ipc/shared-listen";
   import type { EscTarget } from "../escape";
   import {
@@ -890,7 +890,10 @@
     if (!ready || id === null || walking || Date.now() - walkedAt < HELD_AFTER_MS) return;
     const customWalk = untrack(() => ports.walk);
     const from = untrack(() => sourceId);
-    if (customWalk === undefined && from !== null && untrack(() => chosenPace(from)) === "press") return;
+    if (customWalk === undefined && from !== null) {
+      const knownPace = untrack(() => chosenPace(from));
+      if (knownPace === null || knownPace === "press") return;
+    }
     walking = true;
     walkedAt = Date.now();
     const walk =
@@ -898,7 +901,7 @@
       (async (entity: string) => {
         if (from !== null) {
           const pace = untrack(() => chosenPace(from)) ?? (await pagePace(from).catch(() => null));
-          if (pace === "press") return null;
+          if (pace === null || pace === "press") return null;
         }
         return refreshEntity(entity, true);
       });
@@ -1299,10 +1302,14 @@
       untrack(() => found(answered));
       return;
     }
-    const from = untrack(() => sourceId);
-    if (untrack(() => ports.walk) === undefined && from !== null && untrack(() => chosenPace(from)) === "press") {
-      untrack(() => found({ propose: null, opened: null }));
-      return;
+    const from = sourceId;
+    if (untrack(() => ports.walk) === undefined && from !== null) {
+      if (!paceReady(from)) return;
+      const pace = chosenPace(from);
+      if (pace === null || pace === "press") {
+        untrack(() => found({ propose: null, opened: null }));
+        return;
+      }
     }
     // Before the branches are read the page knows no branch to start on: *main* drew for half a second, then went.
     untrack(() => (seeking = asked.length > 0 || (ready && choice === null && branches === null)));
