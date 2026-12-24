@@ -158,6 +158,13 @@ fn row_titles(view: &SourceView) -> Vec<&str> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pull_request_draws_from_its_record_first_and_its_files_need_no_request() {
     let (pool, registry, adapter, _store, received) = mirrored_code_host("quay-pr").await;
+    knobas_app::sources::pace::set_page_pace(
+        &pool,
+        "quay-pr",
+        Some(knobas_source::page::Pace::FifteenSeconds),
+    )
+    .await
+    .unwrap();
     let pr = "quay-pr:harbour/quay-ops#1";
     let live = LiveSources::default();
     live.hold_in(pool.clone());

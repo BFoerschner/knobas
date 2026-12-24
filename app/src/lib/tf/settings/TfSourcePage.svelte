@@ -242,15 +242,18 @@
       push({ text: `Could not save ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
     }
   }
-  async function saveDetailPace(select: HTMLSelectElement, picked: "" | "press"): Promise<void> {
+  async function saveDetailPace(select: HTMLSelectElement, picked: "press" | "15s"): Promise<void> {
     try {
-      const stored = await choosePace(source.id, picked === "press" ? "press" : null);
+      const stored = await choosePace(source.id, picked === "press" ? null : "15s");
       push({
-        text: stored === "press" ? `${name} pages read from the mirror until you press R.` : `${name} pages check for updates in the background.`,
+        text:
+          stored === null || stored === "press"
+            ? `${name} pages read from the mirror until you press R.`
+            : `${name} pages check for updates in the background.`,
         subject: `pace:${source.id}`,
       });
     } catch (cause) {
-      select.value = livePace === "press" ? "press" : "";
+      select.value = livePace === null || livePace === "press" ? "press" : "15s";
       push({ text: `Could not save ${name}: ${ipcErrorMessage(cause)}`, tone: "err" });
     }
   }
@@ -858,20 +861,20 @@
         <select
           id="tf-src-detail-pace"
           class="tf-stg-in"
-          value={livePace === "press" ? "press" : ""}
+          value={livePace === null || livePace === "press" ? "press" : "15s"}
           disabled={saving || livePace === undefined}
           onchange={(event) => {
             const select = event.currentTarget;
-            const picked = select.value === "press" ? "press" : "";
+            const picked = select.value === "15s" ? "15s" : "press";
             void saveDetailPace(select, picked);
           }}
         >
-          <option value="">Check in background (default)</option>
-          <option value="press">Only when I press R</option>
+          <option value="press">Only when I press R (default)</option>
+          <option value="15s">Check in background</option>
         </select>
       </div>
     </div>
-    <p class="tf-stg-note">When set to Only when I press R, opening {name} pages and tabs uses the local mirror and held reads without sending background requests. Press R to refresh live.</p>
+    <p class="tf-stg-note">By default, opening {name} pages and tabs uses the local mirror and held reads without sending background requests. Press R to refresh live, or switch to Check in background.</p>
   {/if}
 </section>
 

@@ -1731,16 +1731,18 @@ impl LiveSources {
         }
     }
 
-    /// Whether the source `lent` belongs to is set to *Only when I press R*
-    /// (`Pace::OnPress`), in which case cached/held/mirror views and moving
-    /// reads are returned directly without firing background re-checks.
+    /// Whether the source `lent` belongs to uses *Only when I press R*
+    /// (`Pace::OnPress` or the unset default `None`), in which case
+    /// cached/held/mirror views, moving reads and grants are returned directly
+    /// without firing background re-checks. Only an explicit non-`OnPress` pace
+    /// opts into background re-checks.
     async fn on_press_pace(&self, lent: &Lent) -> bool {
         let (Some(pool), Some((id, _))) = (self.store(), self.recipe_of(lent.generation)) else {
             return false;
         };
-        matches!(
+        !matches!(
             super::pace::page_pace(&pool, &id).await,
-            Ok(Some(knobas_source::page::Pace::OnPress))
+            Ok(Some(pace)) if pace != knobas_source::page::Pace::OnPress
         )
     }
 
