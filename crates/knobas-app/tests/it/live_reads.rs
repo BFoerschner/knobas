@@ -645,3 +645,47 @@ async fn ticket_transitions_and_fields_cache_by_payload_and_invalidate() {
     assert_eq!(f.seen.transitions.load(Ordering::SeqCst), 3);
     assert_eq!(f.seen.fields.load(Ordering::SeqCst), 3);
 }
+
+/// Write-permission grants persist in `sync.held_read` across restarts and do
+/// not fire background re-probes when the source is set to `Pace::OnPress`,
+/// until `forget_entity` (explicit `R`) drops them.
+#[tokio::test]
+async fn grants_persist_across_restarts_and_skip_reprobes_on_press_pace() {
+    let f = fixture().await;
+    f.live.hold_in(f.pool.clone());
+    sources::pace::set_page_pace(&f.pool, &f.id, Some(knobas_source::page::Pace::OnPress))
+        .await
+        .unwrap();
+
+    let entity = f.entity("moving/repo");
+    let asks = vec![knobas_source::grants::WriteAsk::op(&entity, "commit_file")];
+    let first =
+        sources::crud::refused_writes(&f.pool, &f.secrets, &f.registry, &f.live, &asks).await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(f.seen.grants.load(Ordering::SeqCst), 1);
+
+    // Aging past GRANTS_FRESH under OnPress pace does not re-probe behind.
+    f.push();
+    f.live.age_reads(chrono::TimeDelta::minutes(10));
+    let same =
+        sources::crud::refused_writes(&f.pool, &f.secrets, &f.registry, &f.live, &asks).await;
+    settled(&f, "no grant re-probe on press pace").await;
+    assert_eq!(same, first);
+    assert_eq!(f.seen.grants.load(Ordering::SeqCst), 1);
+
+    // Restarted LiveSources loads grants from sync.held_read with 0 probes.
+    let restarted = LiveSources::with_bound(knobas_app::sources::live::DEFAULT_BOUND);
+    restarted.hold_in(f.pool.clone());
+    let held =
+        sources::crud::refused_writes(&f.pool, &f.secrets, &f.registry, &restarted, &asks).await;
+    restarted.settled().await;
+    assert_eq!(held, first);
+    assert_eq!(f.seen.grants.load(Ordering::SeqCst), 1);
+
+    // Explicit forget_entity (R refresh) clears grants and re-probes live.
+    restarted.forget_entity(&entity).await;
+    let refreshed =
+        sources::crud::refused_writes(&f.pool, &f.secrets, &f.registry, &restarted, &asks).await;
+    assert_ne!(refreshed, first);
+    assert_eq!(f.seen.grants.load(Ordering::SeqCst), 2);
+}

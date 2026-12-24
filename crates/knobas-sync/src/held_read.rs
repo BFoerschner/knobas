@@ -481,6 +481,27 @@ pub async fn forget_entity(pool: &PgPool, entity_id: &str) {
     }
 }
 
+/// Drop every held read of `source_id` whose `ask` starts with `prefix`
+/// (for example `"write:"` when a source refuses a write). Best effort.
+pub async fn forget_source_prefix(pool: &PgPool, source_id: &str, prefix: &str) {
+    let pattern = format!(
+        "{}%",
+        prefix
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    if let Err(error) =
+        sqlx::query("delete from sync.held_read where source_id = $1 and ask like $2")
+            .bind(source_id)
+            .bind(pattern)
+            .execute(pool)
+            .await
+    {
+        tracing::debug!(source = source_id, prefix, %error, "held_read: prefix not forgotten");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;

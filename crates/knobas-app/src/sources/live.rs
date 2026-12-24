@@ -1487,6 +1487,8 @@ impl LiveSources {
         // A write this instance does not declare, with its reason (#2663):
         // refused in those words, and nothing asked of the source.
         let descriptor = lent.source.descriptor();
+        let store = self.store();
+        let recipe = self.recipe_of(lent.generation);
         for ask in asks {
             if !descriptor.write_ops.contains(&ask.op)
                 && let Some(reason) = descriptor.undeclared_reasons.get(&ask.op)
@@ -1496,17 +1498,36 @@ impl LiveSources {
             }
             let key = Key::of_ask(lent.generation, ask);
             let kept = self.reads().get_at(&key);
-            match kept {
-                Some((Answer::Refused(kept, standing), at)) => {
-                    answered.extend(kept);
-                    if standing == Standing::Moving && Utc::now() - at >= GRANTS_FRESH {
-                        kept_keys.push(key);
-                    }
+            if let Some((Answer::Refused(kept, standing), at)) = kept {
+                answered.extend(kept);
+                if standing == Standing::Moving && Utc::now() - at >= GRANTS_FRESH {
+                    kept_keys.push(key);
                 }
-                _ => ask_now.push(ask.clone()),
+                continue;
             }
+            let held_ask = super::held::write_ask(&ask.op, ask.field.as_deref());
+            if let (Some(pool), Some((id, recipe))) = (store.as_ref(), recipe.as_ref())
+                && let Some((at, json)) =
+                    super::held::get(pool, id, &ask.entity, &held_ask, recipe).await
+                && let Ok(held) = serde_json::from_value::<WithStanding<Option<RefusedWrite>>>(json)
+            {
+                let standing = held
+                    .standing
+                    .unwrap_or_else(|| lent.source.refusal_standing(ask));
+                self.reads().put_at(
+                    key.clone(),
+                    Answer::Refused(held.answer.clone(), standing),
+                    at,
+                );
+                answered.extend(held.answer);
+                if standing == Standing::Moving && Utc::now() - at >= GRANTS_FRESH {
+                    kept_keys.push(key);
+                }
+                continue;
+            }
+            ask_now.push(ask.clone());
         }
-        if !kept_keys.is_empty() {
+        if !kept_keys.is_empty() && !self.on_press_pace(lent).await {
             self.read_behind(&lent.source, kept_keys);
         }
         if !ask_now.is_empty() {
@@ -1520,16 +1541,29 @@ impl LiveSources {
                     WithStanding::unsaid(Vec::new())
                 }
             };
-            let mut reads = self.reads();
-            for ask in &ask_now {
-                let (refusal, standing) = verdict(&fresh, lent.source.as_ref(), ask);
-                if standing != Standing::Live {
-                    reads.put(
-                        Key::of_ask(lent.generation, ask),
-                        Answer::Refused(refusal.clone(), standing),
-                    );
+            let mut to_hold = Vec::new();
+            let now = Utc::now();
+            {
+                let mut reads = self.reads();
+                for ask in &ask_now {
+                    let (refusal, standing) = verdict(&fresh, lent.source.as_ref(), ask);
+                    if standing != Standing::Live {
+                        let key = Key::of_ask(lent.generation, ask);
+                        reads.put(key.clone(), Answer::Refused(refusal.clone(), standing));
+                        if let Ok(json) = serde_json::to_value(WithStanding::at(&refusal, standing))
+                        {
+                            to_hold.push((
+                                key,
+                                super::held::write_ask(&ask.op, ask.field.as_deref()),
+                                json,
+                            ));
+                        }
+                    }
+                    answered.extend(refusal);
                 }
-                answered.extend(refusal);
+            }
+            for (key, held_ask, json) in to_hold {
+                self.hold_json(&key, &held_ask, &json, now).await;
             }
         }
         asks.iter()
@@ -1638,16 +1672,32 @@ impl LiveSources {
                 let of: Vec<WriteAsk> = asks.iter().map(|(_, ask)| ask.clone()).collect();
                 match source.refused_writes_with_standing(&of).await {
                     Ok(fresh) => {
-                        let mut reads = this.reads();
-                        for (key, ask) in &asks {
-                            let (refusal, standing) = verdict(&fresh, source.as_ref(), ask);
-                            // An answer that now says it is live is kept no
-                            // more: the next ask asks.
-                            if standing == Standing::Live {
-                                reads.remove(key);
-                            } else {
-                                reads.replace(key, Answer::Refused(refusal, standing));
+                        let mut to_hold = Vec::new();
+                        let now = Utc::now();
+                        {
+                            let mut reads = this.reads();
+                            for (key, ask) in &asks {
+                                let (refusal, standing) = verdict(&fresh, source.as_ref(), ask);
+                                // An answer that now says it is live is kept no
+                                // more: the next ask asks.
+                                if standing == Standing::Live {
+                                    reads.remove(key);
+                                } else {
+                                    reads.replace(key, Answer::Refused(refusal.clone(), standing));
+                                    if let Ok(json) =
+                                        serde_json::to_value(WithStanding::at(&refusal, standing))
+                                    {
+                                        to_hold.push((
+                                            (*key).clone(),
+                                            super::held::write_ask(&ask.op, ask.field.as_deref()),
+                                            json,
+                                        ));
+                                    }
+                                }
                             }
+                        }
+                        for (key, held_ask, json) in to_hold {
+                            this.hold_json(&key, &held_ask, &json, now).await;
                         }
                     }
                     Err(error) => {
@@ -1775,6 +1825,9 @@ impl LiveSources {
                         && match (&key.ask, &kept.answer) {
                             (Ask::View(_), Answer::View(_, Standing::Fixed)) => false,
                             (Ask::View(_), _) => true,
+                            (Ask::Write { .. }, Answer::Refused(_, standing)) => {
+                                *standing != Standing::Fixed
+                            }
                             (Ask::Read(ask), Answer::Json(_)) => !is_immutable_read(ask),
                             _ => false,
                         }
@@ -1813,6 +1866,14 @@ impl LiveSources {
             .collect();
         for key in gone {
             reads.remove(&key);
+        }
+        if let Some(pool) = self.store()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let source = source.to_owned();
+            handle.spawn(async move {
+                super::held::forget_source_prefix(&pool, &source, "write:").await;
+            });
         }
     }
 

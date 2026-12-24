@@ -10,9 +10,15 @@
 //! the sync held that no page drew.
 
 pub use knobas_sync::held_read::{
-    BOUND, FILES_ROW_CAP, ROW_CAP, bound_entity, forget, forget_entity, get, put, recipe, row_cap,
-    view_ask,
+    BOUND, FILES_ROW_CAP, ROW_CAP, bound_entity, forget, forget_entity, forget_source_prefix, get,
+    put, recipe, row_cap, view_ask,
 };
+
+/// Held-read ask key for one `refused_writes` probe.
+#[must_use]
+pub fn write_ask(op: &str, field: Option<&str>) -> String {
+    format!("write:{op}:{}", field.unwrap_or_default())
+}
 
 /// The most addresses of one page held per source (#2730), the oldest read
 /// going first: a reader's tabs, filters and places of a few days.

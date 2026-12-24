@@ -1299,6 +1299,11 @@
       untrack(() => found(answered));
       return;
     }
+    const from = untrack(() => sourceId);
+    if (untrack(() => ports.walk) === undefined && from !== null && untrack(() => chosenPace(from)) === "press") {
+      untrack(() => found({ propose: null, opened: null }));
+      return;
+    }
     // Before the branches are read the page knows no branch to start on: *main* drew for half a second, then went.
     untrack(() => (seeking = asked.length > 0 || (ready && choice === null && branches === null)));
     // The mirror's answer comes in a frame or two, and reads no forge: the look waits for it rather than read views.
