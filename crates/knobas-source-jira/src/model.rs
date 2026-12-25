@@ -297,3 +297,15 @@ pub(crate) struct FieldSchema {
     #[serde(default)]
     pub custom: Option<String>,
 }
+
+/// `GET /rest/api/2/project/{key}?expand=projectKeys`: a project's current
+/// canonical key and every key it has ever had (#3209).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectMeta {
+    pub key: String,
+    /// Historical and current keys of this project when `expand=projectKeys`
+    /// is honoured by Jira DC. Empty when the server omits the expansion.
+    #[serde(default)]
+    pub project_keys: Vec<String>,
+}

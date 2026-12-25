@@ -270,7 +270,7 @@ fn mentions_order_by(filter: &str) -> bool {
 /// Jira project keys are uppercase, start with a letter, and may carry digits
 /// and underscores. Validating here is also what makes quoting them into JQL
 /// safe: a key that passes this cannot contain a quote or a parenthesis.
-fn is_project_key(s: &str) -> bool {
+pub(crate) fn is_project_key(s: &str) -> bool {
     let mut chars = s.chars();
     match chars.next() {
         Some(c) if c.is_ascii_uppercase() => {}

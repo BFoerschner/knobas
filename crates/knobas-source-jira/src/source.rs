@@ -598,7 +598,7 @@ impl Source for JiraSource {
 
 /// Jira's key grammar: a project key (`[A-Z][A-Z0-9_]*`), a hyphen, then
 /// digits. Nothing in it can leave a URL path segment.
-fn is_issue_key(key: &str) -> bool {
+pub(crate) fn is_issue_key(key: &str) -> bool {
     let Some((project, number)) = key.rsplit_once('-') else {
         return false;
     };

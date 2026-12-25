@@ -95,6 +95,24 @@ pub(crate) fn build_key_jql(cfg: &JiraConfig, key: &str, within: Within) -> Stri
     }
 }
 
+/// A search for a batch of specific issue keys inside the source's scope
+/// (#3240): `<scope> AND key in ("<k1>", "<k2>", …) ORDER BY created ASC, id ASC`.
+///
+/// Every key in `keys` must pass [`crate::source::is_issue_key`] before
+/// reaching here, so none holds a quote or parenthesis.
+pub(crate) fn build_keys_jql(cfg: &JiraConfig, keys: &[String]) -> String {
+    let list = keys
+        .iter()
+        .map(|k| format!("\"{k}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let by_keys = format!("key in ({list})");
+    match scope(cfg) {
+        Some(scope) => format!("{scope} AND {by_keys} {WALK_ORDER}"),
+        None => format!("{by_keys} {WALK_ORDER}"),
+    }
+}
+
 /// Whether this source narrows what it reads: a filter or projects.
 pub(crate) fn is_scoped(cfg: &JiraConfig) -> bool {
     scope(cfg).is_some()
@@ -219,5 +237,18 @@ mod tests {
     #[test]
     fn project_keys_are_quoted() {
         assert!(build_jql(&cfg(json!({ "projects": ["TW_2"] })), None, 0).contains(r#""TW_2""#));
+    }
+
+    #[test]
+    fn batch_keys_jql_respects_scope_and_walk_order() {
+        let keys = vec!["PAY-1".to_owned(), "PAY-2".to_owned()];
+        assert_eq!(
+            build_keys_jql(&cfg(json!({ "projects": ["PAY"] })), &keys),
+            r#"project in ("PAY") AND key in ("PAY-1", "PAY-2") ORDER BY created ASC, id ASC"#
+        );
+        assert_eq!(
+            build_keys_jql(&cfg(json!({})), &keys[..1]),
+            r#"key in ("PAY-1") ORDER BY created ASC, id ASC"#
+        );
     }
 }

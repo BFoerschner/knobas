@@ -88,6 +88,11 @@ impl SyncRun<'_> {
         let Some(stamp) = self.api.issue_stamp(key).await? else {
             return Ok(RefreshAnswer::Gone);
         };
+        // A ticket moved to another project, or whose project key was renamed
+        // (#3209), answers under its new key. Without widening the
+        // `knobas-source` adapter trait, refresh reports the old key as `Gone`;
+        // the renamed tickets are mirrored under their new keys by the sync's
+        // periodic project-key check.
         if stamp.key != key {
             return Ok(RefreshAnswer::Gone);
         }

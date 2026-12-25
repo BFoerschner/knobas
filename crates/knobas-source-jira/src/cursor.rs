@@ -96,6 +96,12 @@ use knobas_source::watermark::{self, Advanced, Bounds, Entry, Jql};
 /// discards too, or the walk after it has none (#3220's ruling).
 pub(crate) const CURSOR_VERSION: u8 = 7;
 
+/// How many tickets dated after Jira's present a Jira cursor remembers
+/// (#3238). Higher than [`knobas_source::watermark::AHEAD_CAP`] (2,000) so a
+/// clock skew that dated more than 2,000 tickets in the future still settles
+/// on run 2 without re-handing excess tickets on every poll.
+pub(crate) const JIRA_AHEAD_CAP: usize = 20_000;
+
 // The overlap, the daylight-saving widening and the seen cap are
 // `knobas_source::watermark`'s (#1622), shared with Confluence. Interfaces
 // §4.2: "**JQL time resolution is one minute**, so an exact-boundary
@@ -187,6 +193,61 @@ pub(crate) struct JiraCursor {
     /// but for the one that set it. Left out when false, so the version stayed 7.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ahead_owed: bool,
+    /// When a run last checked the in-scope key set for tickets that entered
+    /// with an `updated` older than the watermark (#3240), by knobas' clock.
+    /// Left out when `None` so `CURSOR_VERSION` stays 7 and older cursors still
+    /// parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_sweep_at: Option<DateTime<Utc>>,
+    /// Known canonical keys and historical key sets for configured/checked
+    /// projects (#3209). Left out when empty so `CURSOR_VERSION` stays 7.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub project_keys: std::collections::BTreeMap<String, KnownProject>,
+    /// When a run last checked projects for key renames (#3209), by knobas'
+    /// clock. Left out when `None` so `CURSOR_VERSION` stays 7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_checked_at: Option<DateTime<Utc>>,
+}
+
+/// What Jira last reported for a project key via
+/// `GET /rest/api/2/project/{key}?expand=projectKeys` (#3209).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct KnownProject {
+    /// The project's canonical key (`ProjectMeta.key`).
+    pub key: String,
+    /// Every key the project has had, sorted and deduplicated, when
+    /// `expand=projectKeys` returned them. Empty when no key history was
+    /// reported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub all: Vec<String>,
+}
+
+impl KnownProject {
+    pub(crate) fn from_meta(queried: &str, meta: &crate::model::ProjectMeta) -> Self {
+        let mut all = Vec::new();
+        if !meta.project_keys.is_empty() {
+            let mut set: std::collections::BTreeSet<&str> =
+                meta.project_keys.iter().map(String::as_str).collect();
+            set.insert(meta.key.as_str());
+            set.insert(queried);
+            all = set.into_iter().map(str::to_owned).collect();
+        }
+        Self {
+            key: meta.key.clone(),
+            all,
+        }
+    }
+
+    /// Whether full key history from `expand=projectKeys` is available.
+    pub(crate) fn has_history(&self) -> bool {
+        !self.all.is_empty()
+    }
+
+    /// Whether `project` is this project's canonical key or any known
+    /// historical key.
+    pub(crate) fn contains_key(&self, project: &str) -> bool {
+        self.key == project || self.all.iter().any(|k| k == project)
+    }
 }
 
 /// Issue keys, kept as each project's ranges of numbers (#3186). A project
@@ -364,6 +425,9 @@ impl JiraCursor {
             unswept_since: None,
             ahead_walked_at: None,
             ahead_owed: false,
+            key_sweep_at: None,
+            project_keys: std::collections::BTreeMap::new(),
+            project_checked_at: None,
         }
     }
 
@@ -379,6 +443,9 @@ impl JiraCursor {
         if self.scope.as_deref() != Some(scope) {
             self = self.rewound();
             self.unswept_since = None;
+            self.key_sweep_at = None;
+            self.project_keys.clear();
+            self.project_checked_at = None;
             self.scope = Some(scope.to_owned());
         }
         self
@@ -473,6 +540,15 @@ impl JiraCursor {
         watermark::delivered(&self.seen, key, fingerprint)
     }
 
+    /// O(1) lookup index over [`Self::seen`] for walks with large future-dated
+    /// `seen` sets (#3238).
+    pub(crate) fn seen_index(&self) -> std::collections::HashSet<(&str, &str)> {
+        self.seen
+            .iter()
+            .map(|s| (s.k.as_str(), s.h.as_str()))
+            .collect()
+    }
+
     /// The cursor for a run that emitted something.
     ///
     /// # `seen_in_window` is every record the run *saw*, not every one it sent
@@ -506,13 +582,40 @@ impl JiraCursor {
         tz_offset_secs: i32,
         seen_in_window: &[Seen],
     ) -> Self {
-        let Advanced { watermark, seen } = watermark::advanced::<Jql, Seen>(
+        let Advanced {
+            watermark,
+            mut seen,
+        } = watermark::advanced::<Jql, Seen>(
             bounds,
             present,
             newest,
             tz_offset_secs,
             seen_in_window,
         );
+        // #3238: keep up to `JIRA_AHEAD_CAP` (20,000) future-dated items in
+        // `seen` instead of truncating at `watermark::AHEAD_CAP` (2,000), using
+        // the exact same floor and total order so cursors with <= 2,000
+        // future-dated items stay byte-identical.
+        let floor = <Jql as watermark::MinuteLiteral>::floor(
+            watermark - chrono::Duration::minutes(watermark::OVERLAP_MINUTES),
+            tz_offset_secs,
+        );
+        let ahead_count = seen_in_window
+            .iter()
+            .filter(|s| s.u >= floor && s.u > present)
+            .count();
+        if ahead_count > watermark::AHEAD_CAP {
+            let mut window = seen.split_off(seen.partition_point(|s| s.u > present));
+            let mut ahead: Vec<Seen> = seen_in_window
+                .iter()
+                .filter(|s| s.u >= floor && s.u > present)
+                .cloned()
+                .collect();
+            ahead.sort_by(|a, b| b.u.cmp(&a.u).then_with(|| a.k.cmp(&b.k)));
+            ahead.truncate(JIRA_AHEAD_CAP);
+            ahead.append(&mut window);
+            seen = ahead;
+        }
         Self {
             v: CURSOR_VERSION,
             updated_to: Some(watermark),
@@ -525,6 +628,9 @@ impl JiraCursor {
             unswept_since: None,
             ahead_walked_at: None,
             ahead_owed: false,
+            key_sweep_at: None,
+            project_keys: std::collections::BTreeMap::new(),
+            project_checked_at: None,
         }
     }
 }
@@ -1004,5 +1110,67 @@ mod tests {
     fn a_position_without_names_keeps_its_bytes() {
         let old = r#"{"v":7,"updated_to":"2026-08-22T11:48:00Z","tz_offset_secs":0,"seen":[],"scope":""}"#;
         assert_eq!(JiraCursor::parse(old).unwrap().encode(), old);
+    }
+
+    /// #3238: more than 2,000 future-dated tickets all survive in `seen` up to
+    /// `JIRA_AHEAD_CAP`, beside the normal overlap window, and edits on the
+    /// earliest future-dated ticket are still detected.
+    #[test]
+    fn more_than_2000_future_dated_tickets_are_all_remembered() {
+        let present = t("2026-08-22T11:48:00.000+0000");
+        let future_base = t("2099-01-01T00:00:00.000+0000");
+        let mut window: Vec<Seen> = (1..=2_050)
+            .map(|i| {
+                saw(
+                    &format!("PAY-{i}"),
+                    future_base + chrono::Duration::seconds(i as i64),
+                )
+            })
+            .collect();
+        window.push(saw("REAL-1", present));
+        window.push(saw("REAL-2", present - chrono::Duration::seconds(30)));
+
+        let c = JiraCursor::advanced(
+            Bounds {
+                previous: None,
+                ceiling: Some(present),
+            },
+            present,
+            future_base + chrono::Duration::seconds(2_050),
+            0,
+            &window,
+        );
+        assert_eq!(c.updated_to, Some(present));
+        assert_eq!(c.seen.len(), 2_052);
+        let idx = c.seen_index();
+        for i in 1..=2_050 {
+            let key = format!("PAY-{i}");
+            let fp = h(&key);
+            assert!(c.already_delivered(&key, &fp), "{key} must stay in seen");
+            assert!(idx.contains(&(key.as_str(), fp.as_str())));
+        }
+        assert!(c.already_delivered("REAL-1", &h("REAL-1")));
+        assert!(c.already_delivered("REAL-2", &h("REAL-2")));
+        // An edit to the earliest future-dated ticket (which previously fell
+        // off the 2,000 cap) is still detected as changed.
+        assert!(!c.already_delivered("PAY-1", &edited("PAY-1", future_base).h));
+    }
+
+    /// #3240, #3209: optional periodic-check and project-key fields omit when
+    /// absent and round-trip cleanly when populated.
+    #[test]
+    fn periodic_and_project_key_fields_round_trip() {
+        let mut c = JiraCursor::empty(0);
+        c.key_sweep_at = Some(t("2026-08-23T12:00:00.000+0000"));
+        c.project_checked_at = Some(t("2026-08-23T12:00:00.000+0000"));
+        c.project_keys.insert(
+            "PAY".to_owned(),
+            KnownProject {
+                key: "BANK".to_owned(),
+                all: vec!["BANK".to_owned(), "PAY".to_owned()],
+            },
+        );
+        let encoded = c.encode();
+        assert_eq!(JiraCursor::parse(&encoded), Some(c));
     }
 }
