@@ -461,6 +461,39 @@ const READ_PARENTS: &str = read_parents!("");
 /// (`crate::expired_rows`).
 const READ_PARENTS_OF: &str = read_parents!(" and i.entity_id = any($4)");
 
+/// The live items of kind `$3` at source `$2` whose parent in
+/// `sync.item_leaves_with` is missing, stale or read by another declaration
+/// `$1`: the fallback list when [`READ_PARENTS`] hits an overlong parent key
+/// (#3248).
+const STALE_PARENTS: &str =
+    "with by as materialized (select hashtextextended(($1::jsonb)::text, 0) as hash)
+     select i.entity_id
+       from sync.item i
+      cross join by
+       join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
+       left join sync.item_leaves_with l on l.entity_id = i.entity_id
+      where i.source_id = $2 and i.kind = $3
+        and (l.entity_id is null or l.read_at <> i.changed_at
+             or l.declared <> by.hash)
+      order by i.entity_id";
+
+/// Record no parent for the one item `$4` whose parent key exceeds the
+/// `item_leaves_with_parent_idx` index limit (#3248): no parent entity with an
+/// id that long can exist in the mirror either, so storing `null` is equivalent
+/// and keeps later runs from retrying the same key.
+const READ_PARENTS_NONE: &str =
+    "with by as materialized (select hashtextextended(($1::jsonb)::text, 0) as hash)
+     insert into sync.item_leaves_with
+            (entity_id, source_id, kind, parent_id, read_at, declared)
+     select i.entity_id, i.source_id, i.kind, null, i.changed_at, by.hash
+       from sync.item i
+      cross join by
+      where i.entity_id = $4 and i.source_id = $2 and i.kind = $3
+     on conflict (entity_id) do update
+        set source_id = excluded.source_id, kind = excluded.kind,
+            parent_id = excluded.parent_id, read_at = excluded.read_at,
+            declared = excluded.declared";
+
 /// The live items of kind `$2` at source `$1` whose parent the mirror holds
 /// as a tombstone, expired or not, and which are not exempt themselves, from
 /// what [`READ_PARENTS`] stored. A parent whose item went with a removed
@@ -527,13 +560,39 @@ impl Following {
         conn: &mut PgConnection,
         source_id: &str,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(READ_PARENTS)
+        sqlx::query("savepoint read_parents")
+            .execute(&mut *conn)
+            .await?;
+        let outcome = sqlx::query(READ_PARENTS)
             .bind(&self.declared)
             .bind(source_id)
             .bind(&self.kind)
-            .execute(conn)
-            .await?;
-        Ok(())
+            .execute(&mut *conn)
+            .await;
+        match outcome {
+            Ok(_) => {
+                sqlx::query("release savepoint read_parents")
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            }
+            Err(error) if crate::not_stored::too_large(&error) => {
+                sqlx::query("rollback to savepoint read_parents")
+                    .execute(&mut *conn)
+                    .await?;
+                sqlx::query("release savepoint read_parents")
+                    .execute(&mut *conn)
+                    .await?;
+                let stale: Vec<String> = sqlx::query_scalar(STALE_PARENTS)
+                    .bind(&self.declared)
+                    .bind(source_id)
+                    .bind(&self.kind)
+                    .fetch_all(&mut *conn)
+                    .await?;
+                self.read_parents_guarded(conn, source_id, &stale).await
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// [`Self::read_parents`], of the items `ids`.
@@ -543,13 +602,71 @@ impl Following {
         source_id: &str,
         ids: &[String],
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(READ_PARENTS_OF)
-            .bind(&self.declared)
-            .bind(source_id)
-            .bind(&self.kind)
-            .bind(ids)
-            .execute(conn)
-            .await?;
+        self.read_parents_guarded(conn, source_id, ids).await
+    }
+
+    /// Write the parents of `ids` into `sync.item_leaves_with`, halving under a
+    /// savepoint on PostgreSQL `54000` (overlong parent key for
+    /// `item_leaves_with_parent_idx`, #3248) until an offending item stands
+    /// alone and storing `null` as its parent.
+    async fn read_parents_guarded(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+        ids: &[String],
+    ) -> Result<(), sqlx::Error> {
+        let mut waiting: Vec<&[String]> = if ids.is_empty() {
+            Vec::new()
+        } else {
+            vec![ids]
+        };
+        while let Some(chunk) = waiting.pop() {
+            sqlx::query("savepoint read_parents")
+                .execute(&mut *conn)
+                .await?;
+            let outcome = sqlx::query(READ_PARENTS_OF)
+                .bind(&self.declared)
+                .bind(source_id)
+                .bind(&self.kind)
+                .bind(chunk)
+                .execute(&mut *conn)
+                .await;
+            let refused = match outcome {
+                Ok(_) => None,
+                Err(error) if crate::not_stored::too_large(&error) => {
+                    sqlx::query("rollback to savepoint read_parents")
+                        .execute(&mut *conn)
+                        .await?;
+                    Some(error)
+                }
+                Err(error) => return Err(error),
+            };
+            sqlx::query("release savepoint read_parents")
+                .execute(&mut *conn)
+                .await?;
+            let Some(why) = refused else { continue };
+            if chunk.len() > 1 {
+                let (left, right) = chunk.split_at(chunk.len() / 2);
+                waiting.push(right);
+                waiting.push(left);
+                continue;
+            }
+            let id = &chunk[0];
+            tracing::warn!(
+                source_id,
+                kind = self.kind,
+                id = crate::not_stored::shown(id),
+                %why,
+                "a parent key is too large to index; storing no parent for this item"
+            );
+            sqlx::query(READ_PARENTS_NONE)
+                .bind(&self.declared)
+                .bind(source_id)
+                .bind(&self.kind)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
         Ok(())
     }
 
@@ -735,27 +852,45 @@ impl Enforce {
         if may_leave.is_empty() {
             return Ok(Arrived::default());
         }
-        let exempt: Vec<String> = sqlx::query_scalar(concat!(
-            "select e.id from knobas.entity e where e.id = any($1) and ",
-            exempt!("e.id")
+        let rows: Vec<(String, String, bool, bool)> = sqlx::query_as(concat!(
+            "select e.id, e.kind, e.deleted_at is null, ",
+            exempt!("e.id"),
+            " from knobas.entity e where e.id = any($1)"
         ))
         .bind(&may_leave)
         .fetch_all(&mut *conn)
         .await?;
-        let leaving = self.leaving(&past, &under, &exempt.into_iter().collect());
+        let mut exempt = HashSet::new();
+        let mut live_kinds = HashMap::new();
+        for (id, kind, live, is_exempt) in rows {
+            if is_exempt {
+                exempt.insert(id);
+            } else if live {
+                live_kinds.insert(id, kind);
+            }
+        }
+        let leaving = self.leaving(&past, &under, &exempt);
         let mut kinds = HashSet::new();
         let mut gone = Vec::with_capacity(leaving.len());
+        let mut reclassified = HashMap::new();
         for (id, by) in leaving {
             if let Some(item) = batch.remove(&id) {
                 if self.is_a_parent_kind(&item.kind) {
                     self.refused.entry(by).or_default().insert(id.clone());
+                }
+                if live_kinds.get(&id).is_some_and(|old| old != &item.kind) {
+                    reclassified.insert(id.clone(), item.kind.clone());
                 }
                 kinds.insert(item.kind);
             }
             gone.push(id);
         }
         let expired = expire(conn, &gone).await?;
-        Ok(Arrived { kinds, expired })
+        Ok(Arrived {
+            kinds,
+            expired,
+            reclassified,
+        })
     }
 
     /// Take out of `batch` each tombstone the adapter hands that says nothing
@@ -1006,6 +1141,38 @@ impl Enforce {
         Ok(expired)
     }
 
+    /// Expire live items that leave with a parent that is now tombstoned (for
+    /// example by [`crate::brought_in::ask_again`] after the hold check).
+    /// Answers how many.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn expire_following(
+        &self,
+        conn: &mut PgConnection,
+        source_id: &str,
+    ) -> Result<u64, sqlx::Error> {
+        if self.following.is_empty() {
+            return Ok(0);
+        }
+        let mut expired = 0;
+        loop {
+            let mut left = 0;
+            for kind in &self.following {
+                left += kind.expire_orphaned(&mut *conn, source_id).await?;
+            }
+            if left == 0 {
+                break;
+            }
+            expired += left;
+        }
+        if expired > 0 {
+            crate::source_changed::stamp(&mut *conn, source_id).await?;
+        }
+        Ok(expired)
+    }
+
     /// The live items of the source's expiring kinds that are past their
     /// keep time and not exempt.
     async fn rested_out(
@@ -1060,6 +1227,10 @@ pub struct Arrived {
     pub kinds: HashSet<String>,
     /// How many live mirror copies of them expired.
     pub expired: u64,
+    /// Live items that arrived under a different kind than the mirror held them
+    /// in and expired on arrival (`entity_id -> incoming_kind`, #3198): counted
+    /// as removals under their prior live kind by the tombstone hold.
+    pub reclassified: HashMap<String, String>,
 }
 
 /// Drop the keep times of every parent of `source_id` that is no longer a
