@@ -677,6 +677,11 @@ fn adopt_or_refuse(target: &Path, url: &str, shown: &str) -> Result<CloneAnswer,
 /// How much of git's stderr is kept for the failure's cause.
 const KEPT: usize = 8 * 1024;
 
+/// How long a finished clone drains buffered bytes from git's `stderr` after
+/// git exits, so final progress lines are not lost without hanging on a
+/// background program that inherited the pipe (#3271).
+const POST_EXIT_DRAIN: Duration = Duration::from_millis(150);
+
 /// Read git's progress until it ends or is stopped, then say how it ended.
 async fn run(
     clones: Arc<Clones>,
@@ -703,13 +708,31 @@ async fn run(
             Err(_) => std::future::pending().await,
         }
     };
+    let patience = clones
+        .stand_in
+        .as_ref()
+        .map_or(HELPERS_PATIENCE, |(_, it)| *it);
 
     // Not `transfer`'s own, which a stop drops: what git started is read on.
     let mut stderr = child.stderr.take();
-    let exited = tokio::select! {
+    let mut reader = StderrState::default();
+    let (success, eof) = tokio::select! {
         reply = asked => {
+            // If git already exited cleanly just as Stop arrived, keep the
+            // finished clone and answer `not_cloning` (#3271).
+            if child
+                .try_wait()
+                .ok()
+                .flatten()
+                .is_some_and(|status| status.success())
+            {
+                drop(stderr);
+                clones.release(&repo_id, run_id);
+                send(CloneState::Done);
+                let _ = reply.send(None);
+                return;
+            }
             let _ = child.kill().await;
-            let patience = clones.stand_in.as_ref().map_or(HELPERS_PATIENCE, |(_, it)| *it);
             helpers_end(stderr.take(), patience).await;
             let removed = remove(&target).await;
             clones.release(&repo_id, run_id);
@@ -717,9 +740,22 @@ async fn run(
             let _ = reply.send(Some(removed));
             return;
         }
-        exited = transfer(&mut child, stderr.as_mut(), &send) => exited,
+        exited = transfer(&mut child, stderr.as_mut(), &mut reader, &send) => exited,
     };
-    let (success, kept) = exited;
+
+    // Once git has exited, drain any buffered stderr lines that arrived just
+    // before exit: briefly on success so a background program holding stderr
+    // does not leave the clone stuck at Cloning… (#3271), and up to `patience`
+    // on failure so still-running git helpers finish before the partial folder
+    // is removed (#3216, #3271).
+    if !eof {
+        if success {
+            drain_stderr(stderr.take(), POST_EXIT_DRAIN, &mut reader, &send).await;
+        } else {
+            drain_stderr(stderr.take(), patience, &mut reader, &|_| {}).await;
+        }
+    }
+    drop(stderr);
 
     // A stop that took the stop sender as git exited is answered here: a
     // finished clone is kept and the stop told so, a failed one is removed
@@ -734,6 +770,7 @@ async fn run(
         }
         return;
     }
+    let kept = reader.finish();
     let removed = remove(&target).await;
     clones.release(&repo_id, run_id);
     let reason = clone::failure_reason(&kept)
@@ -749,66 +786,114 @@ async fn run(
     }
 }
 
-/// Read git's stderr to its end, sending progress, and wait for git: whether
-/// it succeeded, and the lines that were not progress.
+/// Progress and non-progress lines accumulated from git's stderr.
+#[derive(Default)]
+struct StderrState {
+    kept: String,
+    line: Vec<u8>,
+    last_phase: String,
+    last_sent: Option<Instant>,
+}
+
+impl StderrState {
+    fn keep(&mut self, text: &str) {
+        self.kept.push_str(text);
+        self.kept.push('\n');
+        if self.kept.len() > KEPT {
+            let cut = self.kept.len() - KEPT;
+            let cut = (cut..self.kept.len())
+                .find(|&i| self.kept.is_char_boundary(i))
+                .unwrap_or(0);
+            self.kept.drain(..cut);
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8], send: &impl Fn(CloneState)) {
+        for &byte in bytes {
+            if byte != b'\r' && byte != b'\n' {
+                self.line.push(byte);
+                continue;
+            }
+            let text = String::from_utf8_lossy(&self.line).trim().to_owned();
+            self.line.clear();
+            if text.is_empty() {
+                continue;
+            }
+            let Some(progress) = clone::parse_progress(&text) else {
+                self.keep(&text);
+                continue;
+            };
+            let due = self
+                .last_sent
+                .is_none_or(|at| at.elapsed() >= PROGRESS_EVERY);
+            if progress.phase != self.last_phase || due {
+                self.last_phase.clone_from(&progress.phase);
+                self.last_sent = Some(Instant::now());
+                send(CloneState::Progress {
+                    phase: progress.phase,
+                    percent: progress.percent,
+                });
+            }
+        }
+    }
+
+    fn finish(mut self) -> String {
+        if !self.line.is_empty() {
+            let trailing = String::from_utf8_lossy(&self.line).trim().to_owned();
+            if !trailing.is_empty() {
+                self.keep(&trailing);
+            }
+        }
+        self.kept
+    }
+}
+
+/// Read git's stderr while waiting for git to exit: whether git succeeded, and
+/// whether stderr already reached EOF before git exited (#3271).
 async fn transfer(
     child: &mut tokio::process::Child,
     stderr: Option<&mut tokio::process::ChildStderr>,
+    reader: &mut StderrState,
     send: &impl Fn(CloneState),
-) -> (bool, String) {
-    let mut kept = String::new();
-    let mut line = Vec::new();
-    let mut last_phase = String::new();
-    let mut last_sent: Option<Instant> = None;
-    let keep = |text: &str, kept: &mut String| {
-        kept.push_str(text);
-        kept.push('\n');
-        if kept.len() > KEPT {
-            let cut = kept.len() - KEPT;
-            let cut = (cut..kept.len())
-                .find(|&i| kept.is_char_boundary(i))
-                .unwrap_or(0);
-            kept.drain(..cut);
+) -> (bool, bool) {
+    let Some(pipe) = stderr else {
+        let status = child.wait().await;
+        return (status.is_ok_and(|s| s.success()), true);
+    };
+    let wait = child.wait();
+    tokio::pin!(wait);
+    let mut buf = [0_u8; 4096];
+    let (status, eof) = loop {
+        tokio::select! {
+            status = &mut wait => break (status, false),
+            read = pipe.read(&mut buf) => match read {
+                Ok(0) | Err(_) => break (wait.await, true),
+                Ok(n) => reader.feed(&buf[..n], send),
+            },
         }
     };
-    if let Some(stderr) = stderr {
-        let mut buf = [0_u8; 4096];
-        loop {
-            let n = stderr.read(&mut buf).await.unwrap_or(0);
+    (status.is_ok_and(|s| s.success()), eof)
+}
+
+/// Read whatever remains on git's `stderr` up to `patience`, feeding lines into
+/// `reader`, then close the pipe (#3216, #3271).
+async fn drain_stderr(
+    stderr: Option<tokio::process::ChildStderr>,
+    patience: Duration,
+    reader: &mut StderrState,
+    send: &impl Fn(CloneState),
+) {
+    let Some(mut stderr) = stderr else { return };
+    let mut buf = [0_u8; 4096];
+    let drained = async {
+        while let Ok(n) = stderr.read(&mut buf).await {
             if n == 0 {
                 break;
             }
-            for &byte in &buf[..n] {
-                if byte != b'\r' && byte != b'\n' {
-                    line.push(byte);
-                    continue;
-                }
-                let text = String::from_utf8_lossy(&line).trim().to_owned();
-                line.clear();
-                if text.is_empty() {
-                    continue;
-                }
-                let Some(progress) = clone::parse_progress(&text) else {
-                    keep(&text, &mut kept);
-                    continue;
-                };
-                let due = last_sent.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY);
-                if progress.phase != last_phase || due {
-                    last_phase.clone_from(&progress.phase);
-                    last_sent = Some(Instant::now());
-                    send(CloneState::Progress {
-                        phase: progress.phase,
-                        percent: progress.percent,
-                    });
-                }
-            }
+            reader.feed(&buf[..n], send);
         }
-    }
-    if !line.is_empty() {
-        keep(String::from_utf8_lossy(&line).trim(), &mut kept);
-    }
-    let success = child.wait().await.is_ok_and(|status| status.success());
-    (success, kept)
+    };
+    let _ = tokio::time::timeout(patience, drained).await;
 }
 
 /// How long a stop waits for what git started to end. git's progress is silent for two
@@ -821,13 +906,14 @@ const HELPERS_PATIENCE: Duration = Duration::from_secs(3);
 ///
 /// Killing git does not kill the helpers it started (`git-remote-https`,
 /// `index-pack`), and one that writes after the folder was removed makes it again.
-/// They have git's stderr, so its end says that they are gone, as it does for a clone
-/// that fails ([`transfer`]).
+/// They have git's stderr, so its end says that they are gone, as the bounded drain
+/// after a failed clone does ([`drain_stderr`]).
 ///
-/// **None of them is sent a signal**, nor is git's process group: a credential helper
-/// that signs in on a web page may have started the reader's browser. Such a helper holds
-/// the pipe as well and writes nothing into the folder, so the stop goes on without its
-/// end. The closed pipe can still end whoever writes to it, as a stop did before.
+/// **None of them is sent a signal**, nor is git's process group (nor a Windows job
+/// object or `taskkill /T`, #3216, #3261): a credential helper that signs in on a web
+/// page may have started the reader's browser. Such a helper holds the pipe as well and
+/// writes nothing into the folder, so the stop goes on without its end. The closed pipe
+/// can still end whoever writes to it, as a stop did before.
 ///
 /// A helper at work when the time is out can make the folder again: until its next line,
 /// about a second later, or for as long as it is silent.
@@ -838,20 +924,146 @@ async fn helpers_end(stderr: Option<tokio::process::ChildStderr>, patience: Dura
     let _ = tokio::time::timeout(patience, ended).await;
 }
 
+/// How many times [`remove`] tries before giving up, 100 ms apart (up to five
+/// seconds total).
+const REMOVE_ATTEMPTS: usize = 50;
+/// Pause between removal attempts, also confirming the folder stays gone.
+const REMOVE_RETRY_DELAY: Duration = Duration::from_millis(100);
+
 /// Remove the folder this run made; whether it is gone.
 ///
-/// Tried until the folder stays gone for a moment, up to five seconds: a file from
-/// outside, such as Finder's `.DS_Store`, can make a try fail, and a helper that outlived
-/// [`helpers_end`]'s wait can put one back after the first removal.
+/// Tried until the folder stays gone for a moment, up to five seconds: a file
+/// from outside, such as Finder's `.DS_Store`, can make a try fail, a helper
+/// that outlived [`helpers_end`]'s wait can put one back after the first
+/// removal, and on Windows exiting git helpers can hold file handles briefly
+/// (`PermissionDenied` / sharing violation) and `.git/objects` files carry the
+/// read-only attribute (#3261).
 async fn remove(target: &Path) -> bool {
-    for _ in 0..50 {
-        let _ = tokio::fs::remove_dir_all(target).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        if tokio::fs::symlink_metadata(target).await.is_err() {
+    for _ in 0..REMOVE_ATTEMPTS {
+        let cleared = try_remove_dir(target).await;
+        tokio::time::sleep(REMOVE_RETRY_DELAY).await;
+        if cleared && is_gone(target).await {
             return true;
         }
     }
     false
+}
+
+/// Whether `target` is absent on disk (`ErrorKind::NotFound`).
+///
+/// Checks `NotFound` specifically rather than any `Err`: on Windows, a
+/// directory or child still in delete-pending state while a helper closes its
+/// handle can answer `PermissionDenied`, which is not gone (#3261).
+async fn is_gone(target: &Path) -> bool {
+    matches!(
+        tokio::fs::symlink_metadata(target).await,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+/// Whether a `remove_dir_all` error may be transient while git or a helper
+/// finishes closing file handles, or caused by Windows read-only attributes on
+/// `.git/objects` (#3261).
+fn is_retryable_remove_error(error: &std::io::Error) -> bool {
+    // Windows system error codes for access denied, sharing/lock violations,
+    // and a directory whose unlinked entry is still pending handle close.
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    const ERROR_DIR_NOT_EMPTY: i32 = 145;
+
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::DirectoryNotEmpty
+    ) || (cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(
+                ERROR_ACCESS_DENIED
+                    | ERROR_SHARING_VIOLATION
+                    | ERROR_LOCK_VIOLATION
+                    | ERROR_DIR_NOT_EMPTY
+            )
+        ))
+}
+
+/// One attempt to remove `target`, returning `true` when `remove_dir_all`
+/// succeeded or found `target` already gone.
+///
+/// On Windows, a `PermissionDenied` error clears any read-only attributes git
+/// set on `.git/objects` files and retries once immediately before the
+/// caller's retry delay lets exiting helpers finish closing file handles
+/// (#3261).
+async fn try_remove_dir(target: &Path) -> bool {
+    match tokio::fs::remove_dir_all(target).await {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => {
+            if is_retryable_remove_error(&error) {
+                tracing::debug!(
+                    path = %target.display(),
+                    %error,
+                    "clone folder removal hit a retryable error; will retry"
+                );
+                #[cfg(windows)]
+                if error.kind() == std::io::ErrorKind::PermissionDenied {
+                    clear_windows_readonly(target).await;
+                    return match tokio::fs::remove_dir_all(target).await {
+                        Ok(()) => true,
+                        Err(retry_err) => retry_err.kind() == std::io::ErrorKind::NotFound,
+                    };
+                }
+            }
+            false
+        }
+    }
+}
+
+/// Clear Windows's read-only attribute across `target` without following
+/// symlinks or reparse points, so `remove_dir_all` can delete `.git/objects`
+/// files that git marks read-only (#3261). Errors on individual entries are
+/// ignored because a helper may still hold a handle or have deleted an entry
+/// concurrently; the caller retries.
+#[cfg(windows)]
+async fn clear_windows_readonly(target: &Path) {
+    let target = target.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || clear_readonly_tree(&target)).await;
+}
+
+#[cfg(windows)]
+fn clear_readonly_tree(root: &Path) {
+    use std::os::windows::fs::MetadataExt as _;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let file_type = meta.file_type();
+        // Never follow symlinks, junctions, or other reparse points outside
+        // the clone folder.
+        if file_type.is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            continue;
+        }
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            #[allow(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows: clears the read-only attribute so git objects can be removed"
+            )]
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(&path, perms);
+        }
+        if file_type.is_dir()
+            && let Ok(entries) = std::fs::read_dir(&path)
+        {
+            for entry in entries.flatten() {
+                stack.push(entry.path());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -884,5 +1096,63 @@ mod tests {
             Err(Some(clone::CloneRefusal::BadAddress(_)))
         ));
         assert!(matches!(pick(&[]), Err(None)));
+    }
+
+    #[test]
+    fn retryable_remove_errors_cover_locks_and_permissions() {
+        assert!(is_retryable_remove_error(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+        assert!(is_retryable_remove_error(&std::io::Error::from(
+            std::io::ErrorKind::DirectoryNotEmpty
+        )));
+        assert!(!is_retryable_remove_error(&std::io::Error::from(
+            std::io::ErrorKind::NotFound
+        )));
+        #[cfg(windows)]
+        for code in [5, 32, 33, 145] {
+            assert!(
+                is_retryable_remove_error(&std::io::Error::from_raw_os_error(code)),
+                "Windows error {code} should be retryable"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn remove_deletes_a_folder_with_read_only_git_objects() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("repo");
+        let pack = target.join(".git").join("objects").join("pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        let idx = pack.join("pack-test.idx");
+        std::fs::write(&idx, b"idx").unwrap();
+        let mut perms = std::fs::metadata(&idx).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&idx, perms).unwrap();
+
+        assert!(remove(&target).await);
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn stderr_state_keeps_non_progress_lines_and_emits_progress() {
+        let mut state = StderrState::default();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let send = |event: CloneState| seen.borrow_mut().push(event);
+        state.feed(
+            b"Cloning into 'repo'...\nReceiving objects:  50% (1/2)\rfatal: bad\npartial",
+            &send,
+        );
+        assert_eq!(
+            seen.into_inner(),
+            vec![CloneState::Progress {
+                phase: "Receiving objects".to_owned(),
+                percent: 40,
+            }]
+        );
+        let kept = state.finish();
+        assert!(kept.contains("Cloning into 'repo'..."), "{kept}");
+        assert!(kept.contains("fatal: bad"), "{kept}");
+        assert!(kept.contains("partial"), "{kept}");
     }
 }

@@ -634,3 +634,76 @@ async fn a_finished_clone_ends_nobody() {
     assert!(git.child_lives().await);
     assert!(git.folder.is_dir());
 }
+
+// -- #3271: git exiting decides the clone even while a background child holds stderr --
+
+/// A finished clone ends promptly even when a program git left behind still holds its
+/// stderr, and a *Stop* after that answers `not_cloning` and keeps the folder (#3271).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_finished_clone_does_not_wait_for_a_holder_on_stderr() {
+    let git = StandIn::with(
+        HOLDER,
+        r#"echo "Updating files: 100% (1/1), done." >&2; : > "$folder/f1"; exit 0"#,
+        LONG,
+    )
+    .await;
+    let end = tokio::time::timeout(Duration::from_secs(5), git.seen.end())
+        .await
+        .expect("done arrives promptly despite the stderr holder");
+    assert_eq!(end.state, CloneState::Done, "{:?}", git.seen.all());
+    assert!(
+        git.seen.all().iter().any(|event| {
+            matches!(
+                &event.state,
+                CloneState::Progress {
+                    phase,
+                    percent: 100
+                } if phase == "Updating files"
+            )
+        }),
+        "buffered progress line was drained before done: {:?}",
+        git.seen.all()
+    );
+    assert!(git.child_lives().await, "the holder is not killed");
+    let events = git.seen.all();
+
+    assert_eq!(
+        stop(&git.pool, &git.clones, &git.id).await.unwrap(),
+        CloneAnswer::NotCloning
+    );
+    assert!(
+        git.folder.join("f1").is_file(),
+        "the finished clone is kept"
+    );
+    assert_eq!(git.seen.all(), events, "and tells nobody anything");
+}
+
+/// A failed clone does not hang for a background program holding git's stderr: once the
+/// helper-drain window runs out, the error is reported and the partial folder is removed
+/// (#3271).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_clone_does_not_wait_forever_for_a_holder_on_stderr() {
+    let git = StandIn::with(
+        HOLDER,
+        r#"echo "fatal: repository not found" >&2; : > "$folder/partial"; exit 1"#,
+        SHORT,
+    )
+    .await;
+    let end = tokio::time::timeout(Duration::from_secs(10), git.seen.end())
+        .await
+        .expect("failure arrives once the helper-drain window runs out");
+    assert_eq!(
+        end.state,
+        CloneState::Failed {
+            reason: "fatal: repository not found".to_owned(),
+            cause: knobas_app::checkout::clone::FailureCause::Other,
+            removed: true,
+        },
+        "{:?}",
+        git.seen.all()
+    );
+    assert!(!git.folder.exists(), "the partial folder was removed");
+    assert!(git.child_lives().await, "the holder is not killed");
+}
