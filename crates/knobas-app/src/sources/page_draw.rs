@@ -1229,9 +1229,21 @@ pub(crate) async fn draw(
             kinds.retain(|kind| {
                 *kind != shown.record.kind && !resolved_beside.contains(kind.as_str())
             });
-            let (parent, (newest, synced)) = tokio::join!(
+            // When the shown item's `opens_at.with` children overlap the draw's
+            // kinds (e.g. a scenario address listing its child processes), also
+            // pass mirror counts so list filter pills stay accurate on large
+            // mirrors where `newest` is capped at PAGE_DRAW_RECORDS.
+            let want_counts = shown.with.iter().any(|kind| kinds.contains(kind));
+            let (parent, (newest, synced), counts) = tokio::join!(
                 parent(pool, source_id, &paths, &shown),
-                reads.newest(pool, source_id, &kinds)
+                reads.newest(pool, source_id, &kinds),
+                async {
+                    if want_counts {
+                        reads.counts(pool, source_id, &kinds, &paths).await
+                    } else {
+                        None
+                    }
+                }
             );
             let mut handed: std::collections::HashSet<String> = std::collections::HashSet::new();
             let records: Vec<PageRecord> = std::iter::once(shown.record)
@@ -1241,7 +1253,7 @@ pub(crate) async fn draw(
                 .chain(newest.iter().cloned())
                 .filter(|record| handed.insert(record.id.clone()))
                 .collect();
-            (Arc::new(records), synced, None)
+            (Arc::new(records), synced, counts)
         }
     };
     let at = synced.or(if records.is_empty() { None } else { changed })?;

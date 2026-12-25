@@ -329,9 +329,11 @@ pub const PAGE_DRAW_RECORDS: usize = 1000;
 
 /// The most children of the item an address shows that its read and its
 /// draw are handed (#2937, [`OpensAt::with`]): the newest, of the kinds the
-/// shown item's kind names. A process is handed its kept trace; a ceiling
+/// shown item's kind names. A process is handed its kept trace, and a
+/// scenario-scoped list is handed up to one full first page (50) of its
+/// processes even when none is among the source's newest 1,000; a ceiling
 /// keeps an item of many children from handing all of them on each read.
-pub const SHOWN_CHILDREN: usize = 16;
+pub const SHOWN_CHILDREN: usize = 50;
 
 /// One count of the mirror a rail drawn from it is handed beside its
 /// records (#2826, [`Source::rail_draw_with_counts`](crate::Source::rail_draw_with_counts)):
