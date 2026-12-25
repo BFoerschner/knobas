@@ -9,6 +9,9 @@
 //!  "pages":["98307","98311"],             // the pages the mirror holds (#3152), but see `unswept`
 //!  "walked_at":"2026-08-22T09:00:00Z",    // the last whole walk (#3152)
 //!  "owed":["98311"],                      // pages with an undelivered comment or edit (#3184, #3224)
+//!  "asked_to":"98311",                    // where owed reads by id stopped (#3260)
+//!  "reread_to":"98311",                   // where the re-read stopped (#3260)
+//!  "failing_since":{"98311":"2026-08-15T09:00:00Z"}, // first persistent refusal/thread failure (#3252)
 //!  "unswept":true}                        // a whole walk is owed (#3224, #3227)
 //! ```
 //!
@@ -183,6 +186,34 @@ pub(crate) struct ConfluenceCursor {
     /// older build drops it, and the rows wait for its next whole walk.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unswept: bool,
+    /// The last owed page (or last waiting page when no owed page was asked)
+    /// that a run asked for by id before leaving other owed pages unasked
+    /// (#3260). The next run's owed reads by id -- and a whole walk's unmet
+    /// owed reads -- start strictly behind this id in id order and wrap round,
+    /// so ten pages that fail for good never starve the ones behind them.
+    ///
+    /// Left out of the JSON when unset, so it came without a version bump.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_to: Option<String>,
+    /// The last page that a re-read read or asked for alone before ending
+    /// early (#3260). The next run's re-read starts strictly behind this id in
+    /// id order and wraps round. Left out when a re-read reached its end, and
+    /// kept by a run without a re-read.
+    ///
+    /// Left out of the JSON when unset, so it came without a version bump.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reread_to: Option<String>,
+    /// When each persistently refused (`403`) or thread-failing page was first
+    /// witnessed failing without being handed (#3252). Once a page has stayed
+    /// here for [`crate::sync::REFUSED_FOR_GOOD_DAYS`] days without ever
+    /// succeeding, a whole walk stops holding the sweep for it: an unlisted
+    /// `403` page is retired so deleted rows behind it can leave, and a live
+    /// page whose comments fail for good is handed with whatever comments its
+    /// record carries so it stays live and daily whole walks stop.
+    ///
+    /// Left out of the JSON when empty, so it came without a version bump.
+    #[serde(default, skip_serializing_if = "FailingSince::is_empty")]
+    pub failing_since: FailingSince,
 }
 
 /// The content ids [`ConfluenceCursor::pages`] holds (#3152).
@@ -190,6 +221,9 @@ pub(crate) type Pages = std::collections::BTreeSet<String>;
 
 /// Content id to its place among its siblings (#1138).
 pub(crate) type Positions = std::collections::BTreeMap<String, i64>;
+
+/// Content id to when its persistent refusal or thread failure began (#3252).
+pub(crate) type FailingSince = std::collections::BTreeMap<String, DateTime<Utc>>;
 
 /// One version of one page, as the window last saw it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -231,6 +265,9 @@ impl ConfluenceCursor {
             walked_at: None,
             owed: Pages::new(),
             unswept: false,
+            asked_to: None,
+            reread_to: None,
+            failing_since: FailingSince::new(),
         }
     }
 
@@ -299,6 +336,24 @@ impl ConfluenceCursor {
     /// This cursor, recording whether a whole walk is owed (#3224, #3227).
     pub(crate) fn with_unswept(mut self, unswept: bool) -> Self {
         self.unswept = unswept;
+        self
+    }
+
+    /// This cursor, recording where owed reads by id stopped (#3260).
+    pub(crate) fn with_asked_to(mut self, asked_to: Option<String>) -> Self {
+        self.asked_to = asked_to;
+        self
+    }
+
+    /// This cursor, recording where the re-read stopped (#3260).
+    pub(crate) fn with_reread_to(mut self, reread_to: Option<String>) -> Self {
+        self.reread_to = reread_to;
+        self
+    }
+
+    /// This cursor, recording when persistently failing pages first failed (#3252).
+    pub(crate) fn with_failing_since(mut self, failing_since: FailingSince) -> Self {
+        self.failing_since = failing_since;
         self
     }
 
@@ -429,6 +484,9 @@ impl ConfluenceCursor {
             walked_at: None,
             owed: Pages::new(),
             unswept: false,
+            asked_to: None,
+            reread_to: None,
+            failing_since: FailingSince::new(),
         }
     }
 }
@@ -650,5 +708,26 @@ mod tests {
         let owes = cursor.with_unswept(true).encode();
         assert!(owes.ends_with(r#","unswept":true}"#), "{owes}");
         assert!(ConfluenceCursor::parse(&owes).unwrap().unswept);
+    }
+
+    /// #3260, #3252: a position without `asked_to`, `reread_to`, or
+    /// `failing_since` reads as empty and keeps its exact bytes when encoded.
+    #[test]
+    fn a_position_without_rotation_or_failure_stamps_keeps_its_bytes() {
+        let old = r#"{"v":5,"modified_to":"2026-08-22T10:40:00Z","tz_offset_secs":0,"seen":[],"positions":{},"scope":"","pages":["98307"],"walked_at":"2026-08-22T09:00:00Z"}"#;
+        let cursor = ConfluenceCursor::parse(old).unwrap();
+        assert_eq!(cursor.asked_to, None);
+        assert_eq!(cursor.reread_to, None);
+        assert!(cursor.failing_since.is_empty());
+        assert_eq!(cursor.encode(), old);
+
+        let at = utc("2026-08-15T09:00:00Z");
+        let enriched = cursor
+            .with_asked_to(Some("109".to_owned()))
+            .with_reread_to(Some("108".to_owned()))
+            .with_failing_since(FailingSince::from([("98307".to_owned(), at)]));
+        let encoded = enriched.encode();
+        let parsed = ConfluenceCursor::parse(&encoded).unwrap();
+        assert_eq!(parsed, enriched);
     }
 }

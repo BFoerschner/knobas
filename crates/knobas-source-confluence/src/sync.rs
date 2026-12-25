@@ -163,16 +163,18 @@ use knobas_source::watermark::{Bounds, Cql, MinuteLiteral};
 use knobas_source::{Sink, SourceError};
 
 use crate::ConfluenceConfig;
-use crate::api::{COMMENT_EXPAND, ConfluenceApi, EXPAND, POSITIONS_EXPAND, SPACE_EXPAND};
+use crate::api::{
+    COMMENT_EXPAND, COMMENT_THIN_EXPAND, ConfluenceApi, EXPAND, POSITIONS_EXPAND, SPACE_EXPAND,
+};
 use crate::cql::{
     Order, build_comment_cql, build_cql, build_ids_cql, build_newest_before_cql,
     build_positions_cql,
 };
-use crate::cursor::{ConfluenceCursor, Pages, Positions, Seen};
+use crate::cursor::{ConfluenceCursor, FailingSince, Pages, Positions, Seen};
 use crate::map;
 use crate::model::RawContent;
 use crate::users::Directory;
-use crate::walk::ContentWalk;
+use crate::walk::{BisectStep, ContentWalk, OffsetBisectWalk, WalkStep, may_break_a_search_page};
 
 /// A stop so a server that keeps handing out `_links.next` cannot spin a run
 /// forever. It counts requests, the page walk's asks from further back
@@ -214,20 +216,31 @@ const SWEEP_PAGE_SIZE: u32 = 200;
 /// busy wiki would otherwise walk whole on most runs.
 const WALK_AGAIN_AFTER_HOURS: i64 = 24;
 
-/// How many pages gone without a record, refused, or failing, a run asks for
-/// while their walk is not due ([`SyncRun::missing`], #3152, #3224). An account
-/// that lost sight of a whole wiki would otherwise ask for every page of it,
-/// twice, on every run. The owed pages and the others have one each: ten owed that
-/// fail for good keep the owed behind them waiting, until the index lists them or
-/// one of the ten answers, and no other. A failed read and a whole walk make other
-/// pages owed. One of those that is deleted while it waits is never listed again,
-/// and stays in the mirror (#3260).
+/// How long a page may stay persistently refused (`403`) or have failing
+/// comments across runs before a whole walk stops holding the sweep for it
+/// (#3252).
 ///
-/// Also how many listed pages whose comments can't be read a run may meet before
-/// it fails, how many pages a comment leads to may fail with anything but a 404 or
-/// 403 before it does ([`SyncRun::comment_walk`], #3204), and how many searches of
-/// one re-read may get no answer before it ends ([`SyncRun::reread`]). Each is
-/// counted by itself.
+/// Long enough that a temporary permission or server glitch never retires a
+/// live page or strips its discussion on the first day, while ensuring that a
+/// space the account lost for good neither keeps deleted rows forever nor
+/// forces a full walk every day.
+pub(crate) const REFUSED_FOR_GOOD_DAYS: i64 = 7;
+
+/// How many pages gone without a record, refused, or failing, a run asks for
+/// while their walk is not due ([`SyncRun::missing`], #3152, #3224, #3260).
+/// An account that lost sight of a whole wiki would otherwise ask for every
+/// page of it, twice, on every run. The owed pages and the others have one
+/// each; owed pages are asked for in id order starting behind `asked_to` so
+/// ten pages that fail for good never starve the ones behind them (#3260).
+///
+/// Also how many listed pages whose comments or search record can't be read a
+/// run may meet before it fails (#3204, #3234; pages already owed are not
+/// counted toward a whole walk's ten, #3260), how many pages a comment leads
+/// to (or broken comment search records) may fail with anything but a 404 or
+/// 403 before it does ([`SyncRun::comment_walk`], #3204, #3234), how many
+/// searches without an answer or failing threads of one re-read may end it
+/// ([`SyncRun::reread`], #3260), and how many broken newest records the
+/// ceiling probe may step past (#3234). Each is counted by itself.
 const STOP_ASKING_AFTER: usize = 10;
 
 /// How many pages the search index lacks a run asks for by their ids before its
@@ -499,8 +512,8 @@ impl SyncRun<'_> {
         // recorded as delivered, and that page is not re-read: the mirror
         // would keep the old place for good. Swept before, the same drag only
         // shows up as a difference on the next run, which re-reads the page.
-        let mut swept = match previous {
-            Some(_) => Some(self.positions_sweep(sink).await?),
+        let mut swept = match &previous {
+            Some(held) => Some(self.positions_sweep(held.positions.as_ref(), sink).await?),
             None => None,
         };
         // The pages that listing no longer names (#3152), but for a run that
@@ -558,8 +571,26 @@ impl SyncRun<'_> {
             .next()
             .map(|position| position.owed.clone())
             .unwrap_or_default();
-        // The ones whose edit a failed read may hide (#3224).
+        // Pages already owed before this run: in a whole walk they do not
+        // count toward the page walk's ten so accumulated failures across
+        // ordinary runs never wedge every due whole walk (#3260).
+        let previously_owed = owed.clone();
+        // When persistently refused or thread-failing pages first failed (#3252).
+        let mut failing_since = [&previous, &dropped, &discards]
+            .into_iter()
+            .flatten()
+            .next()
+            .map(|position| position.failing_since.clone())
+            .unwrap_or_default();
+        // The ones whose edit a failed read may hide, or that waited behind
+        // ten (#3224, #3260).
         owed.extend(missing.owed);
+        for id in missing.refused {
+            failing_since.entry(id).or_insert(self.now);
+        }
+        let mut unasked_by_id = missing.unasked;
+        let mut last_asked_owed = missing.last_asked_owed;
+        let mut last_asked_waiting = missing.last_asked_waiting;
         let mut handed = Pages::new();
         for mut raw in missing.gone {
             let item = self.tombstone(&mut raw, &mut users).await?;
@@ -606,10 +637,16 @@ impl SyncRun<'_> {
         };
         let mut walked: u64 = 0;
         let mut of: Option<u64> = None;
-        // The pages whose comments can't be read, and how many of them the walk
-        // itself met.
+        // The pages whose comments or search record can't be read, and how
+        // many of them the walk itself met.
         let mut cut_short = Skipped::default();
         let mut not_handed: usize = 0;
+        // Counted toward `STOP_ASKING_AFTER` in the page walk: on a whole walk
+        // pages already owed before this run are excluded (#3260).
+        let mut walk_failures: usize = 0;
+        // Whether a broken search slot could not even be identified via thin
+        // expand (#3234): owes a whole walk so nothing stays silently missed.
+        let mut skipped_unidentified = false;
         let mut first_not_handed: Option<SourceError> = None;
         // Those of the latter no position names: not the one the run resumed from,
         // dropped or discards.
@@ -621,9 +658,78 @@ impl SyncRun<'_> {
             .and_then(|position| position.pages.as_ref());
         loop {
             let page = match walk.next().await? {
-                Walked::Page(page) => page,
-                Walked::End => break,
-                Walked::Capped => return Err(capped("results", self.cfg.page_size)),
+                WalkStep::Page(page) => page,
+                WalkStep::Skipped { thin, error } => {
+                    if let Some(raw) = thin {
+                        let (done, shown_of) = reading(walked, of);
+                        sink.walked(done, shown_of, PAGES).await;
+                        walked += 1;
+                        let version = raw.content.version.as_ref();
+                        let number = version.and_then(|v| v.number);
+                        let when = version
+                            .and_then(|v| v.when.as_deref())
+                            .and_then(crate::time::parse_time);
+                        if let Some(u) = when {
+                            seen_in_window.push(Seen {
+                                i: raw.content.id.clone(),
+                                n: number,
+                                u,
+                            });
+                        }
+                        walked_pages.insert(raw.content.id.clone());
+                        if let Some(position) = map::position_of(&raw.raw) {
+                            walked_positions.insert(raw.content.id.clone(), position);
+                        }
+                        if previous
+                            .as_ref()
+                            .is_some_and(|c| c.already_delivered(&raw.content.id, number))
+                        {
+                            continue;
+                        }
+                        let id = raw.content.id;
+                        let already_owed = since.is_none() && previously_owed.contains(&id);
+                        if !already_owed && walk_failures >= STOP_ASKING_AFTER {
+                            cut_short.count(&error);
+                            cut_short.warn("confluence: too many pages could not be read whole");
+                            return Err(about_the_pages(
+                                &error,
+                                "more than ten pages could not be read",
+                            ));
+                        }
+                        not_handed += 1;
+                        if !already_owed {
+                            walk_failures += 1;
+                        }
+                        cut_short.count(&error);
+                        first_not_handed.get_or_insert(error);
+                        if let Some(u) = when {
+                            watermark = Some(watermark.map_or(u, |w| w.max(u)));
+                        }
+                        delivered.insert(id.clone());
+                        if names.is_some_and(|names| names.contains(&id)) {
+                            owed.insert(id);
+                        } else {
+                            nameless.insert(id);
+                        }
+                    } else {
+                        if walk_failures >= STOP_ASKING_AFTER {
+                            cut_short.count(&error);
+                            cut_short.warn("confluence: too many pages could not be read whole");
+                            return Err(about_the_pages(
+                                &error,
+                                "more than ten pages could not be read",
+                            ));
+                        }
+                        not_handed += 1;
+                        walk_failures += 1;
+                        skipped_unidentified = true;
+                        cut_short.count(&error);
+                        first_not_handed.get_or_insert(error);
+                    }
+                    continue;
+                }
+                WalkStep::End => break,
+                WalkStep::Capped => return Err(capped("results", self.cfg.page_size)),
             };
             of = page.total_size.or(of);
             for mut raw in page.results {
@@ -654,8 +760,26 @@ impl SyncRun<'_> {
                 {
                     continue;
                 }
+                let already_owed = since.is_none() && previously_owed.contains(&raw.content.id);
                 let item = match self.mapped(&mut raw, &mut users).await {
                     Ok(item) => item,
+                    Err(error) if rejects_the_credential(&error) => return Err(error),
+                    // #3252: comments have failed persistently for at least
+                    // `REFUSED_FOR_GOOD_DAYS` days. On a whole walk, hand the
+                    // live page with whatever comments its record carries so
+                    // the mirror keeps the page and the sweep can finish.
+                    Err(_)
+                        if since.is_none()
+                            && self.persisted_for_good(&failing_since, &raw.content.id) =>
+                    {
+                        tracing::warn!(
+                            id = %raw.content.id,
+                            days = REFUSED_FOR_GOOD_DAYS,
+                            "confluence: page comments failed persistently; handing page without \
+                             unfetchable comments so the sweep can finish"
+                        );
+                        self.mapped_without_comments(&mut raw, &mut users).await
+                    }
                     // One page's comments must not stop the source: the next run
                     // would meet the same page (#3224, #3204). The page keeps the
                     // name it has, and is owed where it has one, and a whole walk
@@ -665,10 +789,11 @@ impl SyncRun<'_> {
                     // asks the reader first where it would retire a kept page
                     // (#3232). Of more than ten the failure is Confluence's and is
                     // to be seen.
-                    Err(error)
-                        if !rejects_the_credential(&error) && not_handed < STOP_ASKING_AFTER =>
-                    {
+                    Err(error) if already_owed || walk_failures < STOP_ASKING_AFTER => {
                         not_handed += 1;
+                        if !already_owed {
+                            walk_failures += 1;
+                        }
                         cut_short.count(&error);
                         first_not_handed.get_or_insert(error);
                         // As a row handed would: it is in `seen`, and owed or back,
@@ -678,6 +803,7 @@ impl SyncRun<'_> {
                             watermark = Some(watermark.map_or(u, |w| w.max(u)));
                         }
                         let id = raw.content.id;
+                        failing_since.entry(id.clone()).or_insert(self.now);
                         delivered.insert(id.clone());
                         if names.is_some_and(|names| names.contains(&id)) {
                             owed.insert(id);
@@ -686,7 +812,6 @@ impl SyncRun<'_> {
                         }
                         continue;
                     }
-                    Err(error) if rejects_the_credential(&error) => return Err(error),
                     Err(error) => {
                         cut_short.count(&error);
                         cut_short.warn("confluence: too many pages could not be read whole");
@@ -730,6 +855,7 @@ impl SyncRun<'_> {
                 // version by now, so the debt is what brings it.
                 Err(error) => {
                     cut_short.count(&error);
+                    failing_since.entry(id.clone()).or_insert(self.now);
                     owed.insert(id);
                     continue;
                 }
@@ -779,26 +905,69 @@ impl SyncRun<'_> {
                 ),
             }
         }
-        unmet.sort_by_key(|id| !owed.contains(id));
+        // Owed pages first, in id order starting behind `asked_to` so a whole
+        // walk does not restart at the front of ten pages that fail for good
+        // (#3260).
+        let (mut owed_unmet, other_unmet): (Vec<String>, Vec<String>) =
+            unmet.into_iter().partition(|id| owed.contains(id));
+        rotate_after(
+            &mut owed_unmet,
+            dropped.as_ref().and_then(|p| p.asked_to.as_deref()),
+        );
+        let mut unmet = owed_unmet;
+        unmet.extend(other_unmet);
+        if unmet.len() > ASKS_BY_ID {
+            unasked_by_id.extend(unmet.iter().skip(ASKS_BY_ID).cloned());
+        }
         // Whether a page is left whose read didn't settle it, or that was not
         // asked for, or one a whole walk met and could not hand (#3224). It may be
         // live, so the run is not swept after. An ordinary run never is.
         let mut unsettled = unmet.len() > ASKS_BY_ID || (since.is_none() && not_handed > 0);
-        // The pages a read found gone, or out of scope. Their rows are the
-        // sweep's to retire, and they lose their names also where there is none
-        // yet, so that the next walk asks for others.
+        // The pages a read found gone, or out of scope, or refused for good (#3252).
+        // Their rows are the sweep's to retire, and they lose their names also
+        // where there is none yet, so that the next walk asks for others.
         let mut not_there = Pages::new();
         for (at, id) in unmet.iter().take(ASKS_BY_ID).enumerate() {
+            if owed.contains(id) {
+                last_asked_owed = Some(id.clone());
+            }
             let read = match self.live_page(id).await? {
                 Answer::NotLive => {
                     not_there.insert(id.clone());
                     continue;
                 }
+                Answer::Refused => {
+                    if self.persisted_for_good(&failing_since, id) {
+                        tracing::warn!(
+                            id,
+                            days = REFUSED_FOR_GOOD_DAYS,
+                            "confluence: unlisted page refused (403) persistently; retiring it so \
+                             the sweep can finish"
+                        );
+                        not_there.insert(id.clone());
+                        continue;
+                    }
+                    failing_since.entry(id.clone()).or_insert(self.now);
+                    None
+                }
                 Answer::CannotSay => None,
                 Answer::Live(mut raw) => match self.mapped(&mut raw, &mut users).await {
                     Ok(item) => Some((raw, item)),
                     Err(error) if rejects_the_credential(&error) => return Err(error),
-                    Err(_) => None,
+                    Err(_) if self.persisted_for_good(&failing_since, id) => {
+                        tracing::warn!(
+                            id,
+                            days = REFUSED_FOR_GOOD_DAYS,
+                            "confluence: unlisted page comments failed persistently; handing page \
+                             without unfetchable comments so the sweep can finish"
+                        );
+                        let item = self.mapped_without_comments(&mut raw, &mut users).await;
+                        Some((raw, item))
+                    }
+                    Err(_) => {
+                        failing_since.entry(id.clone()).or_insert(self.now);
+                        None
+                    }
                 },
             };
             // With no item to hand, only a run that isn't swept after keeps this
@@ -806,8 +975,10 @@ impl SyncRun<'_> {
             // not asked for. But each may have an edit that the new window is
             // past, so each is owed, this one too.
             let Some((raw, item)) = read else {
+                last_asked_waiting = Some(id.clone());
                 unsettled = true;
                 owed.extend(unmet.iter().take(ASKS_BY_ID).skip(at).cloned());
+                unasked_by_id.extend(unmet.iter().take(ASKS_BY_ID).skip(at + 1).cloned());
                 break;
             };
             if let Some(position) = map::position_of(&raw.raw) {
@@ -914,12 +1085,19 @@ impl SyncRun<'_> {
         // walk; an incremental run sweeps them, because a reorder makes no
         // new version and no `lastmodified` bound reaches it.
         let mut listed = Pages::new();
-        let positions = match swept {
-            None => walked_positions,
+        let (positions, reread_to) = match swept {
+            None => (
+                walked_positions,
+                dropped
+                    .as_ref()
+                    .or(discards.as_ref())
+                    .and_then(|position| position.reread_to.clone()),
+            ),
             Some(swept) => {
                 let known = previous.as_ref().and_then(|c| c.positions.as_ref());
                 let named = previous.as_ref().and_then(|c| c.pages.as_ref());
-                let moved = ids_to_reread(known, named, &owed, &swept, &delivered);
+                let start_after = previous.as_ref().and_then(|c| c.reread_to.as_deref());
+                let moved = ids_to_reread(known, named, &owed, &swept, &delivered, start_after);
                 let reread = self
                     .reread(&moved, &mut delivered, &mut cut_short, &mut users, sink)
                     .await?;
@@ -927,6 +1105,9 @@ impl SyncRun<'_> {
                 handed.extend(reread.pushed);
                 owed.extend(reread.unread.iter().cloned());
                 unread.extend(reread.unread);
+                for id in reread.thread_failed {
+                    failing_since.entry(id).or_insert(self.now);
+                }
                 // A page that is back and that the re-read did not find is
                 // left out, so the next run asks for it again.
                 listed.extend(
@@ -936,10 +1117,11 @@ impl SyncRun<'_> {
                         .filter(|id| named.is_none_or(|named| named.contains(*id)))
                         .cloned(),
                 );
-                swept
+                let positions = swept
                     .into_iter()
                     .filter_map(|(id, position)| position.map(|p| (id, p)))
-                    .collect()
+                    .collect();
+                (positions, reread.reread_to)
             }
         };
         // The pages the position names, and when they were last walked whole
@@ -986,6 +1168,7 @@ impl SyncRun<'_> {
         let rows_wait = match &replaced {
             _ if since.is_some() => {
                 left_alone
+                    || skipped_unidentified
                     || previous
                         .as_ref()
                         .is_some_and(|c| c.unswept || (not_handed > 0 && c.pages.is_none()))
@@ -1011,6 +1194,11 @@ impl SyncRun<'_> {
             None => unsettled && cursor.is_some(),
             Some(_) => false,
         };
+        let prev_asked_to = replaced.as_ref().and_then(|p| p.asked_to.clone());
+        let prev_failing_since = replaced
+            .as_ref()
+            .map(|p| p.failing_since.clone())
+            .unwrap_or_default();
         let (pages, walked_at) = if since.is_some() {
             // But for the pages that could not be read (#3199). Named, one the
             // mirror never held would be asked for on every run, and could cost a
@@ -1049,6 +1237,26 @@ impl SyncRun<'_> {
             (walked_pages, walked_at)
         };
         owed.retain(|id| !handed.contains(id) && pages.contains(id));
+        let asked_to = if discarded.is_some() || met_nothing {
+            prev_asked_to
+        } else if owed.iter().any(|id| unasked_by_id.contains(id)) {
+            last_asked_owed.or(last_asked_waiting)
+        } else {
+            None
+        };
+        if discarded.is_some() || met_nothing {
+            for (id, at) in prev_failing_since {
+                failing_since.entry(id).or_insert(at);
+            }
+            failing_since.retain(|id, _| !handed.contains(id) && !gone.contains(id));
+        } else {
+            failing_since.retain(|id, _| {
+                !handed.contains(id)
+                    && !gone.contains(id)
+                    && !not_there.contains(id)
+                    && (owed.contains(id) || nameless.contains(id) || unread.contains(id))
+            });
+        }
         cut_short.warn("confluence: pages that could not be read whole wait");
         // No list is recorded where the walk is still owed on the next run, which
         // matches none (#3142): after such a backfill, and after a walk that met
@@ -1073,6 +1281,9 @@ impl SyncRun<'_> {
                 .with_pages(pages, walked_at)
                 .with_owed(owed)
                 .with_unswept(rows_wait)
+                .with_asked_to(asked_to)
+                .with_reread_to(reread_to)
+                .with_failing_since(failing_since)
                 .encode()
         };
 
@@ -1184,26 +1395,73 @@ impl SyncRun<'_> {
     /// from the rows swept here.
     async fn positions_sweep(
         &self,
+        known: Option<&Positions>,
         sink: &mut (dyn Sink + Send),
     ) -> Result<Vec<(String, Option<i64>)>, SourceError> {
         let cql = build_positions_cql(self.cfg);
         let mut swept = Vec::new();
-        let mut walk = Walk::new(
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut skipped = Skipped::default();
+        let mut broken: usize = 0;
+        let mut walk = OffsetBisectWalk::new(
             self.api,
             &cql,
-            SWEEP_PAGE_SIZE,
             POSITIONS_EXPAND,
-            "positions",
+            Some(""),
+            SWEEP_PAGE_SIZE,
+            MAX_PAGES,
         );
         let mut of: Option<u64> = None;
-        while let Some(page) = walk.next_page().await? {
-            of = page.total_size.or(of);
-            for raw in &page.results {
-                let done = swept.len() as u64;
-                sink.walked(done, of.map(|n| n.max(done)), PAGES).await;
-                swept.push((raw.content.id.clone(), map::position_of(&raw.raw)));
+        loop {
+            match walk.next().await? {
+                BisectStep::Page(page) => {
+                    of = page.total_size.or(of);
+                    for raw in &page.results {
+                        if !seen_ids.insert(raw.content.id.clone()) {
+                            continue;
+                        }
+                        let done = swept.len() as u64;
+                        sink.walked(done, of.map(|n| n.max(done)), PAGES).await;
+                        swept.push((raw.content.id.clone(), map::position_of(&raw.raw)));
+                    }
+                }
+                BisectStep::Thinned { page, error } => {
+                    broken += 1;
+                    skipped.count(&error);
+                    if broken > STOP_ASKING_AFTER {
+                        skipped.warn("confluence: too many pages could not be listed");
+                        return Err(about_the_pages(
+                            &error,
+                            "more than ten pages could not be listed",
+                        ));
+                    }
+                    of = page.total_size.or(of);
+                    for raw in &page.results {
+                        if !seen_ids.insert(raw.content.id.clone()) {
+                            continue;
+                        }
+                        let done = swept.len() as u64;
+                        sink.walked(done, of.map(|n| n.max(done)), PAGES).await;
+                        let place = known.and_then(|k| k.get(&raw.content.id).copied());
+                        swept.push((raw.content.id.clone(), place));
+                    }
+                }
+                BisectStep::Skipped(error) => {
+                    broken += 1;
+                    skipped.count(&error);
+                    if broken > STOP_ASKING_AFTER {
+                        skipped.warn("confluence: too many pages could not be listed");
+                        return Err(about_the_pages(
+                            &error,
+                            "more than ten pages could not be listed",
+                        ));
+                    }
+                }
+                BisectStep::End => break,
+                BisectStep::Capped => return Err(capped("positions", SWEEP_PAGE_SIZE)),
             }
         }
+        skipped.warn("confluence: pages could not be listed with their places");
         Ok(swept)
     }
 
@@ -1255,33 +1513,33 @@ impl SyncRun<'_> {
         let mut missing = Missing::default();
         let listed: std::collections::HashSet<&str> =
             listing.iter().map(|(id, _)| id.as_str()).collect();
-        let mut lacking: Vec<&String> = held
+        let (mut owed_lacking, other_lacking): (Vec<&String>, Vec<&String>) = held
             .pages
             .iter()
             .flatten()
             .filter(|id| !listed.contains(id.as_str()))
-            .collect();
-        let too_many = lacking.len() > ASKS_BY_ID;
+            .partition(|id| held.owed.contains(*id));
+        let total_lacking = owed_lacking.len() + other_lacking.len();
+        let too_many = total_lacking > ASKS_BY_ID;
         // The whole walk is owed unread: it has reads of its own, and what waits
         // for it has no name to ask for (#3224, #3227).
         if (too_many || held.unswept) && self.walk_is_due(held.walked_at) {
             return Ok(Looked::OwesTheWholeWalk);
         }
-        // The owed first (#3184).
-        lacking.sort_by_key(|id| !held.owed.contains(*id));
+        // The owed first (#3184), in id order starting behind `asked_to` so
+        // ten pages that fail for good never starve the ones behind them
+        // (#3260). The others keep their id order and their own ten.
+        rotate_after(&mut owed_lacking, held.asked_to.as_deref());
         let asked = if too_many {
             tracing::warn!(
-                lacking = lacking.len(),
+                lacking = total_lacking,
                 "confluence: the search index lacks more pages than a run asks for; keeping them"
             );
-            lacking
-                .iter()
-                .take(ASKS_BY_ID)
-                .filter(|id| held.owed.contains(**id))
-                .count()
+            owed_lacking.len().min(ASKS_BY_ID)
         } else {
-            lacking.len()
+            total_lacking
         };
+        let lacking = owed_lacking.into_iter().chain(other_lacking);
         let mut refused: usize = 0;
         let mut failed: usize = 0;
         let mut ended = false;
@@ -1289,19 +1547,23 @@ impl SyncRun<'_> {
         // kind has a ten of its own: failing pages become owed, and ten that fail
         // for good would keep every other missing page from being asked for.
         let mut waits_of = [0_usize; 2];
-        for (at, id) in lacking.into_iter().enumerate() {
+        for (at, id) in lacking.enumerate() {
             let is_owed = held.owed.contains(id);
             let waits = &mut waits_of[usize::from(!is_owed)];
             // Not asked for: past the limit, behind a read that ended the others'
-            // reads, or behind ten of its kind that can't be settled. The ones
-            // behind ten are not owed for it: the owed are asked for first, so one
-            // that answers would be handed on every second run.
-            if at >= asked || ended || *waits >= STOP_ASKING_AFTER {
-                if at < asked && ended {
+            // reads, or behind ten of its kind that can't be settled. Up to
+            // `ASKS_BY_ID` lacking, any unasked page is owed and `asked_to`
+            // advances the next run past what was asked (#3260).
+            if at >= asked || (!is_owed && ended) || *waits >= STOP_ASKING_AFTER {
+                if at < asked {
                     missing.owed.insert(id.clone());
                 }
+                missing.unasked.insert(id.clone());
                 missing.waiting.insert(id.clone());
                 continue;
+            }
+            if is_owed {
+                missing.last_asked_owed = Some(id.clone());
             }
             match self.api.content(id, EXPAND).await {
                 Ok(raw) if !is_page(&raw) => {
@@ -1329,7 +1591,9 @@ impl SyncRun<'_> {
                         }
                         _ => {
                             *waits += 1;
+                            missing.last_asked_waiting = Some(id.clone());
                             missing.waiting.insert(id.clone());
+                            missing.owed.insert(id.clone());
                         }
                     }
                 }
@@ -1337,6 +1601,7 @@ impl SyncRun<'_> {
                 Err(error) => {
                     if error.status() == Some(403) {
                         refused += 1;
+                        missing.refused.insert(id.clone());
                     } else {
                         failed += 1;
                     }
@@ -1345,8 +1610,11 @@ impl SyncRun<'_> {
                     // search says so. But one page that never answers is owed by
                     // now and asked for first, and must not end the reads of
                     // every run.
-                    ended = got_no_answer(&error) && !is_owed;
+                    if got_no_answer(&error) && !is_owed {
+                        ended = true;
+                    }
                     *waits += 1;
+                    missing.last_asked_waiting = Some(id.clone());
                     missing.waiting.insert(id.clone());
                     missing.owed.insert(id.clone());
                 }
@@ -1399,7 +1667,8 @@ impl SyncRun<'_> {
 
     /// Whether Confluence answers the page `id` as current and in scope. A read
     /// that fails says neither, and doesn't fail the run, which would meet the
-    /// same page every time (#3224). A 401 does.
+    /// same page every time (#3224). A 401 does. A 403 is kept distinct so a
+    /// page refused for good can eventually retire (#3252).
     async fn live_page(&self, id: &str) -> Result<Answer, SourceError> {
         match self.api.content(id, EXPAND).await {
             Ok(raw) if is_page(&raw) && is_current(&raw) && self.in_scope(&raw) => {
@@ -1408,8 +1677,30 @@ impl SyncRun<'_> {
             Ok(_) => Ok(Answer::NotLive),
             Err(error) if error.status() == Some(404) => Ok(Answer::NotLive),
             Err(error) if rejects_the_credential(&error) => Err(error),
+            Err(error) if error.status() == Some(403) => Ok(Answer::Refused),
             Err(_) => Ok(Answer::CannotSay),
         }
+    }
+
+    /// Whether `id` has stayed persistently refused or thread-failing for at
+    /// least [`REFUSED_FOR_GOOD_DAYS`] days without succeeding (#3252).
+    fn persisted_for_good(&self, failing_since: &FailingSince, id: &str) -> bool {
+        failing_since.get(id).is_some_and(|&since| {
+            since <= self.now && self.now - since >= chrono::Duration::days(REFUSED_FOR_GOOD_DAYS)
+        })
+    }
+
+    /// Map a live page with whatever comments its record already carries,
+    /// without calling `complete()` (#3252). Used only on a whole walk after
+    /// comments have failed persistently for [`REFUSED_FOR_GOOD_DAYS`] days so
+    /// the live page stays in the mirror and the sweep can finish.
+    async fn mapped_without_comments(
+        &self,
+        raw: &mut RawContent,
+        users: &mut Directory,
+    ) -> knobas_source::SyncItem {
+        users.annotate(self.api, raw).await;
+        map::to_sync_item(self.source_id, self.base_url, raw)
     }
 
     /// Whether what waits for a whole walk may cost one now
@@ -1469,8 +1760,10 @@ impl SyncRun<'_> {
     /// render is owed, so it would stop the source here. Each page of its group not
     /// read yet is then asked for alone, or the group would fail the same way on
     /// every run and the others never arrive. [`STOP_ASKING_AFTER`] searches
-    /// without an answer end the re-read. The next run starts with the same pages,
-    /// so the ones behind those that never answer stay unread (#3260).
+    /// without an answer or failing comment completions end the re-read, and
+    /// `reread_to` records where it stopped so the next run starts behind it
+    /// (#3260). A page asked for that the search omits is unread (owed where
+    /// named, back otherwise).
     async fn reread(
         &self,
         moved: &[&str],
@@ -1480,66 +1773,118 @@ impl SyncRun<'_> {
         sink: &mut (dyn Sink + Send),
     ) -> Result<Reread, SourceError> {
         let mut reread = Reread::default();
-        let mut unanswered: usize = 0;
+        let mut stops: usize = 0;
+        let mut last: Option<String> = None;
+        let mut ended_early = false;
         let size = usize::try_from(self.cfg.page_size).unwrap_or(1).max(1);
         let mut queued: std::collections::VecDeque<&[&str]> = moved.chunks(size).collect();
         while let Some(group) = queued.pop_front() {
-            if unanswered >= STOP_ASKING_AFTER {
-                let left = group.iter().filter(|id| !delivered.contains(**id));
-                reread.unread.extend(left.map(|id| (*id).to_owned()));
+            if stops >= STOP_ASKING_AFTER {
+                let mut any_left = false;
+                for id in group.iter().filter(|id| !delivered.contains(**id)) {
+                    any_left = true;
+                    reread.unread.insert((*id).to_owned());
+                }
+                if any_left {
+                    ended_early = true;
+                }
                 continue;
             }
-            let failed = self
-                .reread_group(group, delivered, cut_short, &mut reread, users, sink)
+            let outcome = self
+                .reread_group(
+                    group,
+                    delivered,
+                    cut_short,
+                    &mut reread,
+                    &mut stops,
+                    &mut last,
+                    users,
+                    sink,
+                )
                 .await?;
-            let Some(error) = failed else {
-                continue;
-            };
-            unanswered += usize::from(got_no_answer(&error));
-            if let [id] = group {
-                cut_short.count(&error);
-                reread.unread.insert((*id).to_owned());
-                continue;
-            }
-            // Next, and before the other groups.
-            for alone in group.chunks(1).rev() {
-                if !delivered.contains(alone[0]) {
-                    queued.push_front(alone);
+            match outcome {
+                GroupOutcome::Finished { stopped_mid_group } => {
+                    if stopped_mid_group {
+                        ended_early = true;
+                    }
+                }
+                GroupOutcome::Failed(error) => {
+                    stops += usize::from(got_no_answer(&error));
+                    if let [id] = group {
+                        last = Some((*id).to_owned());
+                        cut_short.count(&error);
+                        reread.unread.insert((*id).to_owned());
+                        continue;
+                    }
+                    // Next, and before the other groups.
+                    for alone in group.chunks(1).rev() {
+                        if !delivered.contains(alone[0]) {
+                            queued.push_front(alone);
+                        }
+                    }
                 }
             }
+        }
+        if ended_early {
+            reread.reread_to = last;
         }
         Ok(reread)
     }
 
     /// One group of [`Self::reread`]. Answers the failure of its search, if that
     /// failed with anything but a 401.
+    #[allow(clippy::too_many_arguments)]
     async fn reread_group(
         &self,
         group: &[&str],
         delivered: &mut std::collections::BTreeSet<String>,
         cut_short: &mut Skipped,
         reread: &mut Reread,
+        stops: &mut usize,
+        last: &mut Option<String>,
         users: &mut Directory,
         sink: &mut (dyn Sink + Send),
-    ) -> Result<Option<SourceError>, SourceError> {
+    ) -> Result<GroupOutcome, SourceError> {
         let cql = build_ids_cql(group);
         let mut walk = Walk::new(self.api, &cql, self.cfg.page_size, EXPAND, "re-read pages");
+        let mut returned = std::collections::HashSet::new();
+        let mut stopped_mid_group = false;
         loop {
-            let page = match walk.next_page().await {
+            let mut page = match walk.next_page().await {
                 Ok(Some(page)) => page,
-                Ok(None) => return Ok(None),
+                Ok(None) => break,
                 Err(error) if rejects_the_credential(&error) => return Err(error),
-                Err(error) => return Ok(Some(error)),
+                Err(error) => return Ok(GroupOutcome::Failed(error)),
             };
+            // Process rows in `group`'s rotated id order so a comment-failure
+            // cap stops deterministically and `reread_to` advances past what
+            // was tried (#3260).
+            page.results.sort_by_key(|raw| {
+                group
+                    .iter()
+                    .position(|id| *id == raw.content.id)
+                    .unwrap_or(usize::MAX)
+            });
             for mut raw in page.results {
+                if *stops >= STOP_ASKING_AFTER {
+                    if !delivered.contains(&raw.content.id) {
+                        stopped_mid_group = true;
+                        reread.unread.insert(raw.content.id);
+                    }
+                    continue;
+                }
                 if !delivered.insert(raw.content.id.clone()) {
                     continue;
                 }
+                returned.insert(raw.content.id.clone());
+                *last = Some(raw.content.id.clone());
                 let item = match self.mapped(&mut raw, users).await {
                     Ok(item) => item,
                     Err(error) if rejects_the_credential(&error) => return Err(error),
                     Err(error) => {
+                        *stops += 1;
                         cut_short.count(&error);
+                        reread.thread_failed.insert(raw.content.id.clone());
                         reread.unread.insert(raw.content.id);
                         continue;
                     }
@@ -1547,7 +1892,27 @@ impl SyncRun<'_> {
                 sink.item(item).await?;
                 reread.pushed.insert(raw.content.id);
             }
+            if stopped_mid_group
+                || (*stops >= STOP_ASKING_AFTER
+                    && group
+                        .iter()
+                        .any(|id| !returned.contains(*id) && !delivered.contains(*id)))
+            {
+                stopped_mid_group = true;
+                break;
+            }
         }
+        // Any page asked for that the search did not return (or that wasn't
+        // reached before the comment-failure cap) stays unread (#3260).
+        for &id in group {
+            if !returned.contains(id) && !delivered.contains(id) {
+                if !stopped_mid_group && group.len() == 1 {
+                    *last = Some(id.to_owned());
+                }
+                reread.unread.insert(id.to_owned());
+            }
+        }
+        Ok(GroupOutcome::Finished { stopped_mid_group })
     }
 
     /// The comment walk: every comment created or edited since the cursor,
@@ -1607,14 +1972,44 @@ impl SyncRun<'_> {
         let mut skipped = Skipped::default();
         // Those of the skipped that did not answer 404 or 403.
         let mut failed: usize = 0;
-        let mut walk = Walk::new(
+        let mut walk = OffsetBisectWalk::new(
             self.api,
             &cql,
-            self.cfg.page_size,
             COMMENT_EXPAND,
-            "comment results",
+            Some(COMMENT_THIN_EXPAND),
+            self.cfg.page_size,
+            MAX_PAGES,
         );
-        while let Some(page) = walk.next_page().await? {
+        loop {
+            let page = match walk.next().await? {
+                BisectStep::Page(page) => page,
+                BisectStep::Thinned { page, error } => {
+                    failed += 1;
+                    skipped.count(&error);
+                    if failed > STOP_ASKING_AFTER {
+                        skipped.warn("confluence: too many pages with a new comment failed");
+                        return Err(about_the_pages(
+                            &error,
+                            "more than ten pages with a new comment could not be read",
+                        ));
+                    }
+                    page
+                }
+                BisectStep::Skipped(error) => {
+                    failed += 1;
+                    skipped.count(&error);
+                    if failed > STOP_ASKING_AFTER {
+                        skipped.warn("confluence: too many pages with a new comment failed");
+                        return Err(about_the_pages(
+                            &error,
+                            "more than ten pages with a new comment could not be read",
+                        ));
+                    }
+                    continue;
+                }
+                BisectStep::End => break,
+                BisectStep::Capped => return Err(capped("comment results", self.cfg.page_size)),
+            };
             for raw in &page.results {
                 let version = raw.content.version.as_ref();
                 let number = version.and_then(|v| v.number);
@@ -1783,9 +2178,45 @@ impl SyncRun<'_> {
     /// hours further back than the position remembers them, and hands their
     /// pages on every run. Nothing is lost, and it ends with the first page
     /// dated before the present.
+    /// Probe the first readable row of `cql` (`limit = 1`, `expand = version`).
+    ///
+    /// Starts with `api.probe` at offset `0` to read the server's `Date` header.
+    /// If that record breaks the search with a record-level failure (#3234:
+    /// parse error, body cap, timeout, or 5xx — never 401/4xx), steps past up
+    /// to [`STOP_ASKING_AFTER`] broken slots via `api.search`.
+    async fn probe_first(
+        &self,
+        cql: &str,
+    ) -> Result<(crate::model::ContentPage, Option<DateTime<Utc>>), SourceError> {
+        match self.api.probe(cql).await {
+            Ok(answer) => Ok(answer),
+            Err(error) if !may_break_a_search_page(&error) => Err(error),
+            Err(first_error) => {
+                let mut last_error = first_error;
+                for start in 1..=u32::try_from(STOP_ASKING_AFTER).unwrap_or(10) {
+                    match self.api.search(cql, start, 1, "version").await {
+                        Ok(page) => {
+                            tracing::warn!(
+                                skipped = start,
+                                "confluence: ceiling probe skipped broken newest page(s)"
+                            );
+                            return Ok((page, None));
+                        }
+                        Err(error) if !may_break_a_search_page(&error) => return Err(error),
+                        Err(error) => last_error = error,
+                    }
+                }
+                Err(about_the_pages(
+                    &last_error,
+                    "the ceiling probe could not read any of the newest pages",
+                ))
+            }
+        }
+    }
+
     async fn run_start(&self) -> Result<RunStart, SourceError> {
         let newest = build_cql(self.cfg, None, 0, Order::Descending);
-        let (page, answered_at) = self.api.probe(&newest).await?;
+        let (page, answered_at) = self.probe_first(&newest).await?;
         let present = answered_at.unwrap_or(self.now);
         let Some((at, zone)) = newest_of(&page) else {
             return Ok(RunStart {
@@ -1805,7 +2236,7 @@ impl SyncRun<'_> {
         let mut rendered_in = zone;
         for _ in 0..2 {
             let before = build_newest_before_cql(self.cfg, present, rendered_in);
-            let (page, _) = self.api.probe(&before).await?;
+            let (page, _) = self.probe_first(&before).await?;
             let Some((at, zone)) = newest_of(&page) else {
                 break;
             };
@@ -1920,8 +2351,16 @@ enum Answer {
     Live(Box<RawContent>),
     /// Gone, or out of scope.
     NotLive,
-    /// A 403, or a failure but for a 401, which says neither.
+    /// A 403 refusal (#3252).
+    Refused,
+    /// Any other failure but a 401, which says neither.
     CannotSay,
+}
+
+/// Outcome of one group search in [`SyncRun::reread`].
+enum GroupOutcome {
+    Finished { stopped_mid_group: bool },
+    Failed(SourceError),
 }
 
 /// What a run knows of the pages it counts as handed, for the comment walk.
@@ -2015,8 +2454,13 @@ impl Skipped {
 struct Reread {
     /// The pages it pushed.
     pushed: Pages,
-    /// The pages that could not be read, or whose comments could not.
+    /// The pages that could not be read, were omitted by the search, or whose
+    /// comments could not be read.
     unread: Pages,
+    /// Where the re-read stopped before its last page, if it ended early (#3260).
+    reread_to: Option<String>,
+    /// Pages whose comments failed during the re-read (#3252).
+    thread_failed: Pages,
 }
 
 /// What the comment walk came to ([`SyncRun::comment_walk`]).
@@ -2054,10 +2498,18 @@ struct Missing {
     /// not asked for: behind ten of these, behind a Confluence that doesn't
     /// answer, or because too many are lacking.
     waiting: Pages,
-    /// Those of them whose read failed, and those behind a read that ended the
-    /// reads. An edit on one would pass unseen: the run that hands another page
-    /// moves the window past it. So each is owed (#3224).
+    /// Those of them whose read failed, waited without a record, or were not
+    /// asked for (up to `ASKS_BY_ID` lacking). An edit or deletion on one
+    /// would pass unseen, so each is owed (#3224, #3260).
     owed: Pages,
+    /// Pages in `lacking` that were not asked for by id (#3260).
+    unasked: Pages,
+    /// The last owed page asked for by id, if any (#3260).
+    last_asked_owed: Option<String>,
+    /// The last page asked for by id that waits, if any (#3260).
+    last_asked_waiting: Option<String>,
+    /// Pages that answered 403 by id (#3252).
+    refused: Pages,
 }
 
 /// The page's version as the window keeps it. `None` without a readable time.
@@ -2094,12 +2546,23 @@ fn is_whole_trashed_page(raw: &RawContent) -> bool {
         && raw.raw["body"]["storage"]["value"].is_string()
 }
 
+/// Rotate a slice already sorted in id order so it starts strictly behind
+/// `after` and wraps round (#3260). An id absent from the slice starts at the
+/// next id in order; one at or past the end starts at the front.
+fn rotate_after<T: AsRef<str>>(items: &mut [T], after: Option<&str>) {
+    if let Some(after) = after {
+        let split = items.partition_point(|item| item.as_ref() <= after);
+        items.rotate_left(split);
+    }
+}
+
 /// The swept pages to read again, less the ones this run already delivered
 /// fresh: those whose place differs from the one the mirror last received
 /// (#1138), and those the position does not name (#3152). One of the latter
 /// came back from the trash or into the spaces, perhaps without a new version,
 /// so no `lastmodified` bound reaches it. And those the position owes (#3184),
-/// whose comment no run meets again.
+/// whose comment no run meets again. Returned in id order starting behind
+/// `after` (#3260).
 ///
 /// With no recorded places at all -- a cursor from before #1138 -- every
 /// placed page counts as moved, since nothing says it did not. With no
@@ -2110,8 +2573,9 @@ fn ids_to_reread<'s>(
     owed: &Pages,
     swept: &'s [(String, Option<i64>)],
     delivered: &std::collections::BTreeSet<String>,
+    after: Option<&str>,
 ) -> Vec<&'s str> {
-    swept
+    let mut ids: Vec<&'s str> = swept
         .iter()
         .filter(|(id, position)| {
             let moved = match known {
@@ -2122,7 +2586,10 @@ fn ids_to_reread<'s>(
         })
         .map(|(id, _)| id.as_str())
         .filter(|id| !delivered.contains(*id))
-        .collect()
+        .collect();
+    ids.sort_unstable();
+    rotate_after(&mut ids, after);
+    ids
 }
 
 #[cfg(test)]
@@ -2216,8 +2683,21 @@ mod tests {
         /// dated ahead. `None` is a server that sends none.
         answered_at: Option<DateTime<Utc>>,
         /// Pages whose body doesn't render: a search that asks for bodies and would
-        /// answer one fails with its status, 0 for no answer.
+        /// answer one fails with its status, 0 for no answer, `u16::MAX` for a
+        /// protocol error without a status (parse failure / body cap).
         search_breaks_on: Vec<(&'static str, u16)>,
+        /// Pages whose expanded comments alone break a search (`children.comment`
+        /// in `expand`): thinning to `PAGE_NO_COMMENTS_EXPAND` recovers them (#3234).
+        search_breaks_comments_expand_on: Vec<(&'static str, u16)>,
+        /// Pages or comments that break ANY search containing them, regardless of
+        /// `expand` (#3234).
+        search_always_breaks_on: Vec<(&'static str, u16)>,
+        /// Records that break a search only when `expand` equals the given string
+        /// (e.g. `POSITIONS_EXPAND` or `COMMENT_EXPAND`), so thinning recovers them
+        /// (#3234).
+        search_breaks_expand_on: Vec<(&'static str, &'static str, u16)>,
+        /// Pages the listing names that a search by ids omits (#3260).
+        search_omits: Vec<&'static str>,
     }
 
     /// What a read with `status=trashed` answers (#3152). Which accounts may
@@ -2234,10 +2714,12 @@ mod tests {
     }
 
     /// A failure as the client classifies it (`crate::http`).
-    /// 0 is no answer.
+    /// 0 is no answer; `u16::MAX` is a protocol error without a status
+    /// (parse failure or body over the transport cap).
     fn refused_with(status: u16) -> SourceError {
         match status {
             0 => SourceError::Unreachable("connection reset".to_owned()),
+            u16::MAX => SourceError::protocol("malformed body or over 32 MiB cap"),
             401 | 403 => SourceError::Unauthorized {
                 status: Some(status),
             },
@@ -2281,6 +2763,10 @@ mod tests {
                 comment_search_status: None,
                 answered_at: Some("2026-09-05T00:00:00Z".parse().expect("a time")),
                 search_breaks_on: Vec::new(),
+                search_breaks_comments_expand_on: Vec::new(),
+                search_always_breaks_on: Vec::new(),
+                search_breaks_expand_on: Vec::new(),
+                search_omits: Vec::new(),
             }
         }
 
@@ -2534,6 +3020,32 @@ mod tests {
                 }
             }
             let (mut rows, more) = self.matching(cql, expand, start as usize, limit as usize);
+            if cql.contains("id in (") && !places && !self.search_omits.is_empty() {
+                rows.retain(|p| !self.search_omits.iter().any(|id| p["id"] == json!(id)));
+            }
+            if let Some((_, status)) = self
+                .search_always_breaks_on
+                .iter()
+                .find(|(id, _)| rows.iter().any(|p| p["id"] == *id))
+            {
+                return Err(refused_with(*status));
+            }
+            if let Some((_, _, status)) = self
+                .search_breaks_expand_on
+                .iter()
+                .find(|(id, exp, _)| expand == *exp && rows.iter().any(|p| p["id"] == *id))
+            {
+                return Err(refused_with(*status));
+            }
+            if let Some((_, status)) =
+                self.search_breaks_comments_expand_on
+                    .iter()
+                    .find(|(id, _)| {
+                        expand.contains("children.comment") && rows.iter().any(|p| p["id"] == *id)
+                    })
+            {
+                return Err(refused_with(*status));
+            }
             let breaks = self
                 .search_breaks_on
                 .iter()
@@ -5797,8 +6309,9 @@ mod tests {
     }
 
     /// Ten refused pages use up what a run asks for, and the eleventh was not
-    /// refused at all. Each of them is owed, so while all ten are refused it
-    /// waits behind them. Accepted on #3224.
+    /// refused at all. With `asked_to` (#3260), the next run starts behind the
+    /// tenth refused page and delivers the eleventh immediately without waiting
+    /// for one of the ten to answer.
     #[tokio::test]
     async fn a_comment_on_a_page_not_asked_after_ten_arrives_once_one_of_them_answers() {
         const LOST: [&str; 11] = [
@@ -5815,15 +6328,13 @@ mod tests {
         assert_eq!(ids(&handed.items), ["111"]);
         assert!(!reads_by_id(&fake).contains(&"content 110".to_owned()));
         assert_eq!(owed_by(&after), json!(LOST));
-        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
-        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
-        assert_eq!(again, after);
+        assert_eq!(field(&after, "asked_to"), json!("109"));
 
-        fake.content_fails_for.remove(0);
         let (handed, after) = run_at(&fake, &all, &after, noon()).await;
-        assert_eq!(ids(&handed.items), ["100", "110"]);
-        assert!(comments_in(&handed.items[1]).contains("New."));
-        assert_eq!(owed_by(&after), json!(LOST[1..10]));
+        assert_eq!(ids(&handed.items), ["110"]);
+        assert!(comments_in(&handed.items[0]).contains("New."));
+        assert_eq!(owed_by(&after), json!(LOST[..10]));
+        assert!(field(&after, "asked_to").is_null(), "{after}");
     }
 
     /// The refused page, and the one not asked for after it.
@@ -6773,10 +7284,11 @@ mod tests {
         let (walked, after) = run_at(&fake, &all, &taken_to_2099(&first), due).await;
         assert!(walked.whole.is_empty(), "{:?}", walked.whole);
         assert_eq!(owed_by(&after), json!(["102", "103"]));
+        assert_eq!(field(&after, "asked_to"), json!("102"));
         assert!(field(&after, "unswept").is_null(), "{after}");
         fake.content_fails_for.clear();
         let (handed, _) = run_at(&fake, &all, &after, due + hours(24)).await;
-        assert_eq!(ids(&handed.items), ["102", "103"]);
+        assert_eq!(ids(&handed.items), ["103", "102"]);
         assert!(handed.whole.is_empty(), "an ordinary run");
     }
 
@@ -7584,13 +8096,15 @@ mod tests {
             let (handed, after) = run_at(&fake, &all, &first, noon()).await;
             assert_eq!(ids(&handed.items), ["103"], "{status:?}");
             assert_eq!(owed_by(&after), json!(["101", "102"]));
+            assert_eq!(field(&after, "asked_to"), json!("101"));
 
             fake.unanswered = None;
             fake.content_fails_for.clear();
             let (handed, after) = run_at(&fake, &all, &after, noon()).await;
-            assert_eq!(ids(&handed.items), ["101", "102"]);
-            assert_eq!(handed.items[1].payload["version"]["number"], 7);
+            assert_eq!(ids(&handed.items), ["102", "101"]);
+            assert_eq!(handed.items[0].payload["version"]["number"], 7);
             assert!(owed_by(&after).is_null(), "{after}");
+            assert!(field(&after, "asked_to").is_null(), "{after}");
             let (idle, again) = run_at(&fake, &all, &after, noon()).await;
             assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
             assert_eq!(again, after);
@@ -7631,22 +8145,31 @@ mod tests {
         assert_eq!(ids(&handed.items), ["101"]);
     }
 
-    /// Owed pages are asked for first, so one that answers would be handed on
-    /// every second run.
+    /// Pages behind ten failing ones are owed too, and `asked_to` makes the
+    /// next run ask for them first so an edit on one arrives (#3260).
     #[tokio::test]
-    async fn pages_behind_ten_are_not_owed() {
+    async fn an_edit_behind_ten_pages_that_fail_arrives_with_the_next_run() {
         let (mut fake, first) = a_wiki(13).await;
+        let all = cfg(json!({}));
         let lost = first_of(12);
-        fake.content_fails_for = lost.iter().map(|id| (*id, 500)).collect();
+        fake.content_fails_for = lost[..10].iter().map(|id| (*id, 500)).collect();
         *fake.unlisted.lock().unwrap() = lost;
+        edit(&fake, "110", "2026-08-01T14:00:00.000Z");
         edit(&fake, "112", "2026-08-02T00:00:00.000Z");
-        let (handed, after) = run_at(&fake, &cfg(json!({})), &first, noon()).await;
+        let (handed, after) = run_at(&fake, &all, &first, noon()).await;
         assert_eq!(ids(&handed.items), ["112"]);
+        assert_eq!(owed_by(&after), json!(first_of(12)));
+        assert_eq!(field(&after, "asked_to"), json!("109"));
+
+        let (handed, after) = run_at(&fake, &all, &after, noon()).await;
+        assert_eq!(ids(&handed.items), ["110", "111"]);
+        assert_eq!(handed.items[0].payload["version"]["number"], 7);
         assert_eq!(owed_by(&after), json!(first_of(10)));
+        assert!(field(&after, "asked_to").is_null(), "{after}");
     }
 
-    /// It is owed after that, and an owed page is asked for first. Ending the
-    /// reads each time, it would keep 102 from ever being read.
+    /// It is owed after that, and `asked_to` lets the next run start behind it
+    /// so 102 is read first and handed.
     #[tokio::test]
     async fn a_page_that_never_answers_ends_the_reads_once() {
         let mut fake = Fake::new(a_corpus());
@@ -7659,12 +8182,14 @@ mod tests {
         let (handed, after) = run_at(&fake, &all, &first, noon()).await;
         assert_eq!(ids(&handed.items), ["103"]);
         assert_eq!(reads_by_id(&fake), ["content 101"]);
+        assert_eq!(field(&after, "asked_to"), json!("101"));
 
         forget_calls(&fake);
         let (handed, after) = run_at(&fake, &all, &after, noon()).await;
         assert_eq!(ids(&handed.items), ["102"]);
-        assert_eq!(reads_by_id(&fake), ["content 101", "content 102"]);
+        assert_eq!(reads_by_id(&fake), ["content 102", "content 101"]);
         assert_eq!(owed_by(&after), json!(["101"]));
+        assert!(field(&after, "asked_to").is_null(), "{after}");
 
         forget_calls(&fake);
         let (idle, again) = run_at(&fake, &all, &after, noon()).await;
@@ -7702,11 +8227,13 @@ mod tests {
         let (walked, after) = run_at(&fake, &all, &first, due).await;
         assert_eq!(ids(&walked.items), ["100", "104"]);
         assert_eq!(owed_by(&after), json!(["102", "103"]));
+        assert_eq!(field(&after, "asked_to"), json!("102"));
         fake.content_fails_for.clear();
         let (handed, after) = run_at(&fake, &all, &after, due + hours(1)).await;
-        assert_eq!(ids(&handed.items), ["102", "103"]);
-        assert_eq!(handed.items[1].payload["version"]["number"], 7);
+        assert_eq!(ids(&handed.items), ["103", "102"]);
+        assert_eq!(handed.items[0].payload["version"]["number"], 7);
         assert!(owed_by(&after).is_null(), "{after}");
+        assert!(field(&after, "asked_to").is_null(), "{after}");
     }
 
     /// 600 is above the limit. It was not asked for whatever the reads came to.
@@ -8331,6 +8858,7 @@ mod tests {
         assert_eq!(ids(&handed.items), ["112"]);
         assert_eq!(re_reads(&fake), 10);
         assert_eq!(owed_by(&after), json!(first_of(12)), "none is forgotten");
+        assert_eq!(field(&after, "reread_to"), json!("108"));
     }
 
     /// A failure that answers costs no waiting, so it ends nothing.
@@ -8577,5 +9105,604 @@ mod tests {
             assert!(found.items[0].deleted);
             assert_eq!(pages_of(&after), ["101", "103"]);
         }
+    }
+
+    // -- rotating owed pages & re-read (#3260) --------------------------------
+
+    fn bump_edit(fake: &Fake, id: &str, when: &str, version: u64) {
+        for p in fake.pages.lock().unwrap().iter_mut() {
+            if p["id"] == json!(id) {
+                p["version"]["when"] = json!(when);
+                p["version"]["number"] = json!(version);
+            }
+        }
+    }
+
+    /// Finding 1 of the third supplement: ten owed pages fail 403, 110 hits a
+    /// brief 503 so 110 and 111 become owed behind them, and 111 is trashed.
+    /// `asked_to` lets the next run ask 110 and 111 first so the deletion lands.
+    #[tokio::test]
+    async fn a_trashed_page_owed_behind_ten_refused_pages_leaves_on_the_next_run() {
+        let (mut fake, first) = a_wiki(13).await;
+        let all = cfg(json!({}));
+        let ten = first_of(10);
+        *fake.unlisted.lock().unwrap() = first_of(12);
+        fake.content_fails_for = ten.iter().map(|id| (*id, 403)).collect();
+        fake.content_fails_for.push(("110", 503));
+        edit(&fake, "112", "2026-08-02T00:00:00.000Z");
+
+        let (handed, after) = run_at(&fake, &all, &owing(&first, &ten), noon()).await;
+        assert_eq!(ids(&handed.items), ["112"]);
+        assert_eq!(owed_by(&after), json!(first_of(12)));
+        assert_eq!(field(&after, "asked_to"), json!("109"));
+
+        // 110 recovers and 111 is trashed while still unlisted.
+        fake.content_fails_for.retain(|(id, _)| *id != "110");
+        trash(&fake, "111");
+        let (handed, after) = run_at(&fake, &all, &after, noon()).await;
+        let found: Vec<(&str, bool)> = handed
+            .items
+            .iter()
+            .map(|i| (i.entity.key.as_str(), i.deleted))
+            .collect();
+        assert_eq!(found, [("111", true), ("110", false)]);
+        assert_eq!(owed_by(&after), json!(ten));
+        assert!(field(&after, "asked_to").is_null(), "{after}");
+        assert!(!pages_of(&after).contains(&"111".to_owned()));
+
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty());
+        assert_eq!(again, after);
+    }
+
+    /// A whole walk that stops at 100 stores `asked_to` 100, so the next run
+    /// asks for 101..=111 first before coming back to 100.
+    #[tokio::test]
+    async fn pages_owed_after_a_whole_walk_are_asked_behind_asked_to() {
+        let (mut fake, first) = a_wiki(13).await;
+        let all = cfg(json!({}));
+        *fake.unlisted.lock().unwrap() = first_of(12);
+        fake.content_fails_for = first_of(10).into_iter().map(|id| (id, 403)).collect();
+        let (walked, after) = run_at(&fake, &all, &due(&first), noon()).await;
+        assert_eq!(ids(&walked.items), ["112"]);
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(owed_by(&after), json!(first_of(12)));
+        assert_eq!(field(&after, "asked_to"), json!("100"));
+
+        forget_calls(&fake);
+        let (handed, after) = run_at(&fake, &all, &after, noon() + hours(1)).await;
+        assert_eq!(ids(&handed.items), ["110", "111"]);
+        assert_eq!(reads_by_id(&fake)[0], "content 101");
+        assert_eq!(owed_by(&after), json!(first_of(10)));
+        assert!(field(&after, "asked_to").is_null(), "{after}");
+    }
+
+    /// 25 owed pages answer 403: across three runs that hand an edit each,
+    /// `asked_to` rotates through all 25 ten at a time (`109` -> `119` -> `104`).
+    #[tokio::test]
+    async fn more_owed_pages_than_ten_rotate_across_runs() {
+        let (mut fake, first) = a_large_wiki(26).await;
+        let all = cfg(json!({}));
+        let twenty_five = first_of(25);
+        *fake.unlisted.lock().unwrap() = twenty_five.clone();
+        fake.content_fails_for = twenty_five.iter().map(|id| (*id, 403)).collect();
+
+        let mut position = owing(&first, &twenty_five);
+        let expected_stops = [
+            ("2026-08-02T01:00:00.000Z", 2, "109", "content 100"),
+            ("2026-08-02T02:00:00.000Z", 3, "119", "content 110"),
+            ("2026-08-02T03:00:00.000Z", 4, "104", "content 120"),
+        ];
+        for (when, version, stop, first_read) in expected_stops {
+            bump_edit(&fake, "125", when, version);
+            forget_calls(&fake);
+            let (handed, next) = run_at(&fake, &all, &position, noon()).await;
+            assert_eq!(ids(&handed.items), ["125"]);
+            let reads = reads_by_id(&fake);
+            assert_eq!(reads.len(), 10, "{reads:?}");
+            assert_eq!(reads[0], first_read, "{reads:?}");
+            assert_eq!(field(&next, "asked_to"), json!(stop));
+            position = next;
+        }
+    }
+
+    /// A due whole walk starts its unmet owed reads behind `asked_to` rather
+    /// than restarting at the front of the line.
+    #[tokio::test]
+    async fn a_whole_walk_goes_on_from_asked_to() {
+        let (mut fake, first) = a_large_wiki(26).await;
+        let all = cfg(json!({}));
+        let twenty_five = first_of(25);
+        *fake.unlisted.lock().unwrap() = twenty_five.clone();
+        fake.content_fails_for = twenty_five.iter().map(|id| (*id, 403)).collect();
+        let mut position: Value = serde_json::from_str(&due(&owing(&first, &twenty_five))).unwrap();
+        position["asked_to"] = json!("119");
+
+        forget_calls(&fake);
+        let (walked, after) = run_at(&fake, &all, &position.to_string(), noon()).await;
+        assert_eq!(ids(&walked.items), ["125"]);
+        assert_eq!(reads_by_id(&fake), ["content 120"]);
+        assert_eq!(field(&after, "asked_to"), json!("120"));
+    }
+
+    /// Two runs from the exact same position ask for the exact same pages
+    /// (required for hold/accept determinism).
+    #[tokio::test]
+    async fn two_runs_from_one_position_with_asked_to_ask_for_the_same_pages() {
+        let (mut fake, first) = a_wiki(13).await;
+        let all = cfg(json!({}));
+        let twelve = first_of(12);
+        *fake.unlisted.lock().unwrap() = twelve.clone();
+        fake.content_fails_for = twelve.iter().map(|id| (*id, 403)).collect();
+        let mut position: Value = serde_json::from_str(&owing(&first, &twelve)).unwrap();
+        position["asked_to"] = json!("105");
+        let position = position.to_string();
+
+        let mut runs = Vec::new();
+        for _ in 0..2 {
+            forget_calls(&fake);
+            let (idle, next) = run_at(&fake, &all, &position, noon()).await;
+            assert!(idle.items.is_empty());
+            assert_eq!(next, position);
+            runs.push(reads_by_id(&fake));
+        }
+        assert_eq!(runs[0], runs[1]);
+        assert_eq!(runs[0][0], "content 106");
+    }
+
+    /// An `asked_to` or `reread_to` naming an id no longer in the line starts
+    /// cleanly at the next id in order.
+    #[tokio::test]
+    async fn a_place_that_names_no_page_starts_at_the_next_id() {
+        let (mut fake, first) = a_wiki(13).await;
+        let all = cfg(json!({}));
+        let twelve = first_of(12);
+        *fake.unlisted.lock().unwrap() = twelve.clone();
+        fake.content_fails_for = twelve.iter().map(|id| (*id, 403)).collect();
+        let mut position: Value = serde_json::from_str(&owing(&first, &twelve)).unwrap();
+        // "1035" sorts between "103" and "104" and names no page.
+        position["asked_to"] = json!("1035");
+        forget_calls(&fake);
+        let (idle, _) = run_at(&fake, &all, &position.to_string(), noon()).await;
+        assert!(idle.items.is_empty());
+        assert_eq!(reads_by_id(&fake)[0], "content 104");
+    }
+
+    /// Pages gone without a record while the walk is not due are owed too, and
+    /// a live page behind ten of them is owed and handed on the next run.
+    #[tokio::test]
+    async fn a_live_page_behind_ten_gone_without_a_record_is_owed_and_arrives() {
+        let (mut fake, first) = a_wiki(13).await;
+        let all = cfg(json!({}));
+        purge_all(&fake, &first_of(10));
+        fake.trash = Trash::Hidden;
+        *fake.unlisted.lock().unwrap() = vec!["110"];
+        edit(&fake, "110", "2026-08-01T14:00:00.000Z");
+        edit(&fake, "112", "2026-08-02T00:00:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["112"]);
+        assert_eq!(owed_by(&after), json!(first_of(11)));
+        assert_eq!(field(&after, "asked_to"), json!("109"));
+
+        let (handed, after) = run_at(&fake, &all, &after, noon()).await;
+        assert_eq!(ids(&handed.items), ["110"]);
+        assert_eq!(handed.items[0].payload["version"]["number"], 7);
+        assert_eq!(owed_by(&after), json!(first_of(10)));
+        assert!(field(&after, "asked_to").is_null(), "{after}");
+    }
+
+    /// A moved page omitted by the re-read's search by ids is owed, so the
+    /// mirror receives its new place once the search returns it.
+    #[tokio::test]
+    async fn a_moved_page_the_search_by_ids_omits_is_owed_and_arrives() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        move_to(&fake, "102", 9);
+        fake.search_omits = vec!["102"];
+        edit(&fake, "103", "2026-08-22T11:00:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["103"]);
+        assert_eq!(field(&after, "positions")["102"], json!(9));
+        assert_eq!(owed_by(&after), json!(["102"]));
+
+        fake.search_omits.clear();
+        let (handed, after) = run_at(&fake, &all, &after, noon()).await;
+        assert_eq!(ids(&handed.items), ["102"]);
+        assert_eq!(handed.items[0].payload["position"], json!(9));
+        assert!(owed_by(&after).is_null(), "{after}");
+    }
+
+    /// Finding 2 of the third supplement: a returned page behind unanswered
+    /// re-read searches arrives on the next run via `reread_to`.
+    #[tokio::test]
+    async fn a_page_that_is_back_behind_unanswered_searches_arrives_on_the_next_run() {
+        let (mut fake, first) = a_wiki(12).await;
+        let all = cfg(json!({}));
+        let nine = first_of(9);
+        fake.search_breaks_on = nine.iter().map(|id| (*id, 0)).collect();
+        let back = page_in("ENG", "200", "2026-08-01T05:00:00.000Z");
+        fake.pages.lock().unwrap().push(back);
+        edit(&fake, "111", "2026-08-02T00:00:00.000Z");
+
+        let (handed, after) = run_at(&fake, &all, &owing(&first, &nine), noon()).await;
+        assert_eq!(ids(&handed.items), ["111"]);
+        assert_eq!(field(&after, "reread_to"), json!("108"));
+        assert!(!pages_of(&after).contains(&"200".to_owned()));
+
+        let (handed, after) = run_at(&fake, &all, &after, noon()).await;
+        assert_eq!(ids(&handed.items), ["200"]);
+        assert!(pages_of(&after).contains(&"200".to_owned()));
+        assert!(field(&after, "reread_to").is_null(), "{after}");
+    }
+
+    /// #3260 point 3: owed pages whose comments fail are bounded to ten per
+    /// re-read (for any failure status), and `reread_to` rotates past them so
+    /// healthy moved pages behind them arrive on the next run.
+    #[tokio::test]
+    async fn owed_pages_whose_comments_fail_are_bounded_in_the_reread_and_rotate() {
+        let all = cfg(json!({}));
+        for status in [403, 500, 0] {
+            let (mut fake, first) = a_wiki(14).await;
+            let twelve = first_of(12);
+            for id in &twelve {
+                cut_and_refuse(&mut fake, id, status);
+            }
+            fake.comments_fail_for = twelve.iter().map(|id| (*id, status)).collect();
+            move_to(&fake, "112", 99);
+            edit(&fake, "113", "2026-08-02T00:00:00.000Z");
+
+            forget_calls(&fake);
+            let (handed, after) = run_at(&fake, &all, &owing(&first, &twelve), noon()).await;
+            assert_eq!(ids(&handed.items), ["113"], "{status}");
+            assert_eq!(asked_for_comments(&fake), 10, "{status}");
+            assert_eq!(field(&after, "reread_to"), json!("109"), "{status}");
+
+            forget_calls(&fake);
+            let (handed, after) = run_at(&fake, &all, &after, noon()).await;
+            assert_eq!(ids(&handed.items), ["112"], "{status}");
+            assert_eq!(asked_for_comments(&fake), 10, "{status}");
+            assert_eq!(field(&after, "reread_to"), json!("107"), "{status}");
+        }
+    }
+
+    /// #3260 point 2: eleven pages already owed (accumulated across ordinary
+    /// runs) whose comments fail do not wedge a due whole walk.
+    #[tokio::test]
+    async fn already_owed_pages_whose_comments_fail_do_not_fail_a_whole_walk() {
+        let (mut fake, first) = a_wiki(12).await;
+        let all = cfg(json!({}));
+        let eleven = first_of(11);
+        for id in &eleven {
+            cut_and_refuse(&mut fake, id, 500);
+        }
+        fake.comments_fail_for = eleven.iter().map(|id| (*id, 500)).collect();
+        let position = due(&owing(&first, &eleven));
+        let (walked, after) = run_at(&fake, &all, &position, noon()).await;
+        assert_eq!(ids(&walked.items), ["111"]);
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(owed_by(&after), json!(eleven));
+    }
+
+    // -- bisecting broken search pages (#3234) --------------------------------
+
+    /// One page that breaks its body-expanded page-walk search (500, timeout,
+    /// or parse/body-cap) is isolated by halving, identified via thin expand,
+    /// skipped via the #3204 arm (owed when named), and stops any whole-walk
+    /// sweep without failing the sync.
+    #[tokio::test]
+    async fn a_page_that_breaks_the_page_walk_is_bisected_and_skipped() {
+        let all = cfg(json!({}));
+        for status in [500, 0, u16::MAX] {
+            let mut fake = Fake::new(a_corpus());
+            let (_, first) = run(&fake, &all, None).await.unwrap();
+            edit(&fake, "102", "2026-08-22T11:00:00.000Z");
+            edit(&fake, "103", "2026-08-22T10:45:00.000Z");
+            fake.search_breaks_on = vec![("102", status)];
+
+            // Ordinary run: 103 arrives, 102 is skipped and owed.
+            let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+            assert_eq!(ids(&handed.items), ["103"], "{status}");
+            assert_eq!(owed_by(&after), json!(["102"]), "{status}");
+            assert_eq!(watermark(&after), "2026-08-22T11:00:00Z", "{status}");
+
+            // Whole walk: all other 4 pages arrive, 102 is skipped, no sweep.
+            let (walked, after_walk) = run_at(&fake, &all, &due(&first), noon()).await;
+            assert_eq!(ids(&walked.items), BUT_102, "{status}");
+            assert!(walked.whole.is_empty(), "{status}: {:?}", walked.whole);
+            assert_eq!(pages_of(&after_walk), EVERY, "{status}");
+            assert_eq!(owed_by(&after_walk), json!(["102"]), "{status}");
+        }
+    }
+
+    /// When a single page breaks ONLY deep comment expansion in the page walk,
+    /// halving and thinning to `PAGE_NO_COMMENTS_EXPAND` recovers the page
+    /// whole (with comments fetched via `comments()`), so the whole walk sweeps.
+    #[tokio::test]
+    async fn a_page_whose_comments_expand_breaks_the_page_walk_is_recovered_thinner() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let note = plain_comment("900", "2026-08-22T09:00:00.000Z", 1, "mara", "Recovered.");
+        fake.detached_comments
+            .lock()
+            .unwrap()
+            .insert("102".to_owned(), vec![note]);
+        fake.search_breaks_comments_expand_on = vec![("102", 500)];
+
+        let (handed, whole, after) = run_whole(&fake, &all, None).await;
+        assert_eq!(ids(&handed), EVERY);
+        assert_eq!(whole, [crate::KIND_PAGE]);
+        let item_102 = handed.iter().find(|i| i.entity.key == "102").unwrap();
+        assert!(comments_in(item_102).contains("Recovered."));
+        assert!(owed_by(&after).is_null(), "{after}");
+    }
+
+    /// When a broken page fails even the thinnest expand in the page walk, it
+    /// is still skipped without failing the run, marks the whole walk unswept,
+    /// and fails the run once more than ten records break.
+    #[tokio::test]
+    async fn a_page_that_breaks_even_thin_page_walk_is_skipped_without_sweeping() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        fake.search_always_breaks_on = vec![("102", 500)];
+
+        let (walked, after) = run_at(&fake, &all, &due(&first), noon()).await;
+        assert_eq!(ids(&walked.items), BUT_102);
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(pages_of(&after), EVERY);
+
+        // Eleven pages breaking the search fail the run.
+        let (mut big, _) = a_wiki(12).await;
+        big.search_always_breaks_on = first_of(11).into_iter().map(|id| (id, 500)).collect();
+        let error = run(&big, &all, None).await.expect_err("11 broken fail");
+        assert_eq!(error.status(), Some(500));
+    }
+
+    /// A 401 on a search page is NEVER bisected or swallowed.
+    #[tokio::test]
+    async fn a_401_during_page_walk_bisection_fails_immediately() {
+        let mut fake = Fake::new(a_corpus());
+        fake.search_breaks_on = vec![("102", 401)];
+        let error = run(&fake, &cfg(json!({})), None)
+            .await
+            .expect_err("401 must fail");
+        assert_eq!(error.status(), Some(401));
+    }
+
+    /// If the newest page breaks the ceiling probe (500, timeout, or
+    /// parse/body-cap), `run_start` steps to the next newest page rather than
+    /// failing every sync; 401 still fails immediately.
+    #[tokio::test]
+    async fn a_broken_newest_page_does_not_fail_the_ceiling_probe() {
+        let all = cfg(json!({}));
+        for status in [500, 0, u16::MAX] {
+            let mut fake = Fake::new(a_corpus());
+            fake.search_always_breaks_on = vec![("104", status)];
+            let (handed, whole, after) = run_whole(&fake, &all, None).await;
+            assert_eq!(ids(&handed), ["100", "101", "102", "103"], "{status}");
+            assert!(whole.is_empty(), "{status}: {whole:?}");
+            assert_eq!(watermark(&after), "2026-08-21T00:00:00Z", "{status}");
+        }
+
+        let mut fake = Fake::new(a_corpus());
+        fake.search_always_breaks_on = vec![("104", 401)];
+        let error = run(&fake, &all, None).await.expect_err("401 fails probe");
+        assert_eq!(error.status(), Some(401));
+    }
+
+    /// One page breaking the positions sweep is bisected: thinning to empty
+    /// expand keeps its previously recorded place, and if even empty expand
+    /// breaks it is skipped safely (with `missing` keeping it live).
+    #[tokio::test]
+    async fn a_broken_record_in_the_positions_sweep_is_bisected_and_handled() {
+        let all = cfg(json!({}));
+        // Thinned recovery: `extensions.position` breaks, bare `""` succeeds.
+        let mut fake = Fake::new(a_corpus());
+        move_to(&fake, "102", 4);
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        fake.search_breaks_expand_on = vec![("102", POSITIONS_EXPAND, 500)];
+        forget_calls(&fake);
+        let (idle, again) = run_at(&fake, &all, &first, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, first);
+        assert!(
+            reads_by_id(&fake).is_empty(),
+            "thinned sweep kept 102 listed"
+        );
+
+        // Even bare `""` breaks: sweep skips 102, `missing` checks 102 by id and
+        // hands 103's edit while keeping 102 named.
+        let mut fake = Fake::new(a_corpus());
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        fake.search_breaks_expand_on = vec![("102", POSITIONS_EXPAND, 500), ("102", "", 500)];
+        edit(&fake, "103", "2026-08-22T11:00:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["103"]);
+        assert_eq!(pages_of(&after), EVERY);
+
+        // 401 in positions sweep fails immediately.
+        let mut fake = Fake::new(a_corpus());
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        fake.search_breaks_expand_on = vec![("102", POSITIONS_EXPAND, 401)];
+        let error = run(&fake, &all, Some(first))
+            .await
+            .expect_err("401 fails positions sweep");
+        assert_eq!(error.status(), Some(401));
+    }
+
+    /// One comment breaking the comment walk is bisected: thinning to
+    /// `"container"` still delivers the commented page, and an unreadable
+    /// comment slot is skipped while healthy comments still arrive.
+    #[tokio::test]
+    async fn a_broken_record_in_the_comment_walk_is_bisected_and_handled() {
+        let all = cfg(json!({}));
+        // Thinned recovery: `version,container` breaks on comment 900, `"container"` succeeds.
+        let mut fake = Fake::new(a_corpus());
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let c1 = plain_comment("900", "2026-08-22T10:45:00.000Z", 1, "mara", "Thin.");
+        let c2 = plain_comment("901", "2026-08-22T10:46:00.000Z", 1, "mara", "Healthy.");
+        a_comment_lands_on(&fake, "100", c1);
+        a_comment_lands_on(&fake, "101", c2);
+        fake.search_breaks_expand_on = vec![("900", COMMENT_EXPAND, 500)];
+        let (handed, _) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(sorted(ids(&handed.items)), ["100", "101"]);
+
+        // Even `"container"` breaks: comment 900 is skipped, comment 901 still arrives.
+        let mut fake = Fake::new(a_corpus());
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        let c1 = plain_comment("900", "2026-08-22T10:45:00.000Z", 1, "mara", "Broken.");
+        let c2 = plain_comment("901", "2026-08-22T10:46:00.000Z", 1, "mara", "Healthy.");
+        a_comment_lands_on(&fake, "100", c1);
+        a_comment_lands_on(&fake, "101", c2);
+        fake.search_always_breaks_on = vec![("900", 500)];
+        let (handed, _) = run_at(&fake, &all, &first, noon()).await;
+        assert_eq!(ids(&handed.items), ["101"]);
+
+        // 401 in comment walk fails immediately.
+        fake.search_always_breaks_on = vec![("900", 401)];
+        let error = run(&fake, &all, Some(first))
+            .await
+            .expect_err("401 fails comment walk");
+        assert_eq!(error.status(), Some(401));
+    }
+
+    // -- persistently refused or thread-failing pages (#3252) -----------------
+
+    /// An unlisted page answering 403 holds the sweep on the first days so a
+    /// brief permission glitch never retires it, then retires after
+    /// `REFUSED_FOR_GOOD_DAYS` so deleted rows behind it leave and daily whole
+    /// walks stop. If access returns later, the listing brings it back whole.
+    #[tokio::test]
+    async fn a_page_refused_for_good_retires_after_seven_days_and_unblocks_the_sweep() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        *fake.unlisted.lock().unwrap() = vec!["102"];
+        fake.content_fails_for = vec![("102", 403)];
+
+        // Day 1: stops sweep, keeps 102 named, stamps failing_since.
+        let day1 = noon() + hours(24);
+        let (walked, after_d1) = run_at(&fake, &all, &first, day1).await;
+        assert_eq!(ids(&walked.items), ["100", "103", "104"]);
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(pages_of(&after_d1), ["100", "102", "103", "104"]);
+        assert_eq!(field(&after_d1, "unswept"), json!(true));
+        assert!(field(&after_d1, "failing_since")["102"].is_string());
+
+        // Day 6: still within the grace window, still holds the sweep.
+        let day6 = day1 + hours(5 * 24);
+        let (walked, after_d6) = run_at(&fake, &all, &after_d1, day6).await;
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(pages_of(&after_d6), ["100", "102", "103", "104"]);
+        assert_eq!(field(&after_d6, "unswept"), json!(true));
+
+        // Day 8 (>= 7 days since Day 1): 102 retires, sweep finishes for 101 & 102.
+        let day8 = day1 + hours(REFUSED_FOR_GOOD_DAYS * 24);
+        let (walked, after_d8) = run_at(&fake, &all, &after_d6, day8).await;
+        assert_eq!(ids(&walked.items), ["100", "103", "104"]);
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(pages_of(&after_d8), ["100", "103", "104"]);
+        assert!(field(&after_d8, "unswept").is_null(), "{after_d8}");
+        assert!(owed_by(&after_d8).is_null(), "{after_d8}");
+        assert!(field(&after_d8, "failing_since").is_null(), "{after_d8}");
+
+        // Day 9: no more daily whole walk; ordinary incremental run is idle.
+        forget_calls(&fake);
+        let (idle, again) = run_at(&fake, &all, &after_d8, day8 + hours(24)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after_d8);
+
+        // If access to 102 is ever restored, the listing finds it back whole.
+        fake.content_fails_for.clear();
+        fake.unlisted.lock().unwrap().clear();
+        let (handed, restored) = run_at(&fake, &all, &after_d8, day8 + hours(25)).await;
+        assert_eq!(ids(&handed.items), ["102"]);
+        assert_eq!(pages_of(&restored), ["100", "102", "103", "104"]);
+    }
+
+    /// A live listed page whose comments fail for good holds the sweep at
+    /// first, then after `REFUSED_FOR_GOOD_DAYS` is handed without unfetchable
+    /// comments on the whole walk so the live page stays in the mirror, deleted
+    /// rows leave, and daily whole walks stop.
+    #[tokio::test]
+    async fn a_page_whose_comments_fail_for_good_hands_without_comments_after_seven_days() {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        purge(&fake, "101");
+        fake.trash = Trash::Hidden;
+        cut_and_refuse(&mut fake, "104", 500);
+
+        let day1 = noon() + hours(24);
+        let (walked, after_d1) = run_at(&fake, &all, &first, day1).await;
+        assert_eq!(ids(&walked.items), ["100", "102", "103"]);
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(field(&after_d1, "unswept"), json!(true));
+        assert!(field(&after_d1, "failing_since")["104"].is_string());
+
+        // Still held before 7 days.
+        let day6 = day1 + hours(5 * 24);
+        let (walked, after_d6) = run_at(&fake, &all, &after_d1, day6).await;
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+
+        // After 7 days: 104 is handed live (without unfetchable comments),
+        // the whole walk sweeps 101, and daily whole walks stop.
+        let day8 = day1 + hours(REFUSED_FOR_GOOD_DAYS * 24);
+        let (walked, after_d8) = run_at(&fake, &all, &after_d6, day8).await;
+        assert_eq!(ids(&walked.items), ["100", "102", "103", "104"]);
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(pages_of(&after_d8), ["100", "102", "103", "104"]);
+        assert!(field(&after_d8, "unswept").is_null(), "{after_d8}");
+        assert!(owed_by(&after_d8).is_null(), "{after_d8}");
+        assert!(field(&after_d8, "failing_since").is_null(), "{after_d8}");
+
+        // Next day: ordinary idle run, no whole walk.
+        let (idle, again) = run_at(&fake, &all, &after_d8, day8 + hours(24)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after_d8);
+    }
+
+    /// A page skipped from an unreadable cursor (`v: 4`) whose comments fail
+    /// for good stops costing a whole walk every day after `REFUSED_FOR_GOOD_DAYS`.
+    #[tokio::test]
+    async fn a_nameless_page_whose_comments_fail_for_good_from_an_unreadable_cursor_stops_daily_walks()
+     {
+        let mut fake = Fake::new(a_corpus());
+        let all = cfg(json!({}));
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        cut_and_refuse(&mut fake, "102", 500);
+        let mut unreadable: Value = serde_json::from_str(&first).unwrap();
+        unreadable["v"] = json!(4);
+
+        // Day 0: unreadable cursor -> 102 skipped (nameless), unswept = true.
+        let (handed, after_d0) = run_at(&fake, &all, &unreadable.to_string(), noon()).await;
+        assert_eq!(ids(&handed.items), BUT_102);
+        assert!(handed.whole.is_empty(), "{:?}", handed.whole);
+        assert_eq!(pages_of(&after_d0), BUT_102);
+        assert_eq!(field(&after_d0, "unswept"), json!(true));
+        assert!(field(&after_d0, "failing_since")["102"].is_string());
+
+        // Day 1: still within grace window.
+        let day1 = noon() + hours(24);
+        let (walked, after_d1) = run_at(&fake, &all, &after_d0, day1).await;
+        assert!(walked.whole.is_empty(), "{:?}", walked.whole);
+        assert_eq!(field(&after_d1, "unswept"), json!(true));
+
+        // Day 7: 102 is handed live without unfetchable comments, named in
+        // `pages`, sweep finishes, and daily whole walks stop.
+        let day7 = noon() + hours(REFUSED_FOR_GOOD_DAYS * 24);
+        let (walked, after_d7) = run_at(&fake, &all, &after_d1, day7).await;
+        assert_eq!(ids(&walked.items), EVERY);
+        assert_eq!(walked.whole, [crate::KIND_PAGE]);
+        assert_eq!(pages_of(&after_d7), EVERY);
+        assert!(field(&after_d7, "unswept").is_null(), "{after_d7}");
+        assert!(field(&after_d7, "failing_since").is_null(), "{after_d7}");
+
+        let (idle, again) = run_at(&fake, &all, &after_d7, day7 + hours(24)).await;
+        assert!(idle.items.is_empty() && idle.whole.is_empty());
+        assert_eq!(again, after_d7);
     }
 }

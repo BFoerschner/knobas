@@ -46,6 +46,10 @@ use crate::model::{ContentPage, CurrentUser, RawContent};
 /// than from two shapes that have to agree.
 pub(crate) const COMMENT_EXPAND: &str = "version,container";
 
+/// The thinnest expand for a single comment record that broke [`COMMENT_EXPAND`]
+/// (#3234): enough to identify the page the comment hangs off.
+pub(crate) const COMMENT_THIN_EXPAND: &str = "container";
+
 /// What the **positions sweep** asks a record to carry (#1138): its place
 /// among its siblings, and nothing else -- no body, so Data Center answers up
 /// to 200 rows a request rather than 50.
@@ -54,6 +58,17 @@ pub(crate) const POSITIONS_EXPAND: &str = "extensions.position";
 /// What the search for pages by id asks a record to carry after a whole walk
 /// under a space list (#3171, #3224): which space it is in.
 pub(crate) const SPACE_EXPAND: &str = "space";
+
+/// What a page walk asks for a single page when [`EXPAND`] broke its search
+/// (#3234): the full page without expanded comments, so
+/// [`crate::sync`] fetches its discussion separately via `comments()`.
+pub(crate) const PAGE_NO_COMMENTS_EXPAND: &str =
+    "body.storage,ancestors,space,version,history,metadata.labels";
+
+/// The thinnest expand for identifying a single page whose body itself broke
+/// its search (#3234): version for `seen` and watermark, and place for
+/// `positions`.
+pub(crate) const PAGE_THIN_EXPAND: &str = "version,extensions.position";
 
 /// What a page's record is asked to carry.
 ///
