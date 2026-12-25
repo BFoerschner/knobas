@@ -245,29 +245,33 @@ pub(crate) fn held(
 pub(crate) fn pure<P, T>(
     source: &WasmSource,
     index: Option<ComponentExportIndex>,
-    name: &str,
+    name: &'static str,
     params: P,
     what: &str,
-    so: &str,
+    so: &'static str,
 ) -> Option<T>
 where
-    P: ComponentNamedList + Lower + Send + Sync,
+    P: ComponentNamedList + Lower + Send + Sync + 'static,
     T: serde::de::DeserializeOwned,
 {
     let index = index?;
-    let adapter = source.adapter();
-    let text: Option<String> = crate::block_on(crate::source::docs_call(
-        adapter,
-        Some(&index),
-        name,
-        params,
-        what,
-        so,
-    ))?;
+    let adapter = source.adapter().clone();
+    let what_owned = what.to_owned();
+    let text: Option<String> = crate::block_on(async move {
+        crate::source::docs_call::<_, Option<String>>(
+            &adapter,
+            Some(&index),
+            name,
+            params,
+            &what_owned,
+            so,
+        )
+        .await
+    })?;
     serde_json::from_str(&text?)
         .inspect_err(|error| {
             tracing::warn!(
-                adapter = adapter.kind(),
+                adapter = source.adapter().kind(),
                 "{what} answered what knobas cannot read, so {so}: {error}"
             );
         })

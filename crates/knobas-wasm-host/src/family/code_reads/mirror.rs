@@ -94,13 +94,13 @@ pub(crate) fn mirror_listing(
 fn draw<P>(
     source: &WasmSource,
     index: ComponentExportIndex,
-    name: &str,
+    name: &'static str,
     params: P,
     entity: &str,
     section: Option<&str>,
 ) -> Option<SourceView>
 where
-    P: wasmtime::component::ComponentNamedList + wasmtime::component::Lower + Send + Sync,
+    P: wasmtime::component::ComponentNamedList + wasmtime::component::Lower + Send + Sync + 'static,
 {
     let view = super::pure(
         source,

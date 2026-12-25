@@ -467,14 +467,13 @@ pub(crate) async fn check_project(adapter: &WasmAdapter) -> Result<(), String> {
 pub(crate) async fn project(
     adapter: &WasmAdapter,
     kind: &str,
-    payload: &serde_json::Value,
+    payload_json: &str,
 ) -> Option<DocContent> {
-    let payload = convert::to_json(payload);
     let text: Option<String> = docs_call(
         adapter,
         adapter.inner.project.as_ref(),
         "project",
-        (kind, payload.as_str()),
+        (kind, payload_json),
         &format!("the docs projection of a {kind}"),
         "it draws as the source's failure",
     )
@@ -515,7 +514,7 @@ pub(crate) fn docs_deadline(adapter: &WasmAdapter) -> std::time::Duration {
 
 /// Maximum idle warm WASM instances kept per compiled adapter for pure
 /// drawing calls (`docs_call`: `page_draw`, `rail_draw`, `project`, etc.).
-const PURE_POOL_MAX_IDLE: usize = 4;
+const PURE_POOL_MAX_IDLE: usize = 12;
 /// Maximum calls a single warm instance serves before being replaced.
 const PURE_POOL_MAX_USES: u32 = 64;
 /// Maximum linear memory + table bytes a warm instance may retain in the pool.
@@ -714,16 +713,15 @@ pub(crate) async fn check_doc_writes(adapter: &WasmAdapter) -> Result<(), String
 pub(crate) async fn edit_section(
     adapter: &WasmAdapter,
     kind: &str,
-    payload: &serde_json::Value,
+    payload_json: &str,
     number: u32,
     text: &str,
 ) -> Option<Result<SectionEdit, EditRefused>> {
-    let payload = convert::to_json(payload);
     let answer: Result<WitSectionEdit, WitEditRefused> = docs_call(
         adapter,
         adapter.inner.edit_section.as_ref(),
         "edit-section",
-        (kind, payload.as_str(), number, text),
+        (kind, payload_json, number, text),
         &format!("the section edit of a {kind}"),
         "it is not made",
     )

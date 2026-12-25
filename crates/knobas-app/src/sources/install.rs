@@ -604,25 +604,31 @@ pub async fn load_installed(
     )
     .fetch_all(pool)
     .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for (kind, sha256, hosts, sqlx::types::Json(limits), held) in rows {
-        let held = from_ids(&held);
-        let path = artifact_path(store, &sha256);
-        let outcome = match tokio::fs::read(&path).await {
-            Err(error) => Err(format!("cannot read {}: {error}", path.display())),
-            Ok(bytes) => {
-                let kind = kind.clone();
-                let kept = KeptForms::new(store);
-                let kept_dir = kept_memory_dir(store, &kind);
-                tokio::task::spawn_blocking(move || {
-                    load_one(&kind, &sha256, &bytes, &hosts, &limits, held, &kept)
-                        .map(|adapter| adapter.with_kept_dir(kept_dir))
-                })
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
-            }
-        }
-        .and_then(|adapter| {
+    let loaded = futures_util::future::join_all(rows.into_iter().map(
+        |(kind, sha256, hosts, sqlx::types::Json(limits), held)| async move {
+            let held = from_ids(&held);
+            let path = artifact_path(store, &sha256);
+            let adapter = match tokio::fs::read(&path).await {
+                Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+                Ok(bytes) => {
+                    let kind_owned = kind.clone();
+                    let kept = KeptForms::new(store);
+                    let kept_dir = kept_memory_dir(store, &kind);
+                    tokio::task::spawn_blocking(move || {
+                        load_one(&kind_owned, &sha256, &bytes, &hosts, &limits, held, &kept)
+                            .map(|adapter| adapter.with_kept_dir(kept_dir))
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()))
+                }
+            };
+            (kind, adapter)
+        },
+    ))
+    .await;
+    let mut out = Vec::with_capacity(loaded.len());
+    for (kind, adapter) in loaded {
+        let outcome = adapter.and_then(|adapter| {
             // A rule a release added after this install refuses nothing
             // here (#2658): the adapter loads, and Settings names the rule.
             for broken in manifest::broken_rules(&adapter.template()) {
