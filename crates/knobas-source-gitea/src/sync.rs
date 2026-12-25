@@ -2505,8 +2505,53 @@ async fn issue_is_gone(source: &crate::GiteaSource, at: RepoRef<'_>, number: u64
     )
 }
 
+/// Cap on commit SHAs carried in [`CommitsCatchUp::seen`] across budget-cut
+/// runs (#3269). Matches [`knobas_source::watermark::AHEAD_CAP`] so an active
+/// catch-up stays bounded in `source_config.cursor` and drops to zero as soon
+/// as the catch-up finishes.
+const COMMIT_SEEN_CAP: usize = knobas_source::watermark::AHEAD_CAP;
+
+/// Commit SHAs already delivered in this run (and in earlier runs of an active
+/// catch-up), kept both for O(1) membership checks and in delivery order so
+/// [`Self::persist`] keeps the most recent [`COMMIT_SEEN_CAP`] SHAs (#3269).
+struct SeenCommits {
+    set: HashSet<String>,
+    order: Vec<String>,
+}
+
+impl SeenCommits {
+    fn from_saved(saved: &[String]) -> Self {
+        let mut out = Self {
+            set: HashSet::with_capacity(saved.len()),
+            order: Vec::with_capacity(saved.len()),
+        };
+        for sha in saved {
+            out.insert(sha.clone());
+        }
+        out
+    }
+
+    fn contains(&self, sha: &str) -> bool {
+        self.set.contains(sha)
+    }
+
+    fn insert(&mut self, sha: String) -> bool {
+        if self.set.insert(sha.clone()) {
+            self.order.push(sha);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn persist(&self) -> Vec<String> {
+        let start = self.order.len().saturating_sub(COMMIT_SEEN_CAP);
+        self.order[start..].to_vec()
+    }
+}
+
 /// New commits on the branches whose heads moved this run, walked by ancestry
-/// (#3250, #3272).
+/// (#3250, #3272, #3269).
 ///
 /// Each moved branch is read from its head without `since=` or `until=` and
 /// stops as soon as the walk reaches that branch's previously synced head SHA
@@ -2554,6 +2599,10 @@ async fn commits(
         .commits_catching_up
         .as_ref()
         .map_or(&[], |c| c.pending.as_slice());
+    let saved_seen: &[String] = before
+        .commits_catching_up
+        .as_ref()
+        .map_or(&[], |c| c.seen.as_slice());
     // `repo.empty` saves a request: Gitea answers `/commits` on a repository
     // with no commits at all with a 409, which `client::commits` already reads
     // as "none".
@@ -2567,8 +2616,9 @@ async fn commits(
 
     let mut budget = source.config.commits_per_repo;
     // One object id can be reachable from several branches; it is one entity
-    // and must cost one slot of the budget.
-    let mut seen: HashSet<String> = HashSet::new();
+    // and must cost one slot of the budget, both within one run and across the
+    // runs of a budget-cut catch-up (#3269).
+    let mut seen = SeenCommits::from_saved(saved_seen);
     let is_first_sync = before.branches.is_empty();
     let default_head = repo
         .default_branch
@@ -2660,8 +2710,9 @@ async fn commits(
                     });
                 }
             }
-            after.commits_catching_up = (!next_pending.is_empty()).then_some(CommitsCatchUp {
+            after.commits_catching_up = (!next_pending.is_empty()).then(|| CommitsCatchUp {
                 pending: next_pending,
+                seen: seen.persist(),
             });
             return Ok(());
         }
@@ -2690,8 +2741,9 @@ async fn commits(
         return Ok(());
     }
     if budget == 0 {
-        after.commits_catching_up = (!is_first_sync).then_some(CommitsCatchUp {
+        after.commits_catching_up = (!is_first_sync).then(|| CommitsCatchUp {
             pending: moved_legs,
+            seen: seen.persist(),
         });
         return Ok(());
     }
@@ -2721,8 +2773,9 @@ async fn commits(
             });
             next_pending.extend(moved_legs[stop.leg + 1..].iter().cloned());
         }
-        after.commits_catching_up = (!next_pending.is_empty()).then_some(CommitsCatchUp {
+        after.commits_catching_up = (!next_pending.is_empty()).then(|| CommitsCatchUp {
             pending: next_pending,
+            seen: seen.persist(),
         });
     } else {
         after.commits_catching_up = None;
@@ -2761,7 +2814,7 @@ async fn walk_commits(
     at: RepoRef<'_>,
     plan: &CommitPlan<'_>,
     budget: &mut u32,
-    seen: &mut HashSet<String>,
+    seen: &mut SeenCommits,
     sink: &mut (dyn Sink + Send),
     emitted: &mut u64,
 ) -> Result<CommitWalk, RepoError> {
@@ -2769,7 +2822,14 @@ async fn walk_commits(
     'legs: for (index, leg) in plan.legs.iter().enumerate() {
         let branch = leg.branch.as_str();
         let leg_stop = leg.stop.as_deref();
-        let is_stop = |sha: &str| leg_stop == Some(sha) || plan.synced_heads.contains(sha);
+        // `leg.stop` (this branch's own prior head, or the default branch head
+        // for a brand-new branch) always ends the leg. Another branch's synced
+        // head only ends the leg when it was not delivered in this run or
+        // catch-up: if it is in `seen`, this branch may have older commits of
+        // its own behind the shared history (#3269).
+        let is_stop = |sha: &str, seen: &SeenCommits| {
+            leg_stop == Some(sha) || (!seen.contains(sha) && plan.synced_heads.contains(sha))
+        };
 
         // A reached cap ends a first sync's branch quietly (see the note on
         // the caps), and cuts an incremental walk short like the budget,
@@ -2799,7 +2859,14 @@ async fn walk_commits(
         // repeating pages cannot loop forever (#2034).
         let mut above: HashSet<String> = HashSet::new();
         let mut passing_above = false;
-        let mut last_delivered: Option<String> = None;
+        // Commits examined on this leg after passing `resume_after` (including
+        // ones already in `seen` from another branch), so a page shared whole
+        // with an earlier branch does not end this leg while a broken server
+        // repeating the same page still stops (#3269).
+        let mut on_leg: HashSet<String> = HashSet::new();
+        let mut passing_on_leg = false;
+        let mut delivered_on_leg = false;
+        let mut last_examined: Option<String> = None;
 
         loop {
             let batch = match walk.next().await {
@@ -2823,17 +2890,21 @@ async fn walk_commits(
                     continue;
                 }
                 // `resume_after` was found on the last page of the scan window,
-                // before delivering anything on this leg: open a fresh window
-                // so delivery starts from the next page.
-                Ok(Walked::Capped) if !searching_for_resume && last_delivered.is_none() => {
+                // or every page examined so far held only commits already
+                // delivered on another branch (#3269): open a fresh window so
+                // delivery can start from the next page, bounded by `on_leg`.
+                Ok(Walked::Capped)
+                    if !searching_for_resume && !delivered_on_leg && passing_on_leg =>
+                {
                     walk = walk_from(page);
+                    passing_on_leg = false;
                     continue;
                 }
                 Ok(Walked::Capped) if searching_for_resume || !plan.catch_up => break,
                 Ok(Walked::Capped) => {
                     out.stopped = Some(Stop {
                         leg: index,
-                        resume_after: last_delivered,
+                        resume_after: last_examined,
                         page: Some(page),
                     });
                     return Ok(out);
@@ -2861,7 +2932,7 @@ async fn walk_commits(
             };
             page += 1;
 
-            let mut fresh = 0usize;
+            let mut new_on_leg = 0usize;
             let mut new_above = 0usize;
             let mut hit_stop = false;
             for (pos, raw) in batch.iter().enumerate() {
@@ -2880,12 +2951,14 @@ async fn walk_commits(
                     if leg.resume_after.as_deref() == Some(commit.sha.as_str()) {
                         searching_for_resume = false;
                         // Finding `resume_after` at the end of a page means the
-                        // unread commits start on the next page, so do not let
-                        // `fresh == 0` end the leg here.
-                        fresh += 1;
+                        // unread commits start on the next page, so count it on
+                        // this leg and keep paging.
+                        if on_leg.insert(commit.sha) {
+                            new_on_leg += 1;
+                        }
                         continue;
                     }
-                    if is_stop(&commit.sha) {
+                    if is_stop(&commit.sha, seen) {
                         hit_stop = true;
                         break;
                     }
@@ -2894,11 +2967,15 @@ async fn walk_commits(
                     }
                     continue;
                 }
-                if is_stop(&commit.sha) {
+                if is_stop(&commit.sha, seen) {
                     hit_stop = true;
                     break;
                 }
+                if on_leg.insert(commit.sha.clone()) {
+                    new_on_leg += 1;
+                }
                 if !seen.insert(commit.sha.clone()) {
+                    last_examined = Some(commit.sha);
                     continue;
                 }
                 push(
@@ -2907,8 +2984,8 @@ async fn walk_commits(
                     emitted,
                 )
                 .await?;
-                last_delivered = Some(commit.sha);
-                fresh += 1;
+                last_examined = Some(commit.sha);
+                delivered_on_leg = true;
                 *budget -= 1;
                 if *budget == 0 {
                     if plan.catch_up {
@@ -2923,7 +3000,7 @@ async fn walk_commits(
                         } else {
                             out.stopped = Some(Stop {
                                 leg: index,
-                                resume_after: last_delivered,
+                                resume_after: last_examined,
                                 page: Some(page),
                             });
                         }
@@ -2955,8 +3032,11 @@ async fn walk_commits(
                     break;
                 }
                 passing_above = true;
-            } else if fresh == 0 {
-                break;
+            } else {
+                if new_on_leg == 0 {
+                    break;
+                }
+                passing_on_leg = true;
             }
         }
     }
@@ -2966,12 +3046,16 @@ async fn walk_commits(
 /// Whether the remaining commits on the current page reach a stop SHA before
 /// any unseen commit, proving the current branch leg has nothing left to
 /// deliver even though the budget just hit zero.
-fn next_is_stop(rest: &[Value], seen: &HashSet<String>, is_stop: &impl Fn(&str) -> bool) -> bool {
+fn next_is_stop(
+    rest: &[Value],
+    seen: &SeenCommits,
+    is_stop: &impl Fn(&str, &SeenCommits) -> bool,
+) -> bool {
     for raw in rest {
         let Some(sha) = raw.get("sha").and_then(Value::as_str) else {
             continue;
         };
-        if is_stop(sha) {
+        if is_stop(sha, seen) {
             return true;
         }
         if !seen.contains(sha) {
@@ -3275,8 +3359,8 @@ mod tests {
 
     #[test]
     fn next_is_stop_detects_when_a_leg_ended_on_the_current_page() {
-        let seen = HashSet::from(["seen1".to_owned()]);
-        let is_stop = |sha: &str| sha == "stop0";
+        let seen = SeenCommits::from_saved(&["seen1".to_owned()]);
+        let is_stop = |sha: &str, _: &SeenCommits| sha == "stop0";
         let row = |sha: &str| serde_json::json!({ "sha": sha });
 
         assert!(!next_is_stop(&[], &seen, &is_stop));
@@ -3284,6 +3368,23 @@ mod tests {
         assert!(next_is_stop(&[row("seen1"), row("stop0")], &seen, &is_stop));
         assert!(!next_is_stop(&[row("new1"), row("stop0")], &seen, &is_stop));
         assert!(!next_is_stop(&[row("seen1")], &seen, &is_stop));
+    }
+
+    #[test]
+    fn seen_commits_persist_caps_at_commit_seen_cap_keeping_most_recent() {
+        let mut seen = SeenCommits::from_saved(&["s0".to_owned(), "s0".to_owned()]);
+        assert_eq!(seen.persist(), vec!["s0"]);
+        for k in 1..=(COMMIT_SEEN_CAP + 5) {
+            assert!(seen.insert(format!("s{k}")));
+        }
+        assert!(!seen.insert("s1".to_owned()));
+        let persisted = seen.persist();
+        assert_eq!(persisted.len(), COMMIT_SEEN_CAP);
+        assert_eq!(persisted.first().map(String::as_str), Some("s6"));
+        assert_eq!(
+            persisted.last().map(String::as_str),
+            Some(format!("s{}", COMMIT_SEEN_CAP + 5).as_str())
+        );
     }
 
     #[test]
