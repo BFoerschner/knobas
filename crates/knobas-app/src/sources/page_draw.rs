@@ -725,11 +725,11 @@ pub(crate) async fn counts(
 pub(crate) type Newest = (Arc<Vec<PageRecord>>, Option<DateTime<Utc>>);
 
 /// Maximum per-kind record slices kept in [`DrawCaches`].
-const MAX_CACHED_KINDS: usize = 256;
+const MAX_CACHED_KINDS: usize = 512;
 /// Maximum drawn rails kept in [`DrawCaches`].
-const MAX_CACHED_RAILS: usize = 64;
+const MAX_CACHED_RAILS: usize = 128;
 /// Maximum drawn views kept in [`DrawCaches`].
-const MAX_CACHED_VIEWS: usize = 256;
+const MAX_CACHED_VIEWS: usize = 512;
 /// How long a cached list view stands while `now`-based relative filters move.
 const LIST_VIEW_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 

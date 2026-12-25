@@ -25,6 +25,7 @@ mod long_poll;
 mod loose_files;
 mod memory;
 mod mirrors;
+mod multi_instance;
 mod network;
 mod page_draws;
 mod pages;

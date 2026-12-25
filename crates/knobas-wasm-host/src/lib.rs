@@ -494,15 +494,25 @@ impl WasmAdapter {
             inner.ticket_fields = None;
             inner.field_options = None;
         }
-        if adapter.inner.download.is_some() {
-            block_on(source::check_download(&adapter)).map_err(LoadError::Link)?;
-        }
-        if adapter.inner.refresh.is_some() {
-            block_on(source::check_refresh(&adapter)).map_err(LoadError::Link)?;
-        }
-        if adapter.inner.project.is_some() {
-            block_on(source::check_project(&adapter)).map_err(LoadError::Link)?;
-            block_on(source::check_doc_writes(&adapter)).map_err(LoadError::Link)?;
+        if adapter.inner.download.is_some()
+            || adapter.inner.refresh.is_some()
+            || adapter.inner.project.is_some()
+        {
+            let check = adapter.clone();
+            block_on(async move {
+                if check.inner.download.is_some() {
+                    source::check_download(&check).await?;
+                }
+                if check.inner.refresh.is_some() {
+                    source::check_refresh(&check).await?;
+                }
+                if check.inner.project.is_some() {
+                    source::check_project(&check).await?;
+                    source::check_doc_writes(&check).await?;
+                }
+                Ok::<(), String>(())
+            })
+            .map_err(LoadError::Link)?;
         }
         Ok(adapter)
     }
@@ -531,6 +541,26 @@ impl WasmAdapter {
             slots: Arc::default(),
             ..self.clone()
         }
+    }
+
+    /// Whether `self` and `other` share the same compiled component and pure
+    /// instance pool.
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    pub fn shares_compiled_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Number of idle warm instances currently held in this adapter's pure-draw
+    /// instance pool.
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    pub fn pure_pool_len(&self) -> usize {
+        self.inner
+            .pure_pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     /// Until every follow-up of the source `id` has finished (#2666): what
@@ -722,7 +752,7 @@ impl WasmAdapter {
     /// answer, and a URL embed of a scheme the shell does not frame is a
     /// placeholder ([`source::project`]).
     ///
-    /// Blocks while the component runs, on a thread of its own, as
+    /// Blocks while the component runs on the shared WASM runtime, as
     /// [`Self::build`] does, so it may be called from inside a runtime.
     #[must_use]
     pub fn project(
@@ -736,7 +766,10 @@ impl WasmAdapter {
         self.inner
             .projected
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        block_on(source::project(self, kind, payload))
+        let adapter = self.clone();
+        let kind = kind.to_owned();
+        let payload = convert::to_json(payload);
+        block_on(async move { source::project(&adapter, &kind, &payload).await })
     }
 
     /// How many docs projection calls [`Self::project`] has made since the
@@ -760,7 +793,7 @@ impl WasmAdapter {
     /// fails, as [`Self::project`] does: a trap, the deadline, the memory
     /// cap. The failure is logged. Called as the projection is, with no
     /// HTTP capability and a deadline of at most
-    /// [`limits::PROJECTION_DEADLINE`], blocking on a thread of its own.
+    /// [`limits::PROJECTION_DEADLINE`], blocking on the shared WASM runtime.
     #[must_use]
     pub fn edit_section(
         &self,
@@ -770,7 +803,15 @@ impl WasmAdapter {
         text: &str,
     ) -> Option<Result<knobas_source::docs::SectionEdit, knobas_source::docs::EditRefused>> {
         self.projects()
-            .then(|| block_on(source::edit_section(self, kind, payload, number, text)))
+            .then(|| {
+                let adapter = self.clone();
+                let kind = kind.to_owned();
+                let payload = convert::to_json(payload);
+                let text = text.to_owned();
+                block_on(async move {
+                    source::edit_section(&adapter, &kind, &payload, number, &text).await
+                })
+            })
             .flatten()
     }
 
@@ -781,7 +822,11 @@ impl WasmAdapter {
     #[must_use]
     pub fn body_from_text(&self, text: &str) -> Option<String> {
         self.projects()
-            .then(|| block_on(source::body_from_text(self, text)))
+            .then(|| {
+                let adapter = self.clone();
+                let text = text.to_owned();
+                block_on(async move { source::body_from_text(&adapter, &text).await })
+            })
             .flatten()
     }
 
@@ -866,11 +911,12 @@ impl WasmAdapter {
         let mut wit_instance = convert::instance(&instance);
         wit_instance.config =
             rate::for_component(&instance.config, self.inner.rate_keys).to_string();
-        let mut descriptor = block_on(source::descriptor(
-            self,
-            wit_instance.clone(),
-            Arc::clone(&policy),
-        ))?;
+        let adapter = self.clone();
+        let instance_for_desc = wit_instance.clone();
+        let policy_for_desc = Arc::clone(&policy);
+        let mut descriptor = block_on(async move {
+            source::descriptor(&adapter, instance_for_desc, policy_for_desc).await
+        })?;
         family::passwords::withhold(self, &mut descriptor);
         if descriptor.id != instance.id || descriptor.adapter_kind != instance.kind {
             return Err(SourceError::protocol(format!(
@@ -912,17 +958,16 @@ impl WasmAdapter {
     }
 
     fn describe(&self, id: &str, kind: &str) -> Result<SourceDescriptor, SourceError> {
-        block_on(source::descriptor(
-            self,
-            wit::Instance {
-                id: id.to_owned(),
-                kind: kind.to_owned(),
-                display_name: id.to_owned(),
-                base_url: String::new(),
-                config: "{}".to_owned(),
-            },
-            Arc::new(net::Policy::none(id)),
-        ))
+        let adapter = self.clone();
+        let instance = wit::Instance {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            display_name: id.to_owned(),
+            base_url: String::new(),
+            config: "{}".to_owned(),
+        };
+        let policy = Arc::new(net::Policy::none(id));
+        block_on(async move { source::descriptor(&adapter, instance, policy).await })
     }
 }
 
@@ -963,26 +1008,54 @@ fn placeholder_descriptor() -> SourceDescriptor {
     .expect("a descriptor with every required field decodes")
 }
 
-/// Run `future` to completion on a thread of its own, so a synchronous SPI
-/// call (`build`, `descriptor`) can reach the component from anywhere,
-/// including from inside a runtime that would refuse a nested `block_on`.
+/// Shared multi-threaded Tokio runtime for synchronous WASM host calls
+/// (`page_draw`, `rail_draw`, `project`, `build`, `descriptor`), avoiding
+/// per-call OS thread and Tokio reactor creation.
+static WASM_RT: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
+    let workers = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .clamp(4, 8);
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .thread_name("knobas-wasm-rt")
+        .enable_all()
+        .build()
+        .expect("the shared WASM runtime builds")
+});
+
+/// Run `future` to completion on the shared WASM runtime, so a synchronous SPI
+/// call (`page_draw`, `rail_draw`, `project`, `build`, `descriptor`) can reach
+/// the component from anywhere — plain OS threads, `spawn_blocking`, or inside
+/// a Tokio runtime that would refuse a nested `block_on` — without spawning an
+/// OS thread or building a Tokio runtime per call.
 pub(crate) fn block_on<F>(future: F) -> F::Output
 where
-    F: std::future::Future + Send,
-    F::Output: Send,
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
 {
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("a current-thread runtime builds")
-                    .block_on(future)
-            })
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let handle = WASM_RT.spawn(async move {
+        let output = future.await;
+        let _ = tx.send(output);
+    });
+    match rx.recv() {
+        Ok(output) => output,
+        Err(_) => {
+            // The task ended without sending (almost certainly a panic).
+            // Await the JoinHandle on WASM_RT so we never call `Handle::block_on`
+            // on the caller's thread, which may itself be a Tokio worker.
+            let (err_tx, err_rx) = std::sync::mpsc::sync_channel(1);
+            WASM_RT.spawn(async move {
+                let _ = err_tx.send(handle.await);
+            });
+            match err_rx.recv() {
+                Ok(Err(err)) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+                Ok(Err(err)) => panic!("WASM runtime task did not complete: {err}"),
+                Ok(Ok(())) => panic!("WASM runtime task completed without sending a result"),
+                Err(_) => panic!("shared WASM runtime shut down before task completed"),
+            }
+        }
+    }
 }
 
 /// What one call's store holds.
@@ -1645,5 +1718,92 @@ mod tests {
             error.to_string(),
             LoadError::Link("knobas:adapter/query exports no translate-query".into()).to_string()
         );
+    }
+
+    #[test]
+    fn block_on_works_from_plain_os_thread_tokio_worker_and_spawn_blocking() {
+        // Plain OS thread (current test thread and a fresh thread).
+        assert_eq!(
+            block_on(async {
+                tokio::task::yield_now().await;
+                42usize
+            }),
+            42
+        );
+        let from_thread = std::thread::spawn(|| {
+            block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                "os-thread"
+            })
+        })
+        .join()
+        .unwrap();
+        assert_eq!(from_thread, "os-thread");
+
+        // Inside a Tokio multi-thread runtime: both directly on an async worker
+        // and from `spawn_blocking`.
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let worker = tokio::spawn(async {
+                block_on(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    "tokio-worker"
+                })
+            })
+            .await
+            .unwrap();
+            assert_eq!(worker, "tokio-worker");
+
+            let blocking = tokio::task::spawn_blocking(|| {
+                block_on(async {
+                    tokio::task::yield_now().await;
+                    "spawn-blocking"
+                })
+            })
+            .await
+            .unwrap();
+            assert_eq!(blocking, "spawn-blocking");
+        });
+    }
+
+    #[test]
+    fn block_on_propagates_panics_from_plain_thread_and_tokio_worker() {
+        let panic_message = |res: std::thread::Result<()>| -> Option<String> {
+            let err = res.expect_err("block_on must propagate panic");
+            err.downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| err.downcast_ref::<String>().cloned())
+        };
+
+        let os = std::panic::catch_unwind(|| {
+            block_on(async {
+                tokio::task::yield_now().await;
+                panic!("boom-os");
+            });
+        });
+        assert_eq!(panic_message(os).as_deref(), Some("boom-os"));
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let worker = rt.block_on(async {
+            tokio::spawn(async {
+                std::panic::catch_unwind(|| {
+                    block_on(async {
+                        tokio::task::yield_now().await;
+                        panic!("boom-worker");
+                    });
+                })
+            })
+            .await
+            .unwrap()
+        });
+        assert_eq!(panic_message(worker).as_deref(), Some("boom-worker"));
     }
 }
