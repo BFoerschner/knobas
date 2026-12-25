@@ -135,17 +135,13 @@ pub(crate) struct RepoCursor {
     pub issues_updated_to: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub issues_seen_at_watermark: BTreeMap<u64, String>,
-    /// The newest commit time delivered so far, as `pulls_updated_to`, and
-    /// likewise held while [`Self::commits_catching_up`] is set (#1624).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commits_since: Option<DateTime<Utc>>,
-    /// The object ids on that instant, already delivered -- the same boundary
-    /// argument, and also what makes Gitea's inclusive `since=` filter safe to
-    /// use as-is.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub commits_at_watermark: Vec<String>,
     /// An incremental commit walk the budget (or a page cap) stopped before
-    /// it reached its watermark (#1624). As [`Self::pulls_catching_up`].
+    /// reaching every moved branch's previous head (#1624, #3250, #3272).
+    ///
+    /// Commits have no date watermark (#3250): moved branches are walked by
+    /// ancestry down to their previously synced head SHAs in [`Self::branches`].
+    /// Legacy cursors written before #3250 may still carry `commits_since`,
+    /// `commits_at_watermark`, or `commits_seen_ahead`, which serde ignores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commits_catching_up: Option<CommitsCatchUp>,
     /// Branch name -> head object id, as of the last run that walked this
@@ -164,7 +160,7 @@ pub(crate) struct RepoCursor {
     /// by each walk from the top, at most
     /// [`AHEAD_CAP`](knobas_source::watermark::AHEAD_CAP) of them.
     ///
-    /// This and the four fields below are left out of a position that no date past
+    /// This and the three fields below are left out of a position that no date past
     /// the forge's clock ever touched, so the version stayed 5. An older build drops
     /// them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -172,12 +168,6 @@ pub(crate) struct RepoCursor {
     /// The same of the issues, rebuilt by each run that reads them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub issues_seen_ahead: BTreeMap<u64, String>,
-    /// The commits dated ahead, by object id, each with its date. Carried from run
-    /// to run, because a run walks only the branches that moved. One leaves once
-    /// `commits_since` is later than its date: until then nothing else says that it
-    /// was delivered.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub commits_seen_ahead: BTreeMap<String, DateTime<Utc>>,
     /// When a run last read a kind of this repository again because its position
     /// stood past the forge's clock (#3239), by knobas' clock. No run does so again
     /// for a day, or two proxies whose clocks differ would start the read over
@@ -195,16 +185,14 @@ pub(crate) struct RepoCursor {
     pub ahead_owed: Kinds,
 }
 
-/// Some of the three kinds whose position is a date. One that is not among them is
-/// left out of the cursor.
+/// Some of the two kinds whose position is a date (pull requests and issues).
+/// One that is not among them is left out of the cursor.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Kinds {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pulls: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub issues: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub commits: bool,
 }
 
 impl Kinds {
@@ -257,32 +245,42 @@ pub(crate) struct PullsCatchUp {
     pub page: u32,
 }
 
-/// Where an incremental commit walk the budget stopped picks up (#1624). As
-/// [`PullsCatchUp`], per branch: `branches` are the ones the walk had not
-/// finished, in walk order. The first was cut short and is read from `below`
-/// down to the watermark; the rest were never started and are read from
-/// their heads down to it.
+/// Where an incremental commit walk the budget (or page cap) stopped picks up
+/// (#1624, #3250, #3272): each unfinished branch leg, in walk order.
 ///
-/// `page` is the page of the first branch's listing the cut fell on (#2039).
-/// Gitea bounds a catch-up's listing with `until=`, so its first page is
-/// already the window's and the page goes unused. Forgejo 17 ignores
-/// `until=` and lists the branch from its head, and there the next run goes
-/// to this page once its first page shows nothing but commits above the
-/// window, rather than re-reading every page the cut walk delivered (see
-/// `sync::walk_commits`). Absent in a catch-up written before #2039, which
-/// is read from the branch head as before, so no version bump.
+/// Every leg walks its branch by ancestry from its head (or after
+/// [`BranchCatchUp::resume_after`], when cut mid-walk) down to
+/// [`BranchCatchUp::stop`] (the branch's previously synced head SHA, or the
+/// repository's default branch head for a newly pushed branch). When a branch
+/// that is currently cut (`resume_after: Some(_)`) receives another push
+/// before its cut finishes (#3272), a fresh unstarted leg (`resume_after: None`,
+/// `stop: Some(previous_head)`) is queued behind the remaining legs so the new
+/// push is never dropped.
 ///
-/// `newest` is lowered as the pull requests' is (#3239).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// `pending` carries `#[serde(default)]` so a legacy date-based
+/// `commits_catching_up` written before #3250 still parses as an empty
+/// catch-up without discarding the rest of the version-5 cursor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CommitsCatchUp {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<BranchCatchUp>,
+}
+
+/// One unfinished branch leg of a [`CommitsCatchUp`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct BranchCatchUp {
+    pub branch: String,
+    /// The last commit SHA already delivered on this leg; `None` if this leg
+    /// has not been started yet (read from the branch's current head).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub below: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub seen_at_below: Vec<String>,
-    pub newest: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub seen_at_newest: Vec<String>,
-    pub branches: Vec<String>,
+    pub resume_after: Option<String>,
+    /// The previously synced head SHA that ends this leg; `None` if the branch
+    /// had no prior head and no default-branch head was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<String>,
+    /// The page of the branch's listing where `resume_after` sat, used as a
+    /// starting hint so a deep catch-up does not re-read every page above the
+    /// cut (#2039).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<u32>,
 }
@@ -383,15 +381,23 @@ mod tests {
                 }),
                 issues_updated_to: Some(at("2026-08-22T12:00:00Z")),
                 issues_seen_at_watermark: BTreeMap::from([(7, "00000000000000cc".to_owned())]),
-                commits_since: Some(at("2026-08-22T11:42:00Z")),
-                commits_at_watermark: vec!["c90d11a3f5e2b7c4d9018e6a2b3c4d5e6f708192".to_owned()],
                 commits_catching_up: Some(CommitsCatchUp {
-                    below: Some(at("2026-08-21T08:00:00Z")),
-                    seen_at_below: vec!["2222222222222222222222222222222222222222".to_owned()],
-                    newest: at("2026-08-22T11:50:00Z"),
-                    seen_at_newest: vec!["3333333333333333333333333333333333333333".to_owned()],
-                    branches: vec!["main".to_owned(), "release/1.4".to_owned()],
-                    page: Some(7),
+                    pending: vec![
+                        BranchCatchUp {
+                            branch: "main".to_owned(),
+                            resume_after: Some(
+                                "2222222222222222222222222222222222222222".to_owned(),
+                            ),
+                            stop: Some("1111111111111111111111111111111111111111".to_owned()),
+                            page: Some(7),
+                        },
+                        BranchCatchUp {
+                            branch: "release/1.4".to_owned(),
+                            resume_after: None,
+                            stop: Some("3333333333333333333333333333333333333333".to_owned()),
+                            page: None,
+                        },
+                    ],
                 }),
                 branches: BTreeMap::from([(
                     "main".to_owned(),
@@ -400,10 +406,6 @@ mod tests {
                 default_branch: Some("trunk".to_owned()),
                 pulls_seen_ahead: BTreeMap::from([(160, "00000000000000ff".to_owned())]),
                 issues_seen_ahead: BTreeMap::from([(9, "0000000000000011".to_owned())]),
-                commits_seen_ahead: BTreeMap::from([(
-                    "4444444444444444444444444444444444444444".to_owned(),
-                    at("2099-01-01T00:00:00Z"),
-                )]),
                 ahead_walked_at: Some(at("2026-08-22T15:00:00Z")),
                 ahead_owed: Kinds {
                     issues: true,
@@ -423,8 +425,7 @@ mod tests {
     fn a_position_that_owes_no_walk_encodes_as_it_did() {
         let raw = concat!(
             r#"{"v":5,"repos":{"tidewater/payout-service":{"#,
-            r#""pulls_updated_to":"2026-08-22T13:50:00Z","#,
-            r#""commits_since":"2026-08-22T11:42:00Z"}}}"#,
+            r#""pulls_updated_to":"2026-08-22T13:50:00Z"}}}"#,
         );
         let cursor = GiteaCursor::parse(Some(raw)).expect("a position from before");
         assert!(cursor.repo("tidewater/payout-service").ahead_owed.is_none());
@@ -446,11 +447,6 @@ mod tests {
             repo.pulls_seen_at_watermark,
             BTreeMap::from([(144, "00000000000000bb".to_owned())])
         );
-        assert_eq!(repo.commits_since, Some(at("2026-08-22T11:42:00Z")));
-        assert_eq!(
-            repo.commits_at_watermark,
-            vec!["c90d11a3f5e2b7c4d9018e6a2b3c4d5e6f708192".to_owned()]
-        );
         assert_eq!(
             repo.branches.get("main").map(String::as_str),
             Some("1111111111111111111111111111111111111111")
@@ -471,19 +467,27 @@ mod tests {
         let commits = repo
             .commits_catching_up
             .expect("the commit catch-up survives");
+        assert_eq!(commits.pending.len(), 2);
+        assert_eq!(commits.pending[0].branch, "main");
         assert_eq!(
-            (commits.below, commits.newest),
-            (Some(at("2026-08-21T08:00:00Z")), at("2026-08-22T11:50:00Z"))
+            commits.pending[0].resume_after.as_deref(),
+            Some("2222222222222222222222222222222222222222")
         );
-        assert_eq!(commits.seen_at_below[0].as_bytes()[0], b'2');
-        assert_eq!(commits.seen_at_newest[0].as_bytes()[0], b'3');
-        assert_eq!(commits.branches, vec!["main", "release/1.4"]);
-        assert_eq!(commits.page, Some(7));
+        assert_eq!(
+            commits.pending[0].stop.as_deref(),
+            Some("1111111111111111111111111111111111111111")
+        );
+        assert_eq!(commits.pending[0].page, Some(7));
+        assert_eq!(commits.pending[1].branch, "release/1.4");
+        assert_eq!(commits.pending[1].resume_after, None);
+        assert_eq!(
+            commits.pending[1].stop.as_deref(),
+            Some("3333333333333333333333333333333333333333")
+        );
+        assert_eq!(commits.pending[1].page, None);
         // #3239's, likewise.
         assert_eq!(repo.pulls_seen_ahead.keys().collect::<Vec<_>>(), [&160]);
         assert_eq!(repo.issues_seen_ahead.keys().collect::<Vec<_>>(), [&9]);
-        let ahead: Vec<_> = repo.commits_seen_ahead.into_values().collect();
-        assert_eq!(ahead, [at("2099-01-01T00:00:00Z")]);
         assert_eq!(repo.ahead_walked_at, Some(at("2026-08-22T15:00:00Z")));
     }
 
@@ -494,26 +498,52 @@ mod tests {
             r#"{"v":5,"repos":{"tidewater/payout-service":{"#,
             r#""pulls_updated_to":"2026-08-22T13:50:00Z","#,
             r#""issues_updated_to":"2026-08-22T12:00:00Z","#,
-            r#""commits_since":"2026-08-22T11:42:00Z","#,
             r#""branches":{"main":"1111111111111111111111111111111111111111"}}}}"#
         );
         let cursor = GiteaCursor::parse(Some(raw)).expect("a version-5 cursor is usable");
         assert_eq!(cursor.to_json(), raw);
     }
 
-    /// A commit catch-up written before #2039 carries no `page`. It still
-    /// parses, with no page, which the walk reads from the branch head as it
-    /// did before: the cursor version stays where it is.
+    /// A version-5 cursor written before #3250 may carry date-based commit
+    /// fields (`commits_since`, `commits_at_watermark`, `commits_seen_ahead`,
+    /// `ahead_owed.commits`) and a legacy `commits_catching_up`. It still
+    /// parses cleanly, preserves every pull-request, issue, and branch
+    /// position, and yields an empty catch-up list rather than triggering a
+    /// full sync.
     #[test]
-    fn a_commit_catch_up_from_before_its_page_still_parses() {
-        let raw = r#"{"v":5,"repos":{"tidewater/payout-service":{"commits_catching_up":{"below":"2026-08-21T08:00:00Z","newest":"2026-08-22T11:50:00Z","branches":["main"]}}}}"#;
+    fn a_legacy_date_based_commit_cursor_still_parses() {
+        let raw = concat!(
+            r#"{"v":5,"repos":{"tidewater/payout-service":{"#,
+            r#""pulls_updated_to":"2026-08-22T13:50:00Z","#,
+            r#""issues_updated_to":"2026-08-22T12:00:00Z","#,
+            r#""commits_since":"2026-08-22T11:42:00Z","#,
+            r#""commits_at_watermark":["c90d11a3f5e2b7c4d9018e6a2b3c4d5e6f708192"],"#,
+            r#""commits_seen_ahead":{"4444444444444444444444444444444444444444":"2099-01-01T00:00:00Z"},"#,
+            r#""commits_catching_up":{"below":"2026-08-21T08:00:00Z","newest":"2026-08-22T11:50:00Z","branches":["main"]},"#,
+            r#""ahead_owed":{"commits":true,"issues":true},"#,
+            r#""branches":{"main":"1111111111111111111111111111111111111111"}}}}"#,
+        );
         let cursor = GiteaCursor::parse(Some(raw)).expect("a version-5 cursor is usable");
-        let catch_up = cursor
-            .repo("tidewater/payout-service")
-            .commits_catching_up
-            .expect("the catch-up is read");
-        assert_eq!(catch_up.page, None);
-        assert_eq!(catch_up.branches, vec!["main"]);
+        let repo = cursor.repo("tidewater/payout-service");
+        assert_eq!(repo.pulls_updated_to, Some(at("2026-08-22T13:50:00Z")));
+        assert_eq!(repo.issues_updated_to, Some(at("2026-08-22T12:00:00Z")));
+        assert_eq!(
+            repo.branches.get("main").map(String::as_str),
+            Some("1111111111111111111111111111111111111111")
+        );
+        assert_eq!(
+            repo.ahead_owed,
+            Kinds {
+                pulls: false,
+                issues: true,
+            }
+        );
+        assert!(
+            repo.commits_catching_up
+                .expect("legacy catch-up parses")
+                .pending
+                .is_empty()
+        );
     }
 
     /// A cursor written by a later shape, or by something else entirely, means

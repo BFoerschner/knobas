@@ -33,7 +33,7 @@
 //! §3a), so it is kept and the typed view in [`crate::model`] is projected from
 //! it. A field Gitea adds tomorrow lands in the payload either way.
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use knobas_http::{Auth, CredentialRules, HttpClient, HttpConfig, Method, TokenSpelling};
 use knobas_source::{AuthMethod, SourceError};
 use serde_json::Value;
@@ -475,23 +475,21 @@ impl GiteaClient {
     /// default to **true** in Gitea; turning them off is the difference between
     /// a listing and a diff dump.
     ///
-    /// On Gitea `since` and `until` are both server-side and inclusive (git's
-    /// `--since`/`--until` on the committer date, which is `created`);
-    /// Forgejo 17 declares neither here and ignores both (#2034), which is
-    /// why the walk holds both bounds itself. `live_gitea` asserts each
-    /// forge's answer. `until` bounds a catch-up's window from above (#1624),
-    /// so Gitea does not re-list the commits the walk it continues already
-    /// delivered.
+    /// Commits are walked by ancestry from `branch` without `since=` or
+    /// `until=` (#3250): a commit's date is the committer's machine clock, so
+    /// sending `since=` drops commits made before the last sync and pushed
+    /// after it (and on Gitea `git log --since` stops a line of history at the
+    /// first older commit). Walking pages from `sha=<branch>` and stopping at
+    /// previously synced branch heads works identically on Gitea and Forgejo.
     pub(crate) async fn commits(
         &self,
         owner: &str,
         repo: &str,
         branch: &str,
-        (since, until): (Option<DateTime<Utc>>, Option<DateTime<Utc>>),
         page: u32,
     ) -> Result<Vec<Value>, SourceError> {
         let (limit, page) = page_params(page);
-        let mut query = vec![
+        let query = [
             ("sha", branch.to_owned()),
             ("stat", "false".to_owned()),
             ("verification", "false".to_owned()),
@@ -499,12 +497,6 @@ impl GiteaClient {
             limit,
             page,
         ];
-        if let Some(since) = since {
-            query.push(("since", since.to_rfc3339_opts(SecondsFormat::Secs, true)));
-        }
-        if let Some(until) = until {
-            query.push(("until", until.to_rfc3339_opts(SecondsFormat::Secs, true)));
-        }
         let path = format!("/repos/{}/{}/commits", segment(owner)?, segment(repo)?);
         match self.get_json(&path, &query).await {
             // 409 is Gitea's "this repository has no commits yet". A freshly
@@ -1001,10 +993,42 @@ mod wire_tests {
             .await;
         let got = client_for(&server)
             .await
-            .commits("tidewater", "fresh", "main", (None, None), 1)
+            .commits("tidewater", "fresh", "main", 1)
             .await
             .expect("an empty repository is not a failure");
         assert!(got.is_empty());
+    }
+
+    /// #3250: commit listings turn off Gitea's heavy defaults and send no
+    /// `since=` or `until=` date bounds.
+    #[tokio::test]
+    async fn a_commit_listing_sends_no_date_bounds() {
+        let server = MockServer::builder().start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/tidewater/payout-service/commits"))
+            .and(query_param("sha", "main"))
+            .and(query_param("stat", "false"))
+            .and(query_param("verification", "false"))
+            .and(query_param("files", "false"))
+            .and(query_param("limit", "50"))
+            .and(query_param("page", "1"))
+            .and(|request: &wiremock::Request| {
+                request
+                    .url
+                    .query_pairs()
+                    .all(|(k, _)| k != "since" && k != "until")
+            })
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                { "sha": "1111111111111111111111111111111111111111" }
+            ])))
+            .mount(&server)
+            .await;
+        let got = client_for(&server)
+            .await
+            .commits("tidewater", "payout-service", "main", 1)
+            .await
+            .expect("commits are listed without date bounds");
+        assert_eq!(got.len(), 1);
     }
 
     /// Gitea keeps a pull request's discussion on the **issue** with the same
@@ -1049,7 +1073,7 @@ mod wire_tests {
             .await;
         let error = client_for(&server)
             .await
-            .commits("tidewater", "broken", "main", (None, None), 1)
+            .commits("tidewater", "broken", "main", 1)
             .await
             .unwrap_err();
         assert!(matches!(error, SourceError::Protocol { .. }), "{error:?}");

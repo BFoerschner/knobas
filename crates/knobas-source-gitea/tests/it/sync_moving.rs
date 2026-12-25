@@ -794,15 +794,16 @@ async fn an_incremental_commit_walk_the_budget_stopped_is_continued_by_the_next(
     let (first, cursor) = run(&*gitea, Some(&cursor)).await;
     let first_commits = emitted(&first, "commit");
     assert_eq!(first_commits.len(), 100, "the budget bounds the run");
+    let pending = &position(&cursor, PAYOUT)["commits_catching_up"]["pending"];
     assert_eq!(
-        instant(&position(&cursor, PAYOUT)["commits_catching_up"]["below"]),
-        instant(&json!(pushed(51).1)),
-        "the next run continues below the oldest commit this one examined"
+        pending[0]["resume_after"],
+        json!(pushed(51).0),
+        "the next run resumes after the last commit this one delivered"
     );
     assert_eq!(
-        instant(&position(&cursor, PAYOUT)["commits_since"]),
-        instant(&json!(at(0))),
-        "and the watermark stays until the 50 below it are read"
+        pending[0]["stop"],
+        json!(sha(1)),
+        "and stops at the previously synced head"
     );
 
     let (second, cursor) = run(&*gitea, Some(&cursor)).await;
@@ -818,10 +819,14 @@ async fn an_incremental_commit_walk_the_budget_stopped_is_continued_by_the_next(
     let (idle, same) = run(&*gitea, Some(&cursor)).await;
     assert!(idle.is_empty(), "{idle:?}");
     assert_eq!(same, cursor);
+    assert!(
+        position(&cursor, PAYOUT)
+            .get("commits_catching_up")
+            .is_none()
+    );
     assert_eq!(
-        instant(&position(&cursor, PAYOUT)["commits_since"]),
-        instant(&json!(pushed(150).1)),
-        "caught up: the watermark is the newest delivered"
+        position(&cursor, PAYOUT)["branches"]["main"],
+        json!(pushed(150).0)
     );
 }
 
@@ -884,10 +889,14 @@ async fn a_commit_catch_up_finishes_every_branch_and_then_reads_what_moved() {
     });
     let (first, cursor) = run(&*gitea, Some(&cursor)).await;
     assert_eq!(emitted(&first, "commit").len(), 100);
-    assert_eq!(
-        position(&cursor, PAYOUT)["commits_catching_up"]["branches"],
-        json!(["main", "feature"])
-    );
+    let pos = position(&cursor, PAYOUT);
+    let pending_branches: Vec<&str> = pos["commits_catching_up"]["pending"]
+        .as_array()
+        .expect("pending catch-up legs")
+        .iter()
+        .map(|entry| entry["branch"].as_str().expect("a branch name"))
+        .collect();
+    assert_eq!(pending_branches, vec!["main", "feature"]);
 
     // A commit on main dated between main's newest and feature's.
     let late = (sha(3000), at(9_500));
@@ -926,6 +935,385 @@ async fn a_commit_catch_up_finishes_every_branch_and_then_reads_what_moved() {
     let (idle, same) = run(&*gitea, Some(&cursor)).await;
     assert!(idle.is_empty(), "{idle:?}");
     assert_eq!(same, cursor);
+}
+
+/// Push `commits` (oldest first, each `(sha_num, timestamp)`) onto `branch`.
+fn push_commits(world: &mut World, branch: &str, commits: &[(u64, String)]) {
+    let key = format!("{PAYOUT}@{branch}");
+    let history = world.commits.entry(key).or_default();
+    for (id, when) in commits {
+        history.insert(0, support::commit(&sha(*id), "work", when));
+    }
+    let (head, when) = commits.last().expect("at least one commit");
+    let branches = world.branches.entry(PAYOUT.to_owned()).or_default();
+    if let Some(existing) = branches.iter_mut().find(|b| b["name"] == branch) {
+        *existing = support::branch(branch, &sha(*head), "work", when);
+    } else {
+        branches.push(support::branch(branch, &sha(*head), "work", when));
+    }
+}
+
+fn commit_entities(ids: &[u64]) -> Vec<String> {
+    let mut out: Vec<String> = ids
+        .iter()
+        .map(|id| format!("gitea:{PAYOUT}@{}", sha(*id)))
+        .collect();
+    out.sort();
+    out
+}
+
+/// #3272: a second push to a branch whose first push is cut by the budget must
+/// not be missed.
+///
+/// Exact scenario from the issue with `commits_per_repo: 2`:
+/// 1. `main` gains 11..=15. Run 1 delivers 15 and 14 and is cut.
+/// 2. Commit 16 is pushed to `main`.
+/// 3. Run 2 delivers 13 and 12 and is cut on `main` again; 16 is queued behind
+///    the cut instead of being dropped because `main` is already in catch-up.
+/// 4. Run 3 delivers 11 and 16 and closes the catch-up.
+/// 5. Run 4 is idle.
+#[tokio::test]
+async fn a_second_push_to_a_cut_branch_is_not_missed() {
+    let base = support::commit(&sha(10), "base", &at(0));
+    let world = World {
+        repos: vec![repository(1, "payout-service", &at(0))],
+        branches: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            vec![support::branch("main", &sha(10), "base", &at(0))],
+        )]),
+        commits: BTreeMap::from([(format!("{PAYOUT}@main"), vec![base])]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(&server, json!({ "prs_per_repo": 0, "commits_per_repo": 2 }));
+    let (_, cursor) = run(&*source, None).await;
+
+    moving.with(|world| {
+        let batch: Vec<(u64, String)> = (11..=15).map(|n| (n, at(60 * seconds(n)))).collect();
+        push_commits(world, "main", &batch);
+    });
+    let (run1, cursor) = run(&*source, Some(&cursor)).await;
+    assert_eq!(emitted(&run1, "commit"), commit_entities(&[14, 15]));
+
+    moving.with(|world| {
+        push_commits(world, "main", &[(16, at(60 * 16))]);
+    });
+    let (run2, cursor) = run(&*source, Some(&cursor)).await;
+    assert_eq!(emitted(&run2, "commit"), commit_entities(&[12, 13]));
+
+    let (run3, cursor) = run(&*source, Some(&cursor)).await;
+    assert_eq!(emitted(&run3, "commit"), commit_entities(&[11, 16]));
+    assert!(
+        position(&cursor, PAYOUT)
+            .get("commits_catching_up")
+            .is_none(),
+        "{}",
+        position(&cursor, PAYOUT)
+    );
+
+    let (idle, same) = run(&*source, Some(&cursor)).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(same, cursor);
+}
+
+/// #3272: multiple pushes arriving across consecutive runs while a branch is
+/// cut (alongside another branch in catch-up) all arrive once each.
+#[tokio::test]
+async fn multiple_pushes_to_a_cut_branch_and_another_branch_all_arrive_once() {
+    let base = support::commit(&sha(10), "base", &at(0));
+    let world = World {
+        repos: vec![repository(1, "payout-service", &at(0))],
+        branches: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            vec![
+                support::branch("main", &sha(10), "base", &at(0)),
+                support::branch("feature", &sha(10), "base", &at(0)),
+            ],
+        )]),
+        commits: BTreeMap::from([
+            (format!("{PAYOUT}@main"), vec![base.clone()]),
+            (format!("{PAYOUT}@feature"), vec![base]),
+        ]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(&server, json!({ "prs_per_repo": 0, "commits_per_repo": 2 }));
+    let (_, cursor) = run(&*source, None).await;
+
+    moving.with(|world| {
+        let main_batch: Vec<(u64, String)> = (11..=15).map(|n| (n, at(60 * seconds(n)))).collect();
+        let feat_batch: Vec<(u64, String)> = (21..=23).map(|n| (n, at(60 * seconds(n)))).collect();
+        push_commits(world, "main", &main_batch);
+        push_commits(world, "feature", &feat_batch);
+    });
+    let (run1, cursor) = run(&*source, Some(&cursor)).await;
+    let mut delivered = emitted(&run1, "commit");
+
+    // Second push to `main` while `main` is still cut.
+    moving.with(|world| push_commits(world, "main", &[(16, at(60 * 16))]));
+    let (run2, cursor) = run(&*source, Some(&cursor)).await;
+    delivered.extend(emitted(&run2, "commit"));
+
+    // Third push to `main` while both `main`'s cut leg and its queued leg stand.
+    moving.with(|world| {
+        push_commits(world, "main", &[(17, at(60 * 17)), (18, at(60 * 18))]);
+    });
+    let mut cursor = cursor;
+    for _ in 0..8 {
+        let (items, next) = run(&*source, Some(&cursor)).await;
+        if items.is_empty() {
+            assert_eq!(next, cursor, "idle run returns cursor unchanged");
+            break;
+        }
+        delivered.extend(emitted(&items, "commit"));
+        cursor = next;
+    }
+    delivered.sort();
+    assert_eq!(
+        delivered,
+        commit_entities(&[11, 12, 13, 14, 15, 16, 17, 18, 21, 22, 23]),
+        "every commit from both branches and all pushes delivered once each"
+    );
+    assert!(
+        position(&cursor, PAYOUT)
+            .get("commits_catching_up")
+            .is_none()
+    );
+}
+
+/// #3250: a commit made before the last sync and pushed after it is mirrored
+/// because moved branches are walked by ancestry rather than by committer date.
+#[tokio::test]
+async fn an_old_dated_commit_pushed_after_last_sync_is_mirrored() {
+    let base = support::commit(&sha(1), "base", &at(10_000));
+    let world = World {
+        repos: vec![repository(1, "payout-service", &at(10_000))],
+        branches: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            vec![support::branch("main", &sha(1), "base", &at(10_000))],
+        )]),
+        commits: BTreeMap::from([(format!("{PAYOUT}@main"), vec![base])]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(
+        &server,
+        json!({ "prs_per_repo": 0, "commits_per_repo": 50 }),
+    );
+    let (_, cursor) = run(&*source, None).await;
+
+    // Push two commits whose committer dates predate the last sync (`at(10_000)`),
+    // plus a newer one behind an older one (which `git log --since` would hide).
+    moving.with(|world| {
+        push_commits(
+            world,
+            "main",
+            &[(2, at(12_000)), (3, at(0)), (4, at(5_000))],
+        );
+    });
+    let (items, cursor) = run(&*source, Some(&cursor)).await;
+    assert_eq!(
+        emitted(&items, "commit"),
+        commit_entities(&[2, 3, 4]),
+        "every commit up to the old head arrives regardless of committer date"
+    );
+    let (idle, same) = run(&*source, Some(&cursor)).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(same, cursor);
+}
+
+/// #3250: a brand-new branch branched off an existing synced branch with
+/// old-dated commits delivers only its own commits and stops at the synced head.
+#[tokio::test]
+async fn a_new_branch_with_old_dated_commits_delivers_only_its_own_commits() {
+    let older = support::commit(&sha(1), "older", &at(5_000));
+    let main_head = support::commit(&sha(2), "main", &at(10_000));
+    let world = World {
+        repos: vec![repository(1, "payout-service", &at(10_000))],
+        branches: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            vec![support::branch("main", &sha(2), "main", &at(10_000))],
+        )]),
+        commits: BTreeMap::from([(
+            format!("{PAYOUT}@main"),
+            vec![main_head.clone(), older.clone()],
+        )]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(
+        &server,
+        json!({ "prs_per_repo": 0, "commits_per_repo": 50 }),
+    );
+    let (_, cursor) = run(&*source, None).await;
+
+    moving.with(|world| {
+        world
+            .commits
+            .insert(format!("{PAYOUT}@feature/old-work"), vec![main_head, older]);
+        push_commits(world, "feature/old-work", &[(3, at(100)), (4, at(200))]);
+    });
+    let (items, cursor) = run(&*source, Some(&cursor)).await;
+    assert_eq!(
+        emitted(&items, "commit"),
+        commit_entities(&[3, 4]),
+        "stops at main's synced head without re-delivering main's history"
+    );
+    let (idle, same) = run(&*source, Some(&cursor)).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(same, cursor);
+}
+
+/// #3250: a first sync in which every commit is dated in the future still
+/// records every branch's head SHA, so the first push over the budget is
+/// caught up instead of being cut as a first sync.
+#[tokio::test]
+async fn a_first_sync_with_only_future_dated_commits_still_catches_up_the_first_push() {
+    let future = "2099-01-01T00:00:00Z";
+    let base = support::commit(&sha(1), "future", future);
+    let world = World {
+        repos: vec![repository(1, "payout-service", &at(0))],
+        branches: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            vec![support::branch("main", &sha(1), "future", future)],
+        )]),
+        commits: BTreeMap::from([(format!("{PAYOUT}@main"), vec![base])]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(&server, json!({ "prs_per_repo": 0, "commits_per_repo": 2 }));
+    let (first, cursor) = run(&*source, None).await;
+    assert_eq!(emitted(&first, "commit"), commit_entities(&[1]));
+
+    moving.with(|world| {
+        push_commits(
+            world,
+            "main",
+            &[
+                (11, at(0)),
+                (12, at(10)),
+                (13, at(20)),
+                (14, at(30)),
+                (15, at(40)),
+            ],
+        );
+    });
+    let mut delivered = Vec::new();
+    let mut cursor = cursor;
+    for _ in 0..5 {
+        let (items, next) = run(&*source, Some(&cursor)).await;
+        if items.is_empty() {
+            assert_eq!(next, cursor);
+            break;
+        }
+        delivered.extend(emitted(&items, "commit"));
+        cursor = next;
+    }
+    delivered.sort();
+    assert_eq!(
+        delivered,
+        commit_entities(&[11, 12, 13, 14, 15]),
+        "all 5 commits delivered via catch-up despite future-dated first sync"
+    );
+    assert!(
+        position(&cursor, PAYOUT)
+            .get("commits_catching_up")
+            .is_none()
+    );
+}
+
+/// #3250 / #3239 supplement 1 finding 4: a commit below a budget cut whose
+/// committer date is later than the commit where the cut fell is delivered.
+#[tokio::test]
+async fn a_commit_below_a_cut_dated_later_than_the_cut_is_delivered() {
+    let base = support::commit(&sha(1), "base", &at(0));
+    let world = World {
+        repos: vec![repository(1, "payout-service", &at(0))],
+        branches: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            vec![support::branch("main", &sha(1), "base", &at(0))],
+        )]),
+        commits: BTreeMap::from([(format!("{PAYOUT}@main"), vec![base])]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(&server, json!({ "prs_per_repo": 0, "commits_per_repo": 2 }));
+    let (_, cursor) = run(&*source, None).await;
+
+    // 13 sits below the cut (after 14 and 15) yet carries a later timestamp.
+    moving.with(|world| {
+        push_commits(
+            world,
+            "main",
+            &[(12, at(100)), (13, at(900)), (14, at(200)), (15, at(300))],
+        );
+    });
+    let (run1, cursor) = run(&*source, Some(&cursor)).await;
+    assert_eq!(emitted(&run1, "commit"), commit_entities(&[14, 15]));
+    let (run2, cursor) = run(&*source, Some(&cursor)).await;
+    assert_eq!(emitted(&run2, "commit"), commit_entities(&[12, 13]));
+    let (idle, same) = run(&*source, Some(&cursor)).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(same, cursor);
+}
+
+/// A deep commit catch-up resumes via its page hint and recovers cleanly both
+/// when new pushes shift `resume_after` onto a later page and when a server's
+/// page cap grows and shifts `resume_after` onto an earlier page.
+#[tokio::test]
+async fn a_deep_commit_catch_up_resumes_when_pushes_or_page_size_shift_its_page() {
+    for lift_cap in [false, true] {
+        let base = support::commit(&sha(1), "base", &at(0));
+        let world = World {
+            cap: Some(10),
+            repos: vec![repository(1, "payout-service", &at(0))],
+            branches: BTreeMap::from([(
+                PAYOUT.to_owned(),
+                vec![support::branch("main", &sha(1), "base", &at(0))],
+            )]),
+            commits: BTreeMap::from([(format!("{PAYOUT}@main"), vec![base])]),
+            ..World::default()
+        };
+        let (server, moving) = Moving::start(world).await;
+        let source = gitea(
+            &server,
+            json!({ "prs_per_repo": 0, "commits_per_repo": 100 }),
+        );
+        let (_, cursor) = run(&*source, None).await;
+
+        moving.with(|world| {
+            let batch: Vec<(u64, String)> = (1001..=1150).map(|n| (n, at(seconds(n)))).collect();
+            push_commits(world, "main", &batch);
+        });
+        let (run1, cursor) = run(&*source, Some(&cursor)).await;
+        assert_eq!(emitted(&run1, "commit").len(), 100);
+        assert_eq!(
+            position(&cursor, PAYOUT)["commits_catching_up"]["pending"][0]["page"],
+            json!(10)
+        );
+
+        moving.with(|world| {
+            if lift_cap {
+                world.cap = None;
+            }
+            let extra: Vec<(u64, String)> = (1151..=1155).map(|n| (n, at(seconds(n)))).collect();
+            push_commits(world, "main", &extra);
+        });
+        let (run2, cursor) = run(&*source, Some(&cursor)).await;
+        let mut all = emitted(&run1, "commit");
+        all.extend(emitted(&run2, "commit"));
+        all.sort();
+        let expected: Vec<u64> = (1001..=1155).collect();
+        assert_eq!(all, commit_entities(&expected), "lift_cap={lift_cap}");
+        assert!(
+            position(&cursor, PAYOUT)
+                .get("commits_catching_up")
+                .is_none()
+        );
+        let (idle, same) = run(&*source, Some(&cursor)).await;
+        assert!(idle.is_empty(), "{idle:?}");
+        assert_eq!(same, cursor);
+    }
 }
 
 // -- a walk from the top that the budget cut short (#3153) -------------------
