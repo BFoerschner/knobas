@@ -283,11 +283,6 @@ impl Tickets {
             .collect()
     }
 
-    /// How many projects a ticket is named of.
-    pub(crate) fn projects(&self) -> usize {
-        self.0.len()
-    }
-
     /// The project a key belongs to: what stands before its number.
     pub(crate) fn project_of(key: &str) -> &str {
         key.rsplit_once('-').map_or(key, |(project, _)| project)
@@ -536,6 +531,7 @@ impl JiraCursor {
     /// Two records with the same fingerprint are the same record, whatever their
     /// clocks said, so re-adding `u` to this comparison could only ever make it
     /// wrong again in the same direction.
+    #[cfg(test)]
     pub(crate) fn already_delivered(&self, key: &str, fingerprint: &str) -> bool {
         watermark::delivered(&self.seen, key, fingerprint)
     }
