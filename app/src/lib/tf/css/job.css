@@ -92,6 +92,8 @@
   --ok-bg: var(--card-ok-bg); --warn-bg: var(--card-warn-bg); --err-bg: var(--card-err-bg); --info-bg: var(--card-info-bg); --muted-bg: var(--card-muted-bg);
   --mark: var(--card-mark);
 }
+/* Its own mark colour reaches a find's matches in it: they take `<html>`'s otherwise (`docs.css`). */
+.tf-ticketcard.tf-card::highlight(tf-find), .tf-tcard.tf-card::highlight(tf-find), .tf-row.tf-card::highlight(tf-find) { background-color: var(--mark); }
 /* The sections table (#2401): a bordered list, one row a section: the name, the count in tabular figures, at most
    one state with its dot (in full ink when it asks something of you), and a chevron that says the row opens. The
    two action rows under it take the same shape with the name and the chevron alone. A list of places, not buttons. */

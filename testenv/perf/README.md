@@ -89,11 +89,11 @@ backend's alike. Their lines are `adapter-table`'s, and they are the fixture's o
 with its invoice picked, and scrolls what the viewer draws: the XML view's source lines, its own box beside the list
 of messages. At scale the invoice holds 2,000 lines of goods after its attachment (`?fake-page-message=2000`, which
 `frame-budget.sh` adds; about 190 KB), where the fixture's own is 710 bytes. The address reads again at its own pace
-during the scroll, and the viewer reads nothing again for it. Its lines are `adapter-table`'s, and it misses them at 4x
-and 6x (issue #2887), so the default run leaves it out, and says so, until that is fixed: a run that always fails hides
-the next miss. `just frame-budget --only adapter-messages` runs it. The same XML on the Code page misses them too: 49
-and 50 fps at 4x, 36 and 37 at 6x, in two runs on 2026-12-10. The tab ran at 44 and 50, and at 32 and 43, in the same
-ABBA order, but in a layout #2891 changes, so its numbers are taken again after that.
+during the scroll, and the viewer reads nothing again for it. Its lines are `adapter-table`'s. It missed them at 4x and
+6x until #2887: three bare `::highlight(...)` rules made Chromium work out 91 styles for each row of 24 elements, the rows
+came fifteen at a time, and each token was an `each` item with two `if`s. `code-xml` scrolls the same bytes as a
+repository's file, on the Code page. It holds no line of its own: run beside the tab (`--only adapter-messages,code-xml`),
+it tells the viewer's cost from the page's around it.
 
 **Typing in a form of 40 fields** (`adapter-form`, spec #2870, #2878) is a `type` case, the fixture's only. At scale each
 lane's *Settings* form holds 40 fields (`?fake-form=40`, which `frame-budget.sh` adds): the lane's own, then a text

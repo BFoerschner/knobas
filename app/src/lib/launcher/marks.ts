@@ -7,12 +7,14 @@
  * Where a webview has no Highlight API (`canMark()`), the rows draw without marks.
  */
 import { canMark } from "../tf/find-text";
+import { readyMarks } from "../tf/theme/selection";
 
 /** The one highlight every row's ranges join, registered on first use. */
 let shared: Highlight | null = null;
 
 function highlight(): Highlight {
   if (shared === null || CSS.highlights.get("tf-pick") !== shared) {
+    readyMarks();
     shared = new Highlight();
     CSS.highlights.set("tf-pick", shared);
   }

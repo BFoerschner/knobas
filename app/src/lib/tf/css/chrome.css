@@ -169,6 +169,8 @@
 .tf-kept { display: contents; }
 .tf-kept[hidden] { display: none; }
 .tf-full { display: flex; flex-direction: column; min-height: 100%; }
+/* A page exactly as tall as the main area, whose own boxes scroll (Secrets, the asset tree). */
+.tf-full.tf-tall { height: 100%; }
 .tf-crumbs {
   display: flex; align-items: center; gap: 8px; padding: 9px 22px; background: var(--sheet);
   border-bottom: 1px solid var(--rule-2); font-size: calc(var(--t-sm) * var(--fs)); flex-wrap: wrap;
