@@ -889,7 +889,8 @@ async fn a_commit_catch_up_finishes_every_branch_and_then_reads_what_moved() {
     });
     let (first, cursor) = run(&*gitea, Some(&cursor)).await;
     assert_eq!(emitted(&first, "commit").len(), 100);
-    let pending_branches: Vec<&str> = position(&cursor, PAYOUT)["commits_catching_up"]["pending"]
+    let pos = position(&cursor, PAYOUT);
+    let pending_branches: Vec<&str> = pos["commits_catching_up"]["pending"]
         .as_array()
         .expect("pending catch-up legs")
         .iter()
