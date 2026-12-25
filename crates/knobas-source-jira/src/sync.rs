@@ -109,7 +109,7 @@
 //! `(key, updated)` was blind to the same change and to every change that
 //! needed no such coincidence.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, stream};
@@ -118,8 +118,8 @@ use knobas_source::watermark::Bounds;
 use knobas_source::{Sink, SourceError};
 
 use crate::api::JiraApi;
-use crate::cursor::{JiraCursor, Tickets};
-use crate::jql::{Within, build_ceiling_jql, build_jql};
+use crate::cursor::{JIRA_AHEAD_CAP, JiraCursor, KnownProject, Tickets};
+use crate::jql::{Within, build_ceiling_jql, build_jql, build_keys_jql};
 use crate::map;
 use crate::model::{RawIssue, SearchPage, ServerInfo};
 use crate::refresh::held_by;
@@ -259,6 +259,35 @@ const CEILING_PROBE_TRIES: u32 = 3;
 /// How many keys or project names a `left_out` clause lists before summarising
 /// the rest, matching `crate::views::NAMED_IN_THE_LINE`.
 const NAMED_IN_THE_LINE: usize = 3;
+
+/// How often an incremental run checks the in-scope key set (`fields=key`) for
+/// tickets that entered the scope with an `updated` older than the watermark
+/// (#3240).
+const KEY_SWEEP_INTERVAL_HOURS: i64 = 24;
+
+/// Page size for the periodic `fields=key` sweep (#3240): Jira Data Center's
+/// search maximum, matching `views::KEYS_PAGE`.
+const KEY_SWEEP_PAGE_SIZE: u32 = 1_000;
+
+/// Cap on `fields=key` pages read in one periodic key-set check (#3240).
+const KEY_SWEEP_MAX_PAGES: u32 = 200;
+
+/// Maximum previously unseen keys fetched in one incremental run (#3240) so a
+/// large historical import spreads cleanly across runs instead of blowing one
+/// sync's budget. Any remainder is carried forward by leaving `key_sweep_at`
+/// unchanged until caught up.
+const KEY_SWEEP_FETCH_LIMIT: usize = 500;
+
+/// Maximum keys placed in a single `key in (…)` search request (#3240), keeping
+/// query strings compact well under URL limits.
+const KEY_SWEEP_BATCH_SIZE: usize = 50;
+
+/// How often an incremental run checks projects via
+/// `GET /rest/api/2/project/{key}?expand=projectKeys` for key renames (#3209).
+const PROJECT_CHECK_INTERVAL_HOURS: i64 = 24;
+
+/// Maximum distinct projects checked via `project_meta` in one run (#3209).
+const MAX_PROJECTS_TO_CHECK: usize = 50;
 
 /// What reading a ticket's truncated comments or worklogs ended in (#3228).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -410,14 +439,63 @@ impl SyncRun<'_> {
                  made for that within the day; another is owed when the day ends"
             );
         }
+        let backfill = discarded.is_some();
+        // Periodic project-key rename check (#3209): on an incremental run once
+        // every `PROJECT_CHECK_INTERVAL_HOURS`, ask Jira for each project's
+        // canonical key and historical `projectKeys`. If a project's key
+        // changed, rewind so this run walks the whole scope, mirrors the
+        // renamed tickets, and lets the sweep retire the old keys.
+        let previous_project_keys = previous
+            .as_ref()
+            .map(|c| c.project_keys.clone())
+            .unwrap_or_default();
+        let previous_project_checked_at = previous.as_ref().and_then(|c| c.project_checked_at);
+        let mut project_keys = previous_project_keys.clone();
+        let mut project_checked_at = previous_project_checked_at;
+        let mut project_renamed = false;
+        if !backfill
+            && !overdue
+            && !ahead
+            && !left_alone
+            && let Some(pos) = previous.as_ref()
+            && pos.since(offset).is_some()
+            && self.project_check_is_due(pos)
+        {
+            let projects_to_check = self.projects_to_check(pos);
+            if !projects_to_check.is_empty() {
+                for project in &projects_to_check {
+                    if let Some(meta) = self.api.project_meta(project).await? {
+                        let known = KnownProject::from_meta(project, &meta);
+                        let canonical_changed = project_keys
+                            .get(project)
+                            .is_some_and(|prev| prev.key != meta.key);
+                        let holds_old_alias = (project.as_str() != meta.key
+                            && pos.tickets.names_one_of(project))
+                            || meta.project_keys.iter().any(|alias| {
+                                alias.as_str() != meta.key && pos.tickets.names_one_of(alias)
+                            });
+                        if canonical_changed || holds_old_alias {
+                            project_renamed = true;
+                            tracing::warn!(
+                                configured = %project,
+                                canonical = %meta.key,
+                                "jira: project key changed; walking whole scope to mirror renamed \
+                                 tickets and retire old keys"
+                            );
+                        }
+                        project_keys.insert(project.clone(), known);
+                    }
+                }
+                project_checked_at = Some(self.now);
+            }
+        }
         let previous = match previous {
-            Some(position) if overdue || ahead => Some(position.rewound()),
+            Some(position) if overdue || ahead || project_renamed => Some(position.rewound()),
             previous => previous,
         };
         let since = JiraCursor::lower_bound(previous.as_ref(), offset);
         // What a run from the position a backfill discards would have started
         // from, and whether it would have walked whole.
-        let backfill = discarded.is_some();
         let discarded = discarded
             .and_then(JiraCursor::parse)
             .map(|c| c.under(&scope));
@@ -454,185 +532,191 @@ impl SyncRun<'_> {
         // (`crate::walk`, #1979), one broken ticket cannot wedge the run
         // (#3229), and a multi-project query that answers 400 falls back to
         // walking each configured project individually (#3230).
-        let mut pending_cfgs = VecDeque::from([resolved.walk_cfg]);
+        let base_walk_cfg = resolved.walk_cfg;
+        let mut pending_cfgs = VecDeque::from([base_walk_cfg.clone()]);
         let mut split_walk_error: Option<SourceError> = None;
         let mut succeeded_walks: usize = 0;
-        while let Some(walk_cfg) = pending_cfgs.pop_front() {
-            let jql = build_jql(&walk_cfg, since, offset);
-            let mut walk = IssueWalk::new(
-                self.api,
-                &jql,
-                &fields,
-                &thin_fields,
-                self.cfg.page_size,
-                MAX_PAGES,
-            );
-            let mut walk_got_page = false;
-            loop {
-                let page: SearchPage = match walk.next().await {
-                    Ok(WalkStep::Page(page)) => {
-                        walk_got_page = true;
-                        page
-                    }
-                    Ok(WalkStep::Skipped(skipped)) => {
-                        walk_got_page = true;
-                        walk_incomplete = true;
-                        if skipped.unreachable && !checked_alive {
-                            checked_alive = true;
-                            crate::identity::confirm(self.api, self.cfg).await?;
+        {
+            // O(1) lookup index over `previous.seen` so large future-dated
+            // `seen` sets (#3238) do not pay quadratic scan cost during a walk.
+            let seen_index = previous.as_ref().map(JiraCursor::seen_index);
+            while let Some(walk_cfg) = pending_cfgs.pop_front() {
+                let jql = build_jql(&walk_cfg, since, offset);
+                let mut walk = IssueWalk::new(
+                    self.api,
+                    &jql,
+                    &fields,
+                    &thin_fields,
+                    self.cfg.page_size,
+                    MAX_PAGES,
+                );
+                let mut walk_got_page = false;
+                loop {
+                    let page: SearchPage = match walk.next().await {
+                        Ok(WalkStep::Page(page)) => {
+                            walk_got_page = true;
+                            page
                         }
-                        skipped_tickets.push(skipped);
+                        Ok(WalkStep::Skipped(skipped)) => {
+                            walk_got_page = true;
+                            walk_incomplete = true;
+                            if skipped.unreachable && !checked_alive {
+                                checked_alive = true;
+                                crate::identity::confirm(self.api, self.cfg).await?;
+                            }
+                            skipped_tickets.push(skipped);
+                            sink.walked(walked, Some(u64::from(total).max(walked)), ISSUES)
+                                .await;
+                            walked += 1;
+                            continue;
+                        }
+                        Ok(WalkStep::End) => {
+                            succeeded_walks += 1;
+                            break;
+                        }
+                        Ok(WalkStep::Capped) => {
+                            // Not a `break`: see the note on MAX_PAGES. Leaving the
+                            // loop here and returning `Ok` would hand the engine a
+                            // partial walk wearing a completed one's clothes.
+                            return Err(SourceError::protocol(format!(
+                                "the Jira search did not reach its own reported total of {total} \
+                                 issues within {MAX_PAGES} pages of {}; refusing to report a \
+                                 partial walk as a completed sync. Narrow this source with \
+                                 `projects` or `jql_filter`.",
+                                self.cfg.page_size
+                            )));
+                        }
+                        Err(error)
+                            if error.status() == Some(400)
+                                && !walk_got_page
+                                && walk_cfg.jql_filter.is_none()
+                                && unique_projects(&walk_cfg.projects).len() > 1 =>
+                        {
+                            split_walk_error.get_or_insert(error);
+                            for project in unique_projects(&walk_cfg.projects) {
+                                pending_cfgs.push_back(JiraConfig {
+                                    projects: vec![project],
+                                    ..walk_cfg.clone()
+                                });
+                            }
+                            break;
+                        }
+                        Err(error)
+                            if error.status() == Some(400)
+                                && !walk_got_page
+                                && split_walk_error.is_some()
+                                && walk_cfg.projects.len() == 1 =>
+                        {
+                            let project = walk_cfg.projects[0].clone();
+                            tracing::warn!(
+                                %project,
+                                %error,
+                                "jira: configured project answered 400 during walk; leaving it out"
+                            );
+                            if !failed_projects.contains(&project) {
+                                failed_projects.push(project);
+                            }
+                            walk_incomplete = true;
+                            break;
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    total = page.total;
+                    let mut page_issues: Vec<PageIssue> = Vec::new();
+                    for raw in page.issues {
+                        let updated = raw
+                            .issue
+                            .fields
+                            .updated
+                            .as_deref()
+                            .and_then(parse_jira_time);
+                        // Taken before `complete`, which is what makes the value
+                        // comparable across runs -- see the module docs, *What
+                        // "already delivered" means*.
+                        let fingerprint = knobas_source::fingerprint::of(&raw.raw);
+                        if let Some(u) = updated {
+                            seen_in_window.push(crate::cursor::Seen {
+                                k: raw.issue.key.clone(),
+                                u,
+                                h: fingerprint.clone(),
+                            });
+                        }
+                        // The overlap exists so nothing is missed; this is what keeps
+                        // it from also meaning "everything arrives twice".
+                        let deliver = !seen_index.as_ref().is_some_and(|idx| {
+                            idx.contains(&(raw.issue.key.as_str(), fingerprint.as_str()))
+                        });
+                        page_issues.push(PageIssue {
+                            raw,
+                            deliver,
+                            updated,
+                            worklog: Completion::Complete,
+                        });
+                    }
+                    // Before any of the page reaches the sink, so a 401 fails the
+                    // run with nothing on the page pushed (#2167, #3228).
+                    let due_indices: Vec<usize> = page_issues
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, issue)| issue.deliver)
+                        .map(|(at, _)| at)
+                        .collect();
+                    let mut due: Vec<&mut RawIssue> = page_issues
+                        .iter_mut()
+                        .filter(|issue| issue.deliver)
+                        .map(|issue| &mut issue.raw)
+                        .collect();
+                    let worklog_outcomes = self.complete_worklogs(&mut due).await?;
+                    for (at, outcome) in due_indices.into_iter().zip(worklog_outcomes) {
+                        page_issues[at].worklog = outcome;
+                    }
+                    for PageIssue {
+                        mut raw,
+                        deliver,
+                        updated,
+                        worklog,
+                    } in page_issues
+                    {
+                        // Before each issue, over the search's own total, so an
+                        // incremental run that pushes nothing still moves the bar.
+                        // A total that shrank under the run never reads below `done`.
                         sink.walked(walked, Some(u64::from(total).max(walked)), ISSUES)
                             .await;
                         walked += 1;
-                        continue;
-                    }
-                    Ok(WalkStep::End) => {
-                        succeeded_walks += 1;
-                        break;
-                    }
-                    Ok(WalkStep::Capped) => {
-                        // Not a `break`: see the note on MAX_PAGES. Leaving the
-                        // loop here and returning `Ok` would hand the engine a
-                        // partial walk wearing a completed one's clothes.
-                        return Err(SourceError::protocol(format!(
-                            "the Jira search did not reach its own reported total of {total} \
-                             issues within {MAX_PAGES} pages of {}; refusing to report a partial \
-                             walk as a completed sync. Narrow this source with `projects` or \
-                             `jql_filter`.",
-                            self.cfg.page_size
-                        )));
-                    }
-                    Err(error)
-                        if error.status() == Some(400)
-                            && !walk_got_page
-                            && walk_cfg.jql_filter.is_none()
-                            && unique_projects(&walk_cfg.projects).len() > 1 =>
-                    {
-                        split_walk_error.get_or_insert(error);
-                        for project in unique_projects(&walk_cfg.projects) {
-                            pending_cfgs.push_back(JiraConfig {
-                                projects: vec![project],
-                                ..walk_cfg.clone()
-                            });
+                        if !deliver {
+                            met.insert(&raw.issue.key);
+                            continue;
                         }
-                        break;
-                    }
-                    Err(error)
-                        if error.status() == Some(400)
-                            && !walk_got_page
-                            && split_walk_error.is_some()
-                            && walk_cfg.projects.len() == 1 =>
-                    {
-                        let project = walk_cfg.projects[0].clone();
-                        tracing::warn!(
-                            %project,
-                            %error,
-                            "jira: configured project answered 400 during walk; leaving it out"
-                        );
-                        if !failed_projects.contains(&project) {
-                            failed_projects.push(project);
+                        if worklog == Completion::NotFound {
+                            walk_incomplete = true;
+                            omitted_404 += 1;
+                            if let Some(u) = updated {
+                                watermark = Some(watermark.map_or(u, |w| w.max(u)));
+                            }
+                            continue;
                         }
-                        walk_incomplete = true;
-                        break;
-                    }
-                    Err(error) => return Err(error),
-                };
-                total = page.total;
-                let mut page_issues: Vec<PageIssue> = Vec::new();
-                for raw in page.issues {
-                    let updated = raw
-                        .issue
-                        .fields
-                        .updated
-                        .as_deref()
-                        .and_then(parse_jira_time);
-                    // Taken before `complete`, which is what makes the value
-                    // comparable across runs -- see the module docs, *What
-                    // "already delivered" means*.
-                    let fingerprint = knobas_source::fingerprint::of(&raw.raw);
-                    if let Some(u) = updated {
-                        seen_in_window.push(crate::cursor::Seen {
-                            k: raw.issue.key.clone(),
-                            u,
-                            h: fingerprint.clone(),
-                        });
-                    }
-                    // The overlap exists so nothing is missed; this is what keeps
-                    // it from also meaning "everything arrives twice".
-                    let deliver = !previous
-                        .as_ref()
-                        .is_some_and(|c| c.already_delivered(&raw.issue.key, &fingerprint));
-                    page_issues.push(PageIssue {
-                        raw,
-                        deliver,
-                        updated,
-                        worklog: Completion::Complete,
-                    });
-                }
-                // Before any of the page reaches the sink, so a 401 fails the
-                // run with nothing on the page pushed (#2167, #3228).
-                let due_indices: Vec<usize> = page_issues
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, issue)| issue.deliver)
-                    .map(|(at, _)| at)
-                    .collect();
-                let mut due: Vec<&mut RawIssue> = page_issues
-                    .iter_mut()
-                    .filter(|issue| issue.deliver)
-                    .map(|issue| &mut issue.raw)
-                    .collect();
-                let worklog_outcomes = self.complete_worklogs(&mut due).await?;
-                for (at, outcome) in due_indices.into_iter().zip(worklog_outcomes) {
-                    page_issues[at].worklog = outcome;
-                }
-                for PageIssue {
-                    mut raw,
-                    deliver,
-                    updated,
-                    worklog,
-                } in page_issues
-                {
-                    // Before each issue, over the search's own total, so an
-                    // incremental run that pushes nothing still moves the bar.
-                    // A total that shrank under the run never reads below `done`.
-                    sink.walked(walked, Some(u64::from(total).max(walked)), ISSUES)
-                        .await;
-                    walked += 1;
-                    if !deliver {
+                        let comment = self.complete_comments(&mut raw).await?;
+                        if comment == Completion::NotFound {
+                            walk_incomplete = true;
+                            omitted_404 += 1;
+                            if let Some(u) = updated {
+                                watermark = Some(watermark.map_or(u, |w| w.max(u)));
+                            }
+                            continue;
+                        }
+                        if (worklog == Completion::Degraded || comment == Completion::Degraded)
+                            && !degraded_tickets.contains(&raw.issue.key)
+                        {
+                            degraded_tickets.push(raw.issue.key.clone());
+                        }
                         met.insert(&raw.issue.key);
-                        continue;
-                    }
-                    if worklog == Completion::NotFound {
-                        walk_incomplete = true;
-                        omitted_404 += 1;
+                        let item = self.item_of(&raw);
+                        // Sink failures are never swallowed (SPI doc on `Source::sync`).
+                        sink.item(item).await?;
+                        emitted += 1;
                         if let Some(u) = updated {
                             watermark = Some(watermark.map_or(u, |w| w.max(u)));
                         }
-                        continue;
-                    }
-                    let comment = self.complete_comments(&mut raw).await?;
-                    if comment == Completion::NotFound {
-                        walk_incomplete = true;
-                        omitted_404 += 1;
-                        if let Some(u) = updated {
-                            watermark = Some(watermark.map_or(u, |w| w.max(u)));
-                        }
-                        continue;
-                    }
-                    if (worklog == Completion::Degraded || comment == Completion::Degraded)
-                        && !degraded_tickets.contains(&raw.issue.key)
-                    {
-                        degraded_tickets.push(raw.issue.key.clone());
-                    }
-                    met.insert(&raw.issue.key);
-                    let item = self.item_of(&raw);
-                    // Sink failures are never swallowed (SPI doc on `Source::sync`).
-                    sink.item(item).await?;
-                    emitted += 1;
-                    if let Some(u) = updated {
-                        watermark = Some(watermark.map_or(u, |w| w.max(u)));
                     }
                 }
             }
@@ -641,6 +725,157 @@ impl SyncRun<'_> {
             && succeeded_walks == 0
         {
             return Err(error);
+        }
+
+        // Periodic key-set sweep (#3240): on an incremental run once every
+        // `KEY_SWEEP_INTERVAL_HOURS`, list `fields=key` in scope and fetch any
+        // keys not yet known to the cursor (e.g., imported or moved tickets
+        // carrying an `updated` older than the watermark). Bounded per run so a
+        // huge import spreads across runs cleanly; zero full fetches when
+        // nothing is missing.
+        let mut key_sweep_at = previous
+            .as_ref()
+            .or(discarded.as_ref())
+            .and_then(|c| c.key_sweep_at);
+        if since.is_some()
+            && !backfill
+            && !left_alone
+            && let Some(pos) = previous.as_ref()
+            && self.key_sweep_is_due(pos)
+        {
+            let key_sweep_cfg = if failed_projects.is_empty() {
+                base_walk_cfg
+            } else {
+                JiraConfig {
+                    projects: base_walk_cfg
+                        .projects
+                        .into_iter()
+                        .filter(|p| !failed_projects.contains(p))
+                        .collect(),
+                    ..base_walk_cfg
+                }
+            };
+            let mut known = pos.tickets.clone();
+            known.extend(&met);
+            match self
+                .key_sweep_missing(&key_sweep_cfg, offset, &known)
+                .await?
+            {
+                None => {
+                    // Rejected or unavailable: skip gracefully until the next interval.
+                    key_sweep_at = Some(self.now);
+                }
+                Some(missing) if missing.is_empty() => {
+                    // Nothing missing: zero full ticket fetches.
+                    key_sweep_at = Some(self.now);
+                }
+                Some(missing) => {
+                    let has_remainder = missing.len() > KEY_SWEEP_FETCH_LIMIT;
+                    let batch = &missing[..missing.len().min(KEY_SWEEP_FETCH_LIMIT)];
+                    let chunk_size = (self.cfg.page_size as usize).clamp(1, KEY_SWEEP_BATCH_SIZE);
+                    let mut batch_incomplete = false;
+                    for chunk in batch.chunks(chunk_size) {
+                        let jql = build_keys_jql(&key_sweep_cfg, chunk);
+                        let mut walk = IssueWalk::new(
+                            self.api,
+                            &jql,
+                            &fields,
+                            &thin_fields,
+                            self.cfg.page_size,
+                            MAX_PAGES,
+                        );
+                        loop {
+                            let page = match walk.next().await {
+                                Ok(WalkStep::Page(page)) => page,
+                                Ok(WalkStep::Skipped(skipped)) => {
+                                    if skipped.unreachable && !checked_alive {
+                                        checked_alive = true;
+                                        crate::identity::confirm(self.api, self.cfg).await?;
+                                    }
+                                    skipped_tickets.push(skipped);
+                                    continue;
+                                }
+                                Ok(WalkStep::End | WalkStep::Capped) => break,
+                                Err(error) if is_401(&error) => return Err(error),
+                                Err(error) => {
+                                    tracing::warn!(
+                                        %error,
+                                        "jira: failed to fetch missing tickets discovered by \
+                                         key-set check; will retry on next run"
+                                    );
+                                    batch_incomplete = true;
+                                    break;
+                                }
+                            };
+                            let mut page_issues: Vec<PageIssue> = Vec::new();
+                            for raw in page.issues {
+                                let updated = raw
+                                    .issue
+                                    .fields
+                                    .updated
+                                    .as_deref()
+                                    .and_then(parse_jira_time);
+                                let fingerprint = knobas_source::fingerprint::of(&raw.raw);
+                                if let Some(u) = updated {
+                                    seen_in_window.push(crate::cursor::Seen {
+                                        k: raw.issue.key.clone(),
+                                        u,
+                                        h: fingerprint,
+                                    });
+                                }
+                                page_issues.push(PageIssue {
+                                    raw,
+                                    deliver: true,
+                                    updated,
+                                    worklog: Completion::Complete,
+                                });
+                            }
+                            let mut due: Vec<&mut RawIssue> =
+                                page_issues.iter_mut().map(|issue| &mut issue.raw).collect();
+                            let worklog_outcomes = self.complete_worklogs(&mut due).await?;
+                            for (issue, outcome) in page_issues.iter_mut().zip(worklog_outcomes) {
+                                issue.worklog = outcome;
+                            }
+                            for PageIssue {
+                                mut raw,
+                                updated,
+                                worklog,
+                                ..
+                            } in page_issues
+                            {
+                                if worklog == Completion::NotFound {
+                                    omitted_404 += 1;
+                                    continue;
+                                }
+                                let comment = self.complete_comments(&mut raw).await?;
+                                if comment == Completion::NotFound {
+                                    omitted_404 += 1;
+                                    continue;
+                                }
+                                if (worklog == Completion::Degraded
+                                    || comment == Completion::Degraded)
+                                    && !degraded_tickets.contains(&raw.issue.key)
+                                {
+                                    degraded_tickets.push(raw.issue.key.clone());
+                                }
+                                met.insert(&raw.issue.key);
+                                let item = self.item_of(&raw);
+                                sink.item(item).await?;
+                                emitted += 1;
+                                if let Some(u) = updated {
+                                    watermark = Some(watermark.map_or(u, |w| w.max(u)));
+                                }
+                            }
+                        }
+                        if batch_incomplete {
+                            break;
+                        }
+                    }
+                    if !has_remainder && !batch_incomplete {
+                        key_sweep_at = Some(self.now);
+                    }
+                }
+            }
         }
 
         // Once after the last issue (#1381).
@@ -808,7 +1043,13 @@ impl SyncRun<'_> {
             // walk itself is incomplete (#3228, #3229, #3230).
             unswept_since = Some(self.now);
         }
-        if swept && !backfill && !overdue && self.missed_a_live_ticket(&tickets, &met).await? {
+        if swept
+            && !backfill
+            && !overdue
+            && self
+                .missed_a_live_ticket(&tickets, &met, &mut project_keys)
+                .await?
+        {
             // The first time, kept: without a watermark each run is a whole walk,
             // and a day begun anew by each would never end.
             unswept_since = unswept_since.or(Some(self.now));
@@ -831,14 +1072,31 @@ impl SyncRun<'_> {
             tickets.extend(&met);
         }
 
+        // A completed whole walk already walked every ticket in scope, so both
+        // 24-hour periodic checks start a fresh interval from now. If a rename-
+        // triggered whole walk met no ticket, do not record the new key yet so
+        // the next run retries once Jira's index catches up.
+        if walked_whole && !walk_incomplete {
+            key_sweep_at = Some(self.now);
+            project_checked_at = Some(self.now);
+        } else if project_renamed && !walked_whole {
+            project_keys = previous_project_keys;
+            project_checked_at = previous_project_checked_at;
+        }
+
         // Battery clause 2: nothing happened, so the position did not move.
         // Returning the *input string* rather than a re-encoded struct makes
         // that byte-identical by construction.
         // A board read that moved the read stamp is a change to the cursor too,
         // or the hour would never restart. So is a walk that came to be owed
-        // (#3227): the run that sees it is the only one sure to.
-        let stamp_moved =
-            previous.as_ref().and_then(|c| c.board_read.as_ref()) != board_read.as_ref();
+        // (#3227), or a periodic key-set / project-key check that completed
+        // (#3240, #3209).
+        let stamp_moved = previous.as_ref().is_some_and(|c| {
+            c.board_read != board_read
+                || c.key_sweep_at != key_sweep_at
+                || c.project_checked_at != project_checked_at
+                || c.project_keys != project_keys
+        }) || (previous.is_none() && board_read.is_some());
         if emitted == 0
             && omitted_404 == 0
             && views_emitted == 0
@@ -873,9 +1131,10 @@ impl SyncRun<'_> {
             (_, Some(w)) => JiraCursor::advanced(bounds, present, w, offset, &seen_in_window),
         };
         let dated_ahead = seen_in_window.iter().filter(|s| s.u > present).count();
-        if dated_ahead > knobas_source::watermark::AHEAD_CAP {
+        if dated_ahead > JIRA_AHEAD_CAP {
             tracing::warn!(
                 dated_ahead,
+                cap = JIRA_AHEAD_CAP,
                 "jira: more tickets are dated after Jira's own clock than a position remembers, \
                  so the rest are read again on every run"
             );
@@ -890,7 +1149,103 @@ impl SyncRun<'_> {
         // names this one met. Where it met none, the position left names nothing either
         // and is past the present no more, so the next walk has to be told.
         next.ahead_owed = ahead_owed || nameless;
+        next.key_sweep_at = key_sweep_at;
+        next.project_keys = project_keys;
+        next.project_checked_at = project_checked_at;
         Ok(next.encode())
+    }
+
+    /// Whether the periodic `fields=key` sweep (#3240) is due.
+    fn key_sweep_is_due(&self, position: &JiraCursor) -> bool {
+        !position.tickets.is_empty()
+            && position.key_sweep_at.is_none_or(|at| {
+                at > self.now || self.now - at >= chrono::Duration::hours(KEY_SWEEP_INTERVAL_HOURS)
+            })
+    }
+
+    /// Whether the periodic project-key rename check (#3209) is due.
+    fn project_check_is_due(&self, position: &JiraCursor) -> bool {
+        position.project_checked_at.is_none_or(|at| {
+            at > self.now || self.now - at >= chrono::Duration::hours(PROJECT_CHECK_INTERVAL_HOURS)
+        })
+    }
+
+    /// Which project keys to inspect via `GET /rest/api/2/project/{key}?expand=projectKeys`
+    /// (#3209): configured projects when set, else projects already seen in `tickets`.
+    fn projects_to_check(&self, position: &JiraCursor) -> Vec<String> {
+        if !self.cfg.projects.is_empty() {
+            unique_projects(&self.cfg.projects)
+                .into_iter()
+                .take(MAX_PROJECTS_TO_CHECK)
+                .collect()
+        } else {
+            position
+                .tickets
+                .project_names()
+                .filter(|project| crate::config::is_project_key(project))
+                .take(MAX_PROJECTS_TO_CHECK)
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    /// Walk `fields=key` over `walk_cfg`'s whole scope (#3240) and return the
+    /// valid issue keys not already in `known`.
+    ///
+    /// Returns `Ok(None)` when the server rejects or fails the keys-only search
+    /// so the run skips the check gracefully; 401 still fails immediately.
+    async fn key_sweep_missing(
+        &self,
+        walk_cfg: &JiraConfig,
+        offset_secs: i32,
+        known: &Tickets,
+    ) -> Result<Option<Vec<String>>, SourceError> {
+        let jql = build_jql(walk_cfg, None, offset_secs);
+        let mut start_at: u32 = 0;
+        let mut seen_keys: HashSet<String> = HashSet::new();
+        let mut missing: Vec<String> = Vec::new();
+        for page_num in 0..KEY_SWEEP_MAX_PAGES {
+            match self
+                .api
+                .search_keys(&jql, start_at, KEY_SWEEP_PAGE_SIZE)
+                .await
+            {
+                Ok(page) => {
+                    let count = u32::try_from(page.issues.len()).unwrap_or(u32::MAX);
+                    for item in page.issues {
+                        if !crate::source::is_issue_key(&item.key) {
+                            continue;
+                        }
+                        if !known.contains(&item.key) && seen_keys.insert(item.key.clone()) {
+                            missing.push(item.key);
+                        }
+                    }
+                    if count == 0 {
+                        break;
+                    }
+                    start_at = start_at.saturating_add(count);
+                    if start_at >= page.total {
+                        break;
+                    }
+                    if page_num + 1 == KEY_SWEEP_MAX_PAGES {
+                        tracing::warn!(
+                            total = page.total,
+                            pages = KEY_SWEEP_MAX_PAGES,
+                            "jira: periodic key-set check reached page cap; checking what was read"
+                        );
+                    }
+                }
+                Err(error) if is_401(&error) => return Err(error),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "jira: periodic key-set check failed; skipping until next interval"
+                    );
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(missing))
     }
 
     /// Whether the whole walk `position` was not swept after is to be made
@@ -931,10 +1286,35 @@ impl SyncRun<'_> {
         &self,
         named: &Tickets,
         met: &Tickets,
+        known_projects: &mut BTreeMap<String, KnownProject>,
     ) -> Result<bool, SourceError> {
+        // #3209: when a configured project list does not match `met` one-to-one
+        // (e.g. a listed project showed no tickets or appeared under another
+        // key), fetch `expand=projectKeys` metadata so `may_be_in_scope` uses
+        // the exact set of keys listed projects have had instead of counting
+        // distinct prefixes in `met`.
+        let listed: BTreeSet<&str> = self.cfg.projects.iter().map(String::as_str).collect();
+        let needs_project_history = self.cfg.jql_filter.is_none()
+            && !listed.is_empty()
+            && (listed.iter().any(|p| !met.names_one_of(p))
+                || met.project_names().any(|p| !listed.contains(p)));
+        if needs_project_history {
+            for &project in &listed {
+                if known_projects
+                    .get(project)
+                    .is_some_and(KnownProject::has_history)
+                {
+                    continue;
+                }
+                if let Some(meta) = self.api.project_meta(project).await? {
+                    known_projects
+                        .insert(project.to_owned(), KnownProject::from_meta(project, &meta));
+                }
+            }
+        }
         let out: Vec<&str> = named
             .project_names()
-            .filter(|project| !self.may_be_in_scope(project, met))
+            .filter(|project| !self.may_be_in_scope(project, met, known_projects))
             .collect();
         if out.len() > READS_AFTER_A_WHOLE_WALK {
             tracing::warn!(
@@ -945,9 +1325,12 @@ impl SyncRun<'_> {
             );
             return Ok(true);
         }
-        let mut renamed = std::collections::BTreeSet::new();
+        let mut renamed = BTreeSet::new();
         for project in out {
-            match self.was_renamed_into_scope(project, named, met).await? {
+            match self
+                .was_renamed_into_scope(project, named, met, known_projects)
+                .await?
+            {
                 OutOfTheList::Out => {}
                 OutOfTheList::Renamed => {
                     renamed.insert(project);
@@ -964,7 +1347,7 @@ impl SyncRun<'_> {
             }
         }
         let unmet = named.missing_from(met, |project| {
-            renamed.contains(project) || self.may_be_in_scope(project, met)
+            renamed.contains(project) || self.may_be_in_scope(project, met, known_projects)
         });
         if unmet.len() > READS_AFTER_A_WHOLE_WALK {
             tracing::warn!(
@@ -975,7 +1358,7 @@ impl SyncRun<'_> {
             return Ok(true);
         }
         for key in unmet {
-            if self.the_index_lacks(&key, met).await? {
+            if self.the_index_lacks(&key, met, known_projects).await? {
                 tracing::warn!(
                     key,
                     "jira: the search index lacks a ticket Jira still has, so no ticket is \
@@ -989,29 +1372,62 @@ impl SyncRun<'_> {
     }
 
     /// Whether tickets of `project` may be in the source's scope, as far as the
-    /// list and what a whole walk met can tell. One taken out of the list is not.
-    /// Nor, by this alone, is one the reader lists by its new key after a rename:
+    /// list, any `expand=projectKeys` metadata, and what a whole walk met can
+    /// tell. One taken out of the list is not. Nor, by this alone, is one the
+    /// reader lists by its new key after a rename:
     /// [`Self::was_renamed_into_scope`] asks about both.
     ///
     /// A project may be listed by a key it had before: Jira goes on accepting
     /// the old one in a search (documented since 6.1, not seen by a run of ours)
     /// and answers the tickets under the new. So a project the walk met is in
-    /// scope whatever the list calls it. And where the walk met fewer projects
-    /// than the list names, one of those showed no ticket, and it may be this
-    /// one (#3206).
-    ///
-    /// The count is no proof. A walk that met one listed project under two keys
-    /// counts two, and a listed project that showed no ticket is then out of
-    /// scope. No run has seen an index answer one project under two keys. A read
-    /// of the project would say (#3209).
-    fn may_be_in_scope(&self, project: &str, met: &Tickets) -> bool {
-        let listed: std::collections::BTreeSet<&str> =
-            self.cfg.projects.iter().map(String::as_str).collect();
-        self.cfg.jql_filter.is_some()
+    /// scope whatever the list calls it. Where `expand=projectKeys` metadata is
+    /// available (#3209), the exact set of keys each listed project has had
+    /// replaces the prefix-count heuristic, so a listed project met under two
+    /// keys is not miscounted as two projects and cannot hide another listed
+    /// project that showed no ticket. Where metadata is unavailable, falls back
+    /// to counting unmatched prefixes against unresolved listed projects (#3206).
+    fn may_be_in_scope(
+        &self,
+        project: &str,
+        met: &Tickets,
+        known_projects: &BTreeMap<String, KnownProject>,
+    ) -> bool {
+        let listed: BTreeSet<&str> = self.cfg.projects.iter().map(String::as_str).collect();
+        if self.cfg.jql_filter.is_some()
             || listed.is_empty()
             || listed.contains(project)
             || met.names_one_of(project)
-            || met.projects() < listed.len()
+        {
+            return true;
+        }
+        let mut resolved_listed: usize = 0;
+        let mut met_matched_by_resolved: BTreeSet<&str> = BTreeSet::new();
+        for &configured in &listed {
+            let Some(info) = known_projects
+                .get(configured)
+                .filter(|info| info.has_history())
+            else {
+                continue;
+            };
+            resolved_listed += 1;
+            if info.contains_key(project) {
+                return true;
+            }
+            for met_proj in met.project_names() {
+                if info.contains_key(met_proj) {
+                    met_matched_by_resolved.insert(met_proj);
+                }
+            }
+        }
+        let unresolved_listed = listed.len() - resolved_listed;
+        if unresolved_listed == 0 {
+            return false;
+        }
+        let unmatched_met = met
+            .project_names()
+            .filter(|met_proj| !met_matched_by_resolved.contains(met_proj))
+            .count();
+        unmatched_met < unresolved_listed
     }
 
     /// Whether `project`, which is out of scope by its key, was renamed to one
@@ -1050,6 +1466,7 @@ impl SyncRun<'_> {
         project: &str,
         named: &Tickets,
         met: &Tickets,
+        known_projects: &BTreeMap<String, KnownProject>,
     ) -> Result<OutOfTheList, SourceError> {
         for key in named.newest_of(project, READS_OF_A_PROJECT_OUT_OF_THE_LIST) {
             let read = self.api.issue_stamp(&key).await;
@@ -1065,7 +1482,7 @@ impl SyncRun<'_> {
                 return Ok(OutOfTheList::Out);
             }
             let now = Tickets::project_of(&stamp.key);
-            if !self.may_be_in_scope(now, met) {
+            if !self.may_be_in_scope(now, met, known_projects) {
                 continue;
             }
             if !met.contains(&stamp.key) {
@@ -1100,7 +1517,12 @@ impl SyncRun<'_> {
     /// ([`Self::answered`]): failed, the run would leave its position where it was and
     /// make the same walk again, so one such ticket would stop the source for
     /// good.
-    async fn the_index_lacks(&self, key: &str, met: &Tickets) -> Result<bool, SourceError> {
+    async fn the_index_lacks(
+        &self,
+        key: &str,
+        met: &Tickets,
+        known_projects: &BTreeMap<String, KnownProject>,
+    ) -> Result<bool, SourceError> {
         let read = self.api.issue_stamp(key).await;
         let stamp = match self.answered(key, read).await? {
             None => return Ok(true),
@@ -1108,7 +1530,9 @@ impl SyncRun<'_> {
             Some(Some(stamp)) => stamp,
         };
         let now = stamp.key.as_str();
-        if now != key && (met.contains(now) || !self.may_be_in_scope(Tickets::project_of(now), met))
+        if now != key
+            && (met.contains(now)
+                || !self.may_be_in_scope(Tickets::project_of(now), met, known_projects))
         {
             return Ok(false);
         }
@@ -1640,6 +2064,13 @@ mod tests {
         refused_key: Option<&'static str>,
         /// The status every search for one key fails with.
         key_search_status: Option<u16>,
+        /// The status a periodic `fields=key` sweep fails with (#3240).
+        key_sweep_status: Option<u16>,
+        /// Responses for `GET /rest/api/2/project/{key}?expand=projectKeys`
+        /// (#3209). Absent keys answer `Ok(None)`.
+        project_metas: HashMap<&'static str, crate::model::ProjectMeta>,
+        /// Optional failure status for `project_meta` calls (e.g. 401).
+        project_meta_status: Option<u16>,
         /// How many times `/myself` names the account before it answers as
         /// nobody: a token that expires during the run.
         named_times: Option<usize>,
@@ -1673,6 +2104,9 @@ mod tests {
                 issue_status: None,
                 refused_key: None,
                 key_search_status: None,
+                key_sweep_status: None,
+                project_metas: HashMap::new(),
+                project_meta_status: None,
                 named_times: None,
                 calls: Mutex::new(Vec::new()),
             }
@@ -1790,6 +2224,17 @@ mod tests {
     /// `priority = High`.
     fn in_filter(jql: &str, issue: &serde_json::Value) -> bool {
         !jql.contains("(priority = High)") || issue["fields"]["priority"]["name"] == "High"
+    }
+
+    /// Whether `issue` is inside a `key in (…)` batch-fetch clause (#3240).
+    fn in_keys(jql: &str, issue: &serde_json::Value) -> bool {
+        let Some(rest) = jql.split("key in (").nth(1) else {
+            return true;
+        };
+        let list = rest.split(')').next().unwrap_or_default();
+        let key = issue["key"].as_str().unwrap_or_default();
+        list.split(", ")
+            .any(|quoted| quoted.trim_matches('"') == key)
     }
 
     #[async_trait::async_trait]
@@ -1968,10 +2413,25 @@ mod tests {
                     ),
                 });
             }
-            self.calls
-                .lock()
-                .unwrap()
-                .push(format!("search@{start_at}"));
+            if fields == "key" {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(format!("search_keys@{start_at}"));
+                if let Some(status) = self.key_sweep_status {
+                    return Err(failure(status));
+                }
+            } else if jql.contains("key in (") {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(format!("search_batch@{start_at}"));
+            } else {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(format!("search@{start_at}"));
+            }
             // A listing without end, two rows a page so a page asked from
             // the last issue read still brings a new one.
             if self.endless {
@@ -1986,7 +2446,7 @@ mod tests {
             let index = self.index();
             let matching: Vec<serde_json::Value> = index
                 .iter()
-                .filter(|i| in_projects(jql, i) && in_filter(jql, i))
+                .filter(|i| in_projects(jql, i) && in_filter(jql, i) && in_keys(jql, i))
                 .filter(|i| {
                     let mut later = self
                         .indexed_after_the_walk
@@ -2119,6 +2579,17 @@ mod tests {
                 "startAt": 0, "maxResults": all.len(), "total": all.len(), "worklogs": all
             }))
             .unwrap())
+        }
+
+        async fn project_meta(
+            &self,
+            key: &str,
+        ) -> Result<Option<crate::model::ProjectMeta>, SourceError> {
+            self.calls.lock().unwrap().push(format!("project:{key}"));
+            if let Some(status) = self.project_meta_status {
+                return Err(failure(status));
+            }
+            Ok(self.project_metas.get(key).cloned())
         }
     }
 
@@ -2560,7 +3031,11 @@ mod tests {
         );
         let (handed, whole, again) = run_at(&api, &pay(), 48, &later).await;
         assert!(handed.is_empty() && !whole, "owed once: {handed:?}");
-        assert_eq!(again, later);
+        // At 48h the 24h periodic checks refreshed their timestamps; an hour
+        // later the cursor is byte-identical.
+        let (handed, whole, settled) = run_at(&api, &pay(), 49, &again).await;
+        assert!(handed.is_empty() && !whole, "{handed:?}");
+        assert_eq!(settled, again);
     }
 
     /// A ticket the index never lists (an archived one may be such) must not
@@ -4476,7 +4951,11 @@ mod tests {
         let (.., after) = run_by_the_clock(&mut api, 24, &left).await;
         let (idle, whole, same) = run_by_the_clock(&mut api, 48, &after).await;
         assert!(idle.is_empty() && !whole, "{idle:?}");
-        assert_eq!(same, after);
+        // At 48h the 24h periodic checks refreshed their timestamps; an hour
+        // later the cursor is byte-identical.
+        let (idle, whole, settled) = run_by_the_clock(&mut api, 49, &same).await;
+        assert!(idle.is_empty() && !whole, "{idle:?}");
+        assert_eq!(settled, same);
     }
 
     #[tokio::test]
@@ -5650,5 +6129,357 @@ mod tests {
             matches!(err, SourceError::Unauthorized { status: Some(401) }),
             "{err:?}"
         );
+    }
+
+    // ---- #3240: periodic key-set check for tickets entering with old dates ----
+
+    /// #3240: a ticket entering scope with an `updated` older than the
+    /// watermark is not seen by ordinary incremental runs before the 24h
+    /// interval (which make zero extra key-sweep requests), is discovered and
+    /// mirrored when the periodic key-set check runs, and subsequent key sweeps
+    /// finding nothing missing make zero full ticket fetches.
+    #[tokio::test]
+    async fn key_sweep_discovers_old_dated_ticket_and_skips_fetches_when_nothing_is_missing() {
+        let mut api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        let config = tickets_alone();
+        let (_, cursor) = keys_of(&api, &config, None).await;
+        let watermark_before = updated_to(&cursor);
+
+        // An imported ticket enters scope with an `updated` months older than
+        // the watermark.
+        api.issues
+            .push(issue("PAY-100", "2026-01-15T08:00:00.000+0000", 0, 0));
+
+        // Before the 24h interval: zero key-sweep requests, cursor unchanged.
+        api.calls.lock().unwrap().clear();
+        for hours in [1, 23] {
+            let (handed, whole, same) = run_at(&api, &config, hours, &cursor).await;
+            assert!(handed.is_empty() && !whole, "{handed:?}");
+            assert_eq!(same, cursor);
+        }
+        assert_eq!(
+            api.count("search_keys@"),
+            0,
+            "ordinary runs before the interval make zero key-sweep requests"
+        );
+
+        // At 24h: key sweep lists keys, finds PAY-100 missing, fetches and
+        // mirrors it without dragging the watermark backwards.
+        let (handed, whole, after) = run_at(&api, &config, 24, &cursor).await;
+        assert_eq!(handed, ["PAY-100"]);
+        assert!(!whole);
+        assert_eq!(api.count("search_keys@"), 1);
+        assert_eq!(api.count("search_batch@"), 1);
+        assert_eq!(updated_to(&after), watermark_before);
+        assert!(
+            JiraCursor::parse(&after)
+                .unwrap()
+                .tickets
+                .contains("PAY-100")
+        );
+
+        // An hour later: idle, zero key-sweep requests, byte-identical cursor.
+        api.calls.lock().unwrap().clear();
+        let (handed, whole, same) = run_at(&api, &config, 25, &after).await;
+        assert!(handed.is_empty() && !whole);
+        assert_eq!(same, after);
+        assert_eq!(api.count("search_keys@"), 0);
+
+        // Next 24h interval (48h) with nothing missing: key sweep runs, zero
+        // full ticket fetches happen.
+        api.calls.lock().unwrap().clear();
+        let (handed, whole, later) = run_at(&api, &config, 48, &after).await;
+        assert!(handed.is_empty() && !whole);
+        assert_eq!(api.count("search_keys@"), 1);
+        assert_eq!(
+            api.count("search_batch@"),
+            0,
+            "zero full ticket fetches when key sweep finds nothing missing"
+        );
+        assert_ne!(later, after, "key_sweep_at advances so interval restarts");
+    }
+
+    /// #3240: a large historical import is bounded to `KEY_SWEEP_FETCH_LIMIT`
+    /// per run and carries the remainder forward cleanly to the next run.
+    #[tokio::test]
+    async fn key_sweep_bounds_fetches_per_run_and_carries_remainder_forward() {
+        let mut api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        let config = tickets_alone();
+        let (_, cursor) = keys_of(&api, &config, None).await;
+
+        // Import 505 old-dated tickets (5 past KEY_SWEEP_FETCH_LIMIT = 500).
+        for i in 1..=(KEY_SWEEP_FETCH_LIMIT + 5) {
+            api.issues.push(issue(
+                &format!("OLD-{i}"),
+                "2026-01-15T08:00:00.000+0000",
+                0,
+                0,
+            ));
+        }
+
+        // First run at 24h fetches the first 500 and leaves `key_sweep_at`
+        // unchanged so the remainder is picked up immediately on the next run.
+        let (batch1, whole, c1) = run_at(&api, &config, 24, &cursor).await;
+        assert_eq!(batch1.len(), KEY_SWEEP_FETCH_LIMIT);
+        assert!(!whole);
+        assert_eq!(
+            JiraCursor::parse(&c1).unwrap().key_sweep_at,
+            JiraCursor::parse(&cursor).unwrap().key_sweep_at
+        );
+
+        // Next run picks up the remaining 5 and advances `key_sweep_at`.
+        let (batch2, whole, c2) = run_at(&api, &config, 24, &c1).await;
+        assert_eq!(batch2.len(), 5);
+        assert!(!whole);
+        assert_eq!(
+            JiraCursor::parse(&c2).unwrap().key_sweep_at,
+            Some(noon() + chrono::Duration::hours(24))
+        );
+
+        // Subsequent run within the interval makes zero key-sweep calls.
+        api.calls.lock().unwrap().clear();
+        let (idle, _, same) = run_at(&api, &config, 25, &c2).await;
+        assert!(idle.is_empty());
+        assert_eq!(same, c2);
+        assert_eq!(api.count("search_keys@"), 0);
+    }
+
+    /// #3240: a server that rejects or fails `fields=key` skips the key sweep
+    /// gracefully without failing the sync; a 401 still fails immediately.
+    #[tokio::test]
+    async fn key_sweep_skips_gracefully_on_server_rejection_and_fails_on_401() {
+        let config = tickets_alone();
+        for status in [400, 403, 500] {
+            let mut api = FakeApi {
+                issues: five_issues(),
+                ..FakeApi::default()
+            };
+            let (_, cursor) = keys_of(&api, &config, None).await;
+            api.key_sweep_status = Some(status);
+            let (handed, whole, after) = run_at(&api, &config, 24, &cursor).await;
+            assert!(handed.is_empty() && !whole, "status {status}");
+            assert_eq!(
+                JiraCursor::parse(&after).unwrap().key_sweep_at,
+                Some(noon() + chrono::Duration::hours(24)),
+                "status {status}: advances stamp so a rejecting server is not hammered"
+            );
+        }
+
+        let mut api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        let (_, cursor) = keys_of(&api, &config, None).await;
+        api.key_sweep_status = Some(401);
+        let err = SyncRun {
+            api: &api,
+            cfg: &config,
+            source_id: "jira",
+            base_url: "https://jira.example",
+            now: noon() + chrono::Duration::hours(24),
+        }
+        .run(Some(cursor), &mut RecordingSink::default())
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, SourceError::Unauthorized { status: Some(401) }),
+            "{err:?}"
+        );
+    }
+
+    // ---- #3209: project key rename detection and `may_be_in_scope` history ----
+
+    /// #3209: when a configured project's key is renamed and Jira reports the
+    /// new canonical key via `GET /rest/api/2/project/{key}?expand=projectKeys`,
+    /// the periodic check triggers a whole walk that mirrors the renamed
+    /// tickets and sweeps the old keys, then settles on subsequent runs.
+    #[tokio::test]
+    async fn project_key_rename_detected_via_project_meta_triggers_whole_walk_and_sweeps() {
+        let mut api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        let config = cfg(json!({
+            "projects": ["PAY"],
+            "boards": "none",
+            "favourite_filters": false
+        }));
+        let (mut initial, cursor) = keys_of(&api, &config, None).await;
+        initial.sort();
+        assert_eq!(initial, PAY_ISSUES);
+
+        // Admin renames PAY -> BANK in Jira.
+        rename(&mut api, "PAY", "BANK");
+        api.project_metas.insert(
+            "PAY",
+            crate::model::ProjectMeta {
+                key: "BANK".to_owned(),
+                project_keys: vec!["PAY".to_owned(), "BANK".to_owned()],
+            },
+        );
+
+        // At 24h, project check notices PAY -> BANK, rewinds and walks whole.
+        let (handed, whole, after) = run_at(&api, &config, 24, &cursor).await;
+        assert_eq!(handed, ["BANK-219", "BANK-228", "BANK-231", "BANK-236"]);
+        assert!(whole, "sweep retires old PAY-* keys");
+        let parsed = JiraCursor::parse(&after).unwrap();
+        assert!(!parsed.tickets.names_one_of("PAY"));
+        assert!(parsed.tickets.names_one_of("BANK"));
+        assert_eq!(parsed.project_keys["PAY"].key, "BANK");
+        assert_eq!(parsed.project_keys["PAY"].all, ["BANK", "PAY"]);
+
+        // Next run within interval and at next 24h boundary both settle without
+        // re-triggering a whole walk.
+        let (idle, whole, same) = run_at(&api, &config, 25, &after).await;
+        assert!(idle.is_empty() && !whole);
+        assert_eq!(same, after);
+
+        let (idle, whole, _) = run_at(&api, &config, 48, &after).await;
+        assert!(idle.is_empty() && !whole);
+    }
+
+    /// #3209 (comment 2): when a walk meets one listed project under two keys
+    /// (its old and new key) while another listed project is missing from the
+    /// search index, `may_be_in_scope` uses `projectKeys` history instead of
+    /// counting distinct prefixes in `met`, so the missing listed project is
+    /// not falsely treated as out of scope and its tickets are not swept.
+    #[tokio::test]
+    async fn may_be_in_scope_uses_project_keys_when_one_project_is_seen_under_two_keys() {
+        let mut api = FakeApi {
+            issues: vec![
+                issue("OLD1-1", "2026-08-22T10:00:00.000+0000", 0, 0),
+                issue("NEW1-2", "2026-08-22T10:05:00.000+0000", 0, 0),
+                issue("NEW2-1", "2026-08-22T10:10:00.000+0000", 0, 0),
+            ],
+            ..FakeApi::default()
+        };
+        // Scope lists both projects by their former keys OLD1 and OLD2.
+        // The search index returns OLD1 under BOTH OLD1-1 and NEW1-2 (two
+        // distinct prefixes for one listed project!) and lacks NEW2-1 whole.
+        let listed = cfg(json!({
+            "projects": ["OLD1", "OLD2"],
+            "boards": "none",
+            "favourite_filters": false
+        }));
+        api.project_metas.insert(
+            "OLD1",
+            crate::model::ProjectMeta {
+                key: "NEW1".to_owned(),
+                project_keys: vec!["OLD1".to_owned(), "NEW1".to_owned()],
+            },
+        );
+        api.project_metas.insert(
+            "OLD2",
+            crate::model::ProjectMeta {
+                key: "NEW2".to_owned(),
+                project_keys: vec!["OLD2".to_owned(), "NEW2".to_owned()],
+            },
+        );
+        api.indexed_as.insert("NEW2-1", None);
+        api.renamed = Some(("OLD1", "NEW1"));
+
+        // Direct unit check on `may_be_in_scope`: `met` has 2 prefixes (OLD1,
+        // NEW1) == `listed.len()` (2), yet NEW2 is recognized as in-scope via
+        // `projectKeys`, while an unrelated project OTHER is not.
+        let mut met = Tickets::default();
+        met.insert("OLD1-1");
+        met.insert("NEW1-2");
+        let mut known_projects = BTreeMap::new();
+        for (k, meta) in &api.project_metas {
+            known_projects.insert((*k).to_owned(), KnownProject::from_meta(k, meta));
+        }
+        let sync_run = SyncRun {
+            api: &api,
+            cfg: &listed,
+            source_id: "jira",
+            base_url: "https://jira.example",
+            now: noon(),
+        };
+        assert!(
+            sync_run.may_be_in_scope("NEW2", &met, &known_projects),
+            "NEW2 is a key of listed project OLD2"
+        );
+        assert!(
+            !sync_run.may_be_in_scope("OTHER", &met, &known_projects),
+            "OTHER has never been a key of any listed project"
+        );
+
+        // Whole-walk check: with OLD1 and NEW1 both present in `met` and NEW2-1
+        // missing from the index (still in Jira DB), `missed_a_live_ticket`
+        // fetches `project_meta`, recognizes NEW2 as in-scope, probes NEW2-1,
+        // and withholds the sweep so NEW2-1 is not tombstoned.
+        let mut named = Tickets::default();
+        named.insert("OLD1-1");
+        named.insert("NEW1-2");
+        named.insert("NEW2-1");
+        let mut fetched_projects = BTreeMap::new();
+        let missed = sync_run
+            .missed_a_live_ticket(&named, &met, &mut fetched_projects)
+            .await
+            .unwrap();
+        assert!(
+            missed,
+            "NEW2-1 is live in Jira and in scope via OLD2's projectKeys, so sweep must be withheld"
+        );
+        assert_eq!(api.asked_by_key(), ["issue:NEW2-1"]);
+        assert_eq!(fetched_projects["OLD2"].key, "NEW2");
+    }
+
+    // ---- #3238: more than 2,000 future-dated tickets settle cleanly ----
+
+    /// #3238: a corpus with 2,050 future-dated tickets settles on run 2 with 0
+    /// tickets handed and a byte-identical cursor, and a subsequent edit on
+    /// the earliest future-dated ticket (which previously fell off the 2,000
+    /// cap) IS handed cleanly.
+    #[tokio::test]
+    async fn more_than_2000_future_dated_tickets_settle_and_deliver_edits() {
+        let base = "2099-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let mut issues: Vec<serde_json::Value> = (1..=2_050)
+            .map(|i| {
+                let ts = (base + chrono::Duration::seconds(i as i64))
+                    .format("%Y-%m-%dT%H:%M:%S.000+0000")
+                    .to_string();
+                issue(&format!("FUT-{i}"), &ts, 0, 0)
+            })
+            .collect();
+        issues.push(issue("PAY-1", "2026-08-22T11:48:00.000+0000", 0, 0));
+
+        let mut api = FakeApi {
+            issues,
+            ..FakeApi::default()
+        };
+        let config = tickets_alone();
+
+        // Run 1: full sync mirrors all 2,051 tickets.
+        let (first, c1) = keys_of(&api, &config, None).await;
+        assert_eq!(first.len(), 2_051);
+        assert_eq!(
+            updated_to(&c1),
+            crate::time::parse_jira_time("2026-08-22T11:48:00.000+0000")
+        );
+
+        // Run 2: incremental sync settles cleanly with 0 tickets handed and
+        // byte-identical cursor.
+        let (idle, whole, c2) = run_at(&api, &config, 1, &c1).await;
+        assert!(idle.is_empty() && !whole, "re-handed: {}", idle.len());
+        assert_eq!(c2, c1);
+
+        // Edit FUT-1 (the earliest future-dated ticket, which previously fell
+        // off the 2,000 cap).
+        api.reassign("FUT-1", "ravi.menon");
+        let (edited_keys, whole, c3) = run_at(&api, &config, 2, &c2).await;
+        assert_eq!(edited_keys, ["FUT-1"]);
+        assert!(!whole);
+
+        // Run 4: settles cleanly again with 0 tickets handed.
+        let (idle2, whole, c4) = run_at(&api, &config, 3, &c3).await;
+        assert!(idle2.is_empty() && !whole, "re-handed: {}", idle2.len());
+        assert_eq!(c4, c3);
     }
 }

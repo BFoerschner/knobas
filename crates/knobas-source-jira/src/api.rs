@@ -22,6 +22,7 @@
 //! | [`worklogs`](JiraApi::worklogs) | `api/2/issue/{key}/worklog` | **none at all** | *(none)* |
 //! | [`my_permissions`](JiraApi::my_permissions) | `api/2/mypermissions` | `projectKey`, `projectId`, `issueKey`, `issueId` | `projectKey` (#2052) |
 //! | [`issue_stamp`](JiraApi::issue_stamp) | `api/2/issue/{key}` | `fields`, `expand`, `properties`, `updateHistory` | `fields=updated`: a refresh's probe (#2097), and a whole walk's for a ticket it did not meet (#3186) and for a project out of the list (#3211) |
+//! | [`project_meta`](JiraApi::project_meta) | `api/2/project/{key}` | `expand` | `expand=projectKeys`: periodic rename detection and scope key-history checks (#3209) |
 //!
 //! Consequences worth naming:
 //!
@@ -58,7 +59,9 @@
 use knobas_source::SourceError;
 
 use crate::http::get_json;
-use crate::model::{CommentPage, FieldMeta, Issue, Myself, SearchPage, ServerInfo, WorklogPage};
+use crate::model::{
+    CommentPage, FieldMeta, Issue, Myself, ProjectMeta, SearchPage, ServerInfo, WorklogPage,
+};
 
 #[async_trait::async_trait]
 pub(crate) trait JiraApi: Send + Sync {
@@ -176,6 +179,17 @@ pub(crate) trait JiraApi: Send + Sync {
         _project: &str,
     ) -> Result<crate::grants::MyPermissions, SourceError> {
         Err(SourceError::protocol("this Jira answers no permissions"))
+    }
+
+    /// `GET rest/api/2/project/{key}?expand=projectKeys`: the project's
+    /// canonical key and historical `projectKeys` (#3209).
+    ///
+    /// Best-effort: returns `Ok(None)` when the endpoint is absent (404, 501),
+    /// refused (403), or unavailable; a 401 still propagates as
+    /// [`SourceError::Unauthorized`]. Fakes that model no project endpoint
+    /// default to `Ok(None)`.
+    async fn project_meta(&self, _key: &str) -> Result<Option<ProjectMeta>, SourceError> {
+        Ok(None)
     }
 }
 
@@ -369,6 +383,36 @@ impl JiraApi for crate::http::HttpClient {
             ],
         )
         .await
+    }
+
+    async fn project_meta(&self, key: &str) -> Result<Option<ProjectMeta>, SourceError> {
+        match get_json(
+            self,
+            &format!("rest/api/2/project/{key}"),
+            &[("expand", "projectKeys".to_owned())],
+        )
+        .await
+        {
+            Ok(meta) => Ok(Some(meta)),
+            Err(error)
+                if matches!(
+                    error,
+                    SourceError::Unauthorized {
+                        status: None | Some(401)
+                    }
+                ) =>
+            {
+                Err(error)
+            }
+            Err(error) => {
+                tracing::debug!(
+                    project = key,
+                    %error,
+                    "jira: project metadata unavailable; skipping project-key check"
+                );
+                Ok(None)
+            }
+        }
     }
 }
 
