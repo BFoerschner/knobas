@@ -336,10 +336,15 @@ impl Runs {
                 .unwrap_or("run");
             serde_json::json!({ at: { "key": n.run } })
         };
+        let title_run = if n.run.len() > 64 {
+            &n.run[..64]
+        } else {
+            &n.run
+        };
         SyncItem {
             entity: knobas_core::entity::EntityRef::new(&self.id, &n.key),
             kind: "slip".to_owned(),
-            title: format!("{} of {}", n.key, n.run),
+            title: format!("{} of {title_run}", n.key),
             body_text: String::new(),
             author: None,
             updated_at: None,

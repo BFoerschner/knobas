@@ -1670,6 +1670,18 @@ async fn tombstoned_now(
     source_id: &str,
     expired_candidates: &[String],
 ) -> Result<Vec<(String, bool)>, SyncError> {
+    if expired_candidates.is_empty() {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "select e.id
+               from sync.item i
+               join knobas.entity e on e.id = i.entity_id
+              where i.source_id = $1 and e.deleted_at = now() and not e.expired",
+        )
+        .bind(source_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        return Ok(ids.into_iter().map(|id| (id, false)).collect());
+    }
     Ok(sqlx::query_as(
         "select e.id, e.expired
            from sync.item i
