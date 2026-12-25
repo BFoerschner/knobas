@@ -9447,6 +9447,7 @@ mod tests {
         let all = cfg(json!({}));
         let (_, first) = run(&fake, &all, None).await.unwrap();
         fake.search_always_breaks_on = vec![("102", 500)];
+        fake.content_fails_for = vec![("102", 500)];
 
         let (walked, after) = run_at(&fake, &all, &due(&first), noon()).await;
         assert_eq!(ids(&walked.items), BUT_102);
