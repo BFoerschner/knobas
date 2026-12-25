@@ -607,7 +607,11 @@ enum CursorSource {
     /// one. A backfill's walk, but no backfill: it sweeps, and it settles the
     /// hold, or the reader could neither carry the removal out nor be rid of
     /// it. `why` is the adapter's line, for the source's row.
-    Anew { discarded: Cursor, why: String },
+    Anew {
+        discarded: Cursor,
+        why: String,
+        instance_id: Option<String>,
+    },
 }
 
 impl CursorSource {
@@ -731,9 +735,24 @@ async fn run_inner(
             Host::Pool(pool) => pool.begin().await?,
             Host::Dedicated(conn) => conn.begin().await?,
         };
-        let refused = match run_locked(&mut tx, pool, source, &source_id, declared, from).await {
+        let mut row_instance = None;
+        let refused = match run_locked(
+            &mut tx,
+            pool,
+            source,
+            &source_id,
+            declared,
+            from,
+            &mut row_instance,
+        )
+        .await
+        {
             Ok(Walked::Done(locked)) => break (*locked, tx),
-            Ok(Walked::Refused { position, why }) => Ok((position, why)),
+            Ok(Walked::Refused {
+                position,
+                why,
+                instance_id,
+            }) => Ok((position, why, instance_id)),
             Err(error) => Err(error),
         };
         if let Err(rollback) = tx.rollback().await {
@@ -742,11 +761,11 @@ async fn run_inner(
             // diagnostic, not a second failure to report over the first.
             tracing::warn!(source_id, %rollback, "rolling the failed run back failed");
         }
-        let (discarded, why) = match refused {
+        let (discarded, why, instance_id) = match refused {
             Ok(refused) => refused,
             Err(error) => {
                 if let SyncError::Held(hold) = &error {
-                    keep_hold(pool, &source_id, hold, HeldBy::Run).await;
+                    keep_hold(pool, &source_id, row_instance.as_deref(), hold, HeldBy::Run).await;
                 }
                 return Err(error);
             }
@@ -758,7 +777,11 @@ async fn run_inner(
              reading the source from the top"
         );
         declared = Declared::of(descriptor.clone()).1;
-        from = CursorSource::Anew { discarded, why };
+        from = CursorSource::Anew {
+            discarded,
+            why,
+            instance_id,
+        };
     };
     // The run's statistics are flushed as it commits, not up to a second or
     // so later when the backend next goes idle: the analyze pass the
@@ -929,6 +952,7 @@ enum Walked {
     Refused {
         position: Cursor,
         why: String,
+        instance_id: Option<String>,
     },
 }
 
@@ -962,6 +986,7 @@ async fn run_locked(
     source_id: &str,
     declared: Declared,
     from: CursorSource,
+    row_instance: &mut Option<String>,
 ) -> Result<Walked, SyncError> {
     let Declared {
         kinds,
@@ -1007,18 +1032,31 @@ async fn run_locked(
     // each *has* a position and deliberately does not resume from it, and reporting `previous` as `None`
     // there would tell the activity log that a source with a stored position
     // had none.
-    let (cursor, previous) = match from {
-        CursorSource::Explicit(cursor) => (cursor.clone(), cursor),
-        CursorSource::Anew { discarded, .. } => (None, Some(discarded)),
+    let (cursor, previous, instance_id) = match from {
+        CursorSource::Explicit(cursor) => {
+            let instance_id: Option<String> = sqlx::query_scalar(
+                "select instance_id::text from knobas.source_config where id = $1",
+            )
+            .bind(source_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            (cursor.clone(), cursor, instance_id)
+        }
+        CursorSource::Anew {
+            discarded,
+            instance_id,
+            ..
+        } => (None, Some(discarded), instance_id),
         CursorSource::Stored | CursorSource::Backfill => {
-            let row: Option<(Option<Cursor>,)> =
-                sqlx::query_as("select cursor from knobas.source_config where id = $1")
-                    .bind(source_id)
-                    .fetch_optional(&mut **tx)
-                    .await?;
+            let row: Option<(Option<Cursor>, String)> = sqlx::query_as(
+                "select cursor, instance_id::text from knobas.source_config where id = $1",
+            )
+            .bind(source_id)
+            .fetch_optional(&mut **tx)
+            .await?;
             // Nothing was read from the source and nothing written; the caller
             // rolls back, which is what releases the lock.
-            let Some((stored,)) = row else {
+            let Some((stored, instance_id)) = row else {
                 return Err(SyncError::NotConfigured {
                     id: source_id.to_owned(),
                 });
@@ -1028,7 +1066,7 @@ async fn run_locked(
             // throws the position away. That is the whole of what makes it
             // cursor-less.
             if discards_the_stored_position {
-                (None, stored)
+                (None, stored, Some(instance_id))
             } else {
                 // No position, over live items (#3232): the source was removed
                 // with its items kept and added again, or a refresh brought one
@@ -1041,10 +1079,11 @@ async fn run_locked(
                     no_position = true;
                     hold_at = HoldAt::AnyItem;
                 }
-                (stored.clone(), stored)
+                (stored.clone(), stored, Some(instance_id))
             }
         }
     };
+    *row_instance = instance_id.clone();
     // Whether this run asks the source again for the items a refresh brought in
     // and it did not hand (#3183), and tombstones those the source no longer has.
     // That comes after the hold has judged the run. So not a backfill, which
@@ -1081,6 +1120,7 @@ async fn run_locked(
         upserted,
         deleted,
         expired_on_arrival,
+        mut expired_candidates,
         emitted,
         whole,
         role_check,
@@ -1113,7 +1153,11 @@ async fn run_locked(
                     && let Some(position) = handed
                     && let Some(why) = sink.position_refused.take()
                 {
-                    return Ok(Walked::Refused { position, why });
+                    return Ok(Walked::Refused {
+                        position,
+                        why,
+                        instance_id,
+                    });
                 }
                 walked
             }
@@ -1127,6 +1171,7 @@ async fn run_locked(
             sink.upserted,
             sink.deleted,
             sink.expired,
+            sink.expired_reclassified,
             sink.emitted,
             sink.whole,
             sink.roles,
@@ -1223,10 +1268,29 @@ async fn run_locked(
         item_read::swept(tx, source_id).await?;
     }
 
+    // Expiry (#2751, ADR-0068): the data check's verdicts first, so a path
+    // that missed on this very run turns its kind's expiry off before anything
+    // expires. Run before the tombstone hold so an item that was live under a
+    // different kind and expires after being reclassified in this run is
+    // counted as a removal under its prior live kind (#3198); normal expiry of
+    // items that kept their kind (or were brand new) still bypasses the hold.
+    if let Some(check) = expiry_check {
+        let verdicts = check.finish();
+        expiry::record(tx, source_id, &verdicts).await?;
+        enforce.judged(&verdicts);
+    }
+    let mut expired_after = enforce.expire_past(tx, source_id).await?;
+    if expired_on_arrival + expired_after > 0 {
+        for (id, kind) in expired_written_now(tx, source_id).await? {
+            expired_candidates.entry(id).or_insert(kind);
+        }
+    }
+
     // The tombstone hold (#2702): after the sweep and the adapter's own
     // tombstones are in, before anything is built on them. A run with fewer
     // than the floor of both together asks nothing (#3112), but for an item the
-    // source never handed (#3249): no other kind can reach it, whatever is live. `deleted` counts every entity the
+    // source never handed (#3249) or a whole walk under a standing hold (#3194):
+    // no other kind can reach it, whatever is live. `deleted` counts every entity the
     // adapter handed as deleted, new or not, and `swept` every row the sweep
     // took, so together they are never below what the run tombstoned.
     //
@@ -1249,14 +1313,30 @@ async fn run_locked(
     } else {
         HashSet::new()
     };
-    if (swept + deleted >= hold_at.floor() || !never_handed.is_empty())
+    // Under a standing hold, a kind walked whole is judged from one item on
+    // (#3194), like a walk from the top (#3145): the hold is already reason to
+    // doubt a sweep, so nothing it would retire goes unasked or drops the hold
+    // unless every held removal is accepted.
+    let mut from_one_on = never_handed.clone();
+    if standing.is_some() && may_sweep {
+        for kind in &sweep_kinds {
+            if whole.contains(kind) {
+                from_one_on.insert(kind.clone());
+            }
+        }
+    }
+    let candidate_removals =
+        swept + deleted + u64::try_from(expired_candidates.len()).unwrap_or(u64::MAX);
+    if (candidate_removals >= hold_at.floor()
+        || (candidate_removals > 0 && !from_one_on.is_empty()))
         && let Some(hold) = would_hold(
             tx,
             source_id,
             Before::Committed(pool),
             &plurals,
             hold_at,
-            &never_handed,
+            &from_one_on,
+            &expired_candidates,
         )
         .await?
         && !standing
@@ -1275,16 +1355,17 @@ async fn run_locked(
     // is never among what a hold counts, and a held run stored nothing at all.
     let left_out = not_stored.before(left_out);
     // The run read from the top because its position was refused (#3145): its
-    // row says so, and where fewer went than were held back. Before anything
-    // expires, which the hold never named. Nothing else goes in this walk
+    // row says so, and where fewer went than were held back. Normal expiry is
+    // excluded, as the hold never named it. Nothing else goes in this walk
     // (#3205), so the numbers are what it removed.
     let left_out = match refused_before {
         None => left_out,
         Some(why) => {
             let fewer = match &standing {
-                Some(hold) => {
-                    hold.fewer_went(&retired_now(tx, source_id, Before::Committed(pool)).await?)
-                }
+                Some(hold) => hold.fewer_went(
+                    &retired_now(tx, source_id, Before::Committed(pool), &expired_candidates)
+                        .await?,
+                ),
                 None => None,
             };
             Some(read_anew(&why, fewer, left_out))
@@ -1301,24 +1382,16 @@ async fn run_locked(
         None
     };
     let no_longer_there = asked.as_ref().map_or(0, |asked| asked.removed);
-
-    // Expiry (#2751, ADR-0068): after the hold, which an expired item is
-    // never counted toward, and before anything is built on the mirror.
-    // The data check's verdicts first, so a path that missed on this very
-    // run turns its kind's expiry off before anything expires.
-    if let Some(check) = expiry_check {
-        let verdicts = check.finish();
-        expiry::record(tx, source_id, &verdicts).await?;
-        enforce.judged(&verdicts);
+    if no_longer_there > 0 {
+        expired_after += enforce.expire_following(tx, source_id).await?;
     }
-    let expired_after = enforce.expire_past(tx, source_id).await?;
     if !enforce.is_empty() {
         expiry::forget_gone_parents(tx, source_id).await?;
     }
     // What expired is a change to the mirror the adapter never handed as a
     // tombstone, as the sweep's is: counted with it, so `last_changed`, the
     // activity line and its "removed" see a run that only expired items
-    // (#2770). Counted after the hold, which never counts expiry.
+    // (#2770).
     let swept = swept + no_longer_there + expired_on_arrival + expired_after;
 
     // A run's per-item work, over the mirror this run left: also a
@@ -1355,23 +1428,35 @@ async fn run_locked(
     // hold a walk keeps once this run is over is not dropped with it (#3137).
     // A backfill judged nothing and leaves it alone: one that stands by now
     // was kept after the look above.
-    let dropped_hold: Option<bool> = sqlx::query_scalar(
-        "with was as (
-             select tombstone_hold is not null as held
-               from knobas.source_config where id = $2 for update
-         )
-         update knobas.source_config c
-            set cursor = $1,
-                tombstone_hold = case when $3 then null else c.tombstone_hold end
-           from was
-          where c.id = $2
-      returning was.held and $3",
-    )
-    .bind(&cursor)
-    .bind(source_id)
-    .bind(settles_a_hold)
-    .fetch_optional(&mut **tx)
-    .await?;
+    //
+    // Guarded by `instance_id` (#3236): if the source was removed and added
+    // again under the same id while this run was in flight, zero rows match
+    // and the new row's position and hold are left untouched.
+    let dropped_hold: Option<bool> = match instance_id.as_deref() {
+        Some(instance_id) => {
+            sqlx::query_scalar(
+                "with was as (
+                     select tombstone_hold is not null as held
+                       from knobas.source_config
+                      where id = $2 and instance_id = $4::uuid
+                        for update
+                 )
+                 update knobas.source_config c
+                    set cursor = $1,
+                        tombstone_hold = case when $3 then null else c.tombstone_hold end
+                   from was
+                  where c.id = $2 and c.instance_id = $4::uuid
+              returning was.held and $3",
+            )
+            .bind(&cursor)
+            .bind(source_id)
+            .bind(settles_a_hold)
+            .bind(instance_id)
+            .fetch_optional(&mut **tx)
+            .await?
+        }
+        None => None,
+    };
     brought_in::settle(tx, source_id, asked.as_ref()).await?;
 
     Ok(Walked::Done(Box::new(Locked {
@@ -1577,17 +1662,55 @@ impl LiveBefore {
     }
 }
 
-/// The ids of the items this transaction has tombstoned so far, what expired
-/// aside: the rows stamped with its `now()` ([`would_hold`]).
+/// The ids of the items this transaction has tombstoned so far, plus any
+/// expired candidates in `expired_candidates` that are still expired in this
+/// transaction: the rows stamped with its `now()` ([`would_hold`], #3198).
 async fn tombstoned_now(
     tx: &mut Transaction<'_, Postgres>,
     source_id: &str,
-) -> Result<Vec<String>, SyncError> {
-    Ok(sqlx::query_scalar(
-        "select e.id
+    expired_candidates: &[String],
+) -> Result<Vec<(String, bool)>, SyncError> {
+    if expired_candidates.is_empty() {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "select e.id
+               from sync.item i
+               join knobas.entity e on e.id = i.entity_id
+              where i.source_id = $1 and e.deleted_at = now() and not e.expired",
+        )
+        .bind(source_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        return Ok(ids.into_iter().map(|id| (id, false)).collect());
+    }
+    Ok(sqlx::query_as(
+        "select e.id, e.expired
            from sync.item i
            join knobas.entity e on e.id = i.entity_id
-          where i.source_id = $1 and e.deleted_at = now() and not e.expired",
+          where i.source_id = $1
+            and e.deleted_at = now()
+            and (not e.expired or e.id = any($2))",
+    )
+    .bind(source_id)
+    .bind(expired_candidates)
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+/// Items written by this run (`i.synced_at = now()`) that also expired in this
+/// transaction, with their written kind: candidates for #3198 (live item
+/// reclassified into an expiring kind and expired in the same run).
+async fn expired_written_now(
+    tx: &mut Transaction<'_, Postgres>,
+    source_id: &str,
+) -> Result<Vec<(String, String)>, SyncError> {
+    Ok(sqlx::query_as(
+        "select e.id, i.kind
+           from sync.item i
+           join knobas.entity e on e.id = i.entity_id
+          where i.source_id = $1
+            and i.synced_at = now()
+            and e.deleted_at = now()
+            and e.expired",
     )
     .bind(source_id)
     .fetch_all(&mut **tx)
@@ -1596,17 +1719,22 @@ async fn tombstoned_now(
 
 /// How many items of each kind this transaction has taken out of the live ones
 /// so far, each for the kind it was live in `before` ([`would_hold`], #3195).
+/// Also counts items in `expired_candidates` whose incoming/written kind
+/// differs from the kind they were live in `before` (#3198).
 async fn retired_now(
     tx: &mut Transaction<'_, Postgres>,
     source_id: &str,
     before: Before<'_>,
+    expired_candidates: &HashMap<String, String>,
 ) -> Result<HashMap<String, u64>, SyncError> {
-    let ids = tombstoned_now(tx, source_id).await?;
+    let candidate_ids: Vec<String> = expired_candidates.keys().cloned().collect();
+    let rows = tombstoned_now(tx, source_id, &candidate_ids).await?;
     let mut retired = HashMap::new();
     // A saved round trip and no safety check: no id has no kind either.
-    if ids.is_empty() {
+    if rows.is_empty() {
         return Ok(retired);
     }
+    let ids: Vec<String> = rows.iter().map(|(id, _)| id.clone()).collect();
     let committed;
     let kind_of = match before {
         Before::Read(live) => &live.kind_of,
@@ -1615,8 +1743,18 @@ async fn retired_now(
             &committed
         }
     };
-    for kind in ids.iter().filter_map(|id| kind_of.get(id)) {
-        *retired.entry(kind.clone()).or_insert(0) += 1;
+    for (id, expired) in &rows {
+        let Some(old_kind) = kind_of.get(id) else {
+            continue;
+        };
+        if *expired
+            && expired_candidates
+                .get(id)
+                .is_none_or(|new_kind| new_kind == old_kind)
+        {
+            continue;
+        }
+        *retired.entry(old_kind.clone()).or_insert(0) += 1;
     }
     Ok(retired)
 }
@@ -1631,7 +1769,9 @@ async fn retired_now(
 /// stamp of one that was not, so a tombstone handed again for a row already
 /// dead does not count. Each counts for the kind it was live in before the
 /// run or the walk wrote, read from the mirror as it was then, because the
-/// upserts write the kind a tombstone is handed under (#3195). A tombstone for
+/// upserts write the kind a tombstone is handed under (#3195). A live item
+/// reclassified into a different, expiring kind and expired in the same run
+/// counts under its prior live kind too (#3198). A tombstone for
 /// an item that was not live then counts for nothing: it removes nothing.
 ///
 /// The kinds of `from_one_on` are judged at [`HoldAt::AnyItem`], whatever `at` says.
@@ -1647,6 +1787,7 @@ pub(crate) async fn would_hold(
     plurals: &HashMap<String, String>,
     at: HoldAt,
     from_one_on: &HashSet<String>,
+    expired_candidates: &HashMap<String, String>,
 ) -> Result<Option<TombstoneHold>, SyncError> {
     let at = |kind: &String| {
         if from_one_on.contains(kind) {
@@ -1655,7 +1796,7 @@ pub(crate) async fn would_hold(
             at
         }
     };
-    let reached: Vec<(String, u64)> = retired_now(tx, source_id, before)
+    let reached: Vec<(String, u64)> = retired_now(tx, source_id, before, expired_candidates)
         .await?
         .into_iter()
         .filter(|(kind, tombstones)| *tombstones >= at(kind).floor())
@@ -1704,9 +1845,13 @@ pub(crate) enum HeldBy {
 pub(crate) async fn keep_hold<'c>(
     db: impl sqlx::PgExecutor<'c>,
     source_id: &str,
+    instance_id: Option<&str>,
     hold: &TombstoneHold,
     by: HeldBy,
 ) {
+    let Some(instance_id) = instance_id else {
+        return;
+    };
     let hold = TombstoneHold {
         accepted: false,
         ..hold.clone()
@@ -1715,11 +1860,13 @@ pub(crate) async fn keep_hold<'c>(
     if let Err(error) = sqlx::query(
         "update knobas.source_config set tombstone_hold = $2
           where id = $1
+            and instance_id = $4::uuid
             and ($3 or not coalesce((tombstone_hold->>'accepted')::boolean, false))",
     )
     .bind(source_id)
     .bind(value)
     .bind(by == HeldBy::Run)
+    .bind(instance_id)
     .execute(db)
     .await
     {
@@ -1914,6 +2061,10 @@ struct PgSink<'t, 'c> {
     /// though nothing was written for it, counted into the run's `swept`
     /// (#2770).
     expired: u64,
+    /// Live items that arrived under a different kind and expired on arrival
+    /// (`entity_id -> incoming_kind`, #3198): counted by the tombstone hold
+    /// under their prior live kind.
+    expired_reclassified: HashMap<String, String>,
     /// The last line the adapter said it left out (`Sink::left_out`, #2374).
     left_out: Option<String>,
     /// The items the mirror could not take (#3231).
@@ -1955,6 +2106,7 @@ impl<'t, 'c> PgSink<'t, 'c> {
             deleted: 0,
             rewritten: 0,
             expired: 0,
+            expired_reclassified: HashMap::new(),
             left_out: None,
             not_stored: not_stored::NotStored::default(),
             position_refused: None,
@@ -2098,6 +2250,7 @@ impl<'t, 'c> PgSink<'t, 'c> {
         let arrived = self.expiry.arrived(self.tx, &mut batch).await?;
         self.emitted.extend(arrived.kinds);
         self.expired += arrived.expired;
+        self.expired_reclassified.extend(arrived.reclassified);
         if arrived.expired > 0 {
             source_changed::stamp(self.tx, &self.source_id).await?;
         }
@@ -2232,6 +2385,9 @@ impl<'t, 'c> PgSink<'t, 'c> {
         for (id, tombstoned) in ids.iter().zip(&deleted) {
             self.count(id, *tombstoned);
             self.not_stored.settled(id);
+            if !*tombstoned {
+                self.expired_reclassified.remove(*id);
+            }
         }
         self.emitted.extend(kinds.into_iter().map(str::to_owned));
         Ok(())

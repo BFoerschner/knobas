@@ -36,6 +36,8 @@ struct Next {
     gone: Vec<String>,
     /// Whether it says it walked `page` whole.
     whole: bool,
+    /// Whether it says it walked `ticket` whole (#3194).
+    whole_tickets: bool,
     /// Keeps a hold on the source through this pool while the run is in
     /// flight, after the run looked whether one stands.
     hold_mid_run: Option<PgPool>,
@@ -263,6 +265,9 @@ impl Source for Wiki {
         }
         if next.whole {
             sink.walked_whole("page").await;
+        }
+        if next.whole_tickets {
+            sink.walked_whole("ticket").await;
         }
         if let Some(why) = &next.left_out {
             sink.left_out(why).await;
@@ -2187,4 +2192,81 @@ async fn a_walk_from_the_top_says_it_only_of_what_it_would_take() {
     let hold = held(wiki.engine_run().await);
     assert_eq!((hold.tombstones, hold.live), (1, 20));
     assert!(!hold.never_handed, "{hold:?}");
+}
+
+/// **A whole walk under a standing hold is held for any removal no accept
+/// covers** (#3194): with 15 of 20 pages held back, a whole walk that lists all
+/// 20 pages and misses 400 of 1,000 tickets is held rather than silently
+/// sweeping the 400 tickets and dropping the hold, and an accept for the pages
+/// alone does not let the 400 tickets go either. Without a standing hold, the
+/// ordinary #2702 threshold still applies.
+#[tokio::test]
+async fn a_whole_walk_under_a_standing_hold_is_held_for_any_unaccepted_removal() {
+    // Control: without a standing hold, 12 of 30 tickets (40% <= 50%) still
+    // commits under #2702.
+    let no_hold = Fixture::new().await;
+    no_hold.hands(Next {
+        live: [keys("P", 20), keys("T", 30)].concat(),
+        ..Next::default()
+    });
+    no_hold.engine_run().await.expect("seed commits");
+    no_hold.hands(Next {
+        live: [keys("P", 20), keys("T", 18)].concat(),
+        whole: true,
+        whole_tickets: true,
+        ..Next::default()
+    });
+    assert_eq!(no_hold.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(no_hold.live_kinds().await, (20, 18));
+
+    // Main #3194 scenario: 20 pages and 1,000 tickets, standing hold on page.
+    let wiki = Fixture::new().await;
+    wiki.hands(Next {
+        live: [keys("P", 20), keys("T", 1000)].concat(),
+        ..Next::default()
+    });
+    wiki.engine_run().await.expect("seed commits");
+    wiki.shows_a_guest(5);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.waits_for().await, [("page".to_owned(), 15, 20)]);
+
+    // Under the standing (unaccepted) hold, a whole walk that lists all pages
+    // and misses 400 of 1,000 tickets is held and sweeps nothing.
+    wiki.hands(Next {
+        live: [keys("P", 20), keys("T", 600)].concat(),
+        whole: true,
+        whole_tickets: true,
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(wiki.waits_for().await, [("ticket".to_owned(), 400, 1000)]);
+    assert_eq!(wiki.live_kinds().await, (20, 1000));
+    assert_eq!(wiki.cursor().await.as_deref(), Some("run-1"));
+
+    // Restore the page hold and accept it: an accept for 15 pages alone still
+    // does not let the 400 tickets go.
+    wiki.shows_a_guest(5);
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    wiki.accept().await;
+    wiki.hands(Next {
+        live: [keys("P", 5), keys("T", 600)].concat(),
+        whole: true,
+        whole_tickets: true,
+        ..Next::default()
+    });
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Unauthorized);
+    assert_eq!(
+        wiki.waits_for().await,
+        [
+            ("ticket".to_owned(), 400, 1000),
+            ("page".to_owned(), 15, 20)
+        ]
+    );
+    assert_eq!(wiki.live_kinds().await, (20, 1000));
+
+    // Accepting the combined hold lets both go and drops the hold.
+    wiki.accept().await;
+    assert_eq!(wiki.scheduled_run().await, SyncOutcome::Ok);
+    assert_eq!(wiki.live_kinds().await, (5, 600));
+    assert_eq!(wiki.standing().await, None);
 }

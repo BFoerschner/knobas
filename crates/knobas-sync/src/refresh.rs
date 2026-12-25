@@ -200,9 +200,20 @@ pub async fn refresh_item_under(
         ))));
     }
     let mut tx = conn.begin().await?;
+    let mut row_instance = None;
     // The explicit rollback, for the reason `run_inner` gives: on a
     // connection of its own, a dropped transaction keeps the lock.
-    match refresh_locked(&mut tx, source, &source_id, declared, entity, lock).await {
+    match refresh_locked(
+        &mut tx,
+        source,
+        &source_id,
+        declared,
+        entity,
+        lock,
+        &mut row_instance,
+    )
+    .await
+    {
         Ok(outcome) => {
             tx.commit().await?;
             Ok(outcome)
@@ -214,7 +225,14 @@ pub async fn refresh_item_under(
             // A walk held as a run is (below) keeps its hold for the health
             // line and the reader's accept, unless one is accepted already.
             if let SyncError::Held(hold) = &error {
-                keep_hold(&mut *conn, &source_id, hold, HeldBy::Walk).await;
+                keep_hold(
+                    &mut *conn,
+                    &source_id,
+                    row_instance.as_deref(),
+                    hold,
+                    HeldBy::Walk,
+                )
+                .await;
             }
             Err(error)
         }
@@ -299,6 +317,7 @@ async fn refresh_locked(
     declared: Declared,
     entity: &str,
     lock: Lock,
+    row_instance: &mut Option<String>,
 ) -> Result<RefreshOutcome, SyncError> {
     let Declared {
         kinds,
@@ -366,12 +385,17 @@ async fn refresh_locked(
             // from the position the source stands at, read inside the lock
             // as a run reads it: a run's end writes the whole cursor, and a
             // position read before the lock could be one that run replaced.
-            let stored: Option<(Option<Cursor>,)> =
-                sqlx::query_as("select cursor from knobas.source_config where id = $1")
-                    .bind(source_id)
-                    .fetch_optional(&mut **tx)
-                    .await?;
-            let stored = stored.and_then(|(cursor,)| cursor);
+            let stored: Option<(Option<Cursor>, String)> = sqlx::query_as(
+                "select cursor, instance_id::text from knobas.source_config where id = $1",
+            )
+            .bind(source_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            let (stored, instance_id) = match stored {
+                Some((cursor, instance_id)) => (cursor, Some(instance_id)),
+                None => (None, None),
+            };
+            *row_instance = instance_id.clone();
             let (items, cursor) = match source.refresh_under(entity, stored.as_deref()).await? {
                 UnderAnswer::NotOffered => return Ok(RefreshOutcome::NotOffered),
                 UnderAnswer::Walked { items, cursor } => (items, cursor),
@@ -380,12 +404,16 @@ async fn refresh_locked(
                 // From the position a run just left, an unchanged source
                 // emits nothing (contract clause 13): nothing to write, and
                 // no per-item work for an item nothing touched.
-                if let Some(cursor) = cursor {
-                    sqlx::query("update knobas.source_config set cursor = $1 where id = $2")
-                        .bind(&cursor)
-                        .bind(source_id)
-                        .execute(&mut **tx)
-                        .await?;
+                if let (Some(cursor), Some(instance_id)) = (cursor, instance_id.as_deref()) {
+                    sqlx::query(
+                        "update knobas.source_config set cursor = $1
+                          where id = $2 and instance_id = $3::uuid",
+                    )
+                    .bind(&cursor)
+                    .bind(source_id)
+                    .bind(instance_id)
+                    .execute(&mut **tx)
+                    .await?;
                 }
                 return Ok(RefreshOutcome::Unchanged);
             }
@@ -401,10 +429,17 @@ async fn refresh_locked(
             // a removal (#3137): the accept is for the one run it starts, and a walk
             // that used it too would let as many go again. A walk that hands
             // fewer than the hold's floor is never held, and counts nothing
-            // (#3112).
+            // (#3112). Items handed under an expiring kind are read too, in
+            // case live items of another kind are reclassified and expire on
+            // arrival (#3198).
+            let expiring_kinds: std::collections::HashSet<&str> = payload_paths
+                .iter()
+                .filter(|paths| paths.expiry.is_some() || paths.leaves_with_parent)
+                .map(|paths| paths.kind.as_str())
+                .collect();
             let handed: Vec<String> = items
                 .iter()
-                .filter(|item| item.deleted)
+                .filter(|item| item.deleted || expiring_kinds.contains(item.kind.as_str()))
                 .map(|item| item.entity.to_string())
                 .collect();
             let live_before = if handed.len() as u64 >= HOLD_AT_LEAST {
@@ -412,7 +447,7 @@ async fn refresh_locked(
             } else {
                 None
             };
-            let rewritten = write_items(
+            let (rewritten, expired_reclassified) = write_items(
                 tx,
                 source_id,
                 kinds,
@@ -430,6 +465,7 @@ async fn refresh_locked(
                     &plurals,
                     HoldAt::MostOfAKind,
                     &std::collections::HashSet::new(),
+                    &expired_reclassified,
                 )
                 .await?
             {
@@ -439,12 +475,16 @@ async fn refresh_locked(
             // Gitea's change gates compare the forge with the position, so
             // rows written past it would be judged against a forge that may
             // since have gone back to it (ADR-0047).
-            if let Some(cursor) = cursor {
-                sqlx::query("update knobas.source_config set cursor = $1 where id = $2")
-                    .bind(&cursor)
-                    .bind(source_id)
-                    .execute(&mut **tx)
-                    .await?;
+            if let (Some(cursor), Some(instance_id)) = (cursor, instance_id.as_deref()) {
+                sqlx::query(
+                    "update knobas.source_config set cursor = $1
+                      where id = $2 and instance_id = $3::uuid",
+                )
+                .bind(&cursor)
+                .bind(source_id)
+                .bind(instance_id)
+                .execute(&mut **tx)
+                .await?;
             }
             if gone {
                 RefreshOutcome::Gone
@@ -471,7 +511,7 @@ async fn refresh_locked(
             // New to the mirror by this read, or left by the source that was
             // removed.
             let brought_in = never_handed.unwrap_or(true);
-            let rewritten = write_items(
+            let (rewritten, _) = write_items(
                 tx,
                 source_id,
                 kinds,
@@ -559,7 +599,7 @@ pub async fn write_direct(
             .bind(&source_id)
             .execute(&mut *tx)
             .await?;
-        write_items(
+        let _ = write_items(
             &mut tx,
             &source_id,
             kinds,
@@ -616,7 +656,7 @@ async fn write_items(
     role_check: knobas_source::role::data::DataCheck,
     payload_paths: &[knobas_core::payload::KindPaths],
     mut items: Vec<knobas_source::SyncItem>,
-) -> Result<u64, SyncError> {
+) -> Result<(u64, std::collections::HashMap<String, String>), SyncError> {
     // Before anything is asked of the database by what they hold (#3231).
     items.iter_mut().for_each(crate::not_stored::repair);
     let kept_roles = role_check::load(tx, source_id).await?;
@@ -629,7 +669,7 @@ async fn write_items(
         .filter(|item| !item.deleted)
         .map(|item| (item.entity.to_string(), item.kind.clone()))
         .collect();
-    let (roles, rewritten, enforce) = {
+    let (roles, rewritten, expired_reclassified, enforce) = {
         let mut sink = PgSink::new(tx, source_id.to_owned(), kinds, role_check)
             .with_private_titles(private_titles.clone())
             .with_expiry(enforce, None);
@@ -641,13 +681,18 @@ async fn write_items(
         if let Some(refusal) = sink.not_stored.refusal() {
             return Err(SyncError::Source(SourceError::Sink(refusal)));
         }
-        (sink.roles, sink.rewritten, sink.expiry)
+        (
+            sink.roles,
+            sink.rewritten,
+            sink.expired_reclassified,
+            sink.expiry,
+        )
     };
     enforce.read_their_parents(tx, source_id, &handed).await?;
     if let Some(check) = roles {
         role_check::record(tx, source_id, &kept_roles, &check.finish()).await?;
     }
-    Ok(rewritten)
+    Ok((rewritten, expired_reclassified))
 }
 
 /// Whether the mirror holds `entity` as a tombstone; `None` where it doesn't

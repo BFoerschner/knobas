@@ -56,6 +56,8 @@ struct PausingSource {
     id: String,
     before: Vec<String>,
     after: Vec<String>,
+    gone: Vec<String>,
+    cursor: String,
     reached: Mutex<Option<oneshot::Sender<()>>>,
     release: tokio::sync::Mutex<Option<oneshot::Receiver<()>>>,
     /// Whether the nav counts its tickets ([`ticket_paths`]), so a run
@@ -75,10 +77,22 @@ impl PausingSource {
             id: id.to_owned(),
             before,
             after,
+            gone: Vec::new(),
+            cursor: "paused".to_owned(),
             reached: Mutex::new(reached),
             release: tokio::sync::Mutex::new(release),
             counted: false,
         }
+    }
+
+    fn with_cursor(mut self, cursor: &str) -> PausingSource {
+        self.cursor = cursor.to_owned();
+        self
+    }
+
+    fn with_gone(mut self, gone: Vec<String>) -> PausingSource {
+        self.gone = gone;
+        self
     }
 
     /// The same source, its tickets counted on the nav.
@@ -206,7 +220,14 @@ impl Source for PausingSource {
         for key in &self.after {
             sink.item(item(&self.id, key)).await?;
         }
-        Ok("paused".to_owned())
+        for key in &self.gone {
+            sink.item(SyncItem {
+                deleted: true,
+                ..item(&self.id, key)
+            })
+            .await?;
+        }
+        Ok(self.cursor.clone())
     }
 
     async fn write(&self, _op: WriteOp) -> Result<knobas_source::WriteReceipt, SourceError> {
@@ -770,4 +791,146 @@ async fn a_read_waits_for_a_run_s_count_ahead_and_reads_what_it_stored() {
         .unwrap();
     assert!(waits, "the read waited for the count ahead");
     assert_eq!(read, 1010, "the read answered what the count ahead stored");
+}
+
+/// **An in-flight run on a removed source cannot overwrite the cursor or
+/// tombstone hold of a new source added under the same id** (#3236): both when
+/// the old run commits and when it rolls back into a tombstone hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_in_flight_run_of_a_removed_source_does_not_overwrite_a_re_added_sources_row() {
+    let _serial = SERIAL.lock().await;
+    let pool = knobas_db::test_util::test_pool().await;
+    knobas_db::migrate::run(&pool).await.unwrap();
+
+    // Part 1: old run commits after the source was removed and re-added.
+    let id = configure(&pool).await;
+    sqlx::query("update knobas.source_config set cursor = 'old-cursor' where id = $1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (reached_tx, reached_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let source = PausingSource::new(
+        &id,
+        keys("OLD", 0..knobas_sync::BATCH),
+        keys("AFTER", 0..5),
+        Some(reached_tx),
+        Some(release_rx),
+    )
+    .with_cursor("stale-from-old-run");
+    let run_pool = pool.clone();
+    let mut run_conn = knobas_db::test_util::test_connector()
+        .await
+        .connect()
+        .await
+        .unwrap();
+    let run = tokio::spawn(async move {
+        knobas_sync::run_from_stored_cursor(&mut run_conn, &run_pool, &source).await
+    });
+    tokio::time::timeout(Duration::from_secs(10), reached_rx)
+        .await
+        .expect("the old run never reached its pause")
+        .unwrap();
+
+    assert!(
+        knobas_sync::config::delete(&pool, &id, false)
+            .await
+            .unwrap()
+    );
+    let new_hold = serde_json::json!({
+        "kind": "ticket",
+        "plural": "tickets",
+        "tombstones": 12,
+        "live": 20,
+        "accepted": false,
+    });
+    sqlx::query(
+        "insert into knobas.source_config
+                (id, kind, display_name, base_url, auth_kind, cursor, tombstone_hold, backoff_until)
+         values ($1, 'fake', 'Fake New', 'http://localhost', 'none', 'new-cursor', $2, now() + interval '1 hour')",
+    )
+    .bind(&id)
+    .bind(&new_hold)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let _ = release_tx.send(());
+    let report = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .expect("the old run never ended")
+        .unwrap()
+        .expect("the old run still commits");
+    assert!(!report.dropped_hold);
+    let (stored_cursor, stored_hold): (Option<String>, Option<serde_json::Value>) =
+        sqlx::query_as("select cursor, tombstone_hold from knobas.source_config where id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored_cursor.as_deref(), Some("new-cursor"));
+    assert_eq!(stored_hold, Some(new_hold));
+
+    // Part 2: old run is held after the source was removed and re-added; it
+    // must not stamp its tombstone hold onto the new row.
+    let id2 = configure(&pool).await;
+    seed_mirror(&pool, &id2, keys("T", 0..20)).await;
+    let (reached_tx, reached_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let source2 = PausingSource::new(
+        &id2,
+        keys("NEW", 0..knobas_sync::BATCH),
+        Vec::new(),
+        Some(reached_tx),
+        Some(release_rx),
+    )
+    .with_gone(keys("T", 0..15));
+    let run_pool2 = pool.clone();
+    let mut run_conn2 = knobas_db::test_util::test_connector()
+        .await
+        .connect()
+        .await
+        .unwrap();
+    let run2 = tokio::spawn(async move {
+        knobas_sync::run_from_stored_cursor(&mut run_conn2, &run_pool2, &source2).await
+    });
+    tokio::time::timeout(Duration::from_secs(10), reached_rx)
+        .await
+        .expect("the second old run never reached its pause")
+        .unwrap();
+
+    assert!(
+        knobas_sync::config::delete(&pool, &id2, false)
+            .await
+            .unwrap()
+    );
+    sqlx::query(
+        "insert into knobas.source_config
+                (id, kind, display_name, base_url, auth_kind, cursor, backoff_until)
+         values ($1, 'fake', 'Fake New 2', 'http://localhost', 'none', 'fresh-cursor', now() + interval '1 hour')",
+    )
+    .bind(&id2)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let _ = release_tx.send(());
+    let outcome = tokio::time::timeout(Duration::from_secs(30), run2)
+        .await
+        .expect("the second old run never ended")
+        .unwrap();
+    assert!(
+        matches!(outcome, Err(knobas_sync::SyncError::Held(_))),
+        "{outcome:?}"
+    );
+    let (cursor2, hold2): (Option<String>, Option<serde_json::Value>) =
+        sqlx::query_as("select cursor, tombstone_hold from knobas.source_config where id = $1")
+            .bind(&id2)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cursor2.as_deref(), Some("fresh-cursor"));
+    assert_eq!(hold2, None);
 }

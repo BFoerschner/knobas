@@ -927,8 +927,9 @@ async fn an_item_not_stored_that_is_gone_by_the_end_is_not_named() {
     assert_eq!(report.left_out, None);
 }
 
-/// Each reason the database was seen to give: too many words for the search
-/// index, and a value too long for an index on the item.
+/// Each remaining index-size limit leaves only its own item out (title, author,
+/// web address, id), while a body with >1 MiB of words is now stored whole with
+/// a capped search vector (#3243).
 #[tokio::test]
 async fn each_thing_too_large_to_index_leaves_only_its_item_out() {
     let (pool, id) = fixture().await;
@@ -955,14 +956,84 @@ async fn each_thing_too_large_to_index_leaves_only_its_item_out() {
     let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, items), None)
         .await
         .unwrap();
-    assert_eq!(report.upserted, 2);
-    assert_eq!(titles(&pool, &id).await, titled(&[("a", "a"), ("g", "g")]));
+    assert_eq!(report.upserted, 3);
+    assert_eq!(
+        titles(&pool, &id).await,
+        titled(&[("a", "a"), ("b-words", "b-words"), ("g", "g")])
+    );
     let says = report.left_out.unwrap();
     assert!(
-        says.starts_with("5 items too large to index were not stored: ")
-            && says.ends_with(" and 2 more"),
+        says.starts_with("4 items too large to index were not stored: ")
+            && says.ends_with(" and 1 more"),
         "{says}"
     );
+}
+
+/// **An oversized `body_text` (>1.2 MB) is stored whole and searchable by title
+/// and beginning text** (#3243): PostgreSQL's `to_tsvector` is fed a bounded
+/// prefix while `sync.item.body_text` holds the complete text, leaving zero
+/// unstored items.
+#[tokio::test]
+async fn an_oversized_body_text_is_stored_whole_and_searchable_by_title_and_beginning() {
+    let (pool, id) = fixture().await;
+    let mut body = String::from("opening_beacon_word ");
+    for _ in 0..120_000 {
+        body.push('w');
+        body.push_str(&noise(9));
+        body.push(' ');
+    }
+    body.push_str("trailing_tail_sentinel");
+    assert!(body.len() > 1_200_000, "body len = {}", body.len());
+
+    let page = SyncItem {
+        title: "Runbook for oversized log paste".to_owned(),
+        body_text: body.clone(),
+        ..item(&id, "BIG-1", "Runbook for oversized log paste", false)
+    };
+    let report = knobas_sync::run_once(&pool, &FakeSource::new(&id, vec![page]), None)
+        .await
+        .unwrap();
+    assert_eq!((report.upserted, report.left_out), (1, None));
+    let activity_not_stored: Vec<Option<serde_json::Value>> =
+        sqlx::query_scalar("select detail -> 'not_stored' from knobas.activity where actor = $1")
+            .bind(format!("sync:{id}"))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        activity_not_stored.iter().all(Option::is_none),
+        "expected zero unstored items in activity: {activity_not_stored:?}"
+    );
+
+    let entity_id = format!("{id}:BIG-1");
+    let (stored_body, matches_title, matches_start, matches_tail): (String, bool, bool, bool) =
+        sqlx::query_as(
+            "select body_text,
+                    fts @@ websearch_to_tsquery('english', 'Runbook oversized'),
+                    fts @@ websearch_to_tsquery('english', 'opening_beacon_word'),
+                    fts @@ websearch_to_tsquery('english', 'trailing_tail_sentinel')
+               from sync.item
+              where entity_id = $1",
+        )
+        .bind(&entity_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored_body, body);
+    assert!(matches_title, "searchable by title");
+    assert!(matches_start, "searchable by beginning text");
+    assert!(!matches_tail, "tail past the index cap is not in fts");
+
+    let matches_search_copy: bool = sqlx::query_scalar(
+        "select fts @@ websearch_to_tsquery('english', 'opening_beacon_word')
+           from sync.item_search
+          where entity_id = $1",
+    )
+    .bind(&entity_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(matches_search_copy, "search copy is also searchable");
 }
 
 /// Two in one batch are both found, in one half or in two.

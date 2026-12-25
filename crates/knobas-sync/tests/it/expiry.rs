@@ -336,10 +336,15 @@ impl Runs {
                 .unwrap_or("run");
             serde_json::json!({ at: { "key": n.run } })
         };
+        let title_run = if n.run.len() > 64 {
+            &n.run[..64]
+        } else {
+            &n.run
+        };
         SyncItem {
             entity: knobas_core::entity::EntityRef::new(&self.id, &n.key),
             kind: "slip".to_owned(),
-            title: format!("{} of {}", n.key, n.run),
+            title: format!("{} of {title_run}", n.key),
             body_text: String::new(),
             author: None,
             updated_at: None,
@@ -1992,4 +1997,156 @@ async fn an_item_never_handed_that_expires_holds_no_run() {
         "the south lane, and the old run by its age"
     );
     assert!(f.live().await.is_empty(), "{:?}", f.live().await);
+}
+
+/// **An overlong parent key does not abort a run whose items leave with their
+/// parent** (#3248): `sync.item_leaves_with.parent_id` is btree-indexed, so a
+/// multi-kilobyte incompressible key hits PostgreSQL `54000`. Because no parent
+/// with an id that long can exist in the mirror either, the engine stores no
+/// parent (`null`) for that item, stores the other items' parents as usual, and
+/// keeps syncing cleanly on later runs.
+#[tokio::test]
+async fn an_overlong_parent_key_stores_no_parent_and_does_not_fail_the_run() {
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    let overlong: String = (0..200)
+        .map(|_| uuid::Uuid::new_v4().simple().to_string())
+        .collect();
+    f.hands(vec![
+        run("done", "done", Some(noon())),
+        run("live", "running", None),
+    ]);
+    f.hands_slips(vec![
+        slip("a", "done"),
+        slip("bad", &overlong),
+        slip("b", "live"),
+    ]);
+    f.run_at(noon()).await.unwrap();
+    let under = |key: &str, parent: &str| (key.to_owned(), Some(parent.to_owned()));
+    assert_eq!(
+        stored_parents(&f).await,
+        [
+            under("a", "done"),
+            under("b", "live"),
+            ("bad".to_owned(), None),
+        ]
+    );
+
+    // Later run expires `done` and its slip `a`, while `b` and `bad` stay live.
+    f.hands(Vec::new());
+    f.hands_slips(Vec::new());
+    let later = noon() + Duration::days(2);
+    f.run_at(later).await.unwrap();
+    assert_eq!(f.slips().await, [left("a"), stays("b"), stays("bad")]);
+
+    // When `bad` is later updated with a normal parent key, that parent is stored.
+    f.hands_slips(vec![slip("bad", "live")]);
+    f.run_at(later).await.unwrap();
+    assert_eq!(
+        stored_parents(&f).await,
+        [under("b", "live"), under("bad", "live")]
+    );
+}
+
+/// **A live item reclassified into an expiring kind is counted by the tombstone
+/// hold under its prior live kind** (#3198): both time-based expiry on arrival
+/// and `leaves_with_parent` expiry (under a refused parent on arrival, or under
+/// a parent already expired in an earlier run). Normal expiry of items that
+/// were already of the expiring kind continues to bypass the hold.
+#[tokio::test]
+async fn live_items_reclassified_into_an_expiring_kind_are_counted_by_the_hold() {
+    const LANES: [&str; 20] = [
+        "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14",
+        "15", "16", "17", "18", "19",
+    ];
+    let mut f = Fixture::new().await;
+    f.source.slips_leave = true;
+    *f.source.lanes.lock().unwrap() = LANES.to_vec();
+    f.hands(vec![run("gone-run", "done", Some(noon()))]);
+    f.run_at(noon()).await.unwrap();
+
+    // Expire `gone-run` in a normal run so it sits tombstoned/expired in the mirror.
+    *f.source.lanes.lock().unwrap() = Vec::new();
+    f.hands(Vec::new());
+    let later = noon() + Duration::days(2);
+    f.run_at(later).await.unwrap();
+
+    let live_lanes = async |f: &Fixture| -> i64 {
+        sqlx::query_scalar(
+            "select count(*) from sync.live_item where source_id = $1 and kind = 'lane'",
+        )
+        .bind(&f.source.id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(live_lanes(&f).await, 20);
+
+    // 1) Time-based expiry on arrival: 15 live lanes handed as expired `run`s.
+    f.hands(
+        LANES[..15]
+            .iter()
+            .map(|n| run(&format!("lane-{n}"), "done", Some(noon())))
+            .collect(),
+    );
+    match f.run_at(later).await {
+        Err(SyncError::Held(hold)) => {
+            assert_eq!(
+                (hold.kind.as_str(), hold.tombstones, hold.live),
+                ("lane", 15, 20)
+            );
+        }
+        other => panic!("reclassified time-based expiry bypassed the hold: {other:?}"),
+    }
+    assert_eq!(live_lanes(&f).await, 20);
+
+    // 2) `leaves_with_parent` expiry on arrival under a refused parent.
+    f.hands(vec![run("refused-run", "done", Some(noon()))]);
+    f.hands_slips(
+        LANES[..15]
+            .iter()
+            .map(|n| slip(&format!("lane-{n}"), "refused-run"))
+            .collect(),
+    );
+    match f.run_at(later).await {
+        Err(SyncError::Held(hold)) => {
+            assert_eq!(
+                (hold.kind.as_str(), hold.tombstones, hold.live),
+                ("lane", 15, 20)
+            );
+        }
+        other => panic!("reclassified leaves_with_parent (refused) bypassed the hold: {other:?}"),
+    }
+    assert_eq!(live_lanes(&f).await, 20);
+
+    // 3) `leaves_with_parent` expiry after batches under an already-gone parent.
+    f.hands(Vec::new());
+    f.hands_slips(
+        LANES[..15]
+            .iter()
+            .map(|n| slip(&format!("lane-{n}"), "gone-run"))
+            .collect(),
+    );
+    match f.run_at(later).await {
+        Err(SyncError::Held(hold)) => {
+            assert_eq!(
+                (hold.kind.as_str(), hold.tombstones, hold.live),
+                ("lane", 15, 20)
+            );
+        }
+        other => panic!("reclassified leaves_with_parent (orphaned) bypassed the hold: {other:?}"),
+    }
+    assert_eq!(live_lanes(&f).await, 20);
+
+    // Control: normal expiry of 15 items already of kind `run` still bypasses the hold.
+    f.hands_slips(Vec::new());
+    let runs: Vec<Run> = (0..15)
+        .map(|n| run(&format!("normal-{n:02}"), "done", Some(noon())))
+        .collect();
+    f.hands(runs.clone());
+    f.run_at(noon()).await.unwrap();
+    f.hands(runs);
+    f.run_at(later).await.unwrap();
+    assert!(f.live().await.is_empty());
+    assert_eq!(live_lanes(&f).await, 20);
 }
