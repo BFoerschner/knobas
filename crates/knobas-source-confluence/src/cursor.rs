@@ -78,10 +78,50 @@ pub(crate) const CURSOR_VERSION: u8 = 5;
 /// edit. About 60 bytes an entry, so a full cap adds ~120 kB to the cursor.
 pub(crate) const COMMENT_SEEN_CAP: usize = 2_000;
 
+/// How many index-lacked pages read by id the envelope remembers apart from the
+/// page walk's [`SEEN_CAP`](knobas_source::watermark::SEEN_CAP) (#3246).
+///
+/// Pages read by id never move the watermark, so 500 recently edited ones newer
+/// than the watermark would otherwise fill `seen`, evict the watermark page,
+/// and have that page re-delivered on every poll. Stored in
+/// [`ConfluenceCursor::seen_lacked`] under its own cap so they can never push
+/// page-walk entries out of `seen`.
+pub(crate) const LACKED_SEEN_CAP: usize = 2_000;
+
+/// How many items dated after Confluence's present the envelope remembers in
+/// [`ConfluenceCursor::seen_ahead`] beyond the first
+/// [`AHEAD_CAP`](knobas_source::watermark::AHEAD_CAP) kept in
+/// [`ConfluenceCursor::seen`] (#3238).
+///
+/// Stored as compact `id -> version.number` (~10 bytes each, omitting the
+/// timestamp because every entry is past `present`), so even a server whose
+/// clock was wrong for days settles cleanly without re-handing excess
+/// future-dated pages or comments on every run.
+pub(crate) const AHEAD_OVERFLOW_CAP: usize = 50_000;
+
+/// Total future-dated items a position remembers across `seen` and
+/// `seen_ahead` (#3238).
+pub(crate) const TOTAL_AHEAD_CAP: usize = watermark::AHEAD_CAP + AHEAD_OVERFLOW_CAP;
+
 /// `seen`'s total order: newest first, the id breaking a tie, so one window
 /// always encodes to the same bytes (`knobas_source::watermark::advanced`).
 fn newest_first(a: &Seen, b: &Seen) -> std::cmp::Ordering {
     b.u.cmp(&a.u).then_with(|| a.i.cmp(&b.i))
+}
+
+/// The records a run observed in its window, kept apart by source so each
+/// carries its own cap (#2073, #3246, #3238).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SeenInRun<'a> {
+    /// Records met by the page walk (`SEEN_CAP`).
+    pub pages: &'a [Seen],
+    /// Records met by the comment walk (`COMMENT_SEEN_CAP`).
+    pub comments: &'a [Seen],
+    /// Records read by id because the search index lacked them (`LACKED_SEEN_CAP`).
+    pub lacked: &'a [Seen],
+    /// Earlier lower bound for `seen_lacked` when a backfill or >500 lacking
+    /// pages left some pages unread while the watermark moved (#3196).
+    pub lacked_since: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -214,6 +254,37 @@ pub(crate) struct ConfluenceCursor {
     /// Left out of the JSON when empty, so it came without a version bump.
     #[serde(default, skip_serializing_if = "FailingSince::is_empty")]
     pub failing_since: FailingSince,
+    /// Versions of pages read by id because the search index lacked them
+    /// (#3246), kept apart from [`Self::seen`] under [`LACKED_SEEN_CAP`] so
+    /// recently edited index-lacked pages never evict the page walk's watermark
+    /// entries.
+    ///
+    /// Left out of the JSON when empty, so it came without a version bump.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen_lacked: Vec<Seen>,
+    /// Compact `id -> version.number` overflow for items dated after
+    /// Confluence's present beyond [`watermark::AHEAD_CAP`] (#3238), capped at
+    /// [`AHEAD_OVERFLOW_CAP`].
+    ///
+    /// Left out of the JSON when empty, so it came without a version bump.
+    #[serde(default, skip_serializing_if = "AheadSeen::is_empty")]
+    pub seen_ahead: AheadSeen,
+    /// Earlier lower bound for pages the search index lacked while a backfill
+    /// or >500-lacking outage moved the watermark past them (#3196). Cleared
+    /// once a run checks all lacking pages (or walks whole with `<= ASKS_BY_ID`
+    /// unmet).
+    ///
+    /// Left out of the JSON when unset, so it came without a version bump.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lacked_since: Option<DateTime<Utc>>,
+    /// The last non-owed index-lacked page asked for by id during a whole walk
+    /// that left more than [`crate::sync::ASKS_BY_ID`] unmet pages (#3196). The
+    /// next whole walk starts strictly behind this id in id order and wraps
+    /// round so pages past #500 are not starved indefinitely.
+    ///
+    /// Left out of the JSON when unset, so it came without a version bump.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lacked_to: Option<String>,
 }
 
 /// The content ids [`ConfluenceCursor::pages`] holds (#3152).
@@ -224,6 +295,9 @@ pub(crate) type Positions = std::collections::BTreeMap<String, i64>;
 
 /// Content id to when its persistent refusal or thread failure began (#3252).
 pub(crate) type FailingSince = std::collections::BTreeMap<String, DateTime<Utc>>;
+
+/// Compact `content id -> version.number` map for future-dated overflow (#3238).
+pub(crate) type AheadSeen = std::collections::BTreeMap<String, u64>;
 
 /// One version of one page, as the window last saw it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -268,6 +342,10 @@ impl ConfluenceCursor {
             asked_to: None,
             reread_to: None,
             failing_since: FailingSince::new(),
+            seen_lacked: Vec::new(),
+            seen_ahead: AheadSeen::new(),
+            lacked_since: None,
+            lacked_to: None,
         }
     }
 
@@ -357,6 +435,12 @@ impl ConfluenceCursor {
         self
     }
 
+    /// This cursor, recording where non-owed unmet reads by id stopped (#3196).
+    pub(crate) fn with_lacked_to(mut self, lacked_to: Option<String>) -> Self {
+        self.lacked_to = lacked_to;
+        self
+    }
+
     /// `None` for anything this version does not recognise -- which the caller
     /// reads as "full sync".
     pub(crate) fn parse(raw: &str) -> Option<Self> {
@@ -406,12 +490,16 @@ impl ConfluenceCursor {
     /// is re-delivered on every run rather than skipped on a guess, which is
     /// the direction that costs bandwidth instead of losing an edit.
     pub(crate) fn already_delivered(&self, id: &str, number: Option<u64>) -> bool {
-        number.is_some_and(|number| watermark::delivered(&self.seen, id, &number))
+        number.is_some_and(|number| {
+            watermark::delivered(&self.seen, id, &number)
+                || watermark::delivered(&self.seen_lacked, id, &number)
+                || self.seen_ahead.get(id) == Some(&number)
+        })
     }
 
     /// The cursor for a run that emitted something.
     ///
-    /// # `seen_in_window` is every record the run *saw*, not every one it sent
+    /// # `seen_in_run` is every record the run *saw*, not every one it sent
     ///
     /// The run must pass every `(id, version, when)` it observed inside the
     /// overlap window -- **the ones it skipped as already-delivered just as
@@ -421,26 +509,28 @@ impl ConfluenceCursor {
     ///
     /// This is why the parameter is not called `delivered`.
     ///
-    /// `comments_seen` is the comment walk's share of the window, kept under
-    /// [`COMMENT_SEEN_CAP`] rather than the page walk's cap: the two are
+    /// `seen_in_run.comments` is the comment walk's share of the window, kept
+    /// under [`COMMENT_SEEN_CAP`] rather than the page walk's cap: the two are
     /// filtered and ordered alike and stored as one list, so the envelope's
-    /// shape is what it was.
+    /// shape is what it was. `seen_in_run.lacked` is the by-id reads' share
+    /// (#3246), kept apart in [`Self::seen_lacked`] under [`LACKED_SEEN_CAP`]
+    /// so recently edited index-lacked pages never evict page-walk entries.
     ///
     /// `bounds` carries the previous watermark and the run-start ceiling. The
     /// clamp, and the page walk's floor, order and cap, are
     /// [`knobas_source::watermark::advanced`]'s, shared with Jira; the
     /// comments' share repeats its floor and order here, because a second
     /// call would cut it at the shared cap. `present` is Confluence's own clock
-    /// at the run's start: the watermark stops there, and what is dated after it,
-    /// pages and comments alike, shares
-    /// [`AHEAD_CAP`](knobas_source::watermark::AHEAD_CAP) (#3227).
+    /// at the run's start: the watermark stops there. The first
+    /// [`AHEAD_CAP`](knobas_source::watermark::AHEAD_CAP) future-dated entries
+    /// stay in `seen` (#3227); any excess (and future-dated index-lacked pages)
+    /// spill into [`Self::seen_ahead`] up to [`AHEAD_OVERFLOW_CAP`] (#3238).
     pub(crate) fn advanced(
         bounds: Bounds,
         present: DateTime<Utc>,
         newest: DateTime<Utc>,
         tz_offset_secs: i32,
-        seen_in_window: &[Seen],
-        comments_seen: &[Seen],
+        seen_in_run: SeenInRun<'_>,
     ) -> Self {
         let Advanced {
             watermark,
@@ -450,7 +540,7 @@ impl ConfluenceCursor {
             present,
             newest,
             tz_offset_secs,
-            seen_in_window,
+            seen_in_run.pages,
         );
         // The comments' share: the same band and order, under its own cap.
         // Not a second `watermark::advanced` call, which would cut it at
@@ -459,20 +549,64 @@ impl ConfluenceCursor {
             watermark - chrono::Duration::minutes(watermark::OVERLAP_MINUTES),
             tz_offset_secs,
         );
-        let mut comments: Vec<Seen> = comments_seen
-            .iter()
-            .filter(|s| s.u >= floor)
-            .cloned()
-            .collect();
-        comments.sort_by(newest_first);
-        // Those dated ahead come first in either share, and have one cap.
-        let ahead = |share: &[Seen]| share.partition_point(|s| s.u > present);
-        let in_window = comments.split_off(ahead(&comments));
-        let (pages_ahead, room) = (ahead(&seen), watermark::AHEAD_CAP);
-        comments.truncate(room - pages_ahead.min(room));
-        seen.extend(comments);
+        let lacked_since = seen_in_run.lacked_since.filter(|&at| at < floor);
+        let lacked_floor = lacked_since.map_or(floor, |at| floor.min(at));
+        let split_band = |entries: &[Seen], min_stamp: DateTime<Utc>| -> (Vec<Seen>, Vec<Seen>) {
+            let mut filtered: Vec<Seen> = entries
+                .iter()
+                .filter(|s| s.u >= min_stamp)
+                .cloned()
+                .collect();
+            filtered.sort_by(newest_first);
+            let split = filtered.partition_point(|s| s.u > present);
+            let in_window = filtered.split_off(split);
+            (filtered, in_window)
+        };
+
+        // Pages dated ahead that `watermark::advanced` had to truncate past `AHEAD_CAP`.
+        let (pages_ahead_all, _) = split_band(seen_in_run.pages, floor);
+        let pages_ahead_in_seen = seen.partition_point(|s| s.u > present);
+        let pages_ahead_overflow = pages_ahead_all.into_iter().skip(watermark::AHEAD_CAP);
+
+        // Those dated ahead come first in either share, and have one cap in `seen`;
+        // overflow spills into `seen_ahead` (#3238).
+        let (mut comments_ahead, in_window) = split_band(seen_in_run.comments, floor);
+        let room = watermark::AHEAD_CAP.saturating_sub(pages_ahead_in_seen);
+        let comments_ahead_overflow = if comments_ahead.len() > room {
+            comments_ahead.split_off(room)
+        } else {
+            Vec::new()
+        };
+        seen.extend(comments_ahead);
         seen.extend(in_window.into_iter().take(COMMENT_SEEN_CAP));
         seen.sort_by(newest_first);
+
+        // Index-lacked pages read by id (#3246), capped apart from `seen`.
+        let (lacked_ahead, mut seen_lacked) = split_band(seen_in_run.lacked, lacked_floor);
+        let mut seen_lacked_ids = std::collections::HashSet::new();
+        seen_lacked.retain(|s| seen_lacked_ids.insert(s.i.clone()));
+        seen_lacked.truncate(LACKED_SEEN_CAP);
+
+        // Compact `id -> version` overflow for items dated past `present` (#3238).
+        let mut ahead_overflow: Vec<Seen> = pages_ahead_overflow
+            .chain(comments_ahead_overflow)
+            .chain(lacked_ahead)
+            .collect();
+        ahead_overflow.sort_by(newest_first);
+        let in_seen_ids: std::collections::HashSet<&str> =
+            seen.iter().map(|s| s.i.as_str()).collect();
+        let mut seen_ahead = AheadSeen::new();
+        for entry in ahead_overflow {
+            if seen_ahead.len() >= AHEAD_OVERFLOW_CAP {
+                break;
+            }
+            if let Some(number) = entry.n
+                && !in_seen_ids.contains(entry.i.as_str())
+            {
+                seen_ahead.entry(entry.i).or_insert(number);
+            }
+        }
+
         Self {
             v: CURSOR_VERSION,
             modified_to: Some(watermark),
@@ -487,6 +621,10 @@ impl ConfluenceCursor {
             asked_to: None,
             reread_to: None,
             failing_since: FailingSince::new(),
+            seen_lacked,
+            seen_ahead,
+            lacked_since,
+            lacked_to: None,
         }
     }
 }
@@ -521,7 +659,17 @@ mod tests {
         let pages = records("7", 5, far);
         let mut comments = records("8", watermark::AHEAD_CAP, far);
         comments.extend(records("9", COMMENT_SEEN_CAP, at));
-        let cursor = ConfluenceCursor::advanced(Bounds::default(), at, far, 0, &pages, &comments);
+        let cursor = ConfluenceCursor::advanced(
+            Bounds::default(),
+            at,
+            far,
+            0,
+            SeenInRun {
+                pages: &pages,
+                comments: &comments,
+                ..SeenInRun::default()
+            },
+        );
         assert_eq!(cursor.modified_to, Some(at));
         let held = |prefix: &str| {
             cursor
@@ -533,6 +681,9 @@ mod tests {
         assert_eq!(held("7"), 5);
         assert_eq!(held("8"), watermark::AHEAD_CAP - 5);
         assert_eq!(held("9"), COMMENT_SEEN_CAP);
+        // #3238: the 5 overflow future-dated comments spill into `seen_ahead`.
+        assert_eq!(cursor.seen_ahead.len(), 5);
+        assert!(cursor.already_delivered("8999", Some(1)));
     }
 
     fn seen(id: &str, n: u64, when: &str) -> Seen {
@@ -553,8 +704,10 @@ mod tests {
             LATER,
             utc("2026-08-22T10:40:00Z"),
             7200,
-            &[seen("98307", 3, "2026-08-22T10:40:00Z")],
-            &[],
+            SeenInRun {
+                pages: &[seen("98307", 3, "2026-08-22T10:40:00Z")],
+                ..SeenInRun::default()
+            },
         );
         let encoded = good.encode();
         // The stored bytes, literally: the shared watermark (#1622) moved the
@@ -606,8 +759,7 @@ mod tests {
             LATER,
             utc("2026-08-22T10:40:00Z"),
             7200,
-            &[],
-            &[],
+            SeenInRun::default(),
         );
         assert_eq!(cursor.since(7200), Some(utc("2026-08-22T10:38:00Z")));
         // A source that never delivered anything has no lower bound at all,
@@ -625,8 +777,7 @@ mod tests {
             LATER,
             utc("2026-10-25T10:40:00Z"),
             7200,
-            &[],
-            &[],
+            SeenInRun::default(),
         );
         assert_eq!(cursor.since(3600), Some(utc("2026-10-25T09:35:00Z")));
         assert!(
@@ -645,8 +796,10 @@ mod tests {
             LATER,
             utc("2026-08-22T10:40:00Z"),
             7200,
-            &[seen("98307", 3, "2026-08-22T10:40:00Z")],
-            &[],
+            SeenInRun {
+                pages: &[seen("98307", 3, "2026-08-22T10:40:00Z")],
+                ..SeenInRun::default()
+            },
         );
         assert!(cursor.already_delivered("98307", Some(3)));
         // The same page, edited again inside the same second: a new version,
@@ -673,11 +826,13 @@ mod tests {
             LATER,
             watermark,
             0,
-            &[
-                seen("in-band", 1, "2026-08-22T10:38:30Z"),
-                seen("out-of-band", 1, "2026-08-22T10:37:00Z"),
-            ],
-            &[],
+            SeenInRun {
+                pages: &[
+                    seen("in-band", 1, "2026-08-22T10:38:30Z"),
+                    seen("out-of-band", 1, "2026-08-22T10:37:00Z"),
+                ],
+                ..SeenInRun::default()
+            },
         );
         let ids: Vec<&str> = cursor.seen.iter().map(|s| s.i.as_str()).collect();
         assert_eq!(
@@ -729,5 +884,83 @@ mod tests {
         let encoded = enriched.encode();
         let parsed = ConfluenceCursor::parse(&encoded).unwrap();
         assert_eq!(parsed, enriched);
+    }
+
+    /// #3246: 500+ recently edited index-lacked pages newer than the watermark
+    /// keep their own bounded bucket (`seen_lacked`) and never evict the
+    /// watermark page from `seen`.
+    #[test]
+    fn index_lacked_entries_do_not_evict_the_page_walk_window() {
+        let watermark = utc("2026-08-22T10:40:00Z");
+        let newer = utc("2026-08-22T10:45:00Z");
+        let page_at_mark = seen("99999", 3, "2026-08-22T10:40:00Z");
+        let lacked: Vec<Seen> = (0..550)
+            .map(|i| Seen {
+                i: format!("lacked-{i:04}"),
+                n: Some(7),
+                u: newer,
+            })
+            .collect();
+        let cursor = ConfluenceCursor::advanced(
+            Bounds::default(),
+            LATER,
+            watermark,
+            0,
+            SeenInRun {
+                pages: std::slice::from_ref(&page_at_mark),
+                lacked: &lacked,
+                ..SeenInRun::default()
+            },
+        );
+        assert_eq!(cursor.seen, vec![page_at_mark]);
+        assert_eq!(cursor.seen_lacked.len(), 550);
+        assert!(cursor.already_delivered("99999", Some(3)));
+        assert!(cursor.already_delivered("lacked-0000", Some(7)));
+        assert!(cursor.already_delivered("lacked-0549", Some(7)));
+        assert!(!cursor.already_delivered("lacked-0549", Some(8)));
+        let parsed = ConfluenceCursor::parse(&cursor.encode()).unwrap();
+        assert_eq!(parsed, cursor);
+    }
+
+    /// #3238: more than `AHEAD_CAP` (2,000) future-dated items spill into the
+    /// compact `seen_ahead` map so every one of them is recognised on the next
+    /// run and a version bump is still detected.
+    #[test]
+    fn more_than_ahead_cap_future_entries_are_remembered_in_seen_ahead() {
+        let present = utc("2026-08-22T10:40:00Z");
+        let far = utc("2099-01-01T00:00:00Z");
+        let total_future = watermark::AHEAD_CAP + 50;
+        let mut pages: Vec<Seen> = (0..total_future)
+            .map(|i| Seen {
+                i: format!("future-{i:04}"),
+                n: Some(1),
+                u: far + chrono::Duration::seconds(i as i64),
+            })
+            .collect();
+        pages.push(seen("real-mark", 3, "2026-08-22T10:40:00Z"));
+        let cursor = ConfluenceCursor::advanced(
+            Bounds {
+                previous: None,
+                ceiling: Some(present),
+            },
+            present,
+            far,
+            0,
+            SeenInRun {
+                pages: &pages,
+                ..SeenInRun::default()
+            },
+        );
+        assert_eq!(cursor.modified_to, Some(present));
+        assert_eq!(cursor.seen.len(), watermark::AHEAD_CAP + 1);
+        assert_eq!(cursor.seen_ahead.len(), 50);
+        assert!(cursor.already_delivered("real-mark", Some(3)));
+        for i in 0..total_future {
+            let id = format!("future-{i:04}");
+            assert!(cursor.already_delivered(&id, Some(1)), "missing {id}");
+        }
+        assert!(!cursor.already_delivered("future-0000", Some(2)));
+        let parsed = ConfluenceCursor::parse(&cursor.encode()).unwrap();
+        assert_eq!(parsed, cursor);
     }
 }
