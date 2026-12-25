@@ -167,7 +167,7 @@ impl<'a> ContentWalk<'a> {
         // it, or nothing on the first request or right after a confirmed anchor
         // / skipped slot.
         let mut back = u32::from(self.at > 0 && !self.skip_anchor);
-        let mut span = self.window.saturating_add(back).min(MAX_PAGE_SIZE).max(1);
+        let mut span = self.window.saturating_add(back).clamp(1, MAX_PAGE_SIZE);
         let mut bisected = false;
         while !self.ended {
             if self.requests >= self.cap {
@@ -179,7 +179,7 @@ impl<'a> ContentWalk<'a> {
                 Ok(mut page) => {
                     if !self.is_anchored(start, &page) {
                         back = back.saturating_mul(2).min(self.at);
-                        span = self.window.saturating_add(back).min(MAX_PAGE_SIZE).max(1);
+                        span = self.window.saturating_add(back).clamp(1, MAX_PAGE_SIZE);
                         bisected = false;
                         continue;
                     }
@@ -216,7 +216,7 @@ impl<'a> ContentWalk<'a> {
                     // the last: anchor on the new position and ask on.
                     self.skip_anchor = false;
                     back = u32::from(self.at > 0);
-                    span = self.window.saturating_add(back).min(MAX_PAGE_SIZE).max(1);
+                    span = self.window.saturating_add(back).clamp(1, MAX_PAGE_SIZE);
                 }
                 Err(error) if !may_break_a_search_page(&error) => return Err(error),
                 Err(error) => {
@@ -241,8 +241,7 @@ impl<'a> ContentWalk<'a> {
                             Ok(mut page) => {
                                 if !self.is_anchored(start, &page) {
                                     back = back.saturating_mul(2).min(self.at);
-                                    span =
-                                        self.window.saturating_add(back).min(MAX_PAGE_SIZE).max(1);
+                                    span = self.window.saturating_add(back).clamp(1, MAX_PAGE_SIZE);
                                     bisected = false;
                                     continue;
                                 }
@@ -280,7 +279,7 @@ impl<'a> ContentWalk<'a> {
                         Ok(page) => {
                             if !self.is_anchored(start, &page) {
                                 back = back.saturating_mul(2).min(self.at);
-                                span = self.window.saturating_add(back).min(MAX_PAGE_SIZE).max(1);
+                                span = self.window.saturating_add(back).clamp(1, MAX_PAGE_SIZE);
                                 bisected = false;
                                 continue;
                             }

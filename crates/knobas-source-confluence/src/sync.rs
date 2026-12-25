@@ -2337,6 +2337,7 @@ fn newest_of(page: &crate::model::ContentPage) -> Option<(DateTime<Utc>, i32)> {
 }
 
 /// What reading the pages the listing lacks came to ([`SyncRun::missing`]).
+#[allow(clippy::large_enum_variant)]
 enum Looked {
     /// Each of them is settled.
     At(Missing),
