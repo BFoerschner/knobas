@@ -1316,6 +1316,263 @@ async fn a_deep_commit_catch_up_resumes_when_pushes_or_page_size_shift_its_page(
     }
 }
 
+/// #3269 scenario A (incremental sync): a branch sharing an entire listing
+/// page with a branch walked earlier in the same run (either on page 2 after a
+/// merge commit, or right on page 1) must keep paging past the shared page and
+/// deliver its own older commit behind it.
+#[tokio::test]
+async fn a_commit_behind_a_page_shared_with_another_branch_is_not_missed() {
+    let base = support::commit(&sha(1), "base", &at(0));
+    let main_prev = support::commit(&sha(2), "main-prev", &at(10));
+    let world = World {
+        cap: Some(5),
+        repos: vec![repository(1, "payout-service", &at(0))],
+        branches: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            vec![
+                support::branch("main", &sha(2), "main-prev", &at(10)),
+                support::branch("feature", &sha(1), "base", &at(0)),
+                support::branch("release", &sha(1), "base", &at(0)),
+            ],
+        )]),
+        commits: BTreeMap::from([
+            (format!("{PAYOUT}@main"), vec![main_prev, base.clone()]),
+            (format!("{PAYOUT}@feature"), vec![base.clone()]),
+            (format!("{PAYOUT}@release"), vec![base]),
+        ]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(
+        &server,
+        json!({ "prs_per_repo": 0, "commits_per_repo": 50 }),
+    );
+    let (_, cursor) = run(&*source, None).await;
+
+    // `main` gains 101..=110 (two full pages of 5) above `sha(2)`.
+    // `feature` has older unique commit 201 behind 101..=110 and merge 202 on
+    // top, so page 2 of `feature` (106..=102) is 100% in `seen`.
+    // `release` shares 106..=110 right on page 1 (100% in `seen`) with older
+    // unique commit 301 on page 2 behind it.
+    moving.with(|world| {
+        let shared: Vec<(u64, String)> = (101..=110).map(|n| (n, at(60 * seconds(n)))).collect();
+        push_commits(world, "main", &shared);
+
+        let mut feature_commits = vec![(201, at(5))];
+        feature_commits.extend(shared.clone());
+        feature_commits.push((202, at(60 * 111)));
+        push_commits(world, "feature", &feature_commits);
+
+        let mut release_commits = vec![(301, at(6))];
+        release_commits.extend(shared[5..].iter().cloned());
+        push_commits(world, "release", &release_commits);
+    });
+
+    let (items, cursor) = run(&*source, Some(&cursor)).await;
+    let mut expected: Vec<u64> = (101..=110).collect();
+    expected.extend([201, 202, 301]);
+    assert_eq!(
+        emitted(&items, "commit"),
+        commit_entities(&expected),
+        "every commit delivered once, including older commits behind full shared pages"
+    );
+    assert!(
+        position(&cursor, PAYOUT)
+            .get("commits_catching_up")
+            .is_none()
+    );
+
+    let (idle, same) = run(&*source, Some(&cursor)).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(same, cursor);
+}
+
+/// #3269 scenario A (first sync): on a full sync with no prior branch heads,
+/// a branch whose first or middle page consists entirely of commits already
+/// walked on `main` still reaches its own older commit behind that page.
+#[tokio::test]
+async fn a_first_sync_does_not_miss_a_commit_behind_a_shared_page() {
+    let mut main_history: Vec<Value> = (101..=110)
+        .rev()
+        .map(|n| support::commit(&sha(n), "shared", &at(60 * seconds(n))))
+        .collect();
+    main_history.push(support::commit(&sha(1), "base", &at(0)));
+
+    let mut feature_history = vec![support::commit(&sha(202), "merge", &at(60 * 111))];
+    feature_history.extend(
+        (101..=110)
+            .rev()
+            .map(|n| support::commit(&sha(n), "shared", &at(60 * seconds(n)))),
+    );
+    feature_history.push(support::commit(&sha(201), "older-feature", &at(5)));
+    feature_history.push(support::commit(&sha(1), "base", &at(0)));
+
+    let world = World {
+        cap: Some(5),
+        repos: vec![repository(1, "payout-service", &at(60 * 111))],
+        branches: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            vec![
+                support::branch("main", &sha(110), "shared", &at(60 * 110)),
+                support::branch("feature", &sha(202), "merge", &at(60 * 111)),
+            ],
+        )]),
+        commits: BTreeMap::from([
+            (format!("{PAYOUT}@main"), main_history),
+            (format!("{PAYOUT}@feature"), feature_history),
+        ]),
+        ..World::default()
+    };
+    let (server, _moving) = Moving::start(world).await;
+    let source = gitea(
+        &server,
+        json!({ "prs_per_repo": 0, "commits_per_repo": 50 }),
+    );
+    let (items, cursor) = run(&*source, None).await;
+    let mut expected: Vec<u64> = (101..=110).collect();
+    expected.extend([1, 201, 202]);
+    assert_eq!(
+        emitted(&items, "commit"),
+        commit_entities(&expected),
+        "first sync delivers every shared and unique commit once"
+    );
+
+    let (idle, same) = run(&*source, Some(&cursor)).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(same, cursor);
+}
+
+/// #3269 scenario B: when the budget cuts a push and other branches wait in
+/// `pending` catch-up for later runs, commits they share with an earlier
+/// branch -- whether at the earlier branch's head (when that branch itself was
+/// cut) or at an interior commit -- are not delivered a second time.
+#[tokio::test]
+async fn a_pending_branch_does_not_re_deliver_commits_shared_with_an_earlier_branch() {
+    let base = support::commit(&sha(1), "base", &at(0));
+    let world = World {
+        cap: Some(5),
+        repos: vec![repository(1, "payout-service", &at(0))],
+        branches: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            vec![
+                support::branch("main", &sha(1), "base", &at(0)),
+                support::branch("feature", &sha(1), "base", &at(0)),
+                support::branch("hotfix", &sha(1), "base", &at(0)),
+            ],
+        )]),
+        commits: BTreeMap::from([
+            (format!("{PAYOUT}@main"), vec![base.clone()]),
+            (format!("{PAYOUT}@feature"), vec![base.clone()]),
+            (format!("{PAYOUT}@hotfix"), vec![base]),
+        ]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(&server, json!({ "prs_per_repo": 0, "commits_per_repo": 3 }));
+    let (_, cursor) = run(&*source, None).await;
+
+    // `main` gains 11..=15.
+    // `feature` branches off `main`'s head (15) and adds 21.
+    // `hotfix` branches off `main`'s interior commit (13) and adds 31..=32.
+    moving.with(|world| {
+        let on_main: Vec<(u64, String)> = (11..=15).map(|n| (n, at(60 * seconds(n)))).collect();
+        push_commits(world, "main", &on_main);
+
+        let mut on_feature = on_main.clone();
+        on_feature.push((21, at(60 * 21)));
+        push_commits(world, "feature", &on_feature);
+
+        let mut on_hotfix = on_main[..3].to_vec();
+        on_hotfix.push((31, at(60 * 31)));
+        on_hotfix.push((32, at(60 * 32)));
+        push_commits(world, "hotfix", &on_hotfix);
+    });
+
+    let mut delivered = Vec::new();
+    let mut cursor = cursor;
+    for _ in 0..6 {
+        let (items, next) = run(&*source, Some(&cursor)).await;
+        if items.is_empty() {
+            assert_eq!(next, cursor, "idle run returns cursor unchanged");
+            break;
+        }
+        delivered.extend(emitted(&items, "commit"));
+        cursor = next;
+    }
+    delivered.sort();
+    assert_eq!(
+        delivered,
+        commit_entities(&[11, 12, 13, 14, 15, 21, 31, 32]),
+        "each commit across main, feature, and hotfix delivered exactly once"
+    );
+    assert!(
+        position(&cursor, PAYOUT)
+            .get("commits_catching_up")
+            .is_none()
+    );
+}
+
+/// #3269 scenarios A and B together: `main` finishes in run 1 while `feature`
+/// (which merged `main` on top of an older unique commit) is cut right before
+/// the shared page. Run 2 must skip the shared commits without stopping
+/// prematurely at `main`'s head and deliver `feature`'s older unique commit
+/// once.
+#[tokio::test]
+async fn a_pending_branch_delivers_its_older_commit_behind_a_shared_page_without_duplicates() {
+    let base = support::commit(&sha(1), "base", &at(0));
+    let world = World {
+        cap: Some(5),
+        repos: vec![repository(1, "payout-service", &at(0))],
+        branches: BTreeMap::from([(
+            PAYOUT.to_owned(),
+            vec![
+                support::branch("main", &sha(1), "base", &at(0)),
+                support::branch("feature", &sha(1), "base", &at(0)),
+            ],
+        )]),
+        commits: BTreeMap::from([
+            (format!("{PAYOUT}@main"), vec![base.clone()]),
+            (format!("{PAYOUT}@feature"), vec![base]),
+        ]),
+        ..World::default()
+    };
+    let (server, moving) = Moving::start(world).await;
+    let source = gitea(&server, json!({ "prs_per_repo": 0, "commits_per_repo": 6 }));
+    let (_, cursor) = run(&*source, None).await;
+
+    moving.with(|world| {
+        let shared: Vec<(u64, String)> = (101..=105).map(|n| (n, at(60 * seconds(n)))).collect();
+        push_commits(world, "main", &shared);
+
+        let mut on_feature = vec![(201, at(5))];
+        on_feature.extend(shared);
+        on_feature.push((202, at(60 * 106)));
+        push_commits(world, "feature", &on_feature);
+    });
+
+    // Run 1 (budget 6): delivers 101..=105 on `main` (finishing `main`) and
+    // merge 202 on `feature`, cutting right before the shared page 105..=101.
+    let (run1, cursor) = run(&*source, Some(&cursor)).await;
+    assert_eq!(
+        emitted(&run1, "commit"),
+        commit_entities(&[101, 102, 103, 104, 105, 202])
+    );
+
+    // Run 2: skips 105..=101 via persisted `seen` (without stopping at
+    // `main`'s synced head 105) and delivers 201 alone.
+    let (run2, cursor) = run(&*source, Some(&cursor)).await;
+    assert_eq!(emitted(&run2, "commit"), commit_entities(&[201]));
+    assert!(
+        position(&cursor, PAYOUT)
+            .get("commits_catching_up")
+            .is_none()
+    );
+
+    let (idle, same) = run(&*source, Some(&cursor)).await;
+    assert!(idle.is_empty(), "{idle:?}");
+    assert_eq!(same, cursor);
+}
+
 // -- a walk from the top that the budget cut short (#3153) -------------------
 
 /// Five pull requests synced once, then all five changed, the oldest change a

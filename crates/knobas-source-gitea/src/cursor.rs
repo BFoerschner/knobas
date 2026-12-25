@@ -246,7 +246,9 @@ pub(crate) struct PullsCatchUp {
 }
 
 /// Where an incremental commit walk the budget (or page cap) stopped picks up
-/// (#1624, #3250, #3272): each unfinished branch leg, in walk order.
+/// (#1624, #3250, #3272, #3269): each unfinished branch leg, in walk order,
+/// and the commit SHAs already delivered while this catch-up has been in
+/// flight.
 ///
 /// Every leg walks its branch by ancestry from its head (or after
 /// [`BranchCatchUp::resume_after`], when cut mid-walk) down to
@@ -257,13 +259,22 @@ pub(crate) struct PullsCatchUp {
 /// `stop: Some(previous_head)`) is queued behind the remaining legs so the new
 /// push is never dropped.
 ///
-/// `pending` carries `#[serde(default)]` so a legacy date-based
-/// `commits_catching_up` written before #3250 still parses as an empty
-/// catch-up without discarding the rest of the version-5 cursor.
+/// `seen` carries the SHAs delivered across earlier runs of this catch-up so
+/// that a waiting branch sharing commits with an earlier branch (whether an
+/// interior commit or a still-pending branch's commits) skips them instead of
+/// handing them a second time (#3269). Bounded by `sync::COMMIT_SEEN_CAP` and
+/// dropped as soon as the catch-up finishes.
+///
+/// Both fields carry `#[serde(default)]` so a legacy date-based
+/// `commits_catching_up` written before #3250 (or a pre-#3269 catch-up without
+/// `seen`) still parses cleanly without discarding the rest of the version-5
+/// cursor.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CommitsCatchUp {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<BranchCatchUp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<String>,
 }
 
 /// One unfinished branch leg of a [`CommitsCatchUp`].
@@ -398,6 +409,7 @@ mod tests {
                             page: None,
                         },
                     ],
+                    seen: vec!["4444444444444444444444444444444444444444".to_owned()],
                 }),
                 branches: BTreeMap::from([(
                     "main".to_owned(),
@@ -485,6 +497,10 @@ mod tests {
             Some("3333333333333333333333333333333333333333")
         );
         assert_eq!(commits.pending[1].page, None);
+        assert_eq!(
+            commits.seen,
+            vec!["4444444444444444444444444444444444444444"]
+        );
         // #3239's, likewise.
         assert_eq!(repo.pulls_seen_ahead.keys().collect::<Vec<_>>(), [&160]);
         assert_eq!(repo.issues_seen_ahead.keys().collect::<Vec<_>>(), [&9]);
@@ -538,12 +554,9 @@ mod tests {
                 issues: true,
             }
         );
-        assert!(
-            repo.commits_catching_up
-                .expect("legacy catch-up parses")
-                .pending
-                .is_empty()
-        );
+        let catch_up = repo.commits_catching_up.expect("legacy catch-up parses");
+        assert!(catch_up.pending.is_empty());
+        assert!(catch_up.seen.is_empty());
     }
 
     /// A cursor written by a later shape, or by something else entirely, means
