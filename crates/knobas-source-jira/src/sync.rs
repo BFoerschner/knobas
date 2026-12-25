@@ -109,8 +109,10 @@
 //! `(key, updated)` was blind to the same change and to every change that
 //! needed no such coincidence.
 
+use std::collections::VecDeque;
+
 use chrono::{DateTime, Utc};
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{StreamExt, stream};
 use knobas_http::{Offset, PageWalk, Walked};
 use knobas_source::watermark::Bounds;
 use knobas_source::{Sink, SourceError};
@@ -121,8 +123,14 @@ use crate::jql::{Within, build_ceiling_jql, build_jql};
 use crate::map;
 use crate::model::{RawIssue, SearchPage, ServerInfo};
 use crate::refresh::held_by;
-use crate::walk::IssueWalk;
+use crate::walk::{IssueWalk, SkippedTicket, WalkStep, is_page_failure};
 use crate::{JiraConfig, time::parse_jira_time};
+
+/// [`BASE_FIELDS`] without `comment` and `worklog`: the thinner field list
+/// [`IssueWalk`] falls back to when a single ticket breaks `/search` (#3229).
+const THIN_BASE_FIELDS: &str = "summary,description,issuetype,status,priority,assignee,reporter,\
+project,created,updated,labels,parent,resolution,issuelinks,timeoriginalestimate,timespent,\
+attachment";
 
 /// The fields `/search` is asked for.
 ///
@@ -244,12 +252,45 @@ const READS_AFTER_A_WHOLE_WALK: usize = 500;
 /// says nothing of the project.
 const READS_OF_A_PROJECT_OUT_OF_THE_LIST: usize = 3;
 
+/// How many offsets the ceiling probe tries before giving up on witnessing a
+/// ceiling when the newest ticket breaks `/search` (#3229).
+const CEILING_PROBE_TRIES: u32 = 3;
+
+/// How many keys or project names a `left_out` clause lists before summarising
+/// the rest, matching `crate::views::NAMED_IN_THE_LINE`.
+const NAMED_IN_THE_LINE: usize = 3;
+
+/// What reading a ticket's truncated comments or worklogs ended in (#3228).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Completion {
+    /// Complete, or no completion request was needed.
+    Complete,
+    /// Jira answered 404: leave the ticket out and unmet.
+    NotFound,
+    /// Failed with something other than 401 or 404: hand the search's record
+    /// as-is and report it in `left_out`.
+    Degraded,
+}
+
+/// What the run-start ceiling probe resolved for the walk (#3229, #3230).
+struct ResolvedScope {
+    /// The configuration walked (may hold a subset of `self.cfg.projects` when
+    /// some configured projects answered HTTP 400 individually).
+    walk_cfg: JiraConfig,
+    /// Configured projects that answered HTTP 400 individually (#3230).
+    failed_projects: Vec<String>,
+    /// The witnessed ceiling across the accessible scope.
+    ceiling: Option<DateTime<Utc>>,
+}
+
 /// One issue of a page, read: whether the run delivers it (the overlap
-/// re-delivered it if not) and its `updated`, the watermark's input.
+/// re-delivered it if not), its `updated` (the watermark's input), and the
+/// result of its worklog completion.
 struct PageIssue {
     raw: RawIssue,
     deliver: bool,
     updated: Option<DateTime<Utc>>,
+    worklog: Completion,
 }
 
 pub(crate) struct SyncRun<'a> {
@@ -323,7 +364,10 @@ impl SyncRun<'_> {
         // doesn't say.
         let server_now = server.server_time.as_deref().and_then(parse_jira_time);
         let present = server_now.unwrap_or(self.now);
-        let ceiling = self.ceiling(present, offset).await?;
+        let resolved = self.resolve_scope_and_ceiling(present, offset).await?;
+        let ceiling = resolved.ceiling;
+        let mut failed_projects = resolved.failed_projects;
+        let mut walk_incomplete = !failed_projects.is_empty();
         let parsed = cursor.as_deref().and_then(JiraCursor::parse);
         // A cursor taken under another ticket scope walks this one in full
         // (#2181); one written under this scope is the cursor as it was.
@@ -378,10 +422,14 @@ impl SyncRun<'_> {
             .and_then(JiraCursor::parse)
             .map(|c| c.under(&scope));
         let still_owed = backfill && JiraCursor::lower_bound(discarded.as_ref(), offset).is_none();
-        let jql = build_jql(self.cfg, since, offset);
         let fields = self.fields();
+        let thin_fields = self.thin_fields();
 
         let mut emitted: usize = 0;
+        let mut omitted_404: usize = 0;
+        let mut skipped_tickets: Vec<SkippedTicket> = Vec::new();
+        let mut degraded_tickets: Vec<String> = Vec::new();
+        let mut checked_alive = false;
         // Every record this run *saw* in the window -- see the module docs.
         // Skipped ones belong here as much as emitted ones.
         let mut seen_in_window: Vec<crate::cursor::Seen> = Vec::new();
@@ -391,98 +439,208 @@ impl SyncRun<'_> {
         // job in `advanced`, which holds it after the ceiling clamp too.
         let mut watermark: Option<DateTime<Utc>> = previous.as_ref().and_then(|c| c.updated_to);
 
-        // Paged so an issue leaving the listing cannot hide another
-        // (`crate::walk`, #1979).
-        let mut walk = IssueWalk::new(self.api, &jql, &fields, self.cfg.page_size, MAX_PAGES);
         // The last page's own total, which the refusal quotes and the walk
         // reading draws against (#1381).
         let mut total = 0;
         // Issues the walk has got through, delivered or skipped: the walk
         // reading's numerator (#1381).
         let mut walked: u64 = 0;
-        // Every ticket it met, delivered or skipped (#3186).
+        // Every ticket it met, delivered or already delivered (#3186). A ticket
+        // whose comment or worklog read answered 404 is left out and unmet
+        // (#3228).
         let mut met = Tickets::default();
-        loop {
-            let page: SearchPage = match walk.next().await? {
-                Walked::Page(page) => page,
-                Walked::End => break,
-                Walked::Capped => {
-                    // Not a `break`: see the note on MAX_PAGES. Leaving the
-                    // loop here and returning `Ok` would hand the engine a
-                    // partial walk wearing a completed one's clothes.
-                    return Err(SourceError::protocol(format!(
-                        "the Jira search did not reach its own reported total of {total} \
-                         issues within {MAX_PAGES} pages of {}; refusing to report a partial \
-                         walk as a completed sync. Narrow this source with `projects` or \
-                         `jql_filter`.",
-                        self.cfg.page_size
-                    )));
-                }
-            };
-            total = page.total;
-            let mut page_issues: Vec<PageIssue> = Vec::new();
-            for raw in page.issues {
-                met.insert(&raw.issue.key);
-                let updated = raw
-                    .issue
-                    .fields
-                    .updated
-                    .as_deref()
-                    .and_then(parse_jira_time);
-                // Taken before `complete`, which is what makes the value
-                // comparable across runs -- see the module docs, *What
-                // "already delivered" means*.
-                let fingerprint = knobas_source::fingerprint::of(&raw.raw);
-                if let Some(u) = updated {
-                    seen_in_window.push(crate::cursor::Seen {
-                        k: raw.issue.key.clone(),
-                        u,
-                        h: fingerprint.clone(),
+
+        // Paged so an issue leaving the listing cannot hide another
+        // (`crate::walk`, #1979), one broken ticket cannot wedge the run
+        // (#3229), and a multi-project query that answers 400 falls back to
+        // walking each configured project individually (#3230).
+        let mut pending_cfgs = VecDeque::from([resolved.walk_cfg]);
+        let mut split_walk_error: Option<SourceError> = None;
+        let mut succeeded_walks: usize = 0;
+        while let Some(walk_cfg) = pending_cfgs.pop_front() {
+            let jql = build_jql(&walk_cfg, since, offset);
+            let mut walk = IssueWalk::new(
+                self.api,
+                &jql,
+                &fields,
+                &thin_fields,
+                self.cfg.page_size,
+                MAX_PAGES,
+            );
+            let mut walk_got_page = false;
+            loop {
+                let page: SearchPage = match walk.next().await {
+                    Ok(WalkStep::Page(page)) => {
+                        walk_got_page = true;
+                        page
+                    }
+                    Ok(WalkStep::Skipped(skipped)) => {
+                        walk_got_page = true;
+                        walk_incomplete = true;
+                        if skipped.unreachable && !checked_alive {
+                            checked_alive = true;
+                            crate::identity::confirm(self.api, self.cfg).await?;
+                        }
+                        skipped_tickets.push(skipped);
+                        sink.walked(walked, Some(u64::from(total).max(walked)), ISSUES)
+                            .await;
+                        walked += 1;
+                        continue;
+                    }
+                    Ok(WalkStep::End) => {
+                        succeeded_walks += 1;
+                        break;
+                    }
+                    Ok(WalkStep::Capped) => {
+                        // Not a `break`: see the note on MAX_PAGES. Leaving the
+                        // loop here and returning `Ok` would hand the engine a
+                        // partial walk wearing a completed one's clothes.
+                        return Err(SourceError::protocol(format!(
+                            "the Jira search did not reach its own reported total of {total} \
+                             issues within {MAX_PAGES} pages of {}; refusing to report a partial \
+                             walk as a completed sync. Narrow this source with `projects` or \
+                             `jql_filter`.",
+                            self.cfg.page_size
+                        )));
+                    }
+                    Err(error)
+                        if error.status() == Some(400)
+                            && !walk_got_page
+                            && walk_cfg.jql_filter.is_none()
+                            && unique_projects(&walk_cfg.projects).len() > 1 =>
+                    {
+                        split_walk_error.get_or_insert(error);
+                        for project in unique_projects(&walk_cfg.projects) {
+                            pending_cfgs.push_back(JiraConfig {
+                                projects: vec![project],
+                                ..walk_cfg.clone()
+                            });
+                        }
+                        break;
+                    }
+                    Err(error)
+                        if error.status() == Some(400)
+                            && !walk_got_page
+                            && split_walk_error.is_some()
+                            && walk_cfg.projects.len() == 1 =>
+                    {
+                        let project = walk_cfg.projects[0].clone();
+                        tracing::warn!(
+                            %project,
+                            %error,
+                            "jira: configured project answered 400 during walk; leaving it out"
+                        );
+                        if !failed_projects.contains(&project) {
+                            failed_projects.push(project);
+                        }
+                        walk_incomplete = true;
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                };
+                total = page.total;
+                let mut page_issues: Vec<PageIssue> = Vec::new();
+                for raw in page.issues {
+                    let updated = raw
+                        .issue
+                        .fields
+                        .updated
+                        .as_deref()
+                        .and_then(parse_jira_time);
+                    // Taken before `complete`, which is what makes the value
+                    // comparable across runs -- see the module docs, *What
+                    // "already delivered" means*.
+                    let fingerprint = knobas_source::fingerprint::of(&raw.raw);
+                    if let Some(u) = updated {
+                        seen_in_window.push(crate::cursor::Seen {
+                            k: raw.issue.key.clone(),
+                            u,
+                            h: fingerprint.clone(),
+                        });
+                    }
+                    // The overlap exists so nothing is missed; this is what keeps
+                    // it from also meaning "everything arrives twice".
+                    let deliver = !previous
+                        .as_ref()
+                        .is_some_and(|c| c.already_delivered(&raw.issue.key, &fingerprint));
+                    page_issues.push(PageIssue {
+                        raw,
+                        deliver,
+                        updated,
+                        worklog: Completion::Complete,
                     });
                 }
-                // The overlap exists so nothing is missed; this is what keeps
-                // it from also meaning "everything arrives twice".
-                let deliver = !previous
-                    .as_ref()
-                    .is_some_and(|c| c.already_delivered(&raw.issue.key, &fingerprint));
-                page_issues.push(PageIssue {
-                    raw,
+                // Before any of the page reaches the sink, so a 401 fails the
+                // run with nothing on the page pushed (#2167, #3228).
+                let due_indices: Vec<usize> = page_issues
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, issue)| issue.deliver)
+                    .map(|(at, _)| at)
+                    .collect();
+                let mut due: Vec<&mut RawIssue> = page_issues
+                    .iter_mut()
+                    .filter(|issue| issue.deliver)
+                    .map(|issue| &mut issue.raw)
+                    .collect();
+                let worklog_outcomes = self.complete_worklogs(&mut due).await?;
+                for (at, outcome) in due_indices.into_iter().zip(worklog_outcomes) {
+                    page_issues[at].worklog = outcome;
+                }
+                for PageIssue {
+                    mut raw,
                     deliver,
                     updated,
-                });
-            }
-            // Before any of the page reaches the sink, so one that fails
-            // fails the run with nothing after it pushed (#2167).
-            let mut due: Vec<&mut RawIssue> = page_issues
-                .iter_mut()
-                .filter(|issue| issue.deliver)
-                .map(|issue| &mut issue.raw)
-                .collect();
-            self.complete_worklogs(&mut due).await?;
-            for PageIssue {
-                mut raw,
-                deliver,
-                updated,
-            } in page_issues
-            {
-                // Before each issue, over the search's own total, so an
-                // incremental run that pushes nothing still moves the bar.
-                // A total that shrank under the run never reads below `done`.
-                sink.walked(walked, Some(u64::from(total).max(walked)), ISSUES)
-                    .await;
-                walked += 1;
-                if !deliver {
-                    continue;
+                    worklog,
+                } in page_issues
+                {
+                    // Before each issue, over the search's own total, so an
+                    // incremental run that pushes nothing still moves the bar.
+                    // A total that shrank under the run never reads below `done`.
+                    sink.walked(walked, Some(u64::from(total).max(walked)), ISSUES)
+                        .await;
+                    walked += 1;
+                    if !deliver {
+                        met.insert(&raw.issue.key);
+                        continue;
+                    }
+                    if worklog == Completion::NotFound {
+                        walk_incomplete = true;
+                        omitted_404 += 1;
+                        if let Some(u) = updated {
+                            watermark = Some(watermark.map_or(u, |w| w.max(u)));
+                        }
+                        continue;
+                    }
+                    let comment = self.complete_comments(&mut raw).await?;
+                    if comment == Completion::NotFound {
+                        walk_incomplete = true;
+                        omitted_404 += 1;
+                        if let Some(u) = updated {
+                            watermark = Some(watermark.map_or(u, |w| w.max(u)));
+                        }
+                        continue;
+                    }
+                    if (worklog == Completion::Degraded || comment == Completion::Degraded)
+                        && !degraded_tickets.contains(&raw.issue.key)
+                    {
+                        degraded_tickets.push(raw.issue.key.clone());
+                    }
+                    met.insert(&raw.issue.key);
+                    let item = self.item_of(&raw);
+                    // Sink failures are never swallowed (SPI doc on `Source::sync`).
+                    sink.item(item).await?;
+                    emitted += 1;
+                    if let Some(u) = updated {
+                        watermark = Some(watermark.map_or(u, |w| w.max(u)));
+                    }
                 }
-                self.complete_comments(&mut raw).await?;
-                let item = self.item_of(&raw);
-                // Sink failures are never swallowed (SPI doc on `Source::sync`).
-                sink.item(item).await?;
-                emitted += 1;
-                if let Some(u) = updated {
-                    watermark = Some(watermark.map_or(u, |w| w.max(u)));
-                }
             }
+        }
+        if let Some(error) = split_walk_error
+            && succeeded_walks == 0
+        {
+            return Err(error);
         }
 
         // Once after the last issue (#1381).
@@ -510,82 +668,87 @@ impl SyncRun<'_> {
             .map(|c| c.views.as_slice())
             .unwrap_or_default();
         let mut views_emitted = 0_usize;
-        let (now, board_read): (Vec<crate::cursor::SeenView>, _) = if read_views {
-            let read = crate::views::read(self.api, self.cfg, self.base_url).await?;
-            let mut now: Vec<crate::cursor::SeenView> = read
-                .views
-                .iter()
-                .map(|view| crate::cursor::SeenView {
-                    k: view.key.clone(),
-                    h: knobas_source::fingerprint::of(&view.payload),
-                })
-                .collect();
-            for (view, seen) in read.views.iter().zip(&now) {
-                if !backfill && delivered.contains(seen) {
-                    continue;
-                }
-                sink.item(crate::views::item(self.source_id, view)).await?;
-                views_emitted += 1;
-            }
-            let line = read.line();
-            if let Some(line) = &line {
-                sink.left_out(line).await;
-            }
-            // The views gone from Jira that a backfill leaves to the next run.
-            let mut kept: Vec<crate::cursor::SeenView> = Vec::new();
-            for old in delivered {
-                if now.iter().any(|seen| seen.k == old.k) {
-                    continue;
-                }
-                // Boards Jira Software would not list (#2374), and views a
-                // failed call could have given (#3226), are not deleted in
-                // Jira: they stay as they were, neither re-sent nor gone,
-                // until a read answers again. A backfill hands every view, so
-                // it owes the ones it could not read.
-                if read.keeps(&old.k) {
-                    let mut stays = old.clone();
-                    if backfill {
-                        stays.h.clear();
-                    }
-                    now.push(stays);
-                    continue;
-                }
-                if backfill {
-                    kept.push(old.clone());
-                    continue;
-                }
-                sink.item(crate::views::gone(self.source_id, &old.k))
-                    .await?;
-                views_emitted += 1;
-            }
-            // A refused listing read no board, so the hour does not restart
-            // on it: the next run asks again. Nor on a read that left a view
-            // to the next run. It does on one that kept a view it could not
-            // read (#3226), or one broken board would have every run read all.
-            let board_read = if read.boards_refused || !kept.is_empty() {
-                let stood = previous.as_ref().and_then(|c| c.board_read.clone());
-                stood.map(|stood| crate::cursor::BoardRead {
-                    left_out: None,
-                    ..stood
-                })
-            } else {
-                server_now
-                    .filter(|_| crate::views::reads_any(self.cfg))
-                    .map(|at| crate::cursor::BoardRead {
-                        at,
-                        scope: crate::views::scope(self.cfg),
-                        left_out: line,
+        let (now, board_read, views_line): (Vec<crate::cursor::SeenView>, _, Option<String>) =
+            if read_views {
+                let read = crate::views::read(self.api, self.cfg, self.base_url).await?;
+                let mut now: Vec<crate::cursor::SeenView> = read
+                    .views
+                    .iter()
+                    .map(|view| crate::cursor::SeenView {
+                        k: view.key.clone(),
+                        h: knobas_source::fingerprint::of(&view.payload),
                     })
+                    .collect();
+                for (view, seen) in read.views.iter().zip(&now) {
+                    if !backfill && delivered.contains(seen) {
+                        continue;
+                    }
+                    sink.item(crate::views::item(self.source_id, view)).await?;
+                    views_emitted += 1;
+                }
+                let line = read.line();
+                // The views gone from Jira that a backfill leaves to the next run.
+                let mut kept: Vec<crate::cursor::SeenView> = Vec::new();
+                for old in delivered {
+                    if now.iter().any(|seen| seen.k == old.k) {
+                        continue;
+                    }
+                    // Boards Jira Software would not list (#2374), and views a
+                    // failed call could have given (#3226), are not deleted in
+                    // Jira: they stay as they were, neither re-sent nor gone,
+                    // until a read answers again. A backfill hands every view, so
+                    // it owes the ones it could not read.
+                    if read.keeps(&old.k) {
+                        let mut stays = old.clone();
+                        if backfill {
+                            stays.h.clear();
+                        }
+                        now.push(stays);
+                        continue;
+                    }
+                    if backfill {
+                        kept.push(old.clone());
+                        continue;
+                    }
+                    sink.item(crate::views::gone(self.source_id, &old.k))
+                        .await?;
+                    views_emitted += 1;
+                }
+                // A refused listing read no board, so the hour does not restart
+                // on it: the next run asks again. Nor on a read that left a view
+                // to the next run. It does on one that kept a view it could not
+                // read (#3226), or one broken board would have every run read all.
+                let board_read = if read.boards_refused || !kept.is_empty() {
+                    let stood = previous.as_ref().and_then(|c| c.board_read.clone());
+                    stood.map(|stood| crate::cursor::BoardRead {
+                        left_out: None,
+                        ..stood
+                    })
+                } else {
+                    server_now
+                        .filter(|_| crate::views::reads_any(self.cfg))
+                        .map(|at| crate::cursor::BoardRead {
+                            at,
+                            scope: crate::views::scope(self.cfg),
+                            left_out: line.clone(),
+                        })
+                };
+                now.extend(kept);
+                (now, board_read, line)
+            } else {
+                let board_read = previous.as_ref().and_then(|c| c.board_read.clone());
+                let line = board_read.as_ref().and_then(|read| read.left_out.clone());
+                (delivered.to_vec(), board_read, line)
             };
-            now.extend(kept);
-            (now, board_read)
-        } else {
-            let board_read = previous.as_ref().and_then(|c| c.board_read.clone());
-            if let Some(line) = board_read.as_ref().and_then(|read| read.left_out.as_ref()) {
-                sink.left_out(line).await;
-            }
-            (delivered.to_vec(), board_read)
-        };
+
+        if let Some(line) = left_out_line(
+            &failed_projects,
+            &skipped_tickets,
+            &degraded_tickets,
+            views_line.as_deref(),
+        ) {
+            sink.left_out(&line).await;
+        }
 
         // A walk from no watermark read the whole ticket scope, whatever the
         // engine handed us: say so, so it reconciles the tickets this walk
@@ -594,12 +757,14 @@ impl SyncRun<'_> {
         // what was delivered, not walked whole, and say nothing.
         //
         // Not where the walk met no ticket, which the engine never sweeps
-        // after. Nor, for a day, where it missed more than a run asks for
-        // (#3206), where Jira didn't say what became of a project or a ticket,
-        // or where Jira still has a ticket that its index lacks
-        // (#3186): nothing can be handed for it, because an item is made
-        // of the search's record alone, so only a run that isn't swept after
-        // keeps it. A backfill is never swept after and asks nothing.
+        // after. Nor where the walk was incomplete: a ticket left out on 404
+        // (#3228), skipped after failing search (#3229), or a configured
+        // project that answered 400 (#3230). Nor, for a day, where it missed
+        // more than a run asks for (#3206), where Jira didn't say what became
+        // of a project or a ticket, or where Jira still has a ticket that its
+        // index lacks (#3186): nothing can be handed for it, because an item is
+        // made of the search's record alone, so only a run that isn't swept
+        // after keeps it. A backfill is never swept after and asks nothing.
         //
         // Nor where the position stood past Jira's present and names no ticket
         // (#3227). Nobody asked for this walk, and it has nothing to be compared
@@ -632,7 +797,17 @@ impl SyncRun<'_> {
         let ahead_owed = !walked_whole && (owed_before || left_alone || unread_ahead);
         let mut tickets = stood.map(|c| c.tickets.clone()).unwrap_or_default();
         let mut unswept_since = stood.and_then(|c| c.unswept_since);
-        let mut swept = walked_whole && !nameless;
+        let mut swept = walked_whole && !nameless && !walk_incomplete;
+        if walked_whole
+            && !nameless
+            && !backfill
+            && walk_incomplete
+            && (overdue || unswept_since.is_none())
+        {
+            // Keep a day before retrying a whole walk; never sweep while the
+            // walk itself is incomplete (#3228, #3229, #3230).
+            unswept_since = Some(self.now);
+        }
         if swept && !backfill && !overdue && self.missed_a_live_ticket(&tickets, &met).await? {
             // The first time, kept: without a watermark each run is a whole walk,
             // and a day begun anew by each would never end.
@@ -665,6 +840,7 @@ impl SyncRun<'_> {
         let stamp_moved =
             previous.as_ref().and_then(|c| c.board_read.as_ref()) != board_read.as_ref();
         if emitted == 0
+            && omitted_404 == 0
             && views_emitted == 0
             && !stamp_moved
             && ahead_owed == owed_before
@@ -677,7 +853,7 @@ impl SyncRun<'_> {
             previous: previous.as_ref().and_then(|c| c.updated_to),
             ceiling,
         };
-        let mut next = match (emitted, watermark) {
+        let mut next = match (emitted + omitted_404, watermark) {
             // No issue moved: the issue half of the position is where it was.
             // Also where items arrived but neither they nor the previous
             // cursor carry a readable `updated`; advancing to anything would
@@ -981,7 +1157,72 @@ impl SyncRun<'_> {
         Ok(None)
     }
 
-    /// The run-start probe (#1622): the newest `updated` in this source's
+    /// The run-start probe (#1622), with per-project HTTP 400 fallback (#3230).
+    ///
+    /// When a configured `projects` list fails with HTTP 400, each configured
+    /// project is probed individually: those that answer are walked, the rest
+    /// are named in `left_out`, and the walk is marked incomplete so the sweep
+    /// does not retire tickets from inaccessible projects. If none answers, the
+    /// original 400 is returned.
+    async fn resolve_scope_and_ceiling(
+        &self,
+        present: DateTime<Utc>,
+        offset_secs: i32,
+    ) -> Result<ResolvedScope, SourceError> {
+        match self.ceiling_for(self.cfg, present, offset_secs).await {
+            Ok(ceiling) => Ok(ResolvedScope {
+                walk_cfg: self.cfg.clone(),
+                failed_projects: Vec::new(),
+                ceiling,
+            }),
+            Err(error) if error.status() == Some(400) && self.cfg.jql_filter.is_none() => {
+                let projects = unique_projects(&self.cfg.projects);
+                if projects.len() <= 1 {
+                    return Err(error);
+                }
+                let mut working: Vec<String> = Vec::new();
+                let mut failed: Vec<String> = Vec::new();
+                let mut ceiling: Option<DateTime<Utc>> = None;
+                for project in projects {
+                    let single = JiraConfig {
+                        projects: vec![project.clone()],
+                        ..self.cfg.clone()
+                    };
+                    match self.ceiling_for(&single, present, offset_secs).await {
+                        Ok(proj_ceiling) => {
+                            working.push(project);
+                            if let Some(at) = proj_ceiling {
+                                ceiling = Some(ceiling.map_or(at, |c| c.max(at)));
+                            }
+                        }
+                        Err(err) if err.status() == Some(400) => {
+                            tracing::warn!(
+                                %project,
+                                %err,
+                                "jira: configured project answered 400; leaving it out"
+                            );
+                            failed.push(project);
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                if working.is_empty() {
+                    return Err(error);
+                }
+                Ok(ResolvedScope {
+                    walk_cfg: JiraConfig {
+                        projects: working,
+                        ..self.cfg.clone()
+                    },
+                    failed_projects: failed,
+                    ceiling,
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The run-start probe (#1622) for `cfg`: the newest `updated` in `cfg`'s
     /// scope, which the watermark may not pass this run. One row and one
     /// field; `None` for an empty corpus, which clamps nothing.
     ///
@@ -990,48 +1231,80 @@ impl SyncRun<'_> {
     /// the present is asked for. Where there is none, nothing is witnessed, and
     /// the watermark is held at the present itself
     /// ([`knobas_source::watermark::advanced`]).
-    async fn ceiling(
+    async fn ceiling_for(
         &self,
+        cfg: &JiraConfig,
         present: DateTime<Utc>,
         offset_secs: i32,
     ) -> Result<Option<DateTime<Utc>>, SourceError> {
-        let newest = self.newest(None, offset_secs).await?;
+        let newest = self.newest_for(cfg, None, offset_secs).await?;
         if newest.is_none_or(|at| at <= present) {
             return Ok(newest);
         }
-        let before = self.newest(Some(present), offset_secs).await?;
+        let before = self.newest_for(cfg, Some(present), offset_secs).await?;
         Ok(before.filter(|at| *at <= present))
     }
 
-    /// The newest `updated` in scope, `before` a present or of all.
-    async fn newest(
+    /// The newest `updated` in `cfg`'s scope, `before` a present or of all.
+    ///
+    /// If the newest ticket breaks `/search` (parse error, body cap, timeout,
+    /// or 5xx, #3229), probes up to [`CEILING_PROBE_TRIES`] offsets and falls
+    /// back to `None` (clamped by `present` in [`JiraCursor::advanced`]).
+    /// Never swallows 401, 403, or 400.
+    async fn newest_for(
         &self,
+        cfg: &JiraConfig,
         before: Option<DateTime<Utc>>,
         offset_secs: i32,
     ) -> Result<Option<DateTime<Utc>>, SourceError> {
-        let jql = build_ceiling_jql(self.cfg, before, offset_secs);
-        let page = self.api.search(&jql, 0, 1, "updated").await?;
-        Ok(page
-            .issues
-            .first()
-            .and_then(|raw| raw.issue.fields.updated.as_deref())
-            .and_then(parse_jira_time))
+        let jql = build_ceiling_jql(cfg, before, offset_secs);
+        for start_at in 0..CEILING_PROBE_TRIES {
+            match self.api.search(&jql, start_at, 1, "updated").await {
+                Ok(page) => {
+                    return Ok(page
+                        .issues
+                        .first()
+                        .and_then(|raw| raw.issue.fields.updated.as_deref())
+                        .and_then(parse_jira_time));
+                }
+                Err(error) if is_page_failure(&error) => {
+                    if matches!(error, SourceError::Unreachable(_)) && start_at == 0 {
+                        crate::identity::confirm(self.api, self.cfg).await?;
+                    }
+                    tracing::warn!(
+                        start_at,
+                        %error,
+                        "jira: ceiling probe could not read ticket; trying next offset"
+                    );
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
     }
 
-    /// Fill in what `/search` truncated.
+    /// Fill in what `/search` truncated. Returns `Ok(false)` when either
+    /// completion answered 404 (the ticket is gone).
     ///
     /// A container that is absent is treated as truncated: a server that
     /// ignored `fields=comment` must not be read as "this issue has no
     /// comments" -- that would silently drop the discussion out of the search
     /// corpus.
-    pub(crate) async fn complete(&self, raw: &mut RawIssue) -> Result<(), SourceError> {
-        self.complete_comments(raw).await?;
-        self.complete_worklogs(&mut [raw]).await
+    pub(crate) async fn complete(&self, raw: &mut RawIssue) -> Result<bool, SourceError> {
+        if self.complete_comments(raw).await? == Completion::NotFound {
+            return Ok(false);
+        }
+        let worklogs = self.complete_worklogs(&mut [raw]).await?;
+        Ok(worklogs.first() != Some(&Completion::NotFound))
     }
 
     /// [`complete`](Self::complete)'s comment half, one issue at a time:
     /// Data Center inlines every comment, so it rarely asks anything.
-    async fn complete_comments(&self, raw: &mut RawIssue) -> Result<(), SourceError> {
+    ///
+    /// On 401: fails immediately. On 404: returns [`Completion::NotFound`].
+    /// On any other failure (403, 500, timeout, etc.): keeps the search record
+    /// as-is and returns [`Completion::Degraded`] (#3228).
+    async fn complete_comments(&self, raw: &mut RawIssue) -> Result<Completion, SourceError> {
         let key = raw.issue.key.clone();
 
         let comments_truncated = match &raw.issue.fields.comment {
@@ -1045,25 +1318,56 @@ impl SyncRun<'_> {
             let mut walk = PageWalk::new(Offset, u32::MAX, |start_at| {
                 self.api.comments(&key, start_at, self.cfg.page_size)
             });
-            while let Walked::Page(page) = walk.next().await? {
-                all.extend(page.comments);
+            loop {
+                match walk.next().await {
+                    Ok(Walked::Page(page)) => all.extend(page.comments),
+                    Ok(Walked::End | Walked::Capped) => break,
+                    Err(error) if is_401(&error) => return Err(error),
+                    Err(error) if error.status() == Some(404) => {
+                        tracing::warn!(
+                            %key,
+                            %error,
+                            "jira: comment read answered 404; leaving ticket out"
+                        );
+                        return Ok(Completion::NotFound);
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %key,
+                            %error,
+                            "jira: comment read failed; keeping search record as-is"
+                        );
+                        return Ok(Completion::Degraded);
+                    }
+                }
             }
             raw.set_comments(all);
         }
-        Ok(())
+        Ok(Completion::Complete)
     }
 
     /// [`complete`](Self::complete)'s worklog half, for a page of issues at
     /// once: every truncated or absent container is read,
-    /// [`WORKLOG_READS_IN_FLIGHT`] at a time (#2167). The first failure in
-    /// walk order is the answer, and the reads still in flight are dropped.
-    async fn complete_worklogs(&self, raws: &mut [&mut RawIssue]) -> Result<(), SourceError> {
+    /// [`WORKLOG_READS_IN_FLIGHT`] at a time (#2167).
+    ///
+    /// On 401: fails immediately in walk order, dropping reads still in flight.
+    /// On 404: records [`Completion::NotFound`]. On any other failure (403,
+    /// 500, timeout, etc.): keeps the search record as-is and records
+    /// [`Completion::Degraded`] (#3228).
+    async fn complete_worklogs(
+        &self,
+        raws: &mut [&mut RawIssue],
+    ) -> Result<Vec<Completion>, SourceError> {
+        let mut outcomes = vec![Completion::Complete; raws.len()];
         let due: Vec<(usize, String)> = raws
             .iter()
             .enumerate()
             .filter(|(_, raw)| worklogs_truncated(raw))
             .map(|(at, raw)| (at, raw.issue.key.clone()))
             .collect();
+        if due.is_empty() {
+            return Ok(outcomes);
+        }
         // Collected first: a stream holding the `map` closure across an
         // await is not provably `Send` to the `Source::sync` future.
         // No paging: the WADL declares no query parameters on this
@@ -1071,14 +1375,34 @@ impl SyncRun<'_> {
         // `fields.worklog.total` keeps the truth visible. M3's time work
         // uses /rest/api/2/worklog/updated + /worklog/list instead.
         let reads: Vec<_> = due.iter().map(|(_, key)| self.api.worklogs(key)).collect();
-        let pages: Vec<_> = stream::iter(reads)
-            .buffered(WORKLOG_READS_IN_FLIGHT)
-            .try_collect()
-            .await?;
-        for ((at, _), page) in due.iter().zip(pages) {
-            raws[*at].set_worklogs(page.worklogs);
+        let mut pages = Box::pin(stream::iter(reads).buffered(WORKLOG_READS_IN_FLIGHT));
+        let mut due_iter = due.iter();
+        while let Some(result) = pages.next().await {
+            let Some((at, key)) = due_iter.next() else {
+                break;
+            };
+            match result {
+                Ok(page) => raws[*at].set_worklogs(page.worklogs),
+                Err(error) if is_401(&error) => return Err(error),
+                Err(error) if error.status() == Some(404) => {
+                    tracing::warn!(
+                        %key,
+                        %error,
+                        "jira: worklog read answered 404; leaving ticket out"
+                    );
+                    outcomes[*at] = Completion::NotFound;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %key,
+                        %error,
+                        "jira: worklog read failed; keeping search record as-is"
+                    );
+                    outcomes[*at] = Completion::Degraded;
+                }
+            }
         }
-        Ok(())
+        Ok(outcomes)
     }
 
     /// One completed record as the item this source emits for it: the walk's
@@ -1094,7 +1418,15 @@ impl SyncRun<'_> {
     }
 
     pub(crate) fn fields(&self) -> String {
-        let mut fields = BASE_FIELDS.to_owned();
+        self.fields_from(BASE_FIELDS)
+    }
+
+    fn thin_fields(&self) -> String {
+        self.fields_from(THIN_BASE_FIELDS)
+    }
+
+    fn fields_from(&self, base: &str) -> String {
+        let mut fields = base.to_owned();
         for extra in self
             .cfg
             .epic_link_field
@@ -1106,6 +1438,86 @@ impl SyncRun<'_> {
         }
         fields
     }
+}
+
+/// Whether `error` is a rejected or missing credential (401 or unattributed
+/// `Unauthorized`), which must always fail the run immediately.
+fn is_401(error: &SourceError) -> bool {
+    matches!(
+        error,
+        SourceError::Unauthorized {
+            status: None | Some(401)
+        }
+    )
+}
+
+/// Deduplicate `projects` while preserving configured order.
+fn unique_projects(projects: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(projects.len());
+    for project in projects {
+        if !out.contains(project) {
+            out.push(project.clone());
+        }
+    }
+    out
+}
+
+/// Format a list of keys or project names, naming at most [`NAMED_IN_THE_LINE`]
+/// and counting the rest (`"A, B, C and 2 more"`).
+fn named_list(items: &[String]) -> String {
+    let named = items.len().min(NAMED_IN_THE_LINE);
+    let mut out = items[..named].join(", ");
+    if items.len() > named {
+        out.push_str(&format!(" and {} more", items.len() - named));
+    }
+    out
+}
+
+/// Combine every `Sink::left_out` reason for a run into one line, joined with
+/// `"; "`. The sync engine keeps only the last line it receives, so all
+/// reasons are combined before calling `sink.left_out`.
+fn left_out_line(
+    failed_projects: &[String],
+    skipped_tickets: &[SkippedTicket],
+    degraded_tickets: &[String],
+    views_line: Option<&str>,
+) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if !failed_projects.is_empty() {
+        parts.push(format!(
+            "projects not synced (HTTP 400): {}",
+            named_list(failed_projects)
+        ));
+    }
+    if !skipped_tickets.is_empty() {
+        let keys: Vec<String> = skipped_tickets
+            .iter()
+            .filter_map(|s| s.key.clone())
+            .collect();
+        let unnamed = skipped_tickets.len() - keys.len();
+        if keys.is_empty() {
+            let noun = if unnamed == 1 { "ticket" } else { "tickets" };
+            parts.push(format!("{unnamed} {noun} skipped"));
+        } else {
+            let named = keys.len().min(NAMED_IN_THE_LINE);
+            let rest = (keys.len() - named) + unnamed;
+            let mut clause = format!("tickets skipped: {}", keys[..named].join(", "));
+            if rest > 0 {
+                clause.push_str(&format!(" and {rest} more"));
+            }
+            parts.push(clause);
+        }
+    }
+    if !degraded_tickets.is_empty() {
+        parts.push(format!(
+            "comments or worklogs incomplete: {}",
+            named_list(degraded_tickets)
+        ));
+    }
+    if let Some(line) = views_line {
+        parts.push(line.to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 /// What became of a project that is neither listed nor met
@@ -1158,6 +1570,16 @@ mod tests {
         })
     }
 
+    #[derive(Clone, Copy)]
+    enum SearchFault {
+        /// Fails only when full fields (`comment`/`worklog`) are requested.
+        FullOnly(u16),
+        /// Fails full and thin fields; `fields=key` and `fields=updated` answer.
+        FullAndThin(u16),
+        /// Fails every search including ceiling (`fields=updated`) and `fields=key`.
+        EverySearch(u16),
+    }
+
     struct FakeApi {
         issues: Vec<serde_json::Value>,
         comments: HashMap<String, Vec<serde_json::Value>>,
@@ -1187,8 +1609,18 @@ mod tests {
         /// Milliseconds a key's worklog read takes, so reads can overlap and
         /// finish out of walk order.
         worklog_ms: HashMap<String, u64>,
-        /// The key whose worklog read fails.
-        failing_worklogs: Option<&'static str>,
+        /// Per-key worklog completion failures (status code; 0 = unreachable).
+        worklog_failures: HashMap<&'static str, u16>,
+        /// Per-key comment completion failures (status code; 0 = unreachable).
+        comment_failures: HashMap<&'static str, u16>,
+        /// Projects that cause any `/search` naming them to answer HTTP 400 (#3230).
+        bad_projects: Vec<&'static str>,
+        /// Projects that cause only walk `/search` queries to answer HTTP 400 (#3230).
+        walk_only_bad_projects: Vec<&'static str>,
+        /// Per-project single-project probe failures (e.g. 401 during #3230 fallback).
+        project_probe_failures: HashMap<&'static str, u16>,
+        /// Per-ticket search failures (#3229).
+        search_faults: HashMap<&'static str, SearchFault>,
         /// What the search index holds of a key where that is not the
         /// database's record (`issues`): nothing, or an older one.
         indexed_as: HashMap<&'static str, Option<serde_json::Value>>,
@@ -1227,7 +1659,12 @@ mod tests {
                 answered_as: Some("mara.lindqvist"),
                 edited_mid_walk: Vec::new(),
                 worklog_ms: HashMap::new(),
-                failing_worklogs: None,
+                worklog_failures: HashMap::new(),
+                comment_failures: HashMap::new(),
+                bad_projects: Vec::new(),
+                walk_only_bad_projects: Vec::new(),
+                project_probe_failures: HashMap::new(),
+                search_faults: HashMap::new(),
                 indexed_as: HashMap::new(),
                 moved: HashMap::new(),
                 indexed_after_the_walk: Vec::new(),
@@ -1424,7 +1861,7 @@ mod tests {
             jql: &str,
             start_at: u32,
             max_results: u32,
-            _fields: &str,
+            fields: &str,
         ) -> Result<SearchPage, SourceError> {
             let now_called;
             let jql = match self.renamed {
@@ -1437,10 +1874,25 @@ mod tests {
             if self.unauthorized {
                 return Err(SourceError::unauthorized());
             }
+            if let Some(project) = mentions_bad_project(jql, &self.bad_projects) {
+                return Err(SourceError::Protocol {
+                    status: Some(400),
+                    message: format!(
+                        "HTTP 400 Bad Request: The value '{project}' does not exist for the field 'project'."
+                    ),
+                });
+            }
             // The ceiling probe: the newest issue, as the walk would first
             // see it. Recorded apart from the walk's pages so the page
             // sequences below read as the walk alone.
             if jql.ends_with("ORDER BY updated DESC") {
+                if let Some((_, status)) = self
+                    .project_probe_failures
+                    .iter()
+                    .find(|(p, _)| jql.contains(&format!("project in (\"{p}\")")))
+                {
+                    return Err(failure(*status));
+                }
                 let before = before_of(jql, self.offset_secs);
                 let asked = if before.is_some() {
                     "ceiling before"
@@ -1448,7 +1900,7 @@ mod tests {
                     "ceiling"
                 };
                 self.calls.lock().unwrap().push(asked.to_owned());
-                let newest = self
+                let mut candidates: Vec<&serde_json::Value> = self
                     .issues
                     .iter()
                     .filter(|i| in_projects(jql, i))
@@ -1457,14 +1909,26 @@ mod tests {
                         let updated = updated.and_then(crate::time::parse_jira_time);
                         before.is_none_or(|before| updated.is_some_and(|at| at <= before))
                     })
-                    .max_by_key(|i| {
-                        i["fields"]["updated"]
-                            .as_str()
-                            .and_then(crate::time::parse_jira_time)
-                    });
+                    .collect();
+                candidates.sort_by(|a, b| {
+                    let ta = a["fields"]["updated"]
+                        .as_str()
+                        .and_then(crate::time::parse_jira_time);
+                    let tb = b["fields"]["updated"]
+                        .as_str()
+                        .and_then(crate::time::parse_jira_time);
+                    tb.cmp(&ta)
+                });
+                let picked = candidates.get(start_at as usize).copied();
+                if let Some(hit) = picked
+                    && let Some(key) = hit["key"].as_str()
+                    && let Some(SearchFault::EverySearch(code)) = self.search_faults.get(key)
+                {
+                    return Err(failure(*code));
+                }
                 return Ok(serde_json::from_value(serde_json::json!({
-                    "startAt": 0, "maxResults": max_results,
-                    "total": self.issues.len(), "issues": newest.into_iter().collect::<Vec<_>>()
+                    "startAt": start_at, "maxResults": max_results,
+                    "total": candidates.len(), "issues": picked.into_iter().collect::<Vec<_>>()
                 }))
                 .unwrap());
             }
@@ -1495,6 +1959,14 @@ mod tests {
                     "total": hits.len(), "issues": hits
                 }))
                 .unwrap());
+            }
+            if let Some(project) = mentions_bad_project(jql, &self.walk_only_bad_projects) {
+                return Err(SourceError::Protocol {
+                    status: Some(400),
+                    message: format!(
+                        "HTTP 400 Bad Request: The value '{project}' does not exist for the field 'project'."
+                    ),
+                });
             }
             self.calls
                 .lock()
@@ -1540,6 +2012,30 @@ mod tests {
                 .take(max_results as usize)
                 .cloned()
                 .collect();
+            let is_full = fields.contains("comment");
+            let is_key_only = fields == "key";
+            for hit in &window {
+                if let Some(key) = hit["key"].as_str()
+                    && let Some(fault) = self.search_faults.get(key)
+                {
+                    match *fault {
+                        SearchFault::FullOnly(code) if is_full => return Err(failure(code)),
+                        SearchFault::FullAndThin(code) if !is_key_only => {
+                            return Err(failure(code));
+                        }
+                        SearchFault::EverySearch(code) => return Err(failure(code)),
+                        _ => {}
+                    }
+                }
+            }
+            if !is_full && !is_key_only {
+                for hit in &mut window {
+                    if let Some(obj) = hit["fields"].as_object_mut() {
+                        obj.remove("comment");
+                        obj.remove("worklog");
+                    }
+                }
+            }
             if start_at > 0 {
                 for (key, updated) in &self.edited_mid_walk {
                     for hit in window.iter_mut().filter(|i| i["key"] == *key) {
@@ -1564,6 +2060,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("comments:{key}@{start_at}"));
+            if let Some(&status) = self.comment_failures.get(key) {
+                return Err(failure(status));
+            }
             let all = self.comments.get(key).cloned().unwrap_or_default();
             let window: Vec<serde_json::Value> = all
                 .iter()
@@ -1612,10 +2111,8 @@ mod tests {
             if let Some(ms) = self.worklog_ms.get(key) {
                 tokio::time::sleep(std::time::Duration::from_millis(*ms)).await;
             }
-            if self.failing_worklogs == Some(key) {
-                return Err(SourceError::Unreachable(format!(
-                    "{key}'s worklogs timed out"
-                )));
+            if let Some(&status) = self.worklog_failures.get(key) {
+                return Err(failure(status));
             }
             let all = self.worklogs.get(key).cloned().unwrap_or_default();
             Ok(serde_json::from_value(serde_json::json!({
@@ -1625,10 +2122,21 @@ mod tests {
         }
     }
 
-    /// A failure as the client classifies it; 0 is a connection that died.
+    fn mentions_bad_project<'a>(jql: &str, bad: &[&'a str]) -> Option<&'a str> {
+        let rest = jql.split("project in (").nth(1)?;
+        let list = rest.split(')').next().unwrap_or_default();
+        bad.iter().copied().find(|project| {
+            list.split(", ")
+                .any(|quoted| quoted.trim_matches('"') == *project)
+        })
+    }
+
+    /// A failure as the client classifies it; 0 is a connection that died,
+    /// 1 is a parse error / body-cap refusal (`Protocol` with no HTTP status).
     fn failure(status: u16) -> SourceError {
         match status {
             0 => SourceError::Unreachable("connection reset".to_owned()),
+            1 => SourceError::protocol("response body exceeded 32 MiB or failed to parse"),
             401 | 403 => SourceError::Unauthorized {
                 status: Some(status),
             },
@@ -1636,6 +2144,27 @@ mod tests {
                 status: Some(status),
                 message: format!("HTTP {status}"),
             },
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingSink {
+        items: Vec<knobas_source::SyncItem>,
+        whole: Vec<String>,
+        left_out: Vec<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl Sink for RecordingSink {
+        async fn item(&mut self, item: knobas_source::SyncItem) -> Result<(), SourceError> {
+            self.items.push(item);
+            Ok(())
+        }
+        async fn walked_whole(&mut self, kind: &str) {
+            self.whole.push(kind.to_owned());
+        }
+        async fn left_out(&mut self, why: &str) {
+            self.left_out.push(why.to_owned());
         }
     }
 
@@ -3236,27 +3765,21 @@ mod tests {
         }
     }
 
-    /// One worklog completion that fails fails the run with its own error,
-    /// and nothing after it on the page reaches the sink (#2167).
+    /// A 401 on a worklog completion still fails the run immediately, and
+    /// nothing on the page reaches the sink (#2167, #3228).
     #[tokio::test]
-    async fn a_failing_worklog_completion_fails_the_run_and_stops_the_page() {
+    async fn a_401_worklog_completion_fails_the_run_and_stops_the_page() {
         let mut api = truncated_worklogs(10);
-        api.failing_worklogs = Some("PAY-303");
+        api.worklog_failures.insert("PAY-303", 401);
         let mut sink = VecSink(Vec::new());
         let err = run(&api, &cfg(serde_json::json!({})), None, &mut sink)
             .await
-            .expect_err("a failed completion fails the run");
+            .expect_err("a 401 worklog completion fails the run");
         assert!(
-            matches!(&err, SourceError::Unreachable(m) if m == "PAY-303's worklogs timed out"),
+            matches!(err, SourceError::Unauthorized { status: Some(401) }),
             "{err:?}"
         );
-        let after: Vec<&str> = sink
-            .0
-            .iter()
-            .map(|i| i.entity.key.as_str())
-            .filter(|key| *key >= "PAY-303")
-            .collect();
-        assert!(after.is_empty(), "{after:?} reached the sink");
+        assert!(sink.0.is_empty(), "{:?} reached the sink", sink.0);
     }
 
     /// Battery clause 2, and the reason the cursor carries a `seen` set: the
@@ -4743,5 +5266,389 @@ mod tests {
         let epic: serde_json::Value =
             serde_json::from_str(include_str!("../tests/golden/issue-epic.json")).unwrap();
         assert_eq!(knobas_source::fingerprint::of(&epic), "58f840f0d1e66aea");
+    }
+
+    // ---- #3228: comments / worklogs completion resilience ----
+
+    /// #3228: a 403, 500, or timeout reading a ticket's worklogs hands the
+    /// search's record as-is, reports the ticket in `left_out`, and advances
+    /// the sync cursor so the next idle run emits nothing.
+    #[tokio::test]
+    async fn a_degraded_worklog_completion_hands_search_record_and_reports_left_out() {
+        for status in [403, 500, 0] {
+            let mut api = truncated_worklogs(3);
+            api.worklog_ms.clear();
+            api.worklog_failures.insert("PAY-301", status);
+            let config = cfg(serde_json::json!({}));
+            let mut sink = RecordingSink::default();
+            let cursor = run(&api, &config, None, &mut sink).await.unwrap();
+            let keys: Vec<&str> = sink.items.iter().map(|i| i.entity.key.as_str()).collect();
+            assert_eq!(keys, ["PAY-300", "PAY-301", "PAY-302"], "status {status}");
+            let degraded = sink
+                .items
+                .iter()
+                .find(|i| i.entity.key == "PAY-301")
+                .unwrap();
+            assert_eq!(
+                degraded.payload["fields"]["worklog"]["worklogs"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                20,
+                "status {status}: keeps the 20 inline worklogs from /search"
+            );
+            let complete = sink
+                .items
+                .iter()
+                .find(|i| i.entity.key == "PAY-302")
+                .unwrap();
+            assert_eq!(
+                complete.payload["fields"]["worklog"]["worklogs"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                25
+            );
+            assert_eq!(
+                sink.left_out,
+                ["comments or worklogs incomplete: PAY-301"],
+                "status {status}"
+            );
+            assert_eq!(sink.whole, [crate::KIND_TICKET], "status {status}");
+
+            // Cursor advanced: next idle run skips everything and emits nothing.
+            let mut idle = RecordingSink::default();
+            let next = run(&api, &config, Some(cursor.clone()), &mut idle)
+                .await
+                .unwrap();
+            assert!(idle.items.is_empty(), "status {status}: {:?}", idle.items);
+            assert_eq!(next, cursor, "status {status}");
+        }
+    }
+
+    /// #3228: a 403, 500, or timeout reading a ticket's comments hands the
+    /// search's record as-is, reports the ticket in `left_out`, and advances
+    /// the sync cursor. A 401 still fails immediately.
+    #[tokio::test]
+    async fn comment_completion_degrades_on_non_401_and_fails_on_401() {
+        for status in [403, 500, 0] {
+            let mut api = FakeApi {
+                issues: vec![
+                    issue("PAY-1", "2026-08-22T10:00:00.000+0000", 1, 3),
+                    issue("PAY-2", "2026-08-22T10:05:00.000+0000", 0, 0),
+                ],
+                ..FakeApi::default()
+            };
+            api.comment_failures.insert("PAY-1", status);
+            let config = cfg(serde_json::json!({}));
+            let mut sink = RecordingSink::default();
+            let cursor = run(&api, &config, None, &mut sink).await.unwrap();
+            let keys: Vec<&str> = sink.items.iter().map(|i| i.entity.key.as_str()).collect();
+            assert_eq!(keys, ["PAY-1", "PAY-2"], "status {status}");
+            let pay1 = &sink.items[0];
+            assert_eq!(
+                pay1.payload["fields"]["comment"]["comments"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1,
+                "status {status}: keeps inline comment"
+            );
+            assert_eq!(
+                sink.left_out,
+                ["comments or worklogs incomplete: PAY-1"],
+                "status {status}"
+            );
+
+            let mut idle = RecordingSink::default();
+            let next = run(&api, &config, Some(cursor.clone()), &mut idle)
+                .await
+                .unwrap();
+            assert!(idle.items.is_empty());
+            assert_eq!(next, cursor);
+        }
+
+        let mut unauth = FakeApi {
+            issues: vec![issue("PAY-1", "2026-08-22T10:00:00.000+0000", 1, 3)],
+            ..FakeApi::default()
+        };
+        unauth.comment_failures.insert("PAY-1", 401);
+        let err = run(
+            &unauth,
+            &cfg(serde_json::json!({})),
+            None,
+            &mut RecordingSink::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, SourceError::Unauthorized { status: Some(401) }),
+            "{err:?}"
+        );
+    }
+
+    /// #3228: a 404 on worklogs or comments leaves the ticket out and unmet,
+    /// withholds `walked_whole` so sweep does not delete live items, and does
+    /// not stall the sync cursor.
+    #[tokio::test]
+    async fn a_404_on_worklogs_or_comments_leaves_ticket_out_and_withholds_sweep() {
+        // Worklog 404
+        let mut api = truncated_worklogs(3);
+        api.worklog_ms.clear();
+        api.worklog_failures.insert("PAY-301", 404);
+        let config = cfg(serde_json::json!({}));
+        let mut sink = RecordingSink::default();
+        let cursor = run(&api, &config, None, &mut sink).await.unwrap();
+        let keys: Vec<&str> = sink.items.iter().map(|i| i.entity.key.as_str()).collect();
+        assert_eq!(keys, ["PAY-300", "PAY-302"]);
+        assert!(
+            sink.whole.is_empty(),
+            "404 leaves walk incomplete: {:?}",
+            sink.whole
+        );
+        let parsed = JiraCursor::parse(&cursor).unwrap();
+        assert!(parsed.tickets.contains("PAY-300"));
+        assert!(!parsed.tickets.contains("PAY-301"));
+        assert!(parsed.tickets.contains("PAY-302"));
+
+        // Comment 404 as the sole ticket on an incremental run still advances
+        // the cursor so the next run does not stall.
+        let mut api = FakeApi {
+            issues: vec![issue("PAY-1", "2026-08-22T10:00:00.000+0000", 0, 0)],
+            ..FakeApi::default()
+        };
+        let mut first = RecordingSink::default();
+        let c1 = run(&api, &config, None, &mut first).await.unwrap();
+        assert_eq!(first.whole, [crate::KIND_TICKET]);
+
+        api.issues
+            .push(issue("PAY-2", "2026-08-22T10:05:00.000+0000", 1, 3));
+        api.comment_failures.insert("PAY-2", 404);
+        let mut second = RecordingSink::default();
+        let c2 = run(&api, &config, Some(c1.clone()), &mut second)
+            .await
+            .unwrap();
+        assert!(second.items.is_empty(), "404 ticket is left out");
+        assert!(second.whole.is_empty());
+        assert_ne!(c2, c1, "cursor advances past the 404 ticket");
+
+        let mut third = RecordingSink::default();
+        let c3 = run(&api, &config, Some(c2.clone()), &mut third)
+            .await
+            .unwrap();
+        assert!(third.items.is_empty());
+        assert_eq!(c3, c2, "next run sees PAY-2 in seen and stays idle");
+    }
+
+    // ---- #3229: search page bisection, thin retry, skip, ceiling probe ----
+
+    /// #3229: a ticket that breaks full `/search` (500, timeout, body-cap/parse
+    /// error) is isolated by halving the page size, read thinner without
+    /// comments/worklogs, and delivered cleanly.
+    #[tokio::test]
+    async fn a_ticket_breaking_full_search_recovers_via_halving_and_thin_retry() {
+        for code in [500, 0, 1] {
+            let mut api = FakeApi {
+                issues: five_issues(),
+                ..FakeApi::default()
+            };
+            api.search_faults
+                .insert("PAY-228", SearchFault::FullOnly(code));
+            let config = cfg(serde_json::json!({ "page_size": 4 }));
+            let mut sink = RecordingSink::default();
+            run(&api, &config, None, &mut sink).await.unwrap();
+            let keys: Vec<&str> = sink.items.iter().map(|i| i.entity.key.as_str()).collect();
+            assert_eq!(
+                keys,
+                ["PAY-219", "OPS-77", "PAY-236", "PAY-228", "PAY-231"],
+                "code {code}"
+            );
+            assert!(sink.left_out.is_empty(), "code {code}: {:?}", sink.left_out);
+            assert_eq!(sink.whole, [crate::KIND_TICKET], "code {code}");
+        }
+    }
+
+    /// #3229: a ticket that fails both full and thin `/search` is skipped,
+    /// reported in `left_out`, withholds `walked_whole`, and the walk delivers
+    /// every other ticket past it.
+    #[tokio::test]
+    async fn an_unrecoverable_ticket_is_skipped_reported_and_withholds_sweep() {
+        let mut api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        api.search_faults
+            .insert("PAY-228", SearchFault::FullAndThin(500));
+        let config = cfg(serde_json::json!({ "page_size": 4 }));
+        let mut sink = RecordingSink::default();
+        run(&api, &config, None, &mut sink).await.unwrap();
+        let keys: Vec<&str> = sink.items.iter().map(|i| i.entity.key.as_str()).collect();
+        assert_eq!(keys, ["PAY-219", "OPS-77", "PAY-236", "PAY-231"]);
+        assert_eq!(sink.left_out, ["tickets skipped: PAY-228"]);
+        assert!(
+            sink.whole.is_empty(),
+            "skipped ticket must withhold sweep: {:?}",
+            sink.whole
+        );
+    }
+
+    /// #3229: when the newest ticket breaks the ceiling probe itself, the
+    /// probe falls back to the next ticket and the run still succeeds.
+    #[tokio::test]
+    async fn a_broken_newest_ticket_on_the_ceiling_probe_does_not_fail_the_run() {
+        let mut api = FakeApi {
+            issues: vec![
+                issue("PAY-1", "2026-08-22T10:00:00.000+0000", 0, 0),
+                issue("PAY-2", "2026-08-22T11:00:00.000+0000", 0, 0),
+                issue("PAY-3", "2026-08-22T12:00:00.000+0000", 0, 0),
+            ],
+            ..FakeApi::default()
+        };
+        api.search_faults
+            .insert("PAY-3", SearchFault::EverySearch(500));
+        let config = cfg(serde_json::json!({ "page_size": 2 }));
+        let mut sink = RecordingSink::default();
+        let cursor = run(&api, &config, None, &mut sink).await.unwrap();
+        let keys: Vec<&str> = sink.items.iter().map(|i| i.entity.key.as_str()).collect();
+        assert_eq!(keys, ["PAY-1", "PAY-2"]);
+        assert_eq!(sink.left_out, ["1 ticket skipped"]);
+        assert!(sink.whole.is_empty());
+        assert_eq!(
+            updated_to(&cursor),
+            crate::time::parse_jira_time("2026-08-22T11:00:00.000+0000")
+        );
+    }
+
+    /// #3229: a 401 on a search page or ceiling probe still fails immediately.
+    #[tokio::test]
+    async fn a_401_on_search_is_never_swallowed_or_bisected() {
+        let mut api = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        api.search_faults
+            .insert("PAY-228", SearchFault::FullOnly(401));
+        let err = run(
+            &api,
+            &cfg(serde_json::json!({ "page_size": 4 })),
+            None,
+            &mut RecordingSink::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, SourceError::Unauthorized { status: Some(401) }),
+            "{err:?}"
+        );
+    }
+
+    // ---- #3230: gone/archived/hidden project HTTP 400 fallback ----
+
+    /// #3230: when `project in ("PAY", "OPS", "GONE")` fails with HTTP 400 on
+    /// the ceiling probe, each project is probed individually, the accessible
+    /// projects are walked, `GONE` is reported in `left_out`, and `walked_whole`
+    /// is withheld so previously mirrored tickets of `GONE` are not dropped.
+    #[tokio::test]
+    async fn a_gone_project_falls_back_to_probing_each_project_and_withholds_sweep() {
+        let mut api = FakeApi {
+            issues: vec![
+                issue("PAY-1", "2026-08-22T10:00:00.000+0000", 0, 0),
+                issue("OPS-1", "2026-08-22T10:05:00.000+0000", 0, 0),
+                issue("GONE-1", "2026-08-22T10:10:00.000+0000", 0, 0),
+            ],
+            ..FakeApi::default()
+        };
+        let config = cfg(serde_json::json!({ "projects": ["PAY", "OPS", "GONE"] }));
+        // Initial healthy sync mirrors all three projects.
+        let mut first = RecordingSink::default();
+        let c1 = run(&api, &config, None, &mut first).await.unwrap();
+        assert_eq!(first.items.len(), 3);
+        assert_eq!(first.whole, [crate::KIND_TICKET]);
+
+        // Now GONE is archived/deleted so any search naming it returns 400.
+        api.bad_projects.push("GONE");
+        api.edit("PAY-1", "2026-08-22T11:00:00.000+0000");
+
+        // Incremental sync still delivers PAY-1's edit and reports GONE.
+        let mut inc = RecordingSink::default();
+        let c2 = run(&api, &config, Some(c1), &mut inc).await.unwrap();
+        let inc_keys: Vec<&str> = inc.items.iter().map(|i| i.entity.key.as_str()).collect();
+        assert_eq!(inc_keys, ["PAY-1"]);
+        assert_eq!(inc.left_out, ["projects not synced (HTTP 400): GONE"]);
+        assert!(inc.whole.is_empty());
+
+        // Full walk under the same config (e.g. cursor without watermark) walks
+        // PAY and OPS, withholds `walked_whole`, and keeps GONE-1 named.
+        let rewound = JiraCursor::parse(&c2).unwrap().rewound().encode();
+        let mut full = RecordingSink::default();
+        let c3 = run(&api, &config, Some(rewound), &mut full).await.unwrap();
+        let full_keys: Vec<&str> = full.items.iter().map(|i| i.entity.key.as_str()).collect();
+        assert_eq!(full_keys, ["PAY-1", "OPS-1"]);
+        assert_eq!(full.left_out, ["projects not synced (HTTP 400): GONE"]);
+        assert!(
+            full.whole.is_empty(),
+            "inaccessible project must withhold sweep: {:?}",
+            full.whole
+        );
+        let parsed = JiraCursor::parse(&c3).unwrap();
+        assert_eq!(
+            parsed.scope.as_deref(),
+            Some(crate::jql::scope_key(&config).as_str()),
+            "cursor keeps configured scope so next run stays incremental"
+        );
+        assert!(
+            parsed.tickets.contains("GONE-1"),
+            "previous GONE ticket names are preserved"
+        );
+    }
+
+    /// #3230: a walk-time 400 on a multi-project query also falls back per
+    /// project.
+    #[tokio::test]
+    async fn a_walk_time_400_on_multiple_projects_falls_back_per_project() {
+        let mut api = FakeApi {
+            issues: vec![
+                issue("PAY-1", "2026-08-22T10:00:00.000+0000", 0, 0),
+                issue("GONE-1", "2026-08-22T10:05:00.000+0000", 0, 0),
+            ],
+            ..FakeApi::default()
+        };
+        api.walk_only_bad_projects.push("GONE");
+        let config = cfg(serde_json::json!({ "projects": ["PAY", "GONE"] }));
+        let mut sink = RecordingSink::default();
+        run(&api, &config, None, &mut sink).await.unwrap();
+        let keys: Vec<&str> = sink.items.iter().map(|i| i.entity.key.as_str()).collect();
+        assert_eq!(keys, ["PAY-1"]);
+        assert_eq!(sink.left_out, ["projects not synced (HTTP 400): GONE"]);
+        assert!(sink.whole.is_empty());
+    }
+
+    /// #3230: when every configured project answers 400, the run fails with
+    /// the 400 error so the user sees Jira's message.
+    #[tokio::test]
+    async fn when_every_configured_project_answers_400_the_run_fails() {
+        let mut api = FakeApi::default();
+        api.bad_projects.extend(["GONE1", "GONE2"]);
+        let config = cfg(serde_json::json!({ "projects": ["GONE1", "GONE2"] }));
+        let err = run(&api, &config, None, &mut RecordingSink::default())
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), Some(400), "{err:?}");
+    }
+
+    /// #3230: a 401 while probing projects individually fails immediately.
+    #[tokio::test]
+    async fn a_401_while_probing_projects_fails_immediately() {
+        let mut api = FakeApi::default();
+        api.bad_projects.push("GONE");
+        api.project_probe_failures.insert("PAY", 401);
+        let config = cfg(serde_json::json!({ "projects": ["PAY", "GONE"] }));
+        let err = run(&api, &config, None, &mut RecordingSink::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SourceError::Unauthorized { status: Some(401) }),
+            "{err:?}"
+        );
     }
 }

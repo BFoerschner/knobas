@@ -124,7 +124,9 @@ impl SyncRun<'_> {
 
     /// The record completed and mapped as the walk completes and maps it.
     async fn item(&self, mut raw: RawIssue) -> Result<RefreshAnswer, SourceError> {
-        self.complete(&mut raw).await?;
+        if !self.complete(&mut raw).await? {
+            return Ok(RefreshAnswer::Gone);
+        }
         Ok(RefreshAnswer::Item(self.item_of(&raw)))
     }
 
