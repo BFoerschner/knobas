@@ -119,7 +119,7 @@ async fn comment_and_worklog_failures_follow_3228_rules_over_http() {
     let server = MockServer::builder().start().await;
     mount_base(&server).await;
 
-    let issues = vec![
+    let issues = [
         issue_json("PAY-1", "10001", "2026-10-31T09:00:00.000+0000", 3, 0),
         issue_json("PAY-2", "10002", "2026-10-31T09:05:00.000+0000", 0, 3),
         issue_json("PAY-3", "10003", "2026-10-31T09:10:00.000+0000", 0, 0),
@@ -228,7 +228,7 @@ async fn a_broken_search_page_halves_and_retries_thin_over_http() {
     let server = MockServer::builder().start().await;
     mount_base(&server).await;
 
-    let issues = vec![
+    let issues = [
         issue_json("PAY-1", "10001", "2026-10-31T09:00:00.000+0000", 0, 0),
         issue_json("PAY-2", "10002", "2026-10-31T09:05:00.000+0000", 0, 0),
         issue_json("PAY-3", "10003", "2026-10-31T09:10:00.000+0000", 0, 0),
