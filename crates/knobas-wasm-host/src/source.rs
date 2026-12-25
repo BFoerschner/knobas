@@ -1070,7 +1070,8 @@ impl WasmSource {
                 knobas_spi_types::payload::resolve_string(&item.payload, &paths.project_key)
             })
             .unwrap_or_default();
-        item.body_text = match project(&self.adapter, &item.kind, &item.payload).await {
+        let payload_json = convert::to_json(&item.payload);
+        item.body_text = match project(&self.adapter, &item.kind, &payload_json).await {
             Some(content) => knobas_source::docs::search_text(&item.title, &space, &content),
             None => item.title.trim().to_owned(),
         };
