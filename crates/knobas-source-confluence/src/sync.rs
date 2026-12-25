@@ -170,7 +170,7 @@ use crate::cql::{
     Order, build_comment_cql, build_cql, build_ids_cql, build_newest_before_cql,
     build_positions_cql,
 };
-use crate::cursor::{ConfluenceCursor, FailingSince, Pages, Positions, Seen};
+use crate::cursor::{ConfluenceCursor, FailingSince, Pages, Positions, Seen, SeenInRun};
 use crate::map;
 use crate::model::RawContent;
 use crate::users::Directory;
@@ -251,7 +251,7 @@ const STOP_ASKING_AFTER: usize = 10;
 /// What is not asked for never leaves. An ordinary run leaves the question to a
 /// whole walk, at most one a day, and such a walk that has pages left is not
 /// swept after.
-const ASKS_BY_ID: usize = 500;
+pub(crate) const ASKS_BY_ID: usize = 500;
 
 /// One search and every page `_links.next` leads on to, with the
 /// [`MAX_PAGES`] refusal in the one place it lives.
@@ -420,10 +420,11 @@ impl SyncRun<'_> {
     /// the list and the names, and owes the walk that is compared with them a day
     /// later.
     ///
-    /// One change can be missed: an edit of a page the index lacks at that
-    /// moment, or a comment on it, made since the discarded position. The
-    /// watermark moves past it, so the page shows its old state until it changes
-    /// again (the ruling on #3184).
+    /// Where the backfill's walk missed named pages of the discarded position
+    /// while another page's later edit moved the watermark forward (#3196), the
+    /// backfill lowers its own comment walk to the discarded lower bound and
+    /// records `lacked_since` so the next run still picks up edits or comments
+    /// made before the backfill on pages the index lacked.
     pub(crate) async fn run_anew(
         &self,
         discarded: &str,
@@ -541,6 +542,9 @@ impl SyncRun<'_> {
         let was_ahead = dropped
             .as_ref()
             .is_some_and(|position| position.is_ahead(offset, witnessed.present));
+        let discards_was_ahead = discards
+            .as_ref()
+            .is_some_and(|position| position.is_ahead(offset, witnessed.present));
         let stored_mark = dropped.as_ref().and_then(|position| position.modified_to);
         let dropped = dropped.map(|position| {
             if was_ahead {
@@ -549,7 +553,21 @@ impl SyncRun<'_> {
                 position
             }
         });
-        let since = ConfluenceCursor::lower_bound(previous.as_ref(), offset);
+        let normal_since = ConfluenceCursor::lower_bound(previous.as_ref(), offset);
+        // When a backfill or >500-lacking outage moved the watermark past
+        // `lacked_since`, and the listing is no longer >500 lacking, widen this
+        // single run's walk back to `lacked_since` so any page that recovered
+        // into the index is not passed over (#3196).
+        let since = match (
+            normal_since,
+            previous
+                .as_ref()
+                .filter(|_| !missing.too_many)
+                .and_then(|c| c.lacked_since),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let cql = build_cql(self.cfg, since, offset, Order::Ascending);
 
         let mut emitted: usize = 0;
@@ -599,12 +617,16 @@ impl SyncRun<'_> {
             sink.item(item).await?;
             emitted += 1;
         }
-        // Every record this run *saw* in the window -- see the module docs.
+        // Every record the page walk *saw* in the window -- see the module docs.
         // Skipped ones belong here as much as emitted ones.
-        let mut seen_in_window: Vec<Seen> = missing.seen;
+        let mut seen_in_window: Vec<Seen> = Vec::new();
+        // Pages read by id because the search index lacked them (#3246), kept
+        // apart from `seen_in_window` so 500 recently edited unlisted pages
+        // never evict the page walk's watermark entries.
+        let mut lacked_seen: Vec<Seen> = missing.seen;
         // The comment walk's share of it, kept apart because it is capped
         // apart (`ConfluenceCursor::advanced`).
-        let mut comments_seen: Vec<Seen> = Vec::new();
+        let mut comments_seen: Vec<Seen> = missing.comments_seen;
         // The comments each page the page walk sent carried, so the comment
         // walk can tell a comment that went out with its page from one
         // posted after the walk read that page.
@@ -907,12 +929,17 @@ impl SyncRun<'_> {
         }
         // Owed pages first, in id order starting behind `asked_to` so a whole
         // walk does not restart at the front of ten pages that fail for good
-        // (#3260).
-        let (mut owed_unmet, other_unmet): (Vec<String>, Vec<String>) =
+        // (#3260). Non-owed unmet pages rotate behind `lacked_to` so pages past
+        // `ASKS_BY_ID` are not starved across whole walks (#3196).
+        let (mut owed_unmet, mut other_unmet): (Vec<String>, Vec<String>) =
             unmet.into_iter().partition(|id| owed.contains(id));
         rotate_after(
             &mut owed_unmet,
             dropped.as_ref().and_then(|p| p.asked_to.as_deref()),
+        );
+        rotate_after(
+            &mut other_unmet,
+            dropped.as_ref().and_then(|p| p.lacked_to.as_deref()),
         );
         let mut unmet = owed_unmet;
         unmet.extend(other_unmet);
@@ -927,9 +954,12 @@ impl SyncRun<'_> {
         // Their rows are the sweep's to retire, and they lose their names also
         // where there is none yet, so that the next walk asks for others.
         let mut not_there = Pages::new();
+        let mut last_asked_lacked: Option<String> = None;
         for (at, id) in unmet.iter().take(ASKS_BY_ID).enumerate() {
             if owed.contains(id) {
                 last_asked_owed = Some(id.clone());
+            } else {
+                last_asked_lacked = Some(id.clone());
             }
             let read = match self.live_page(id).await? {
                 Answer::NotLive => {
@@ -984,7 +1014,7 @@ impl SyncRun<'_> {
             if let Some(position) = map::position_of(&raw.raw) {
                 walked_positions.insert(id.clone(), position);
             }
-            seen_in_window.extend(seen_of(&raw));
+            lacked_seen.extend(seen_of(&raw));
             walked_pages.insert(id.clone());
             handed.insert(id.clone());
             sent_threads.insert(id.clone(), thread(&raw));
@@ -1034,11 +1064,33 @@ impl SyncRun<'_> {
             })
         });
         // But not the pages it left unread, whose comments may be older than
-        // that (#3184). For them it starts where a run from the position would
-        // have.
-        let comments_since = match ConfluenceCursor::lower_bound(dropped.as_ref(), offset) {
-            Some(at) if unsettled => comments_since.map(|since| since.min(at)),
-            _ => comments_since,
+        // that (#3184), nor pages a backfill missed (#3196). For them it starts
+        // where a run from the position would have.
+        let backfill_missed_any = discards.as_ref().is_some_and(|d| {
+            d.pages
+                .iter()
+                .flatten()
+                .any(|id| !walked_pages.contains(id))
+        });
+        let effective_lower_bound = |position: &ConfluenceCursor| {
+            let normal = ConfluenceCursor::lower_bound(Some(position), offset);
+            match (normal, position.lacked_since) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
+        };
+        let dropped_comments_floor = dropped
+            .as_ref()
+            .filter(|_| unsettled)
+            .and_then(effective_lower_bound);
+        let backfill_comments_floor = discards
+            .as_ref()
+            .filter(|_| backfill_missed_any && !discards_was_ahead)
+            .and_then(effective_lower_bound);
+        let comments_since = match (dropped_comments_floor, backfill_comments_floor) {
+            (Some(a), Some(b)) => comments_since.map(|since| since.min(a).min(b)),
+            (Some(a), None) | (None, Some(a)) => comments_since.map(|since| since.min(a)),
+            (None, None) => comments_since,
         };
         // But not on a run handed no cursor whose page walk met no page
         // (#3182). The engine sweeps after such a run whatever it says of the
@@ -1068,7 +1120,7 @@ impl SyncRun<'_> {
         };
         emitted += commented.handed.len();
         handed.extend(commented.handed.iter().cloned());
-        seen_in_window.extend(commented.seen);
+        lacked_seen.extend(commented.seen);
         owed.extend(commented.owed);
         // The pages this run asked for and could not read.
         let mut unread = commented.unread;
@@ -1195,6 +1247,60 @@ impl SyncRun<'_> {
             Some(_) => false,
         };
         let prev_asked_to = replaced.as_ref().and_then(|p| p.asked_to.clone());
+        let prev_lacked_to = replaced.as_ref().and_then(|p| p.lacked_to.clone());
+        let prev_lacked_since = previous
+            .as_ref()
+            .or(replaced.as_ref())
+            .and_then(|p| p.lacked_since);
+        let prev_normal_floor = if was_ahead || discards_was_ahead || stands_ahead {
+            None
+        } else {
+            previous
+                .as_ref()
+                .or(replaced.as_ref())
+                .and_then(|p| ConfluenceCursor::lower_bound(Some(p), offset))
+                .map(|at| Cql::floor(at, offset))
+        };
+        let earliest_prev_floor = match (prev_lacked_since, prev_normal_floor) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let backfill_still_missed = discarded.is_some()
+            && replaced.as_ref().is_some_and(|p| {
+                p.pages
+                    .iter()
+                    .flatten()
+                    .any(|id| !walked_pages.contains(id) && !commented.handed.contains(id))
+            });
+        // Carry forward `seen_lacked` entries for pages that were not asked this
+        // run (e.g. missed by a backfill or >500 lacking) so already-delivered
+        // versions are not unnecessarily re-handed once checked (#3196, #3246).
+        if let Some(prev) = previous.as_ref().or(replaced.as_ref()) {
+            for entry in &prev.seen_lacked {
+                let carry = if discarded.is_some() {
+                    !walked_pages.contains(&entry.i) && !commented.handed.contains(&entry.i)
+                } else {
+                    unasked_by_id.contains(&entry.i)
+                };
+                if carry
+                    && !gone.contains(&entry.i)
+                    && !not_there.contains(&entry.i)
+                    && !lacked_seen.iter().any(|s| s.i == entry.i)
+                {
+                    lacked_seen.push(entry.clone());
+                }
+            }
+        }
+        let next_lacked_since = if met_nothing {
+            prev_lacked_since
+        } else if (discarded.is_some() && backfill_still_missed)
+            || (discarded.is_none() && since.is_none() && unmet.len() > ASKS_BY_ID)
+            || (since.is_some() && missing.too_many)
+        {
+            earliest_prev_floor
+        } else {
+            None
+        };
         let prev_failing_since = replaced
             .as_ref()
             .map(|p| p.failing_since.clone())
@@ -1244,6 +1350,15 @@ impl SyncRun<'_> {
         } else {
             None
         };
+        let lacked_to = if discarded.is_some() || met_nothing {
+            prev_lacked_to
+        } else if since.is_none() && unmet.len() > ASKS_BY_ID {
+            last_asked_lacked.or(prev_lacked_to)
+        } else if since.is_some() && missing.too_many {
+            previous.as_ref().and_then(|p| p.lacked_to.clone())
+        } else {
+            None
+        };
         if discarded.is_some() || met_nothing {
             for (id, at) in prev_failing_since {
                 failing_since.entry(id).or_insert(at);
@@ -1284,6 +1399,7 @@ impl SyncRun<'_> {
                 .with_asked_to(asked_to)
                 .with_reread_to(reread_to)
                 .with_failing_since(failing_since)
+                .with_lacked_to(lacked_to)
                 .encode()
         };
 
@@ -1356,11 +1472,13 @@ impl SyncRun<'_> {
                 let dated_ahead = seen_in_window
                     .iter()
                     .chain(&comments_seen)
+                    .chain(&lacked_seen)
                     .filter(|s| s.u > witnessed.present)
                     .count();
-                if dated_ahead > knobas_source::watermark::AHEAD_CAP {
+                if dated_ahead > crate::cursor::TOTAL_AHEAD_CAP {
                     tracing::warn!(
                         dated_ahead,
+                        cap = crate::cursor::TOTAL_AHEAD_CAP,
                         "confluence: more pages and comments are dated after Confluence's own \
                          clock than a position remembers, so the rest are read again on every run"
                     );
@@ -1370,8 +1488,12 @@ impl SyncRun<'_> {
                     witnessed.present,
                     w,
                     offset,
-                    &seen_in_window,
-                    &comments_seen,
+                    SeenInRun {
+                        pages: &seen_in_window,
+                        comments: &comments_seen,
+                        lacked: &lacked_seen,
+                        lacked_since: next_lacked_since,
+                    },
                 )))
             }
         }
@@ -1507,9 +1629,15 @@ impl SyncRun<'_> {
         offset_secs: i32,
     ) -> Result<Looked, SourceError> {
         // To the minute, as the page walk's query and the next position's window
-        // are.
-        let since = ConfluenceCursor::lower_bound(Some(held), offset_secs)
+        // are. Where a previous backfill or >500-lacking outage recorded an
+        // earlier `lacked_since`, check back to it so edits/comments made before
+        // the watermark moved are not passed over (#3196).
+        let normal_since = ConfluenceCursor::lower_bound(Some(held), offset_secs)
             .map(|at| Cql::floor(at, offset_secs));
+        let since = match (normal_since, held.lacked_since) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let mut missing = Missing::default();
         let listed: std::collections::HashSet<&str> =
             listing.iter().map(|(id, _)| id.as_str()).collect();
@@ -1521,6 +1649,7 @@ impl SyncRun<'_> {
             .partition(|id| held.owed.contains(*id));
         let total_lacking = owed_lacking.len() + other_lacking.len();
         let too_many = total_lacking > ASKS_BY_ID;
+        missing.too_many = too_many;
         // The whole walk is owed unread: it has reads of its own, and what waits
         // for it has no name to ask for (#3224, #3227).
         if (too_many || held.unswept) && self.walk_is_due(held.walked_at) {
@@ -1578,7 +1707,25 @@ impl SyncRun<'_> {
                         .as_ref()
                         .is_some_and(|seen| !held.already_delivered(id, seen.n));
                     missing.seen.extend(seen);
-                    if edited || held.owed.contains(id) {
+                    let mut comment_new = false;
+                    if let Some(comments) = raw
+                        .content
+                        .children
+                        .as_ref()
+                        .and_then(|c| c.comment.as_ref())
+                    {
+                        for comment in &comments.results {
+                            if let Some(cs) =
+                                seen_of(comment).filter(|s| since.is_some_and(|at| s.u >= at))
+                            {
+                                if !held.already_delivered(&cs.i, cs.n) {
+                                    comment_new = true;
+                                }
+                                missing.comments_seen.push(cs);
+                            }
+                        }
+                    }
+                    if edited || comment_new || held.owed.contains(id) {
                         missing.news.push(raw);
                     }
                 }
@@ -2495,6 +2642,10 @@ struct Missing {
     news: Vec<RawContent>,
     /// The versions of those in the run's window.
     seen: Vec<Seen>,
+    /// Comment versions witnessed on index-lacked pages read by id (#3196).
+    comments_seen: Vec<Seen>,
+    /// Whether the listing lacked more than [`ASKS_BY_ID`] pages (#3196).
+    too_many: bool,
     /// Gone without a record, until a whole walk is due. Refused, or failing. Or
     /// not asked for: behind ten of these, behind a Confluence that doesn't
     /// answer, or because too many are lacking.
@@ -9706,5 +9857,257 @@ mod tests {
         let (idle, again) = run_at(&fake, &all, &after_d7, day7 + hours(24)).await;
         assert!(idle.items.is_empty() && idle.whole.is_empty());
         assert_eq!(again, after_d7);
+    }
+
+    // -- index-lacked seen cap (#3246) ----------------------------------------
+
+    /// #3246: 500 recently edited pages the search index lacks are read by id
+    /// and never move the watermark. Kept in `seen_lacked` under their own cap,
+    /// they never evict the page standing at the watermark from `seen`, so the
+    /// next run settles cleanly with zero items handed.
+    #[tokio::test]
+    async fn five_hundred_recently_edited_unlisted_pages_do_not_evict_the_watermark_page() {
+        let (fake, first) = a_large_wiki(505).await;
+        let all = cfg(json!({}));
+        let unlisted = first_of(500);
+        *fake.unlisted.lock().unwrap() = unlisted.clone();
+        for id in &unlisted {
+            edit(&fake, id, "2026-08-01T08:30:00.000Z");
+        }
+
+        // Run 1: all 500 unlisted edits arrive; the watermark page ("604") is
+        // skipped and stays in `seen`.
+        let (handed, after) = run_at(&fake, &all, &first, noon() + hours(1)).await;
+        assert_eq!(handed.items.len(), 500);
+        assert!(!ids(&handed.items).contains(&"604".to_owned()));
+        assert_eq!(watermark(&after), "2026-08-01T08:24:00Z");
+        assert_eq!(field(&after, "seen_lacked").as_array().unwrap().len(), 500);
+
+        // Run 2: settles cleanly — neither the watermark page nor any of the
+        // 500 unlisted pages is re-handed.
+        let (idle, again) = run_at(&fake, &all, &after, noon() + hours(2)).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+
+        // A further edit on one unlisted page still arrives by itself, and the
+        // following run settles again.
+        for p in fake.pages.lock().unwrap().iter_mut() {
+            if p["id"] == json!("100") {
+                p["version"]["when"] = json!("2026-08-01T08:35:00.000Z");
+                p["version"]["number"] = json!(8);
+            }
+        }
+        let (handed, after) = run_at(&fake, &all, &after, noon() + hours(3)).await;
+        assert_eq!(ids(&handed.items), ["100"]);
+        assert_eq!(handed.items[0].payload["version"]["number"], 8);
+        let (idle, again) = run_at(&fake, &all, &after, noon() + hours(4)).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    // -- backfill / >500 lacking staleness (#3196) ----------------------------
+
+    /// #3196: an edit or comment made before a backfill on a page the search
+    /// index lacked arrives instead of being passed over by the backfill's
+    /// newer watermark — whether the page stays unlisted or recovers in the
+    /// index, and whether the comment is indexed or only on the page record.
+    #[tokio::test]
+    async fn a_change_made_before_a_backfill_on_a_page_the_index_lacked_arrives() {
+        let all = cfg(json!({}));
+
+        // (1) Edit on an unlisted page before backfill; page stays unlisted.
+        let fake = Fake::new(a_corpus());
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        edit(&fake, "101", "2026-08-22T10:45:00.000Z");
+        edit(&fake, "104", "2026-08-22T11:30:00.000Z");
+        let (handed, after_backfill) = backfill(&fake, &all, &first).await;
+        assert_eq!(handed, ["100", "102", "103", "104"]);
+        assert_eq!(watermark(&after_backfill), "2026-08-22T11:30:00Z");
+        assert!(field(&after_backfill, "lacked_since").is_string());
+
+        let (handed, after) = run_at(&fake, &all, &after_backfill, noon()).await;
+        assert_eq!(ids(&handed.items), ["101"]);
+        assert_eq!(handed.items[0].payload["version"]["number"], 7);
+        assert!(field(&after, "lacked_since").is_null(), "{after}");
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+
+        // (2) Edit on an unlisted page before backfill; index recovers before
+        // the next run.
+        let fake = Fake::new(a_corpus());
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        edit(&fake, "101", "2026-08-22T10:45:00.000Z");
+        edit(&fake, "104", "2026-08-22T11:30:00.000Z");
+        let (_, after_backfill) = backfill(&fake, &all, &first).await;
+        fake.unlisted.lock().unwrap().clear();
+        let (handed, after) = run_at(&fake, &all, &after_backfill, noon()).await;
+        assert_eq!(ids(&handed.items), ["101"]);
+        assert_eq!(handed.items[0].payload["version"]["number"], 7);
+        assert!(field(&after, "lacked_since").is_null(), "{after}");
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+
+        // (3) Comment on an unlisted page before backfill (indexed comment).
+        let fake = Fake::new(a_corpus());
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        let note = plain_comment(
+            "900",
+            "2026-08-22T10:45:00.000Z",
+            1,
+            "mara",
+            "Before backfill.",
+        );
+        a_comment_lands_on(&fake, "101", note);
+        edit(&fake, "104", "2026-08-22T11:30:00.000Z");
+        let (handed, after_backfill) = backfill(&fake, &all, &first).await;
+        assert_eq!(sorted(handed), EVERY);
+        assert!(field(&after_backfill, "lacked_since").is_null());
+        let (idle, again) = run_at(&fake, &all, &after_backfill, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after_backfill);
+
+        // (4) Comment on an unlisted page before backfill that the comment
+        // search index also lacked (present only on the page's content read).
+        let fake = Fake::new(a_corpus());
+        let (_, first) = run(&fake, &all, None).await.unwrap();
+        *fake.unlisted.lock().unwrap() = vec!["101"];
+        let note = plain_comment(
+            "901",
+            "2026-08-22T10:45:00.000Z",
+            1,
+            "mara",
+            "Unindexed comment.",
+        );
+        a_comment_lands_on(&fake, "101", note);
+        fake.comment_hits.lock().unwrap().clear();
+        edit(&fake, "104", "2026-08-22T11:30:00.000Z");
+        let (handed, after_backfill) = backfill(&fake, &all, &first).await;
+        assert_eq!(handed, ["100", "102", "103", "104"]);
+        let (handed, after) = run_at(&fake, &all, &after_backfill, noon()).await;
+        assert_eq!(ids(&handed.items), ["101"]);
+        assert!(comments_in(&handed.items[0]).contains("Unindexed comment."));
+        let (idle, again) = run_at(&fake, &all, &after, noon()).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after);
+    }
+
+    /// #3196 comment: when the search index lacks >500 pages and another page's
+    /// edit advances the watermark past an edit on page #501 ("600"), page #501
+    /// is still caught — both by rotating `lacked_to` across whole walks when
+    /// the outage continues and immediately via `lacked_since` when the index
+    /// recovers.
+    #[tokio::test]
+    async fn more_than_500_unlisted_pages_rotate_and_catch_an_edit_after_watermark_moves() {
+        let all = cfg(json!({}));
+
+        // Path 1: index stays >500 lacking; whole walks rotate behind `lacked_to`
+        // so page #501 ("600") is read first on the next whole walk.
+        let (fake, first) = a_large_wiki(600).await;
+        *fake.unlisted.lock().unwrap() = first_of(501);
+        edit(&fake, "600", "2026-08-01T10:05:00.000Z");
+        edit(&fake, "699", "2026-08-01T10:10:00.000Z");
+
+        let (handed, after_ord) = run_at(&fake, &all, &first, noon() + hours(1)).await;
+        assert_eq!(ids(&handed.items), ["699"]);
+        assert_eq!(watermark(&after_ord), "2026-08-01T10:10:00Z");
+        assert!(field(&after_ord, "lacked_since").is_string());
+
+        // Whole walk 1 (day 1): asks for 100..=599, stores `lacked_to = "599"`.
+        forget_calls(&fake);
+        let day1 = noon() + hours(24);
+        let (walked1, after_day1) = run_at(&fake, &all, &after_ord, day1).await;
+        assert!(!ids(&walked1.items).contains(&"600".to_owned()));
+        assert_eq!(field(&after_day1, "lacked_to"), json!("599"));
+        assert!(field(&after_day1, "lacked_since").is_string());
+
+        // Whole walk 2 (day 2): starts strictly behind "599", so "600" is read
+        // first and its edit arrives.
+        forget_calls(&fake);
+        let day2 = day1 + hours(24);
+        let (walked2, after_day2) = run_at(&fake, &all, &after_day1, day2).await;
+        let reads = reads_by_id(&fake);
+        assert_eq!(reads.first().map(String::as_str), Some("content 600"));
+        let item_600 = walked2
+            .items
+            .iter()
+            .find(|i| i.entity.key == "600")
+            .expect("page #501 arrived on rotated whole walk");
+        assert_eq!(item_600.payload["version"]["number"], 7);
+        assert_eq!(field(&after_day2, "lacked_to"), json!("598"));
+
+        // Path 2: index recovers right after ordinary run 1; `lacked_since`
+        // catches page #501 immediately on the next ordinary run and settles.
+        let (fake, first) = a_large_wiki(600).await;
+        *fake.unlisted.lock().unwrap() = first_of(501);
+        edit(&fake, "600", "2026-08-01T10:05:00.000Z");
+        edit(&fake, "699", "2026-08-01T10:10:00.000Z");
+        let (_, after_ord) = run_at(&fake, &all, &first, noon() + hours(1)).await;
+        fake.unlisted.lock().unwrap().clear();
+
+        let (handed, after_rec) = run_at(&fake, &all, &after_ord, noon() + hours(2)).await;
+        let item_600 = handed
+            .items
+            .iter()
+            .find(|i| i.entity.key == "600")
+            .expect("page #501 arrived once index recovered");
+        assert_eq!(item_600.payload["version"]["number"], 7);
+        assert!(field(&after_rec, "lacked_since").is_null(), "{after_rec}");
+
+        let (idle, again) = run_at(&fake, &all, &after_rec, noon() + hours(3)).await;
+        assert!(idle.items.is_empty(), "{:?}", ids(&idle.items));
+        assert_eq!(again, after_rec);
+    }
+
+    // -- >2,000 future-dated pages (#3238) ------------------------------------
+
+    /// #3238: more than 2,000 pages dated in the future (as after a wrong
+    /// server clock) settle cleanly on the second run via `seen_ahead`, while a
+    /// real version bump on one of the overflow pages is still handed.
+    #[tokio::test]
+    async fn more_than_2000_future_dated_pages_settle_and_still_deliver_a_version_bump() {
+        let mut corpus = a_corpus();
+        let future_start: DateTime<Utc> = "2099-01-01T00:00:00Z".parse().expect("a time");
+        for i in 0..2_050_i64 {
+            let when = (future_start + chrono::Duration::seconds(i))
+                .format("%Y-%m-%dT%H:%M:%S.000Z")
+                .to_string();
+            corpus.push(page(&(1_000 + i).to_string(), "Future page", &when, 1));
+        }
+        let fake = Fake::new(corpus);
+        let all = cfg(json!({}));
+
+        // Run 1: all 2,055 pages arrive; watermark holds at NEWEST_REAL; the 50
+        // oldest future-dated pages spill compactly into `seen_ahead`.
+        let (handed, first) = run(&fake, &all, None).await.unwrap();
+        assert_eq!(handed.len(), 2_055);
+        assert_eq!(watermark(&first), NEWEST_REAL);
+        assert_eq!(
+            field(&first, "seen_ahead").as_object().unwrap().len(),
+            50,
+            "{first}"
+        );
+        assert_eq!(field(&first, "seen_ahead")["1000"], json!(1));
+
+        // Run 2: settles cleanly with 0 items handed.
+        let (idle, again) = run_at(&fake, &all, &first, noon() + hours(1)).await;
+        assert!(idle.items.is_empty(), "{}", idle.items.len());
+        assert_eq!(again, first);
+
+        // Run 3: bumping the version of an overflow future-dated page ("1000")
+        // still delivers that single page, and Run 4 settles again.
+        edit(&fake, "1000", "2099-01-01T00:00:00.000Z");
+        let (handed, after) = run_at(&fake, &all, &first, noon() + hours(2)).await;
+        assert_eq!(ids(&handed.items), ["1000"]);
+        assert_eq!(handed.items[0].payload["version"]["number"], 7);
+        assert_eq!(field(&after, "seen_ahead")["1000"], json!(7));
+
+        let (idle, again) = run_at(&fake, &all, &after, noon() + hours(3)).await;
+        assert!(idle.items.is_empty(), "{}", idle.items.len());
+        assert_eq!(again, after);
     }
 }
